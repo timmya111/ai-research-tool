@@ -24,7 +24,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import {
 	lookupProPublicaByNameOrEin,
 	lookupTexasComptrollerEntity,
@@ -734,27 +736,335 @@ type CrawledResource = {
 	pdfsExtracted: number;
 };
 
+type LocalDeedRecord = {
+	knowledgeDocumentId: string;
+	date: string | null;
+	county: string;
+	instrument: string;
+	docType: string;
+	grantor: string;
+	grantee: string;
+	partyRole: string;
+	book: string;
+	pages: string;
+	legal: string;
+	legalReadable: string;
+	consideration: string;
+	mortgageAmount: string;
+	detailUrl: string;
+};
+
+function translatePlssToReadable(legal: string): string {
+	const raw = String(legal || '').replace(/\s+/g, ' ').trim();
+	if (!raw || /^unknown$/i.test(raw) || /^see inst/i.test(raw)) return '';
+	const parts: string[] = [];
+	// Match S17 T3N R20E SE NW or S17 T3 R20 SE NW Partial
+	const m1 = raw.match(
+		/\b[Ss](\d{1,2})\s+[Tt](\d{1,2})([NnSs])?\s+[Rr](\d{1,2})([EeWw])?(?:\s+((?:(?:NE4?|NW4?|SE4?|SW4?|N2|S2|E2|W2|Partial|Part)\s*)+))?/i,
+	);
+	if (m1) {
+		const sec = m1[1];
+		const twp = `${m1[2]}${m1[3] ? m1[3].toUpperCase() : ''}`;
+		const rng = `${m1[4]}${m1[5] ? m1[5].toUpperCase() : ''}`;
+		const qtr = (m1[6] || '').trim();
+		parts.push(`${qtr ? `${qtr} of ` : ''}Section ${sec}, Township ${twp}, Range ${rng}`);
+	}
+	// Match compact lowercase: pt se4 nw4 s17 t3 r20 or nw-sw sec 15-3n-19e
+	const m2 = raw.match(
+		/\b((?:pt\s+)?(?:(?:ne4?|nw4?|se4?|sw4?|n2|s2|e2|w2)[-\s]*){1,4})\s+sec\.?\s+(\d{1,2})-(\d{1,2}[ns]?)-(\d{1,2}[ew]?)\b/i,
+	);
+	if (!m1 && m2) {
+		parts.push(
+			`${m2[1].trim().toUpperCase()} of Section ${m2[2]}, Township ${m2[3].toUpperCase()}, Range ${m2[4].toUpperCase()}`,
+		);
+	}
+	const m3 = raw.match(
+		/\b((?:pt\s+)?(?:(?:ne4?|nw4?|se4?|sw4?|n2|s2|e2|w2)\s+){1,4})[Ss](\d{1,2})\s+[Tt](\d{1,2})([NnSs])?\s+[Rr](\d{1,2})([EeWw])?\b/i,
+	);
+	if (!m1 && !m2 && m3) {
+		parts.push(
+			`${m3[1].trim().toUpperCase()} of Section ${m3[2]}, Township ${m3[3]}${(m3[4] || '').toUpperCase()}, Range ${m3[5]}${(m3[6] || '').toUpperCase()}`,
+		);
+	}
+	return parts.join('; ') || raw;
+}
+
+function parseOkcrDocToLocalDeed(
+	doc: { id: string; title: string; url: string | null; raw_text: string },
+	subjectNamesLower: string[],
+): LocalDeedRecord | null {
+	const txt = String(doc.raw_text || '');
+	if (!txt) return null;
+	const field = (label: string) => {
+		const m = txt.match(new RegExp(`^-\\s*${label}\\s*:\\s*(.+)$`, 'im'));
+		return m ? String(m[1] || '').trim() : '';
+	};
+	const county = (field('County') || doc.title.split(':')[0] || '').replace(/^LeFlore County$/i, 'Le Flore County').trim();
+	const instrument = field('Instrument') || doc.title.match(/\b(I-?\d{4}-\d+)\b/i)?.[1] || '';
+	const docType = field('Type') || doc.title.split(/\s+I-/i)[0]?.trim() || 'Deed';
+	const recordedRaw = field('Recorded');
+	let date: string | null = null;
+	const us = recordedRaw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+	if (us) date = `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
+	else {
+		const iso = recordedRaw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+		if (iso) date = iso[0];
+	}
+	const grantor = field('Grantor') || field('Grantors') || '';
+	const grantee = field('Grantee') || field('Grantees') || '';
+	const book = field('Book');
+	const pages = field('Pages');
+	const legal = field('Legal');
+	const consideration = field('Consideration');
+	const mortgageAmount = field('Mortgage amount');
+	const detailUrl = field('Detail URL') || doc.url || '';
+
+	const g1Low = grantor.toLowerCase();
+	const g2Low = grantee.toLowerCase();
+	const inG1 = subjectNamesLower.some((n) => n.length >= 5 && g1Low.includes(n));
+	const inG2 = subjectNamesLower.some((n) => n.length >= 5 && g2Low.includes(n));
+	const partyRole = inG1 && inG2 ? 'Grantor & Grantee' : inG1 ? 'Grantor' : inG2 ? 'Grantee' : 'Party';
+
+	return {
+		knowledgeDocumentId: doc.id,
+		date,
+		county: county || 'Unknown County',
+		instrument,
+		docType,
+		grantor,
+		grantee,
+		partyRole,
+		book: book && !/^unknown$/i.test(book) ? book : '',
+		pages: pages && !/^unknown$/i.test(pages) ? pages : '',
+		legal: legal && !/^unknown$/i.test(legal) ? legal : '',
+		legalReadable: translatePlssToReadable(legal),
+		consideration: consideration && !/^unknown$/i.test(consideration) ? consideration : '',
+		mortgageAmount: mortgageAmount && !/^unknown$/i.test(mortgageAmount) ? mortgageAmount : '',
+		detailUrl,
+	};
+}
+
+/**
+ * Gather all recorded county deeds for this profile from its timeline_entries AND
+ * cross-search local knowledge.sqlite across the profile's county-recorder aliases
+ * so historical deeds (prior purchases, affidavits, releases) are automatically surfaced.
+ */
+function gatherLocalDeedsForProfile(detail: ProfileDetail): LocalDeedRecord[] {
+	const kPath = getKnowledgeSqlitePath();
+	if (!fs.existsSync(kPath)) return [];
+
+	const pdb = getProfilesDb();
+	let kdb: DatabaseSync | null = null;
+	try {
+		kdb = new DatabaseSync(kPath, { readOnly: true });
+		const byDocId = new Map<string, LocalDeedRecord>();
+
+		// Build lowercase needle set from canonical name + recorder aliases (e.g. "BURRIS, ALAN R.", "BURNS, ALAN")
+		const nameNeedles = new Set<string>();
+		const addNeedle = (s: string) => {
+			const clean = String(s || '').replace(/\s+/g, ' ').trim();
+			if (clean.length >= 5) nameNeedles.add(clean.toLowerCase());
+		};
+		addNeedle(detail.profile.name);
+		for (const al of detail.aliases || []) {
+			if (al.aliasKind === 'slug') continue;
+			addNeedle(al.alias);
+		}
+		// Also build "LAST, FIRST" from canonical person name ("Alan R. Burris" -> "burris, alan")
+		if (detail.profile.profileType === 'person') {
+			const parts = detail.profile.name.replace(/\b(?:jr\.?|sr\.?|ii|iii|iv)\b/gi, '').trim().split(/\s+/).filter(Boolean);
+			if (parts.length >= 2) {
+				const first = parts[0]!;
+				const last = parts[parts.length - 1]!;
+				if (first.length >= 2 && last.length >= 3) {
+					addNeedle(`${last}, ${first}`);
+					addNeedle(`${last} ${first}`);
+				}
+			}
+		}
+		const needlesArr = [...nameNeedles];
+
+		const getDoc = kdb.prepare('SELECT id, title, url, raw_text FROM documents WHERE id = ?');
+
+		// 1. Load all existing land_records timeline entries for this profile
+		const existingTl = pdb
+			.prepare(`SELECT metadata_json FROM timeline_entries WHERE profile_id = ? AND angle = 'land_records' LIMIT 60`)
+			.all(detail.profile.id) as Array<{ metadata_json: string | null }>;
+		const knownCounties = new Set<string>();
+		for (const row of existingTl) {
+			try {
+				const m = JSON.parse(row.metadata_json || '{}') as { knowledgeDocumentId?: string };
+				if (!m.knowledgeDocumentId || byDocId.has(m.knowledgeDocumentId)) continue;
+				const doc = getDoc.get(m.knowledgeDocumentId) as { id: string; title: string; url: string | null; raw_text: string } | undefined;
+				if (!doc) continue;
+				const parsed = parseOkcrDocToLocalDeed(doc, needlesArr);
+				if (parsed) {
+					byDocId.set(doc.id, parsed);
+					if (parsed.county && parsed.county !== 'Unknown County') knownCounties.add(parsed.county.toLowerCase());
+				}
+			} catch {
+				/* skip */
+			}
+		}
+
+		// Also collect county names from profile locations
+		for (const loc of detail.locations || []) {
+			if (loc.county) knownCounties.add(loc.county.toLowerCase());
+			const mCty = String(loc.raw || '').match(/\b([A-Za-z ]+ County)\b/i);
+			if (mCty) knownCounties.add(mCty[1]!.trim().toLowerCase());
+		}
+
+		// 2. Cross-search local knowledge.sqlite FTS for additional county deeds matching recorder aliases
+		// (only when we have a county constraint OR a distinctive multi-word recorder alias, to avoid false hits)
+		const ftsQueries = new Set<string>();
+		for (const al of detail.aliases || []) {
+			if (al.aliasKind === 'slug') continue;
+			const clean = String(al.alias || '').replace(/["']/g, '').trim();
+			if (clean.includes(',') || (clean === clean.toUpperCase() && clean.split(/\s+/).length >= 2 && clean.length >= 7)) {
+				ftsQueries.add(clean);
+			}
+		}
+		if (detail.profile.profileType === 'person' && knownCounties.size > 0) {
+			const parts = detail.profile.name.replace(/\b(?:jr\.?|sr\.?|ii|iii|iv)\b/gi, '').trim().split(/\s+/).filter(Boolean);
+			if (parts.length >= 2) {
+				ftsQueries.add(`${parts[parts.length - 1]}, ${parts[0]}`);
+			}
+		}
+
+		if (ftsQueries.size > 0 && knownCounties.size > 0) {
+			const ftsStmt = kdb.prepare(
+				`SELECT DISTINCT d.id, d.title, d.url, d.raw_text
+         FROM chunks_fts f
+         JOIN chunks c ON c.rowid = f.rowid
+         JOIN documents d ON d.id = c.document_id
+         WHERE chunks_fts MATCH ?
+           AND d.url LIKE '%okcountyrecords.com/detail/%'
+         LIMIT 20`,
+			);
+			const countyTerm = [...knownCounties][0]!.replace(/\s+county$/i, '').replace(/[^a-z ]/gi, '').trim();
+			for (const qTerm of [...ftsQueries].slice(0, 4)) {
+				const safePhrase = qTerm.replace(/"/g, '').trim();
+				if (safePhrase.length < 5) continue;
+				try {
+					const matchExpr = countyTerm ? `"${safePhrase}" AND "${countyTerm}"` : `"${safePhrase}"`;
+					const rows = ftsStmt.all(matchExpr) as Array<{ id: string; title: string; url: string | null; raw_text: string }>;
+					for (const doc of rows) {
+						if (byDocId.has(doc.id)) continue;
+						const parsed = parseOkcrDocToLocalDeed(doc, needlesArr);
+						if (!parsed) continue;
+						// Verify exact match in Grantor or Grantee (not just random mention)
+						if (parsed.partyRole === 'Party') continue;
+						// Verify county matches one of the profile's counties
+						if (knownCounties.size > 0 && !knownCounties.has(parsed.county.toLowerCase())) continue;
+						byDocId.set(doc.id, parsed);
+						// Persist newly discovered historical county deed onto timeline_entries!
+						const summaryParts = [
+							`${parsed.grantor} → ${parsed.grantee}`,
+							parsed.legal ? `Legal: ${parsed.legal}` : null,
+							parsed.book && parsed.pages ? `Book ${parsed.book}, Pages ${parsed.pages}` : null,
+						].filter(Boolean);
+						upsertTimelineEntry({
+							profileId: detail.profile.id,
+							eventDate: parsed.date,
+							title: `${parsed.county}: ${parsed.docType} ${parsed.instrument} (${parsed.partyRole})`.trim(),
+							summary: summaryParts.join(' · '),
+							angle: 'land_records',
+							entryKind: 'observation',
+							geoLabel: `${parsed.county}, Oklahoma`,
+							sourceCorpus: 'knowledge-sqlite',
+							dedupeHint: `land_deed|${detail.profile.id}|${doc.id}|${parsed.partyRole}`,
+							confidence: 0.9,
+							metadata: {
+								knowledgeDocumentId: doc.id,
+								partyRole: parsed.partyRole,
+								instrument: parsed.instrument,
+								docType: parsed.docType,
+								county: parsed.county,
+								detailUrl: parsed.detailUrl || undefined,
+							},
+						});
+					}
+				} catch {
+					/* ignore FTS syntax edge cases */
+				}
+			}
+		}
+
+		return [...byDocId.values()].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+	} catch {
+		return [];
+	} finally {
+		try {
+			kdb?.close();
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
 /** Stage 3: Live internet crawl via SearXNG + existing `fetch_url` (websites, PDFs, data layers). */
-async function crawlInternetForProfile(detail: ProfileDetail): Promise<{
+async function crawlInternetForProfile(
+	detail: ProfileDetail,
+	localDeeds: LocalDeedRecord[] = [],
+): Promise<{
 	queriesRun: number;
 	resources: CrawledResource[];
+	searchSnippets: string[];
 	pdfsExtracted: number;
 	dataLayersFound: number;
 }> {
 	const name = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
-	const locHint = detail.locations[0]?.city || detail.locations[0]?.state || '';
+	const primaryLoc = detail.locations[0];
+	const countyHint = primaryLoc?.county || localDeeds[0]?.county || '';
+	const stateHint = primaryLoc?.state || (countyHint ? 'Oklahoma' : '');
+	const cityHint = primaryLoc?.city || '';
+	const locHint = [cityHint, countyHint, stateHint].filter(Boolean).slice(0, 2).join(' ') || '';
 	const quoted = `"${name.replace(/"/g, '')}"`;
+	const nameNoMiddle = name.replace(/\s+[A-Z]\.?\s+/g, ' ').replace(/\s+/g, ' ').trim();
+	const isPersonWithDeeds = detail.profile.profileType === 'person' && (localDeeds.length > 0 || Boolean(countyHint));
 
-	const queries: Array<{ q: string; preferKind: 'website' | 'pdf' | 'data_layer' }> = [
-		{ q: `${quoted} ${locHint} history timeline official`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
-		{ q: `${quoted} ${locHint} filetype:pdf OR "annual report" OR "filing" OR "press release"`.replace(/\s+/g, ' ').trim(), preferKind: 'pdf' },
-		{
-			q: `${quoted} ${locHint} ("geojson" OR "arcgis" OR "mapserver" OR "featureserver" OR "dataset" OR "data.gov" OR "registry")`.replace(/\s+/g, ' ').trim(),
-			preferKind: 'data_layer',
-		},
-	];
+	const queries: Array<{ q: string; preferKind: 'website' | 'pdf' | 'data_layer' }> = [];
+	if (isPersonWithDeeds) {
+		const locScope = [countyHint ? `"${countyHint}"` : '', stateHint ? `"${stateHint === 'OK' ? 'Oklahoma' : stateHint}"` : '']
+			.filter(Boolean)
+			.join(' OR ');
+		queries.push({
+			q: `${quoted} ${locScope || 'Oklahoma'}`.replace(/\s+/g, ' ').trim(),
+			preferKind: 'website',
+		});
+		if (nameNoMiddle !== name && nameNoMiddle.split(/\s+/).length >= 2) {
+			queries.push({
+				q: `"${nameNoMiddle}" ${countyHint || stateHint || 'Oklahoma'} address OR residence OR property OR obituary`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+			});
+		} else {
+			queries.push({
+				q: `${quoted} ${countyHint || stateHint || 'Oklahoma'} address OR residence OR property OR obituary`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+			});
+		}
+		// Parcel / subdivision geography lookup (e.g. PLSS Section/Township/Range or Subdivision in county)
+		const firstLegal = localDeeds.find((d) => d.legalReadable)?.legalReadable || '';
+		if (firstLegal && countyHint) {
+			const legalShort = firstLegal.slice(0, 70);
+			queries.push({
+				q: `"${countyHint}" ${stateHint === 'OK' ? 'Oklahoma' : stateHint} "${legalShort.replace(/"/g, '')}"`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+			});
+		}
+	} else {
+		queries.push(
+			{ q: `${quoted} ${locHint} history timeline official`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
+			{ q: `${quoted} ${locHint} filetype:pdf OR "annual report" OR "filing" OR "press release"`.replace(/\s+/g, ' ').trim(), preferKind: 'pdf' },
+			{
+				q: `${quoted} ${locHint} ("geojson" OR "arcgis" OR "mapserver" OR "featureserver" OR "dataset" OR "data.gov" OR "registry")`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'data_layer',
+			},
+		);
+	}
 
 	const candidateUrls: Array<{ hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' }> = [];
+	const searchSnippets: string[] = [];
 	const seenUrl = new Set<string>();
 	let queriesRun = 0;
 
@@ -765,6 +1075,9 @@ async function crawlInternetForProfile(detail: ProfileDetail): Promise<{
 		for (const hit of res.hits) {
 			const cleanUrl = hit.url.split('#')[0] || hit.url;
 			if (!cleanUrl || seenUrl.has(cleanUrl)) continue;
+			if (hit.snippet && hit.snippet.length >= 35 && searchSnippets.length < 10) {
+				searchSnippets.push(`- [${hit.title}](${cleanUrl}): ${hit.snippet.replace(/\s+/g, ' ').trim().slice(0, 320)}`);
+			}
 			// Skip Wikipedia (already checked directly) and noisy social walls
 			if (/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|linkedin\.com\/in\/)/i.test(cleanUrl)) {
 				continue;
@@ -863,6 +1176,7 @@ async function crawlInternetForProfile(detail: ProfileDetail): Promise<{
 	return {
 		queriesRun,
 		resources,
+		searchSnippets,
 		pdfsExtracted: totalPdfs,
 		dataLayersFound: totalDataLayers,
 	};
@@ -916,12 +1230,25 @@ async function extractMilestonesAndEntitiesWithAutoModel(
 	detail: ProfileDetail,
 	evidenceBundle: string,
 	model: string,
+	opts: { hasLocalDeeds?: boolean } = {},
 ): Promise<{
 	lead: string;
 	milestones: SynthesizedMilestone[];
+	notes: Array<{ label: string; text: string }>;
 	entities: DiscoveredEntity[];
 }> {
 	const p = detail.profile;
+	const deedInstructions = opts.hasLocalDeeds
+		? `
+DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land deeds):
+- "lead": Write a crisp 2-3 sentence biographical/property overview naming **${p.name}** in bold, listing any recorder/clerical name variants in backticks (if multiple aliases exist), identifying the county/state, translated PLSS/subdivision location (e.g. "Section 17, Township 3 North, Range 20 East"), and key counterparty (e.g. **Choctaw Nation of Oklahoma** or co-parties).
+- "milestones": Create a rich newest-first dated milestone for EVERY county land deed in the evidence (including full date like "October 2, 2025", descriptive headline with instrument number e.g. "Latimer County Release Filing (I-2025-002123)", and a 1-2 sentence narrative citing Book/Page, Grantor → Grantee, and human-readable legal description). ALSO include any verified residential, biographical, or local public-record milestones grounded ONLY in the crawled web sources/snippets (NEVER fabricate addresses, birthdates, or history not explicitly in the evidence).
+- "notes": Return 2-3 concise analytical bullets grounded strictly in the deeds/sources:
+  * "Name Normalization" (if multiple recorder/clerical/maiden-name variants appear on the same parcel)
+  * "Parcel Context" (translating PLSS Section/Township/Range or subdivision and county geography)
+  * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma county / tribal land records)`
+		: '';
+
 	const prompt = `Analyze the verified research material below for "${p.name}" (profile type: ${p.profileType}).
 
 Return STRICT JSON ONLY with this exact shape:
@@ -934,6 +1261,12 @@ Return STRICT JSON ONLY with this exact shape:
       "summary": "1-2 sentence grounded factual milestone",
       "sourceUrl": "exact URL from sources or null",
       "sourceKind": "website|pdf|data_layer|api|rss|local"
+    }
+  ],
+  "notes": [
+    {
+      "label": "Short analytical note label (e.g. Name Normalization, Parcel Context, Instrument Function)",
+      "text": "1-2 sentence grounded note"
     }
   ],
   "entities": [
@@ -950,9 +1283,9 @@ Return STRICT JSON ONLY with this exact shape:
 }
 
 Rules:
-- Milestones: extract 3 to 10 dated milestones sorted NEWEST first. NEVER invent dates or facts.
+- Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below.
 - Entities: extract ALL specifically named people, companies, partnerships, management entities, universities, nonprofits, and agencies mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). Exclude "${p.name}" itself.
-- Output ONLY valid JSON (no markdown fences, no commentary).
+- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}
 
 === VERIFIED RESEARCH MATERIAL ===
 ${evidenceBundle.slice(0, 16_000)}`;
@@ -964,7 +1297,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 			{
 				role: 'system',
 				content:
-					'You are a careful local research analyst. Never hallucinate dates or facts. Output valid JSON only.',
+					'You are a careful local research analyst specializing in county land records, public filings, and historical timelines. Never hallucinate dates, addresses, or facts. Output valid JSON only.',
 			},
 			{ role: 'user', content: prompt },
 		],
@@ -1008,7 +1341,18 @@ ${evidenceBundle.slice(0, 16_000)}`;
 			sourceUrl: typeof m?.sourceUrl === 'string' && /^https?:\/\//i.test(m.sourceUrl) ? m.sourceUrl : null,
 			sourceKind: typeof m?.sourceKind === 'string' ? m.sourceKind : null,
 		});
-		if (milestones.length >= 10) break;
+		if (milestones.length >= 12) break;
+	}
+
+	const rawNotes = Array.isArray(parsed.notes) ? parsed.notes : [];
+	const notes: Array<{ label: string; text: string }> = [];
+	for (const n of rawNotes as Array<Record<string, unknown>>) {
+		const label = String(n?.label || '').replace(/\s+/g, ' ').trim();
+		const text = String(n?.text || '').replace(/\s+/g, ' ').trim();
+		if (label && text && text.length >= 20) {
+			notes.push({ label: label.slice(0, 60), text: text.slice(0, 520) });
+		}
+		if (notes.length >= 4) break;
 	}
 
 	const selfNorm = normalizeText(p.name);
@@ -1051,7 +1395,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		if (entities.length >= MAX_ENTITIES) break;
 	}
 
-	return { lead, milestones, entities };
+	return { lead, milestones, notes, entities };
 }
 
 function extractMilestoneDateFromText(text: string): string | null {
@@ -1817,31 +2161,65 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
-		// 4. Stage 3 — New Internet Crawl for websites, PDFs, and data layers
-		const crawl = await crawlInternetForProfile(detail);
+		// 3b. Gather local county deeds (existing land_records timeline + FTS cross-check across recorder aliases)
+		detail = getProfileDetail(profileId) || detail;
+		const localDeeds = gatherLocalDeedsForProfile(detail);
+
+		// 4. Stage 3 — New Internet Crawl for websites, PDFs, and data layers (person/deed-aware when applicable)
+		const crawl = await crawlInternetForProfile(detail, localDeeds);
 		status.stages.internetCrawl.queriesRun = crawl.queriesRun;
 		status.stages.internetCrawl.urlsCrawled = crawl.resources.length;
 		status.stages.internetCrawl.pdfsExtracted = crawl.pdfsExtracted;
 		status.stages.internetCrawl.dataLayersFound = crawl.dataLayersFound;
 
 		// Assemble grounded evidence bundle for Ollama "auto" extraction
-		detail = getProfileDetail(profileId) || detail;
+		const curDetail = getProfileDetail(profileId) || detail;
+		detail = curDetail;
 		const bundleParts: string[] = [
-			`Profile Name: ${detail.profile.name}`,
-			`Profile Type: ${detail.profile.profileType}`,
+			`Profile Name: ${curDetail.profile.name}`,
+			`Profile Type: ${curDetail.profile.profileType}`,
 		];
-		if (detail.profile.startDate) bundleParts.push(`Start Date: ${detail.profile.startDate}`);
-		if (detail.profile.endDate) bundleParts.push(`End Date: ${detail.profile.endDate}`);
-		if (detail.profile.summary.trim()) {
-			bundleParts.push(`Current Profile Summary:\n${detail.profile.summary.slice(0, 8500)}`);
+		if (curDetail.profile.startDate) bundleParts.push(`Start Date: ${curDetail.profile.startDate}`);
+		if (curDetail.profile.endDate) bundleParts.push(`End Date: ${curDetail.profile.endDate}`);
+		const visibleAliases = (curDetail.aliases || [])
+			.filter((a) => a.aliasKind !== 'slug' && a.alias.toLowerCase() !== curDetail.profile.name.toLowerCase())
+			.map((a) => `${a.alias} (${a.aliasKind})`);
+		if (visibleAliases.length) {
+			bundleParts.push(`Known Aliases / County Recorder Variants: ${visibleAliases.slice(0, 12).join('; ')}`);
+		}
+		if (curDetail.profile.summary.trim()) {
+			bundleParts.push(`Current Profile Summary:\n${curDetail.profile.summary.slice(0, 8500)}`);
 		}
 		if (txSosHit) {
 			bundleParts.push(
 				`Texas Comptroller / SOS: ${txSosHit.taxpayerName} · SOS File ${txSosHit.sosFileNumber || 'n/a'} · Taxpayer ${txSosHit.taxpayerNumber || 'n/a'} · Charter ${txSosHit.startDate || 'n/a'} · Address ${txSosHit.address || 'n/a'}`,
 			);
 		}
-		if (detail.locations.length) {
-			bundleParts.push(`Locations: ${detail.locations.slice(0, 5).map((l) => l.raw).join('; ')}`);
+		if (curDetail.locations.length) {
+			bundleParts.push(`Locations: ${curDetail.locations.slice(0, 8).map((l) => l.raw).join('; ')}`);
+		}
+		if (curDetail.links.length) {
+			const linkLines = curDetail.links.slice(0, 12).map((l) => {
+				const peer = l.fromProfileId === curDetail.profile.id ? l.toName : l.fromName;
+				return `- ${l.relationType}: ${peer}${l.roleLabel ? ` (${l.roleLabel})` : ''}${l.evidenceNote ? ` — ${l.evidenceNote.slice(0, 180)}` : ''}`;
+			});
+			bundleParts.push(`Connected Profiles:\n${linkLines.join('\n')}`);
+		}
+		if (localDeeds.length) {
+			const deedLines = localDeeds.slice(0, 18).map((d) => {
+				const bp = d.book && d.pages ? `Book ${d.book}, Pages ${d.pages}` : '';
+				const extra = [
+					bp,
+					d.legal ? `Raw Legal: ${d.legal}` : '',
+					d.legalReadable && d.legalReadable !== d.legal ? `Translated Parcel: ${d.legalReadable}` : '',
+					d.consideration ? `Consideration: ${d.consideration}` : '',
+					d.mortgageAmount ? `Mortgage: ${d.mortgageAmount}` : '',
+				]
+					.filter(Boolean)
+					.join(' | ');
+				return `- ${d.date || 'Undated'} | ${d.county} | ${d.docType} ${d.instrument} (${d.partyRole}) | Grantor: ${d.grantor} → Grantee: ${d.grantee}${extra ? ` | ${extra}` : ''}`;
+			});
+			bundleParts.push(`Recorded County Land Deeds (Verified from OKCountyRecords / knowledge.sqlite):\n${deedLines.join('\n')}`);
 		}
 		if (wikiHit) {
 			bundleParts.push(`Wikipedia (${wikiHit.title} — ${wikiHit.url}):\n${wikiHit.extract.slice(0, 3500)}`);
@@ -1865,10 +2243,12 @@ export async function runAutoProfileResearchPipeline(
 					.map((r) => `--- [${r.kind.toUpperCase()}] ${r.title} (${r.url}) ---\n${r.excerpt}`)
 					.join('\n\n')}`,
 			);
+		} else if (crawl.searchSnippets.length) {
+			bundleParts.push(`Web Search Snippets (SearXNG):\n${crawl.searchSnippets.join('\n')}`);
 		}
 
 		// Optional AI App "auto" Research Agent fallback when evidence is still thin
-		if (!wikiHit && crawl.resources.length === 0 && detail.profile.summary.trim().length < 240) {
+		if (!wikiHit && crawl.resources.length === 0 && detail.profile.summary.trim().length < 240 && localDeeds.length === 0) {
 			try {
 				const agentRes = await runResearchAgent({
 					question: `Research "${detail.profile.name}" (${detail.profile.profileType}). Find verified dates, key milestones, official websites, PDFs, or datasets, and key connected people or organizations. Cite only verified facts and URLs.`,
@@ -1883,12 +2263,35 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
-		// 5. Stage 4 — Ollama "auto" extraction of milestones & discovered named entities
+		// 5. Stage 4 — Ollama "auto" extraction of milestones, analytical notes & discovered named entities
 		const extracted = await extractMilestonesAndEntitiesWithAutoModel(
 			detail,
 			bundleParts.join('\n\n'),
 			autoModel,
+			{ hasLocalDeeds: localDeeds.length > 0 },
 		);
+
+		// Ensure every local deed has a milestone in extracted.milestones so none are silently omitted
+		if (localDeeds.length > 0) {
+			const coveredInsts = new Set<string>();
+			for (const m of extracted.milestones) {
+				for (const im of `${m.title} ${m.summary}`.matchAll(/\b(I-\d{4}-\d+)\b/gi)) {
+					coveredInsts.add(im[1]!.toUpperCase());
+				}
+			}
+			for (const d of localDeeds.slice(0, 10)) {
+				if (!d.date || (d.instrument && coveredInsts.has(d.instrument.toUpperCase()))) continue;
+				const bp = d.book && d.pages ? `, Book ${d.book}, Pages ${d.pages}` : '';
+				const parcel = d.legalReadable ? ` covering ${d.legalReadable}` : '';
+				extracted.milestones.push({
+					date: d.date,
+					title: `${d.county} ${d.docType} Filing${d.instrument ? ` (${d.instrument})` : ''}`,
+					summary: `${d.grantor} → ${d.grantee} recorded in ${d.county} (Instrument \`${d.instrument || 'on record'}\`${bp})${parcel}.`,
+					sourceUrl: null,
+					sourceKind: 'local',
+				});
+			}
+		}
 
 		// Add discovered dated milestones to timeline_entries
 		for (const m of extracted.milestones) {
@@ -1912,15 +2315,60 @@ export async function runAutoProfileResearchPipeline(
 			status.stages.internetCrawl.milestonesAdded += 1;
 		}
 
-		// Upgrade Overview summary into lead + ## Timeline ONLY if it is currently sparse (< 260c or no ## Timeline)
+		// Upgrade Overview summary into Lead + ## Timeline (+ Record & Parcel Notes + preserved ## Land Deeds)
+		// when the profile currently lacks a real ## Timeline (do NOT let bare ## Land Deeds block upgrade,
+		// and do NOT clobber an already user-curated narrative timeline).
 		const latestBeforeUpgrade = getProfile(profileId);
 		const currentSum = String(latestBeforeUpgrade?.summary || '').trim();
+		const hasNarrativeTimelineHeading = /^##\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b/im.test(currentSum);
+		const hasOnlyDeedsStub =
+			localDeeds.length > 0 &&
+			!hasNarrativeTimelineHeading &&
+			!(latestBeforeUpgrade?.metadata?.userTouchedAt && currentSum.length >= 600);
 		const needsSummaryUpgrade =
-			extracted.milestones.length >= 2 &&
-			(currentSum.length < 260 || !summaryAlreadyHasTimelinedView(currentSum));
+			extracted.milestones.length >= (localDeeds.length > 0 ? 1 : 2) &&
+			(hasOnlyDeedsStub || currentSum.length < 260 || !summaryAlreadyHasTimelinedView(currentSum));
+
 		if (needsSummaryUpgrade && latestBeforeUpgrade) {
-			const leadText = extracted.lead || currentSum || `${latestBeforeUpgrade.name}.`;
-			const tlLines = extracted.milestones.map((m) => `- **${m.date}** — ${m.summary}`);
+			// Preserve existing ## Land Deeds block (or build one from localDeeds) so deed tables & clickable links stay intact
+			const existingLandDeedsMatch = currentSum.match(/(##\s+Land Deeds\b[\s\S]*?)(?=\n##\s+|$)/i);
+			let preservedLandDeeds = existingLandDeedsMatch ? existingLandDeedsMatch[1]!.trim() : '';
+			if (!preservedLandDeeds && localDeeds.length > 0) {
+				const deedBullets = localDeeds.slice(0, 20).map((d) => {
+					const bp = d.book && d.pages ? ` (Book ${d.book}, Pages ${d.pages})` : '';
+					const leg = d.legal ? ` · _${d.legal}_` : '';
+					return `- **${d.date || 'Undated'}** — ${d.county} ${d.docType} (\`${d.instrument}\`, ${d.partyRole}): ${d.grantor} → ${d.grantee}${leg}${bp}`;
+				});
+				preservedLandDeeds = `## Land Deeds\n\n${deedBullets.join('\n')}`;
+			} else if (preservedLandDeeds && localDeeds.length > 0) {
+				// Append any newly discovered local deeds not yet listed in ## Land Deeds, then sort bullets newest-first
+				const missingDeedLines = localDeeds
+					.filter((d) => d.instrument && !preservedLandDeeds.includes(d.instrument))
+					.map((d) => {
+						const bp = d.book && d.pages ? ` (Book ${d.book}, Pages ${d.pages})` : '';
+						const leg = d.legal ? ` · _${d.legal}_` : '';
+						return `- **${d.date || 'Undated'}** — ${d.county} ${d.docType} (\`${d.instrument}\`, ${d.partyRole}): ${d.grantor} → ${d.grantee}${leg}${bp}`;
+					});
+				if (missingDeedLines.length > 0) {
+					const existingLines = preservedLandDeeds.split('\n');
+					const headerLines = existingLines.filter((l) => !/^- \*\*\d{4}/.test(l.trim()));
+					const bulletLines = [...existingLines.filter((l) => /^- \*\*\d{4}/.test(l.trim())), ...missingDeedLines];
+					bulletLines.sort((a, b) => {
+						const da = a.match(/\*\*(\d{4}-\d{2}-\d{2})/)?.[1] || '';
+						const db = b.match(/\*\*(\d{4}-\d{2}-\d{2})/)?.[1] || '';
+						return db.localeCompare(da);
+					});
+					preservedLandDeeds = [...headerLines, ...bulletLines].join('\n').trim();
+				}
+			}
+
+			const leadText = extracted.lead || currentSum.replace(/\n*##\s+Land Deeds\b[\s\S]*$/i, '').trim() || `${latestBeforeUpgrade.name}.`;
+			const tlLines = extracted.milestones.map((m) => {
+				const hasTitleInSummary = m.summary.toLowerCase().includes(m.title.toLowerCase().slice(0, 24));
+				return hasTitleInSummary
+					? `- **${m.date}** — ${m.summary}`
+					: `- **${m.date}** — **${m.title}**: ${m.summary}`;
+			});
 			const srcUrls = [
 				...new Set([
 					...(wikiHit?.url ? [wikiHit.url] : []),
@@ -1929,7 +2377,18 @@ export async function runAutoProfileResearchPipeline(
 					...extracted.milestones.map((m) => m.sourceUrl).filter((u): u is string => Boolean(u)),
 				]),
 			].slice(0, 6);
-			const nextSummaryLines = [leadText, '', '## Timeline', ...tlLines];
+
+			const nextSummaryLines: string[] = [leadText, '', '## Timeline', ...tlLines];
+			if (extracted.notes.length > 0) {
+				nextSummaryLines.push(
+					'',
+					'## Record & Parcel Notes',
+					...extracted.notes.map((n) => `- **${n.label}:** ${n.text}`),
+				);
+			}
+			if (preservedLandDeeds) {
+				nextSummaryLines.push('', preservedLandDeeds);
+			}
 			if (srcUrls.length) {
 				nextSummaryLines.push('', '## Sources', ...srcUrls.map((u) => `- ${u}`));
 			}
@@ -1943,6 +2402,8 @@ export async function runAutoProfileResearchPipeline(
 				},
 			});
 			syncSummaryTimelineToEntries(profileId, { summary: reordered.summary });
+			const refreshedForAddr = getProfileDetail(profileId);
+			if (refreshedForAddr) extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
 			status.stages.summaryUpgraded = true;
 		}
 
