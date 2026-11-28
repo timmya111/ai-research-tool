@@ -1002,6 +1002,47 @@ function gatherLocalDeedsForProfile(detail: ProfileDetail): LocalDeedRecord[] {
 	}
 }
 
+const US_STATE_FULL_NAMES: Record<string, string> = {
+	AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California',
+	CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia',
+	HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa',
+	KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland',
+	MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri',
+	MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey',
+	NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio',
+	OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina',
+	SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont',
+	VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming',
+	DC: 'District of Columbia',
+};
+
+function expandUsStateName(raw: string | null | undefined): { abbrev: string; full: string } {
+	const s = String(raw || '').trim();
+	if (!s) return { abbrev: '', full: '' };
+	const upper = s.toUpperCase();
+	if (US_STATE_FULL_NAMES[upper]) return { abbrev: upper, full: US_STATE_FULL_NAMES[upper]! };
+	for (const [abbr, full] of Object.entries(US_STATE_FULL_NAMES)) {
+		if (full.toLowerCase() === s.toLowerCase()) return { abbrev: abbr, full };
+	}
+	return { abbrev: s.length === 2 ? upper : '', full: s };
+}
+
+function extractSubdivisionOrTownHint(legal: string): string {
+	const raw = String(legal || '').replace(/\s+/g, ' ').trim();
+	if (!raw || /^unknown$/i.test(raw) || /^see inst/i.test(raw)) return '';
+	// Match leading subdivision/townsite before B## L## or L## (e.g. "PHILLIPS B89 L10" -> "Phillips")
+	const m = raw.match(/^([A-Z][A-Z0-9'’./ -]{2,32}?)\s+(?:B\d+[A-Z]?\s+L\d+|BLK\.?\s*\d+|L\d+)/);
+	if (m && !/^S\d{1,2}\s+T\d/i.test(m[1]!)) {
+		const candidate = m[1]!.replace(/\b(?:ORIG|ADD|ADDITION|SUBDIVISION|SUBD|TOWN OF|CITY OF)\b/gi, '').trim();
+		if (candidate.length >= 3) {
+			return candidate
+				.toLowerCase()
+				.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+		}
+	}
+	return '';
+}
+
 /** Stage 3: Live internet crawl via SearXNG + existing `fetch_url` (websites, PDFs, data layers). */
 async function crawlInternetForProfile(
 	detail: ProfileDetail,
@@ -1015,40 +1056,87 @@ async function crawlInternetForProfile(
 }> {
 	const name = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
 	const primaryLoc = detail.locations[0];
-	const countyHint = primaryLoc?.county || localDeeds[0]?.county || '';
-	const stateHint = primaryLoc?.state || (countyHint ? 'Oklahoma' : '');
-	const cityHint = primaryLoc?.city || '';
-	const locHint = [cityHint, countyHint, stateHint].filter(Boolean).slice(0, 2).join(' ') || '';
+	const countyHint = (primaryLoc?.county || localDeeds[0]?.county || '').trim();
+	const stateInfo = expandUsStateName(primaryLoc?.state || (countyHint ? 'OK' : ''));
+	const stateFull = stateInfo.full || (countyHint ? 'Oklahoma' : '');
+	const stateAbbrev = stateInfo.abbrev;
+	const cityHint = (primaryLoc?.city || '').trim();
+	const locHint = [cityHint, countyHint, stateFull].filter(Boolean).slice(0, 2).join(' ') || '';
 	const quoted = `"${name.replace(/"/g, '')}"`;
 	const nameNoMiddle = name.replace(/\s+[A-Z]\.?\s+/g, ' ').replace(/\s+/g, ' ').trim();
 	const isPersonWithDeeds = detail.profile.profileType === 'person' && (localDeeds.length > 0 || Boolean(countyHint));
 
+	// Collect distinct alternate / other names (e.g. maiden/married names or recorder variants)
+	const altNameVariants: string[] = [];
+	const seenVar = new Set<string>([name.toLowerCase()]);
+	if (nameNoMiddle !== name && nameNoMiddle.split(/\s+/).length >= 2) {
+		seenVar.add(nameNoMiddle.toLowerCase());
+		altNameVariants.push(nameNoMiddle);
+	}
+	for (const al of detail.aliases || []) {
+		if (al.aliasKind === 'slug') continue;
+		const clean = String(al.alias || '').replace(/\s+/g, ' ').trim();
+		if (!clean || clean.length < 5) continue;
+		// Flip "LAST, FIRST" into "FIRST LAST" so web search can also match natural-order pages
+		const flipped = clean.includes(',')
+			? clean
+					.split(',')
+					.map((s) => s.trim())
+					.reverse()
+					.join(' ')
+					.replace(/\s+/g, ' ')
+					.trim()
+			: clean;
+		for (const cand of [flipped, clean]) {
+			const low = cand.toLowerCase();
+			if (cand.length >= 5 && !seenVar.has(low) && altNameVariants.length < 3) {
+				seenVar.add(low);
+				altNameVariants.push(cand);
+			}
+		}
+	}
+
+	const subdivTownHint =
+		localDeeds.map((d) => extractSubdivisionOrTownHint(d.legal)).find(Boolean) || cityHint || '';
+
 	const queries: Array<{ q: string; preferKind: 'website' | 'pdf' | 'data_layer' }> = [];
 	if (isPersonWithDeeds) {
-		const locScope = [countyHint ? `"${countyHint}"` : '', stateHint ? `"${stateHint === 'OK' ? 'Oklahoma' : stateHint}"` : '']
+		const naturalAlts = altNameVariants.filter((v) => !v.includes(',')).slice(0, 2);
+		const nameTerms = [quoted, ...naturalAlts.map((v) => `"${v.replace(/"/g, '')}"`)];
+		const nameGroup = nameTerms.length > 1 ? `(${nameTerms.join(' OR ')})` : nameTerms[0]!;
+		const geoRequired = [countyHint ? `"${countyHint}"` : '', stateFull ? `"${stateFull}"` : '']
 			.filter(Boolean)
-			.join(' OR ');
+			.join(' ');
+		// Query 1: exact name / other names + county + state (both required!)
 		queries.push({
-			q: `${quoted} ${locScope || 'Oklahoma'}`.replace(/\s+/g, ' ').trim(),
+			q: `${nameGroup} ${geoRequired || '"Oklahoma"'}`.replace(/\s+/g, ' ').trim(),
 			preferKind: 'website',
 		});
-		if (nameNoMiddle !== name && nameNoMiddle.split(/\s+/).length >= 2) {
+		// Query 2: name / other names + state REQUIRED + parenthesized OR cues (county, townsite, public record terms)
+		const cueParts = [
+			countyHint ? `"${countyHint}"` : '',
+			subdivTownHint ? `"${subdivTownHint}"` : '',
+			'residence',
+			'address',
+			'property',
+			'obituary',
+			'patent',
+		].filter(Boolean);
+		queries.push({
+			q: `${nameGroup} "${stateFull || 'Oklahoma'}" (${cueParts.join(' OR ')})`.replace(/\s+/g, ' ').trim(),
+			preferKind: 'website',
+		});
+		// Query 3: recorder alias OR parcel/townsite geography lookup anchored strictly to County + State
+		const recorderAlias = altNameVariants.find((v) => v.includes(','));
+		if (recorderAlias && geoRequired) {
 			queries.push({
-				q: `"${nameNoMiddle}" ${countyHint || stateHint || 'Oklahoma'} address OR residence OR property OR obituary`.replace(/\s+/g, ' ').trim(),
+				q: `"${recorderAlias.replace(/"/g, '')}" ${geoRequired}`.replace(/\s+/g, ' ').trim(),
 				preferKind: 'website',
 			});
-		} else {
+		} else if ((subdivTownHint || localDeeds[0]?.legalReadable) && geoRequired) {
+			const parcelHint = (subdivTownHint || localDeeds[0]!.legalReadable).slice(0, 60);
 			queries.push({
-				q: `${quoted} ${countyHint || stateHint || 'Oklahoma'} address OR residence OR property OR obituary`.replace(/\s+/g, ' ').trim(),
-				preferKind: 'website',
-			});
-		}
-		// Parcel / subdivision geography lookup (e.g. PLSS Section/Township/Range or Subdivision in county)
-		const firstLegal = localDeeds.find((d) => d.legalReadable)?.legalReadable || '';
-		if (firstLegal && countyHint) {
-			const legalShort = firstLegal.slice(0, 70);
-			queries.push({
-				q: `"${countyHint}" ${stateHint === 'OK' ? 'Oklahoma' : stateHint} "${legalShort.replace(/"/g, '')}"`.replace(/\s+/g, ' ').trim(),
+				q: `${geoRequired} "${parcelHint.replace(/"/g, '')}"`.replace(/\s+/g, ' ').trim(),
 				preferKind: 'website',
 			});
 		}
@@ -1063,6 +1151,22 @@ async function crawlInternetForProfile(
 		);
 	}
 
+	// Relevance guard for US county-deed person profiles: reject unrelated foreign / wrong-state hits
+	const countyStem = countyHint.replace(/\s+county$/i, '').trim().toLowerCase();
+	const isRelevantPersonDeedContent = (url: string, title: string, body: string): boolean => {
+		if (!isPersonWithDeeds) return true;
+		const hay = `${title} ${body}`.toLowerCase();
+		const hasState =
+			(stateFull && hay.includes(stateFull.toLowerCase())) ||
+			(stateAbbrev && new RegExp(`(?:,\\s*|\\b)${stateAbbrev.toLowerCase()}\\s+\\d{5}\\b|\\b${stateAbbrev.toLowerCase()}\\b`, 'i').test(`${title} ${body}`));
+		const hasCounty = Boolean(countyStem && countyStem.length >= 3 && hay.includes(countyStem));
+		const hasTown = Boolean(subdivTownHint && subdivTownHint.length >= 4 && hay.includes(subdivTownHint.toLowerCase()));
+		const hasChoctaw = /\bchoctaw\b/i.test(hay);
+		const isForeignTld = /\.(?:co\.uk|org\.uk|gov\.uk|ac\.uk|uk|au|nz|ie|ca|de|fr|nl|es|it)(?:\/|$)/i.test(url);
+		if (isForeignTld && !hasState && !hasCounty) return false;
+		return Boolean(hasState || hasCounty || (hasTown && hasChoctaw));
+	};
+
 	const candidateUrls: Array<{ hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' }> = [];
 	const searchSnippets: string[] = [];
 	const seenUrl = new Set<string>();
@@ -1075,14 +1179,18 @@ async function crawlInternetForProfile(
 		for (const hit of res.hits) {
 			const cleanUrl = hit.url.split('#')[0] || hit.url;
 			if (!cleanUrl || seenUrl.has(cleanUrl)) continue;
-			if (hit.snippet && hit.snippet.length >= 35 && searchSnippets.length < 10) {
-				searchSnippets.push(`- [${hit.title}](${cleanUrl}): ${hit.snippet.replace(/\s+/g, ' ').trim().slice(0, 320)}`);
-			}
 			// Skip Wikipedia (already checked directly) and noisy social walls
 			if (/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|linkedin\.com\/in\/)/i.test(cleanUrl)) {
 				continue;
 			}
+			// Drop obviously irrelevant foreign / off-state results before crawling or keeping snippets
+			if (isPersonWithDeeds && !isRelevantPersonDeedContent(cleanUrl, hit.title || '', hit.snippet || '')) {
+				continue;
+			}
 			seenUrl.add(cleanUrl);
+			if (hit.snippet && hit.snippet.length >= 35 && searchSnippets.length < 10) {
+				searchSnippets.push(`- [${hit.title}](${cleanUrl}): ${hit.snippet.replace(/\s+/g, ' ').trim().slice(0, 320)}`);
+			}
 			const detectedKind: 'website' | 'pdf' | 'data_layer' = PDF_URL_RE.test(cleanUrl)
 				? 'pdf'
 				: DATA_LAYER_URL_RE.test(cleanUrl)
@@ -1140,9 +1248,6 @@ async function crawlInternetForProfile(
 				.slice(0, 2);
 
 			const pdfCount = (isPdf ? 1 : 0) + pdfDownloads.length;
-			totalPdfs += pdfCount;
-			if (isDataLayer) totalDataLayers += 1;
-
 			const bodyText = String(payload.text || payload.body || payload.preview || item.hit.snippet || '')
 				.replace(/\s+/g, ' ')
 				.trim();
@@ -1150,18 +1255,24 @@ async function crawlInternetForProfile(
 				.filter(Boolean)
 				.join('\n')
 				.slice(0, 2400);
+			const pageTitle = String(payload.title || item.hit.title || item.hit.url);
 
-			if (combinedExcerpt.length >= 60) {
+			if (combinedExcerpt.length >= 60 && isRelevantPersonDeedContent(item.hit.url, pageTitle, combinedExcerpt)) {
+				totalPdfs += pdfCount;
+				if (isDataLayer) totalDataLayers += 1;
 				resources.push({
 					url: item.hit.url,
-					title: String(payload.title || item.hit.title || item.hit.url),
+					title: pageTitle,
 					kind: isPdf ? 'pdf' : isDataLayer ? 'data_layer' : 'website',
 					excerpt: combinedExcerpt,
 					pdfsExtracted: pdfCount,
 				});
 			}
 		} catch {
-			if (item.hit.snippet.length >= 50) {
+			if (
+				item.hit.snippet.length >= 50 &&
+				isRelevantPersonDeedContent(item.hit.url, item.hit.title || '', item.hit.snippet)
+			) {
 				resources.push({
 					url: item.hit.url,
 					title: item.hit.title,
@@ -1245,8 +1356,9 @@ DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land
 - "milestones": Create a rich newest-first dated milestone for EVERY county land deed in the evidence (including full date like "October 2, 2025", descriptive headline with instrument number e.g. "Latimer County Release Filing (I-2025-002123)", and a 1-2 sentence narrative citing Book/Page, Grantor → Grantee, and human-readable legal description). ALSO include any verified residential, biographical, or local public-record milestones grounded ONLY in the crawled web sources/snippets (NEVER fabricate addresses, birthdates, or history not explicitly in the evidence).
 - "notes": Return 2-3 concise analytical bullets grounded strictly in the deeds/sources:
   * "Name Normalization" (if multiple recorder/clerical/maiden-name variants appear on the same parcel)
-  * "Parcel Context" (translating PLSS Section/Township/Range or subdivision and county geography)
-  * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma county / tribal land records)`
+  * "Parcel Context" (translating PLSS Section/Township/Range or platted townsite/subdivision shorthand — e.g. "PHILLIPS B89 L10" means Block 89, Lot 10 in the townsite/subdivision of Phillips — NEVER invent surveyor lore or unverified geographic claims)
+  * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma county / tribal land records)
+- "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.`
 		: '';
 
 	const prompt = `Analyze the verified research material below for "${p.name}" (profile type: ${p.profileType}).
@@ -2369,12 +2481,20 @@ export async function runAutoProfileResearchPipeline(
 					? `- **${m.date}** — ${m.summary}`
 					: `- **${m.date}** — **${m.title}**: ${m.summary}`;
 			});
+			const verifiedUrlSet = new Set<string>([
+				...(wikiHit?.url ? [wikiHit.url] : []),
+				...(pp?.url ? [pp.url] : []),
+				...crawl.resources.map((r) => r.url),
+				...localDeeds.map((d) => d.detailUrl).filter(Boolean),
+			]);
 			const srcUrls = [
 				...new Set([
 					...(wikiHit?.url ? [wikiHit.url] : []),
 					...(pp?.url ? [pp.url] : []),
 					...crawl.resources.map((r) => r.url),
-					...extracted.milestones.map((m) => m.sourceUrl).filter((u): u is string => Boolean(u)),
+					...extracted.milestones
+						.map((m) => m.sourceUrl)
+						.filter((u): u is string => Boolean(u && verifiedUrlSet.has(u))),
 				]),
 			].slice(0, 6);
 

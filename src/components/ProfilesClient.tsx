@@ -9,7 +9,7 @@ import ThemeToggle from '@/components/ThemeToggle';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
 import { detectFirmActiveFinraScope, detectFirmLiveSourceUrl } from '@/lib/research/profiles/liveListing';
-import { normalizeIsoDate } from '@/lib/research/profiles/normalize';
+import { formatPersonNameFirstLast, normalizeIsoDate } from '@/lib/research/profiles/normalize';
 import { formatTickerListing } from '@/lib/research/profiles/tickerListing';
 import { summaryMarkdownToHtml } from '@/lib/research/profiles/summaryMarkdown';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
@@ -2311,6 +2311,39 @@ function buildProfileHighlightMatcher(
 			registerPeerVariant(peerStripped, info, { minLen: 5, suffixOptional: isOrg });
 		}
 		// Former / alternate names hydrated from profile_aliases (e.g. "Sankaty Advisors", "Brookside Capital")
+		const registerPersonRecorderForms = (fullName: string) => {
+			const cleaned = fullName.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim();
+			if (!cleaned || cleaned.includes(',')) return;
+			const toks = cleaned.split(/\s+/).filter(Boolean);
+			if (toks.length < 2) return;
+			let suffix: string | null = null;
+			const lastTok = toks[toks.length - 1]!;
+			if (toks.length >= 3 && /^(?:jr\.?|sr\.?|ii|iii|iv|v)$/i.test(lastTok)) {
+				suffix = toks.pop()!.replace(/\.$/, '');
+			}
+			const surname = toks.pop()!;
+			const given = toks.join(' ');
+			const givenNoDot = given.replace(/\./g, '').replace(/\s+/g, ' ').trim();
+			if (surname.length < 2 || given.length < 2) return;
+			const variants = new Set<string>([
+				`${surname}, ${given}`,
+				`${surname} ${given}`,
+				`${surname}, ${givenNoDot}`,
+				`${surname} ${givenNoDot}`,
+			]);
+			if (suffix) {
+				variants.add(`${surname}, ${given} ${suffix}`);
+				variants.add(`${surname} ${suffix}, ${given}`);
+				variants.add(`${surname}, ${givenNoDot} ${suffix}`);
+				variants.add(`${surname} ${suffix}, ${givenNoDot}`);
+			}
+			for (const v of variants) {
+				if (v.length >= 5) registerPeerVariant(v, info, { minLen: 5, suffixOptional: false });
+			}
+		};
+		if (peerType === 'person') {
+			registerPersonRecorderForms(peerName);
+		}
 		if (Array.isArray(peerAliases)) {
 			for (const rawAl of peerAliases) {
 				const al = String(rawAl || '').trim();
@@ -2318,6 +2351,7 @@ function buildProfileHighlightMatcher(
 				const words = al.split(/\s+/).filter(Boolean);
 				if (words.length >= 2 ? al.length >= 5 : al.length >= 7) {
 					registerPeerVariant(al, info, { minLen: 5, suffixOptional: isOrg });
+					if (peerType === 'person') registerPersonRecorderForms(al);
 				}
 			}
 		}
@@ -2395,18 +2429,12 @@ function renderPeerChipHtml(
 	variant: 'chip' | 'link' = 'chip',
 ): string {
 	const info = lookupPeerTarget(peerHit, matcher);
-	if (variant === 'link') {
-		if (!info) return peerHit;
+	if (info) {
 		const linkStyle =
 			'color:#7dd3fc;font-size:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(125,211,252,0.45);cursor:pointer';
-		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${linkStyle}">${peerHit}<span aria-hidden="true" style="margin-left:2px;opacity:0.75;text-decoration:none;display:inline-block">↗</span></a>`;
+		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${linkStyle}">${peerHit}</a>`;
 	}
-	if (info) {
-		const clickableChipStyle =
-			'display:inline-flex;align-items:baseline;gap:2px;white-space:nowrap;vertical-align:baseline;margin:0 1px;background:rgba(56,189,248,0.11);color:#7dd3fc;border:1px solid rgba(56,189,248,0.38);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:600;text-decoration:none;cursor:pointer';
-		const indicator = '<span aria-hidden="true" style="opacity:0.8;font-size:inherit;line-height:1">↗</span>';
-		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${clickableChipStyle}">${peerHit}${indicator}</a>`;
-	}
+	if (variant === 'link') return peerHit;
 	const plainChipStyle =
 		'display:inline-block;white-space:nowrap;vertical-align:baseline;margin:0 1px;background:rgba(56,189,248,0.16);color:#bae6fd;border:1px solid rgba(56,189,248,0.45);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:600';
 	return `<mark style="${plainChipStyle}">${peerHit}</mark>`;
@@ -2603,13 +2631,8 @@ function HighlightProfileText({ text, className }: { text: string; className?: s
 								e.stopPropagation();
 								matcher.onJumpProfile?.(info.target);
 							}}
-							className='mx-[1px] inline-flex cursor-pointer items-baseline gap-0.5 whitespace-nowrap rounded-[3px] border border-sky-500/40 bg-sky-400/10 px-1 align-baseline text-[inherit] leading-snug font-semibold text-sky-900 no-underline transition hover:border-sky-400/70 hover:bg-sky-400/25 dark:border-sky-400/38 dark:bg-sky-400/10 dark:text-sky-300 dark:hover:border-sky-300/70 dark:hover:bg-sky-400/25'>
-							<span>{sp.text}</span>
-							<span
-								aria-hidden='true'
-								className='leading-none opacity-80'>
-								↗
-							</span>
+							className='cursor-pointer text-[inherit] font-semibold text-sky-700 underline decoration-sky-500/45 underline-offset-2 transition hover:text-sky-500 dark:text-sky-300 dark:decoration-sky-300/45 dark:hover:text-sky-100'>
+							{sp.text}
 						</a>,
 					);
 				} else {
@@ -8278,16 +8301,21 @@ export default function ProfilesClient({
 
 												// Alternate names under the title — prefer explicit other_name
 												// (editable); fall back to former/name for display only.
-												const canonicalLow = detail.profile.name.trim().toLowerCase().replace(/\s+/g, ' ');
-												const seenAlt = new Set<string>([canonicalLow]);
+												const normAltKey = (s: string) =>
+													s
+														.toLowerCase()
+														.replace(/[^a-z0-9]+/g, ' ')
+														.trim();
+												const seenAlt = new Set<string>([normAltKey(detail.profile.name)]);
 												const pushUnique = (raw: string, into: string[]) => {
-													const cleaned = raw
+													const base = raw
 														.replace(/[\[\]]+/g, '')
 														.replace(/\s+/g, ' ')
 														.trim();
-													const low = cleaned.toLowerCase();
-													if (!low || seenAlt.has(low)) return;
-													seenAlt.add(low);
+													const cleaned = isPerson ? formatPersonNameFirstLast(base) : base;
+													const key = normAltKey(cleaned);
+													if (!key || seenAlt.has(key)) return;
+													seenAlt.add(key);
 													into.push(cleaned);
 												};
 												const altNames: string[] = [];

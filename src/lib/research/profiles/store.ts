@@ -33,6 +33,7 @@ import {
 	buildSafeFtsQuery,
 	deduplicateLocations,
 	formatCompactCityStateLocation,
+	formatPersonNameFirstLast,
 	isTooGenericLocation,
 	makeProfileSlug,
 	normalizeIsoDate,
@@ -1301,7 +1302,16 @@ export function addAlias(
 	dbOverride?: DatabaseSync,
 ): void {
 	const db = dbOverride ?? getProfilesDb();
-	const clean = String(input.alias || '').trim();
+	let clean = String(input.alias || '').trim();
+	const kind = input.aliasKind || 'name';
+	if (clean && kind !== 'slug' && clean.includes(',')) {
+		const row = db
+			.prepare(`SELECT profile_type FROM profiles WHERE id = ?`)
+			.get(input.profileId) as { profile_type?: string } | undefined;
+		if (row?.profile_type === 'person') {
+			clean = formatPersonNameFirstLast(clean);
+		}
+	}
 	const norm = normalizeText(clean);
 	if (!clean || norm.length < 2) return;
 	const id = crypto.randomUUID();
@@ -2522,11 +2532,20 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		const placeholders = ids.map(() => '?').join(',');
 		const locByPid = new Map<
 			string,
-			Array<{ raw: string; city: string | null; state: string | null; country: string | null; geoKey: string }>
+			Array<{
+				raw: string;
+				city: string | null;
+				county: string | null;
+				state: string | null;
+				country: string | null;
+				geoKey: string;
+				role: string | null;
+				confirmed: boolean;
+			}>
 		>();
 		const locRows = db
 			.prepare(
-				`SELECT profile_id, raw, city, state, country, geo_key
+				`SELECT profile_id, raw, city, county, state, country, geo_key, role, confirmed
          FROM profile_locations
          WHERE profile_id IN (${placeholders})`,
 			)
@@ -2537,9 +2556,12 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			list.push({
 				raw: String(lr.raw || ''),
 				city: lr.city != null ? String(lr.city) : null,
+				county: lr.county != null ? String(lr.county) : null,
 				state: lr.state != null ? String(lr.state) : null,
 				country: lr.country != null ? String(lr.country) : null,
 				geoKey: String(lr.geo_key || ''),
+				role: lr.role != null ? String(lr.role) : null,
+				confirmed: Boolean(lr.confirmed),
 			});
 			locByPid.set(pid, list);
 		}
@@ -2565,7 +2587,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 				`SELECT profile_id, alias
          FROM profile_aliases
          WHERE profile_id IN (${placeholders})
-           AND alias_kind IN ('name', 'former_name')`,
+           AND alias_kind IN ('name', 'former_name', 'other_name')`,
 			)
 			.all(...ids) as Array<Record<string, unknown>>;
 		for (const ar of aliasRows) {
@@ -2605,14 +2627,17 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 				prof.hasLiveSourceUrl = detectFirmLiveSourceUrl(prof.metadata, idents);
 				prof.hasActiveFinraScope = detectFirmActiveFinraScope(prof.metadata);
 			}
-			const canonLow = prof.name.trim().toLowerCase().replace(/\s+/g, ' ');
-			const seen = new Set<string>([canonLow]);
+			const canonNorm = normalizeText(prof.name);
+			const seen = new Set<string>([canonNorm]);
 			prof.alternateNames = (aliasByPid.get(prof.id) || [])
-				.map((a) => a.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim())
+				.map((a) => {
+					const base = a.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim();
+					return prof.profileType === 'person' ? formatPersonNameFirstLast(base) : base;
+				})
 				.filter((raw) => {
-					const low = raw.toLowerCase();
-					if (!low || seen.has(low)) return false;
-					seen.add(low);
+					const normK = normalizeText(raw);
+					if (!normK || seen.has(normK)) return false;
+					seen.add(normK);
 					return true;
 				})
 				.sort((a, b) => b.length - a.length)
@@ -3229,15 +3254,18 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		identifiers,
 		metadata: profile.metadata,
 	});
-	const canonLowDetail = profile.name.trim().toLowerCase().replace(/\s+/g, ' ');
-	const seenDetailAlt = new Set<string>([canonLowDetail]);
+	const canonNormDetail = normalizeText(profile.name);
+	const seenDetailAlt = new Set<string>([canonNormDetail]);
 	profile.alternateNames = aliases
-		.filter((a) => a.aliasKind === 'name' || a.aliasKind === 'former_name')
-		.map((a) => a.alias.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim())
+		.filter((a) => a.aliasKind === 'name' || a.aliasKind === 'former_name' || a.aliasKind === 'other_name')
+		.map((a) => {
+			const base = a.alias.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim();
+			return profile.profileType === 'person' ? formatPersonNameFirstLast(base) : base;
+		})
 		.filter((raw) => {
-			const low = raw.toLowerCase();
-			if (!low || seenDetailAlt.has(low)) return false;
-			seenDetailAlt.add(low);
+			const normK = normalizeText(raw);
+			if (!normK || seenDetailAlt.has(normK)) return false;
+			seenDetailAlt.add(normK);
 			return true;
 		})
 		.sort((a, b) => b.length - a.length)

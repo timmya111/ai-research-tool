@@ -604,10 +604,68 @@ export function scoreLocationCompleteness(loc: {
  * Compact person-list location: "City, ST" for US; "City, ST, CC" / "City, CC" when abroad.
  * Omits street, ZIP, county, and USA. Returns null when there is no city (or city+state).
  */
+const PERSON_SUFFIX_RE = /^(?:jr\.?|sr\.?|ii|iii|iv|v)$/i;
+const ORG_COMMA_SUFFIX_RE =
+	/\b(?:inc\.?|incorporated|llc|l\.l\.c\.?|ltd\.?|limited|corp\.?|corporation|lp|l\.p\.?|llp|l\.l\.p\.?|pc|p\.c\.?|plc|p\.l\.c\.?|n\.a\.?|co\.?|company|association|trust|bank|holdings|partners|group|foundation|authority)\b/i;
+
+function titleCasePersonToken(tok: string): string {
+	if (!tok) return '';
+	if (/^(?:ii|iii|iv|v)$/i.test(tok)) return tok.toUpperCase();
+	if (/^(?:jr|sr)\.?$/i.test(tok)) return `${tok[0]!.toUpperCase()}${tok[1]!.toLowerCase()}.`;
+	if (/^[A-Za-z]\.?$/.test(tok)) return tok.toUpperCase();
+	// Handle hyphenated names (e.g. "BOERNER-BARRS" -> "Boerner-Barrs")
+	if (tok.includes('-')) {
+		return tok
+			.split('-')
+			.map((p) => titleCasePersonToken(p))
+			.join('-');
+	}
+	if (/^mc[a-z]{2,}$/i.test(tok)) {
+		return `Mc${tok[2]!.toUpperCase()}${tok.slice(3).toLowerCase()}`;
+	}
+	return `${tok[0]!.toUpperCase()}${tok.slice(1).toLowerCase()}`;
+}
+
+/**
+ * Convert recorder/directory "LASTNAME, FIRSTNAME [MIDDLE] [SUFFIX]" person names
+ * into clean "Firstname [Middle] Lastname [Suffix]" order (e.g. "COGAN, ALFRED W" →
+ * "Alfred W Cogan", "JAMES SR, CHARLES WILSON" → "Charles Wilson James Sr.").
+ * Leaves non-inverted names and corporate names untouched.
+ */
+export function formatPersonNameFirstLast(raw: string): string {
+	const cleaned = String(raw || '')
+		.replace(/[\[\]]+/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!cleaned || !cleaned.includes(',')) return cleaned;
+	if (ORG_COMMA_SUFFIX_RE.test(cleaned)) return cleaned;
+	const parts = cleaned.split(',').map((p) => p.trim()).filter(Boolean);
+	if (parts.length !== 2) return cleaned;
+	const leftTokens = parts[0]!.split(/\s+/).filter(Boolean);
+	const rightTokens = parts[1]!.split(/\s+/).filter(Boolean);
+	if (leftTokens.length === 0 || rightTokens.length === 0) return cleaned;
+	// If right side is ONLY a generational suffix ("John Smith, Jr."), it is already First Last!
+	if (rightTokens.length === 1 && PERSON_SUFFIX_RE.test(rightTokens[0]!)) {
+		return `${parts[0]!} ${rightTokens[0]!}`.replace(/\s+/g, ' ').trim();
+	}
+	// Extract generational suffix from either side ("JAMES SR, CHARLES WILSON" or "JAMES, CHARLES WILSON SR")
+	let suffix: string | null = null;
+	if (leftTokens.length >= 2 && PERSON_SUFFIX_RE.test(leftTokens[leftTokens.length - 1]!)) {
+		suffix = leftTokens.pop()!;
+	} else if (rightTokens.length >= 2 && PERSON_SUFFIX_RE.test(rightTokens[rightTokens.length - 1]!)) {
+		suffix = rightTokens.pop()!;
+	}
+	const reordered = [...rightTokens, ...leftTokens, ...(suffix ? [suffix] : [])];
+	const isUniformCase = cleaned === cleaned.toUpperCase() || cleaned === cleaned.toLowerCase();
+	const formatted = isUniformCase ? reordered.map(titleCasePersonToken).join(' ') : reordered.join(' ');
+	return formatted.replace(/\s+/g, ' ').trim();
+}
+
 export function formatCompactCityStateLocation(
 	loc: {
 		raw?: string | null;
 		city?: string | null;
+		county?: string | null;
 		state?: string | null;
 		country?: string | null;
 	},
@@ -616,10 +674,17 @@ export function formatCompactCityStateLocation(
 	const norm = normalizeLocationRecord({
 		raw: loc.raw,
 		city: loc.city,
+		county: loc.county,
 		state: loc.state,
 		country: loc.country,
 	});
 	const city = String(norm.city || '').trim() || null;
+	const rawCounty = String(loc.county || norm.county || '').trim();
+	const county = rawCounty
+		? /\b(?:county|parish|borough)\b/i.test(rawCounty)
+			? rawCounty
+			: `${rawCounty} County`
+		: null;
 	const state = normalizeUsState(norm.state);
 	const countryRaw = String(norm.country || '').trim();
 	const isUsCountry =
@@ -633,12 +698,12 @@ export function formatCompactCityStateLocation(
 	}
 	if (isUs || /^(us)$/i.test(countryAbbrev)) countryAbbrev = '';
 
-	const parts: string[] = [];
-	if (city) parts.push(city);
+	const locality = city || county;
+	// Prefer city+state (or county+state when no city); allow locality-only abroad; skip bare US state with no city/county.
+	if (!locality) return null;
+	const parts: string[] = [locality];
 	if (state) parts.push(state);
 	if (countryAbbrev) parts.push(countryAbbrev.toUpperCase());
-	// Prefer city+state; allow city-only abroad; skip bare US state with no city.
-	if (!city) return null;
 	return parts.length ? parts.join(', ') : null;
 }
 
