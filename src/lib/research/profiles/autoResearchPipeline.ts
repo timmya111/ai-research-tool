@@ -100,13 +100,14 @@ const VALID_ENTITY_TYPES = new Set<ProfileType>([
 	'education',
 	'medical_hospital',
 	'historic_event',
+	'region',
 ]);
 
 const NEWS_OUTLET_SKIP_RE =
 	/^(?:bbc|bbc news|un news|federal news network|reuters|associated press|ap news|enr|engineering news-record|defense daily|breaking defense|defense one|construction dive|construction exec|construction executive|ground engineering|the guardian|new york times|washington post|bloomberg|cnn|fox news|nbc news|cbs news|abc news|npr|al jazeera|wikipedia|wikidata)$/i;
 
 const GEO_OR_CONCEPT_SKIP_RE =
-	/\b(?:strait of|gulf of|sea of|bay of|river|ocean|canal|routes?|corridor|highway|ring road|peninsula|territory|region|neighbourhood|neighborhood|city centre|parliamentary bloc|coalition government|stock exchange index|small island economies|least developed countries|developing countries|regional public prosecutor|public prosecutor|prosecutors?|state-owned media|local authorities)\b/i;
+	/\b(?:ocean|routes?|ring road|neighbourhood|neighborhood|city centre|parliamentary bloc|coalition government|stock exchange index|small island economies|least developed countries|developing countries|regional public prosecutor|public prosecutor|prosecutors?|state-owned media|local authorities)\b/i;
 
 const HOSPITAL_NAME_CUE_RE =
 	/\b(?:hospital|medical|clinic|health|cancer|infirmary|sanatorium|centre|center|veterans affairs|va\b|children'?s|memorial|general|university medical)\b/i;
@@ -1312,8 +1313,16 @@ type DiscoveredEntity = {
 };
 
 function refineEntityType(entity: DiscoveredEntity, wikiHit: WikiHit | null): ProfileType {
-	if (entity.profileType === 'person' || entity.profileType === 'historic_event') return entity.profileType;
+	if (entity.profileType === 'person' || entity.profileType === 'historic_event' || entity.profileType === 'region') {
+		return entity.profileType;
+	}
 	const name = entity.name;
+	if (/\b(?:aquifer|lake|reservoir|creek|river basin|watershed)\b/i.test(name) && !/\b(?:litigation|case|v\.|settlement|act|law|compact|authority|district|board|commission)\b/i.test(name)) {
+		return 'region';
+	}
+	if (/\b(?:litigation|settlement|\bv\.\s+[A-Z]|ground\s*water\s+law|groundwater\s+act|water\s+use\s+act|comprehensive\s+water\s+plan|water\s+for\s+\d{4}\s+act|compact)\b/i.test(name)) {
+		return 'historic_event';
+	}
 	const wikiLead = String(wikiHit?.extract || '').slice(0, 280).toLowerCase();
 	if (entity.profileType === 'medical_hospital' && !HOSPITAL_NAME_CUE_RE.test(name) && !/\bhospital|medical center|clinic\b/.test(wikiLead)) {
 		return classifyOrgType(name);
@@ -1383,12 +1392,12 @@ Return STRICT JSON ONLY with this exact shape:
   ],
   "entities": [
     {
-      "name": "Specific named person, firm, agency, nonprofit, university, hospital, or historic event mentioned in the profile or crawled sources (NEVER the profile itself, NEVER generic groups, countries/cities, or news outlets)",
-      "profileType": "person|firm|government|nonprofit|education|medical_hospital|historic_event",
-      "role": "concise role/title or null",
-      "affiliation": "employer/parent org or null",
-      "location": "city/state/country if stated or null",
-      "milestone": "1-2 sentence factual connection/claim involving this entity",
+      "name": "Specific named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or named aquifer/lake/reservoir/basin mentioned in the profile or crawled sources (NEVER the profile itself, NEVER generic groups, bare countries/cities, news outlets, or multi-entity clauses like 'Court opinion by Judge X' — split those into separate entities)",
+      "profileType": "person|firm|government|nonprofit|education|medical_hospital|historic_event|region",
+      "role": "concise role/title/category or null",
+      "affiliation": "employer/parent org/agency or null",
+      "location": "city/county/state/country if stated or null",
+      "milestone": "1-2 sentence factual connection/claim involving this entity (include exact date if known)",
       "relationType": "participated_in|affiliated_with|business_tie|employed_by|mentioned_in"
     }
   ]
@@ -1396,7 +1405,7 @@ Return STRICT JSON ONLY with this exact shape:
 
 Rules:
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below.
-- Entities: extract ALL specifically named people, companies, partnerships, management entities, universities, nonprofits, and agencies mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). Exclude "${p.name}" itself.
+- Entities: extract ALL specifically named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), and named aquifers/lakes/reservoirs/basins (as "region", e.g. Antlers Aquifer, Sardis Lake) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
 - Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}
 
 === VERIFIED RESEARCH MATERIAL ===

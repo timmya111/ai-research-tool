@@ -2173,6 +2173,7 @@ function lookupPeerTarget(matched: string, matcher: ProfileHighlightMatcher): Pe
 function buildProfileHighlightMatcher(
 	detail: ProfileDetail | null,
 	onJumpProfile?: (idOrSlug: string) => void,
+	resolvedOverviewProfiles?: Record<string, OverviewEventLink> | null,
 ): ProfileHighlightMatcher | null {
 	if (!detail?.profile?.name) return null;
 	const terms = new Map<string, { pattern: string; length: number; exactCase: boolean; raw: string }>();
@@ -2223,6 +2224,37 @@ function buildProfileHighlightMatcher(
 		detail.profile.profileType !== 'person' &&
 		detail.profile.profileType !== 'historic_event' &&
 		detail.profile.profileType !== 'region';
+	const rawActiveName = detail.profile.name.replace(/\s+/g, ' ').trim();
+	// Preserve full active title including optional leading "The " and parenthetical acronym
+	// (e.g. "The Housing Authority of the Choctaw Nation of Oklahoma (HACNO)") as the longest active span
+	// so nested peer substrings like "Choctaw Nation of Oklahoma" inside the title are never linked separately.
+	const activeParenM = rawActiveName.match(/^(.+?)\s*\(([A-Za-z0-9&.-]{2,12})\)\s*$/);
+	if (activeParenM) {
+		const baseTitle = activeParenM[1]!.trim();
+		const parenAcro = activeParenM[2]!.trim();
+		const baseWords = baseTitle.split(/[\s,]+/).filter(Boolean).map((w) => (w === '&' || w.toLowerCase() === 'and' ? '(?:&|and)' : escapeRegExpChars(w))).join('[\\s,]+');
+		const fullPat = `(?:The\\s+)?${baseWords}\\s*\\(${escapeRegExpChars(parenAcro)}\\)`;
+		terms.set(`CI:${rawActiveName.toLowerCase()}`, {
+			pattern: fullPat,
+			length: rawActiveName.length + 4,
+			exactCase: false,
+			raw: rawActiveName,
+		});
+		if (activeIsOrg && baseTitle.length >= 5) {
+			const theBasePat = `(?:The\\s+)?${baseWords}`;
+			terms.set(`CI:the ${baseTitle.toLowerCase()}`, {
+				pattern: theBasePat,
+				length: baseTitle.length + 4,
+				exactCase: false,
+				raw: `The ${baseTitle}`,
+			});
+		}
+		if (/^[A-Z][A-Z0-9&-]{1,7}$/.test(parenAcro)) {
+			addTerm(parenAcro, { exactCase: true });
+		}
+	} else if (activeIsOrg && rawActiveName.length >= 5 && !/^the\s+/i.test(rawActiveName)) {
+		addTerm(`The ${rawActiveName}`, { suffixOptional: true });
+	}
 	addTerm(detail.profile.name, { suffixOptional: activeIsOrg });
 	const stripped = detail.profile.name
 		.replace(
@@ -2267,14 +2299,37 @@ function buildProfileHighlightMatcher(
 	const registerPeerVariant = (
 		variant: string,
 		info: PeerHighlightTarget,
-		opts?: { minLen?: number; suffixOptional?: boolean },
+		opts?: { minLen?: number; suffixOptional?: boolean; exactCase?: boolean },
 	) => {
 		const normK = normalizePeerLookupKey(variant);
 		const low = variant.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/[,;:\s]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-		if (!low || !normK || terms.has(`CI:${low}`)) return;
+		if (!low || !normK) return;
+		// Skip matching the active profile's own name/alias (unless it's a different resolved profile hit)
+		if (info.target === detail.profile.slug || info.target === detail.profile.id) return;
+		if (terms.has(`CI:${low}`) || (opts?.exactCase && terms.has(`EXACT:${variant.trim()}`))) return;
 		const addedLow = addTermInto(peerTerms, variant, opts);
 		if (addedLow && !peerTargets.has(normK)) {
 			peerTargets.set(normK, info);
+		}
+	};
+
+	const registerParentheticalAcronyms = (raw: string, info: PeerHighlightTarget) => {
+		for (const m of String(raw || '').matchAll(/\(([A-Z][A-Z0-9&-]{1,7})\)/g)) {
+			const acro = m[1]?.trim();
+			if (acro && acro.length >= 2) {
+				registerPeerVariant(acro, info, { exactCase: true, minLen: 2 });
+			}
+		}
+	};
+
+	const registerSubnames = (raw: string, info: PeerHighlightTarget, isOrg: boolean) => {
+		const base = String(raw || '')
+			.replace(/\s*\([^)]+\)\s*$/, '')
+			.trim();
+		// Strip leading "United States " / "U.S. " / "The " for distinctive agency/org subnames
+		const sub = base.replace(/^(?:the\s+|united states\s+|u\.s\.\s+)/i, '').trim();
+		if (sub.length >= 10 && sub.split(/\s+/).length >= 2 && sub.toLowerCase() !== base.toLowerCase()) {
+			registerPeerVariant(sub, info, { minLen: 10, suffixOptional: isOrg });
 		}
 	};
 
@@ -2286,7 +2341,7 @@ function buildProfileHighlightMatcher(
 		peerAliases?: string[] | null,
 	) => {
 		const peerName = String(peerNameRaw || '').trim();
-		if (!peerName || peerName.length < 5) return;
+		if (!peerName || peerName.length < 3) return;
 		const targetKey = String(peerSlug || peerId || '').trim();
 		if (!targetKey) return;
 		const info: PeerHighlightTarget = {
@@ -2295,7 +2350,14 @@ function buildProfileHighlightMatcher(
 			href: profileSlugToHref(targetKey),
 		};
 		const isOrg = peerType !== 'person' && peerType !== 'historic_event' && peerType !== 'region';
-		registerPeerVariant(peerName, info, { minLen: 5, suffixOptional: isOrg });
+		const isShortAcronymName = /^[A-Z][A-Z0-9&-]{1,5}$/.test(peerName);
+		registerPeerVariant(peerName, info, {
+			minLen: isShortAcronymName ? 2 : 5,
+			exactCase: isShortAcronymName,
+			suffixOptional: isOrg && !isShortAcronymName,
+		});
+		registerParentheticalAcronyms(peerName, info);
+		if (isOrg) registerSubnames(peerName, info, isOrg);
 		// Base name before parenthetical qualifiers, e.g. "Salem Tube (TUBACEX America)" → "Salem Tube"
 		const parenBase = peerName.replace(/\s*\([^)]+\)\s*$/, '').trim();
 		if (parenBase.length >= 5 && parenBase.toLowerCase() !== peerName.toLowerCase()) {
@@ -2310,7 +2372,7 @@ function buildProfileHighlightMatcher(
 		if (peerStripped.length >= 5 && peerStripped.toLowerCase() !== peerName.toLowerCase()) {
 			registerPeerVariant(peerStripped, info, { minLen: 5, suffixOptional: isOrg });
 		}
-		// Former / alternate names hydrated from profile_aliases (e.g. "Sankaty Advisors", "Brookside Capital")
+		// Former / alternate names hydrated from profile_aliases (e.g. "Sankaty Advisors", "Brookside Capital", "HUD", "DOI")
 		const registerPersonRecorderForms = (fullName: string) => {
 			const cleaned = fullName.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim();
 			if (!cleaned || cleaned.includes(',')) return;
@@ -2348,6 +2410,13 @@ function buildProfileHighlightMatcher(
 			for (const rawAl of peerAliases) {
 				const al = String(rawAl || '').trim();
 				if (!al || al.toLowerCase() === peerName.toLowerCase()) continue;
+				registerParentheticalAcronyms(al, info);
+				if (isOrg) registerSubnames(al, info, isOrg);
+				const isAcronymAl = /^[A-Z][A-Z0-9&-]{1,7}$/.test(al);
+				if (isAcronymAl) {
+					registerPeerVariant(al, info, { exactCase: true, minLen: 2 });
+					continue;
+				}
 				const words = al.split(/\s+/).filter(Boolean);
 				if (words.length >= 2 ? al.length >= 5 : al.length >= 7) {
 					registerPeerVariant(al, info, { minLen: 5, suffixOptional: isOrg });
@@ -2380,7 +2449,23 @@ function buildProfileHighlightMatcher(
 		if (emp.orgProfileId && emp.orgName) {
 			registerPeer(emp.orgProfileId, null, emp.orgName, 'firm');
 		}
-		if (peerTerms.size >= 380) break;
+		if (peerTerms.size >= 450) break;
+	}
+	// Register any unlinked profiles resolved from summary tables, bold names, subnames, and acronyms
+	if (resolvedOverviewProfiles) {
+		for (const [queryText, hit] of Object.entries(resolvedOverviewProfiles)) {
+			if (!hit?.id || hit.id === detail.profile.id) continue;
+			const pType = hit.slug?.includes(':') ? hit.slug.split(':')[0] : 'firm';
+			// Only attach queryText as an alias when it isn't a multi-entity sentence/clause swallowing another entity
+			const isSafeAlias =
+				Boolean(queryText) &&
+				queryText.toLowerCase() !== hit.name.toLowerCase() &&
+				!/\b(?:opinion|ruling|decision|by\s+(?:justice|judge|chief|president|senator|rep\.?|gov\.?)|versus|vs\.?)\b/i.test(queryText) &&
+				queryText.length <= Math.max(hit.name.length + 12, 24);
+			const extraAliases = isSafeAlias ? [queryText] : [];
+			registerPeer(hit.id, hit.slug, hit.name, pType, extraAliases);
+			if (peerTerms.size >= 520) break;
+		}
 	}
 
 	const peerSorted = [...peerTerms.values()].sort((a, b) => b.length - a.length);
@@ -2483,9 +2568,22 @@ function collectHighlightSpans(
 		let count = 0;
 		while ((m = matcher.peerRegex.exec(text))) {
 			const hit = m[0];
-			if (hit.length <= 3 && !matcher.peerExactCaseTerms.has(hit)) {
+			const hitUpper = hit.toUpperCase();
+			const isExactAcronym = matcher.peerExactCaseTerms.has(hitUpper);
+			const isShortOrExactOnly =
+				hit.length <= 3 || (hit.length <= 7 && isExactAcronym && !matcher.peerExactCaseTerms.has(hit));
+			if (isShortOrExactOnly && !matcher.peerExactCaseTerms.has(hit)) {
 				if (m.index === matcher.peerRegex.lastIndex) matcher.peerRegex.lastIndex += 1;
 				continue;
+			}
+			// Never split hyphenated compound acronyms/tokens (e.g. "HUD" inside "HUD-VASH")
+			if (isExactAcronym && hit.length <= 7) {
+				const prevCh = m.index > 0 ? text[m.index - 1] : '';
+				const nextCh = text[m.index + hit.length] || '';
+				if (prevCh === '-' || prevCh === '–' || nextCh === '-' || nextCh === '–') {
+					if (m.index === matcher.peerRegex.lastIndex) matcher.peerRegex.lastIndex += 1;
+					continue;
+				}
 			}
 			candidates.push({ start: m.index, end: m.index + hit.length, kind: 'peer', text: hit });
 			if (++count > 200) break;
@@ -2498,9 +2596,22 @@ function collectHighlightSpans(
 		let count = 0;
 		while ((m = matcher.regex.exec(text))) {
 			const hit = m[0];
-			if (hit.length <= 3 && !matcher.exactCaseTerms.has(hit)) {
+			const hitUpper = hit.toUpperCase();
+			const isExactActiveAcro = matcher.exactCaseTerms.has(hitUpper);
+			if (
+				(hit.length <= 3 || (hit.length <= 7 && isExactActiveAcro && !matcher.exactCaseTerms.has(hit))) &&
+				!matcher.exactCaseTerms.has(hit)
+			) {
 				if (m.index === matcher.regex.lastIndex) matcher.regex.lastIndex += 1;
 				continue;
+			}
+			if (isExactActiveAcro && hit.length <= 7) {
+				const prevCh = m.index > 0 ? text[m.index - 1] : '';
+				const nextCh = text[m.index + hit.length] || '';
+				if (prevCh === '-' || prevCh === '–' || nextCh === '-' || nextCh === '–') {
+					if (m.index === matcher.regex.lastIndex) matcher.regex.lastIndex += 1;
+					continue;
+				}
 			}
 			candidates.push({ start: m.index, end: m.index + hit.length, kind: 'active', text: hit });
 			if (++count > 200) break;
@@ -2508,7 +2619,7 @@ function collectHighlightSpans(
 	}
 
 	if (candidates.length === 0) return [];
-	const kindRank = (k: HighlightSpan['kind']) => (k === 'area' ? 0 : k === 'peer' ? 1 : 2);
+	const kindRank = (k: HighlightSpan['kind']) => (k === 'area' ? 0 : k === 'active' ? 1 : 2);
 	candidates.sort((a, b) => {
 		if (a.start !== b.start) return a.start - b.start;
 		const lenDiff = (b.end - b.start) - (a.end - a.start);
@@ -2538,7 +2649,7 @@ function renderSpansToHtml(
 	for (const sp of spans) {
 		if (sp.start > cursor) out += plain.slice(cursor, sp.start);
 		if (sp.kind === 'active') {
-			out += `<mark style="display:inline-block;white-space:nowrap;vertical-align:baseline;margin:1px 2px;background:rgba(249,115,22,0.34);color:#fef3c7;border:1px solid rgba(251,191,36,0.75);border-radius:4px;padding:0 5px;font-size:inherit;line-height:1.3;font-weight:700">${sp.text}</mark>`;
+			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0 1px;background:rgba(249,115,22,0.24);color:#fef3c7;border:1px solid rgba(251,191,36,0.58);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:700">${sp.text}</mark>`;
 		} else if (sp.kind === 'area') {
 			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0 1px;background:rgba(16,185,129,0.08);color:rgba(167,243,208,0.82);border:1px solid rgba(52,211,153,0.24);border-radius:3px;padding:0 4px;font-family:inherit;font-size:inherit;line-height:1.3;font-style:normal;font-weight:500">${sp.text}</mark>`;
 		} else if (sp.kind === 'peer' && matcher) {
@@ -2682,7 +2793,7 @@ function highlightPeersAndLandAreasInHtml(html: string, matcher: ProfileHighligh
 			if (insideAnchor > 0 || insideMark > 0 || insideCode > 0) return tok;
 			return mapNonUrlTextSegments(tok, (plain) => {
 				const spans = collectHighlightSpans(plain, matcher, {
-					includeActive: false,
+					includeActive: Boolean(matcher),
 					includePeers: Boolean(matcher?.peerRegex),
 					includeAreas: true,
 				});
@@ -2841,6 +2952,7 @@ type SummaryBulletEntry = { title?: string | null; text: string; href?: string |
 
 type SummaryBlock =
 	| { kind: 'grid'; rows: Array<{ label: string; value: string }> }
+	| { kind: 'table'; headers: string[]; rows: string[][] }
 	| { kind: 'year'; year: string; text: string }
 	| { kind: 'heading'; text: string; level?: number }
 	| { kind: 'timeline'; entries: SummaryTimelineEntry[] }
@@ -3170,6 +3282,35 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 				li += 1;
 			}
 			blocks.push({ kind: 'pre', text: fenceBody.join('\n').replace(/^\n+|\n+$/g, '') });
+			continue;
+		}
+
+		// Markdown pipe table (e.g. ### Institutional & Operational Profile → | Attribute | Value |)
+		if (
+			/^\|.+\|$/.test(trimmedOpen) &&
+			li + 1 < rawLines.length &&
+			/^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/.test(rawLines[li + 1].trim())
+		) {
+			flushCollections();
+			const splitRow = (rowLine: string): string[] =>
+				rowLine
+					.trim()
+					.replace(/^\|/, '')
+					.replace(/\|$/, '')
+					.split('|')
+					.map((c) => c.trim());
+			const headers = splitRow(trimmedOpen);
+			const tableRows: string[][] = [];
+			li += 2;
+			while (li < rawLines.length && /^\|.+\|$/.test(rawLines[li].trim())) {
+				const cells = splitRow(rawLines[li]);
+				if (cells.some(Boolean)) tableRows.push(cells);
+				li += 1;
+			}
+			li -= 1;
+			if (tableRows.length > 0) {
+				blocks.push({ kind: 'table', headers, rows: tableRows });
+			}
 			continue;
 		}
 
@@ -4232,6 +4373,54 @@ function ProfileSummaryText({
 							</div>
 						);
 					}
+					if (block.kind === 'table') {
+						return (
+							<div
+								key={`tbl-${idx}`}
+								className='overflow-x-auto rounded border border-white/10 bg-black/20'>
+								<table className='w-full border-collapse text-left text-[12px]'>
+									{block.headers.some(Boolean) ?
+										<thead>
+											<tr className='border-b border-white/10 bg-white/[0.04]'>
+												{block.headers.map((h, hi) => (
+													<th
+														key={hi}
+														className='px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#FDBA74]/90'>
+														<SummaryMarkdown
+															text={h}
+															inline
+														/>
+													</th>
+												))}
+											</tr>
+										</thead>
+									:	null}
+									<tbody className='divide-y divide-white/10'>
+										{block.rows.map((cells, ri) => (
+											<tr
+												key={ri}
+												className='align-top'>
+												{cells.map((cell, ci) => (
+													<td
+														key={ci}
+														className={
+															ci === 0 ?
+																'w-[28%] min-w-[8.5rem] px-2.5 py-1.5 font-medium text-white/85'
+															:	'px-2.5 py-1.5 leading-relaxed text-white/95'
+														}>
+														<SummaryMarkdown
+															text={cell}
+															inline
+														/>
+													</td>
+												))}
+											</tr>
+										))}
+									</tbody>
+								</table>
+							</div>
+						);
+					}
 					if (block.kind === 'grid') {
 						// Labels duplicate Title / role chips — hide from overview summary UI.
 						// research-drive Sources rows render as citation blocks instead.
@@ -5241,8 +5430,13 @@ export default function ProfilesClient({
 
 	const jumpToProfileRef = useRef<(id: string) => void>(() => {});
 	const profileHighlightMatcher = useMemo(
-		() => buildProfileHighlightMatcher(detail, (idOrSlug) => jumpToProfileRef.current(idOrSlug)),
-		[detail],
+		() =>
+			buildProfileHighlightMatcher(
+				detail,
+				(idOrSlug) => jumpToProfileRef.current(idOrSlug),
+				overviewRelatedProfileLinks,
+			),
+		[detail, overviewRelatedProfileLinks],
 	);
 
 	const loadGlobalAlignments = useCallback(async () => {
@@ -5558,20 +5752,83 @@ export default function ProfilesClient({
 			initial[peerName] = { id: peerId, slug: peerSlug || peerId, name: peerName };
 		}
 
-		// Collect bullet titles/items inside Related / Linked / See also sections (and any bullet segments).
+		// Collect entity candidates from Related/See also bullets, Markdown tables (e.g. Institutional & Operational Profile),
+		// bolded proper nouns, subnames, and uppercase acronyms so any existing profile in the DB links inline.
 		const queries: string[] = [];
 		const pushQ = (s: string) => {
-			const t = String(s || '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
-			if (t.length >= 3 && !/^https?:\/\//i.test(t) && !queries.includes(t)) queries.push(t);
+			const t = String(s || '')
+				.replace(/\*\*|__|\*/g, '')
+				.replace(/^`|`$/g, '')
+				.replace(/\s+/g, ' ')
+				.trim();
+			if (t.length < 3 || t.length > 100 || /^https?:\/\//i.test(t) || /^\(?\d{3}\)?[-.\s]\d{3}/.test(t)) return;
+			if (!queries.includes(t)) queries.push(t);
 		};
+		const extractInlineEntityCandidates = (rawText: string) => {
+			const src = String(rawText || '');
+			const TITLE_PREFIX_RE = /^(?:Chief\s+Justice|Associate\s+Justice|Justice|Judge|Principal\s+Chief|Chief|President|Vice\s+President|Governor|Senator|Secretary|Director|Executive\s+Director|Commissioner|Attorney\s+General)\s+/i;
+			// 1. Bolded phrases (**Bobby Yandell**, **White House**, **U.S. Supreme Court opinion by Justice Sonia Sotomayor**, etc.)
+			for (const m of src.matchAll(/\*\*([^*\n]{3,110})\*\*/g)) {
+				const inner = m[1]!.replace(/:$/, '').trim();
+				if (inner && /[A-Z]/.test(inner)) {
+					const base = inner.replace(/\s*\([^)]+\)\s*$/, '').trim();
+					// If bold span combines two entities via "opinion by", "ruling by", "by Justice", etc., split into separate entity candidates!
+					const clauseParts = base.split(/\s+(?:opinion\s+by|ruling\s+by|decision\s+by|authored\s+by|led\s+by|by)\s+/i);
+					if (clauseParts.length > 1) {
+						for (const cp of clauseParts) {
+							const cleanPart = cp.trim();
+							if (cleanPart.length >= 3) {
+								pushQ(cleanPart);
+								const strippedTitle = cleanPart.replace(TITLE_PREFIX_RE, '').trim();
+								if (strippedTitle.length >= 4 && strippedTitle !== cleanPart) pushQ(strippedTitle);
+							}
+						}
+					} else {
+						pushQ(inner);
+						if (base && base !== inner) pushQ(base);
+						const strippedTitle = base.replace(TITLE_PREFIX_RE, '').trim();
+						if (strippedTitle.length >= 4 && strippedTitle !== base) pushQ(strippedTitle);
+					}
+				}
+			}
+			// 2. Parenthetical uppercase acronyms (HUD), (DOI), (NAHASDA), (CHAP), (LEAP), (HACNO), (TDHE)
+			for (const m of src.matchAll(/\(([A-Z][A-Z0-9&-]{2,9})\)/g)) {
+				pushQ(m[1]!);
+			}
+			// 3. Standalone uppercase acronyms (3–7 chars, e.g. HUD, DOI, USDA, NAHASDA)
+			for (const m of src.matchAll(/\b([A-Z]{3,7})\b/g)) {
+				const tok = m[1]!;
+				if (!/^(?:THE|AND|FOR|NOT|ARE|BUT|ALL|HAS|WAS|HIS|HER|ITS|OUR|WHO|MAY|CAN|INC|LLC|LTD|USA|EST|SEQ|BOX|TOLL)$/.test(tok)) {
+					pushQ(tok);
+				}
+			}
+		};
+
 		let inRelatedSection = false;
 		for (const b of blocks) {
 			if (b.kind === 'heading') {
 				inRelatedSection = /^(?:related|linked|see also|connections?|peers?)\b/i.test(b.text.trim());
 				continue;
 			}
+			if (b.kind === 'table') {
+				for (const cells of b.rows) {
+					// Check value cells (index >= 1) thoroughly: full text, bold names, parenthetical acronyms, semicolon/comma clauses
+					for (let ci = 1; ci < cells.length; ci++) {
+						const cell = cells[ci] || '';
+						extractInlineEntityCandidates(cell);
+						const plain = cell.replace(/\*\*|__|\*|`/g, '').replace(/\s+/g, ' ').trim();
+						if (plain.length >= 4 && plain.length <= 90) pushQ(plain);
+						const beforeParen = plain.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+						if (beforeParen.length >= 4 && beforeParen.length <= 90) pushQ(beforeParen);
+						for (const seg of plain.split(/\s*[;·]\s*/)) {
+							if (seg.length >= 4 && seg.length <= 80) pushQ(seg);
+						}
+					}
+				}
+			}
 			if (b.kind === 'grid') {
 				for (const row of b.rows) {
+					extractInlineEntityCandidates(row.value);
 					if (!/^(?:see(?:\s+also)?|related(?:\s+profiles?)?|linked(?:\s+profiles?)?)$/i.test(String(row.label || '').trim())) {
 						continue;
 					}
@@ -5583,17 +5840,27 @@ export default function ProfilesClient({
 					}
 				}
 			}
-			if (b.kind === 'bullets' && inRelatedSection) {
+			if (b.kind === 'bullets') {
 				for (const e of b.entries) {
 					if (e.href) continue;
-					if (e.title) pushQ(e.title);
-					if (e.text) {
-						pushQ(e.text);
-						if (e.text.includes('·')) {
-							for (const seg of e.text.split(/\s*·\s*/)) pushQ(seg);
+					if (e.title) extractInlineEntityCandidates(`**${e.title}**`);
+					if (e.text) extractInlineEntityCandidates(e.text);
+					if (inRelatedSection) {
+						if (e.title) pushQ(e.title);
+						if (e.text) {
+							pushQ(e.text);
+							if (e.text.includes('·')) {
+								for (const seg of e.text.split(/\s*·\s*/)) pushQ(seg);
+							}
 						}
 					}
 				}
+			}
+			if (b.kind === 'prose') {
+				extractInlineEntityCandidates(b.text);
+			}
+			if (b.kind === 'timeline') {
+				for (const e of b.entries) extractInlineEntityCandidates(e.text);
 			}
 		}
 

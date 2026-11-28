@@ -3167,15 +3167,16 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 				.prepare(
 					`SELECT profile_id, alias FROM profile_aliases
            WHERE profile_id IN (${placeholders})
-             AND alias_kind IN ('name', 'former_name', 'other_name')`,
+             AND alias_kind IN ('name', 'former_name', 'other_name', 'acronym')`,
 				)
 				.all(...chunkIds) as Array<Record<string, unknown>>;
 			for (const ar of peerAliasRows) {
 				const pid = String(ar.profile_id);
 				const rawAlias = String(ar.alias || '').replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim();
-				if (rawAlias.length < 5) continue;
+				const isShortAcronym = /^[A-Z0-9&.-]{2,4}$/.test(rawAlias);
+				if (rawAlias.length < 5 && !isShortAcronym) continue;
 				const list = peerAliasesById.get(pid) || [];
-				if (list.length < 8 && !list.some((x) => x.toLowerCase() === rawAlias.toLowerCase())) {
+				if (list.length < 12 && !list.some((x) => x.toLowerCase() === rawAlias.toLowerCase())) {
 					list.push(rawAlias);
 					peerAliasesById.set(pid, list);
 				}

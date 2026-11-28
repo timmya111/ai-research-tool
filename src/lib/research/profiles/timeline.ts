@@ -386,20 +386,26 @@ function lookupAnyProfileByTitle(
 		.trim();
 	if (cleaned.length < 3) return null;
 
-	// Build progressively looser candidate strings: full, without trailing parenthetical, without trailing "event"/"profile"
+	// Build progressively looser candidate strings: full, without trailing parenthetical, without leading "The " / trailing "event"/"profile"
 	const variants: string[] = [];
 	const pushVar = (s: string) => {
 		const t = s.trim();
-		if (t.length >= 3 && !variants.includes(t)) variants.push(t);
+		if (t.length >= 2 && !variants.includes(t)) variants.push(t);
 	};
 	pushVar(cleaned);
 	const noParen = cleaned.replace(/\s*\([^)]*\)\s*$/, '').trim();
 	pushVar(noParen);
 	pushVar(noParen.replace(/\s+(?:event|profile)$/i, '').trim());
+	if (/^the\s+/i.test(noParen)) {
+		pushVar(noParen.replace(/^the\s+/i, '').trim());
+	} else if (noParen.split(/\s+/).length >= 2) {
+		pushVar(`The ${noParen}`);
+	}
 
 	for (const candidate of variants) {
 		const norm = normTimelineTitle(candidate);
-		if (norm.length < 3) continue;
+		const isUpperAcronym = /^[A-Z][A-Z0-9&-]{1,7}$/.test(candidate);
+		if (norm.length < 3 && !isUpperAcronym) continue;
 
 		// 1. Exact name / normalized_name / alias match (fast & highest confidence)
 		const exact = db
@@ -448,8 +454,50 @@ function lookupAnyProfileByTitle(
 			return { id: String(aliasHit.id), slug: String(aliasHit.slug), name: String(aliasHit.name) };
 		}
 
-		// 2. Strong prefix / near-prefix match (e.g. "Oklahoma Structural Provinces Ranking" -> "... (Arbuckle–Wichita...)")
-		if (norm.length >= 8) {
+		// 1b. Acronym parenthetical match: "HUD" → "U.S. Department of Housing and Urban Development (HUD)"
+		if (isUpperAcronym && candidate.length >= 3) {
+			const parenLike = `%(${candidate})%`;
+			const acroHit = db
+				.prepare(
+					`SELECT id, slug, name FROM profiles
+           WHERE status IN ('active', 'pinned')
+             AND (? IS NULL OR id != ?)
+             AND name LIKE ?
+           ORDER BY
+             CASE WHEN status = 'pinned' THEN 0 ELSE 1 END ASC,
+             length(name) ASC
+           LIMIT 1`,
+				)
+				.get(excludeProfileId || null, excludeProfileId || null, parenLike) as
+				| Record<string, unknown>
+				| undefined;
+			if (acroHit?.id) {
+				return { id: String(acroHit.id), slug: String(acroHit.slug), name: String(acroHit.name) };
+			}
+			const acroAliasHit = db
+				.prepare(
+					`SELECT p.id, p.slug, p.name
+           FROM profile_aliases pa
+           JOIN profiles p ON p.id = pa.profile_id
+           WHERE p.status IN ('active', 'pinned')
+             AND (? IS NULL OR p.id != ?)
+             AND pa.alias LIKE ?
+           ORDER BY
+             CASE WHEN p.status = 'pinned' THEN 0 ELSE 1 END ASC,
+             length(p.name) ASC
+           LIMIT 1`,
+				)
+				.get(excludeProfileId || null, excludeProfileId || null, parenLike) as
+				| Record<string, unknown>
+				| undefined;
+			if (acroAliasHit?.id) {
+				return { id: String(acroAliasHit.id), slug: String(acroAliasHit.slug), name: String(acroAliasHit.name) };
+			}
+		}
+
+		// 2. Strong prefix match ONLY when the DB title extends the query (e.g. "Oklahoma Structural Provinces" -> "Oklahoma Structural Provinces (Arbuckle–Wichita)")
+		// Never swallow a long multi-entity phrase like "U.S. Supreme Court opinion by Justice Sonia Sotomayor" into "U.S. Supreme Court"!
+		if (norm.length >= 8 && !/\b(?:opinion|ruling|decision|order|judgment|by|versus|vs|against)\b/i.test(candidate)) {
 			const prefixRows = db
 				.prepare(
 					`SELECT id, slug, name, normalized_name FROM profiles
@@ -458,7 +506,6 @@ function lookupAnyProfileByTitle(
              AND (
                normalized_name LIKE ?
                OR name LIKE ?
-               OR (? LIKE normalized_name || '%' AND length(normalized_name) >= 10)
              )
            ORDER BY
              CASE WHEN status = 'pinned' THEN 0 ELSE 1 END ASC,
@@ -475,13 +522,12 @@ function lookupAnyProfileByTitle(
 					excludeProfileId || null,
 					`${norm}%`,
 					`${candidate.slice(0, 64)}%`,
-					norm,
 				) as Array<Record<string, unknown>>;
 
 			for (const r of prefixRows) {
 				const dbNorm = normTimelineTitle(String(r.name || ''));
 				if (!dbNorm || dbNorm.length < 6) continue;
-				if (dbNorm === norm || dbNorm.startsWith(norm) || norm.startsWith(dbNorm)) {
+				if (dbNorm === norm || (dbNorm.startsWith(norm) && dbNorm.length - norm.length <= 28)) {
 					return { id: String(r.id), slug: String(r.slug), name: String(r.name) };
 				}
 			}
