@@ -5446,6 +5446,310 @@ export default function ProfilesClient({
 	}
 
 	const jumpToProfileRef = useRef<(id: string) => void>(() => {});
+	const selectionMenuRef = useRef<HTMLDivElement | null>(null);
+	const [selectionMenu, setSelectionMenu] = useState<{
+		x: number;
+		y: number;
+		text: string;
+		mode: 'menu' | 'create' | 'connect';
+	} | null>(null);
+	const [selCreateName, setSelCreateName] = useState('');
+	const [selCreateType, setSelCreateType] = useState<ProfileType>('firm');
+	const [selCreateLinkCurrent, setSelCreateLinkCurrent] = useState(true);
+	const [selCreateAutoResearch, setSelCreateAutoResearch] = useState(true);
+	const [selCreateConflict, setSelCreateConflict] = useState<{
+		id: string;
+		slug?: string;
+		name: string;
+		profileType?: string;
+	} | null>(null);
+	const [selConnectQuery, setSelConnectQuery] = useState('');
+	const [selConnectHits, setSelConnectHits] = useState<Profile[]>([]);
+	const [selConnectLoading, setSelConnectLoading] = useState(false);
+	const [selConnectLinkCurrent, setSelConnectLinkCurrent] = useState(true);
+	const [selActionBusy, setSelActionBusy] = useState(false);
+	const [selActionError, setSelActionError] = useState<string | null>(null);
+
+	function guessProfileTypeFromSelection(raw: string): ProfileType {
+		const s = String(raw || '').trim();
+		if (
+			/\b(?:act\b|law\b|laws\b|treaty\b|treaties\b|statute\b|compact\b|litigation\b|lawsuit\b|settlement\b|water plan\b|doctrine\b|war\b|crisis\b|v\.|vs\.?)\b/i.test(
+				s,
+			)
+		) {
+			return 'historic_event';
+		}
+		if (
+			/\b(?:aquifer|lake|reservoir|dam|creek|river|basin|watershed|valley|canyon|fault|shale|reservation|corridor|national park|state park|trail|island)\b/i.test(
+				s,
+			)
+		) {
+			return 'region';
+		}
+		if (
+			/\b(?:court|circuit|board|department|agency|commission|authority|district|bureau|ministry|administration|office of|congress|senate|county|city of|state of|nation of|tribe|program)\b/i.test(
+				s,
+			)
+		) {
+			return 'government';
+		}
+		if (/\b(?:university|college|school|institute of technology|academy|seminary)\b/i.test(s)) {
+			return 'education';
+		}
+		if (/\b(?:hospital|medical center|clinic|health system|infirmary)\b/i.test(s)) {
+			return 'medical_hospital';
+		}
+		if (/\b(?:foundation|association|society|charity|nonprofit|non-profit|church|union|council)\b/i.test(s)) {
+			return 'nonprofit';
+		}
+		if (
+			/\b(?:llc|l\.l\.c\.|inc\.?|corp\.?|corporation|company|co\.|ltd\.?|lp|llp|partners|capital|ventures|holdings|bank|group|technologies|energy|petroleum|construction|railroad|railway)\b/i.test(
+				s,
+			)
+		) {
+			return 'firm';
+		}
+		const words = s.split(/\s+/).filter(Boolean);
+		if (words.length >= 2 && words.length <= 4 && words.every((w) => /^[A-Z][a-zA-Z'’.-]*$/.test(w))) {
+			return 'person';
+		}
+		return 'firm';
+	}
+
+	function cleanSelectedPhrase(raw: string): string {
+		let s = String(raw || '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		s = s.replace(/^[\s"'“”‘’()[\],;:!?—–-]+/, '');
+		// Preserve trailing period on abbreviations like Inc., Corp., Co., Ltd., Jr., Sr.
+		if (!/\b(?:Inc|Corp|Co|Ltd|LLC|LLP|Jr|Sr|Dr|St|Okla|Tex|U\.S|D\.C)\.$/i.test(s)) {
+			s = s.replace(/[\s"'“”‘’()[\],;:!?—–.-]+$/, '');
+		} else {
+			s = s.replace(/[\s"'“”‘’()[\],;:!?—–-]+$/, '');
+		}
+		return s.trim();
+	}
+
+	function handleDetailContextMenu(e: React.MouseEvent<HTMLDivElement>) {
+		const targetEl = e.target as HTMLElement | null;
+		if (targetEl && targetEl.closest('input, textarea, select, [contenteditable="true"]')) {
+			return;
+		}
+		const rawSel = typeof window !== 'undefined' ? window.getSelection()?.toString() || '' : '';
+		const cleaned = cleanSelectedPhrase(rawSel);
+		if (cleaned.length < 2 || cleaned.length > 160) {
+			return;
+		}
+		e.preventDefault();
+		const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+		const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+		const x = Math.max(12, Math.min(e.clientX, vw - 350));
+		const y = Math.max(12, Math.min(e.clientY, vh - 320));
+		setSelActionError(null);
+		setSelCreateConflict(null);
+		setSelCreateName(cleaned);
+		setSelCreateType(guessProfileTypeFromSelection(cleaned));
+		setSelCreateLinkCurrent(true);
+		setSelCreateAutoResearch(true);
+		setSelConnectQuery(cleaned);
+		setSelConnectLinkCurrent(true);
+		setSelectionMenu({ x, y, text: cleaned, mode: 'menu' });
+	}
+
+	// Dismiss floating right-click selection menu on Escape or outside click
+	useEffect(() => {
+		if (!selectionMenu) return;
+		const onKey = (ev: KeyboardEvent) => {
+			if (ev.key === 'Escape') setSelectionMenu(null);
+		};
+		const onPointerDown = (ev: MouseEvent) => {
+			if (selectionMenuRef.current && !selectionMenuRef.current.contains(ev.target as Node)) {
+				setSelectionMenu(null);
+			}
+		};
+		window.addEventListener('keydown', onKey);
+		window.addEventListener('mousedown', onPointerDown);
+		return () => {
+			window.removeEventListener('keydown', onKey);
+			window.removeEventListener('mousedown', onPointerDown);
+		};
+	}, [selectionMenu]);
+
+	// Live profile search when connecting selected text to an existing profile
+	useEffect(() => {
+		if (!selectionMenu || selectionMenu.mode !== 'connect') return;
+		const q = selConnectQuery.trim();
+		let cancelled = false;
+		const timer = setTimeout(() => {
+			void (async () => {
+				setSelConnectLoading(true);
+				try {
+					const params = new URLSearchParams();
+					if (q) params.set('q', q);
+					params.set('limit', '14');
+					const res = await fetch(`/api/profiles?${params.toString()}`, { cache: 'no-store' });
+					const data = await res.json();
+					if (!cancelled && res.ok && data?.ok) {
+						setSelConnectHits(Array.isArray(data.profiles) ? (data.profiles as Profile[]) : []);
+					}
+				} catch {
+					if (!cancelled) setSelConnectHits([]);
+				} finally {
+					if (!cancelled) setSelConnectLoading(false);
+				}
+			})();
+		}, 150);
+		return () => {
+			cancelled = true;
+			clearTimeout(timer);
+		};
+	}, [selectionMenu, selConnectQuery]);
+
+	async function handleSelectionConnectToProfile(target: {
+		id: string;
+		slug?: string;
+		name: string;
+		profileType?: string;
+	}) {
+		if (!selectionMenu || selActionBusy) return;
+		const phrase = selectionMenu.text.trim();
+		if (!phrase) return;
+		setSelActionBusy(true);
+		setSelActionError(null);
+		try {
+			// 1. Add the selected group of words to the target profile's Other names (other_name alias)
+			const patchRes = await fetch(`/api/profiles/${encodeURIComponent(target.id)}`, {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					addAlias: { alias: phrase, aliasKind: 'other_name' },
+					userTouch: true,
+				}),
+			});
+			const patchData = await patchRes.json();
+			if (!patchRes.ok || !patchData?.ok) {
+				throw new Error(patchData?.error || `Failed to add "${phrase}" to Other names`);
+			}
+
+			// 2. Optionally connect the target profile to the currently viewed profile so it links immediately
+			let linkedCurrent = false;
+			if (selConnectLinkCurrent && detail?.profile?.id && target.id !== detail.profile.id) {
+				const linkRes = await fetch('/api/profiles/links', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						fromProfileId: detail.profile.id,
+						toProfileId: target.id,
+						relationType: 'mentioned_in',
+						evidenceNote: `Connected via selected phrase "${phrase}"`,
+						sourceCorpus: 'manual-ui',
+						status: 'verified',
+						confidence: 0.95,
+					}),
+				});
+				if (linkRes.ok) linkedCurrent = true;
+			}
+
+			setSelectionMenu(null);
+			if (detail?.profile?.id) {
+				await loadDetail(selectedId || detail.profile.slug || detail.profile.id);
+			}
+			setBanner(
+				`Added "${phrase}" to "${target.name}" Other names${linkedCurrent ? ' and connected to this profile' : ''}.`,
+			);
+		} catch (err: unknown) {
+			setSelActionError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setSelActionBusy(false);
+		}
+	}
+
+	async function handleSelectionCreateProfile(openAfter: boolean, forceCreate = false) {
+		if (!selectionMenu || selActionBusy) return;
+		const nameToCreate = selCreateName.trim();
+		const selectedPhrase = selectionMenu.text.trim();
+		if (!nameToCreate) {
+			setSelActionError('Profile name is required.');
+			return;
+		}
+		setSelActionBusy(true);
+		setSelActionError(null);
+		setSelCreateConflict(null);
+		try {
+			const createRes = await fetch('/api/profiles', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					name: nameToCreate,
+					profileType: selCreateType,
+					status: 'pinned',
+					autoResearch: selCreateAutoResearch,
+					skipAutoResearch: !selCreateAutoResearch,
+					...(forceCreate ? { forceCreate: true } : {}),
+				}),
+			});
+			const createData = await createRes.json();
+			if (createRes.status === 409 && createData?.duplicate && createData?.existingProfile) {
+				setSelCreateConflict(createData.existingProfile);
+				setSelActionError(
+					String(createData.error || `A profile named "${createData.existingProfile.name}" already exists.`),
+				);
+				return;
+			}
+			if (!createRes.ok || !createData?.ok || !createData?.profile?.id) {
+				throw new Error(createData?.error || `Create failed (${createRes.status})`);
+			}
+
+			const created = createData.profile as { id: string; slug: string; name: string; profileType: ProfileType };
+
+			// If user edited the formal page title, save the originally selected phrase as an Other name alias
+			if (selectedPhrase && selectedPhrase.toLowerCase() !== created.name.toLowerCase()) {
+				await fetch(`/api/profiles/${encodeURIComponent(created.id)}`, {
+					method: 'PATCH',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						addAlias: { alias: selectedPhrase, aliasKind: 'other_name' },
+						userTouch: true,
+					}),
+				}).catch(() => {});
+			}
+
+			// Link newly created profile to current profile so the selected phrase links immediately
+			let linkedCurrent = false;
+			if (selCreateLinkCurrent && detail?.profile?.id && created.id !== detail.profile.id) {
+				const linkRes = await fetch('/api/profiles/links', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						fromProfileId: detail.profile.id,
+						toProfileId: created.id,
+						relationType: 'mentioned_in',
+						evidenceNote: `Created from selected phrase "${selectedPhrase}"`,
+						sourceCorpus: 'manual-ui',
+						status: 'verified',
+						confidence: 0.95,
+					}),
+				});
+				if (linkRes.ok) linkedCurrent = true;
+			}
+
+			setSelectionMenu(null);
+			await loadList();
+			if (openAfter) {
+				jumpToProfileRef.current(created.slug || created.id);
+			} else if (detail?.profile?.id) {
+				await loadDetail(selectedId || detail.profile.slug || detail.profile.id);
+			}
+			const autoQueued = Boolean(createData?.autoResearch?.scheduled);
+			setBanner(
+				`Created "${created.name}" (${TYPE_META[created.profileType]?.label || created.profileType})${linkedCurrent ? ' and linked to this profile' : ''}.${autoQueued ? ' Background research running…' : ''}`,
+			);
+		} catch (err: unknown) {
+			setSelActionError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setSelActionBusy(false);
+		}
+	}
 	const profileHighlightMatcher = useMemo(
 		() =>
 			buildProfileHighlightMatcher(
@@ -8475,7 +8779,7 @@ export default function ProfilesClient({
 							: !detail ?
 								<p className='text-xs opacity-70'>Select a profile on the left to inspect its dossier, timeline gaps, and alignments.</p>
 							:	<ProfileHighlightContext.Provider value={profileHighlightMatcher}>
-								<div ref={detailTopRef}>
+								<div ref={detailTopRef} onContextMenu={handleDetailContextMenu}>
 									{/* Profile Header */}
 									<div className='flex flex-wrap items-start justify-between gap-2 border-b border-[var(--app-border)] pb-3'>
 										<div>
@@ -12002,6 +12306,266 @@ export default function ProfilesClient({
 					</div>
 				}
 			</main>
+
+			{/* Floating Right-Click Selection Menu: Create new page or Connect phrase to existing profile's Other names */}
+			{selectionMenu ?
+				<div
+					ref={selectionMenuRef}
+					role='menu'
+					aria-label='Selected text profile actions'
+					style={{ left: `${selectionMenu.x}px`, top: `${selectionMenu.y}px` }}
+					className='fixed z-50 w-[21rem] max-w-[calc(100vw-24px)] rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] p-2.5 text-xs text-[var(--app-text)] shadow-2xl'>
+					<div className='mb-2 flex items-start justify-between gap-2 border-b border-[var(--app-border)] pb-1.5'>
+						<div className='min-w-0'>
+							<div className='text-[10px] font-semibold uppercase tracking-wide opacity-60'>Selected text</div>
+							<div className='truncate font-semibold text-[#F97316]' title={selectionMenu.text}>
+								“{selectionMenu.text}”
+							</div>
+						</div>
+						<button
+							type='button'
+							onClick={() => setSelectionMenu(null)}
+							className='cursor-pointer rounded border-0 bg-transparent px-1.5 py-0.5 text-xs opacity-60 hover:opacity-100'
+							aria-label='Close selection menu'>
+							✕
+						</button>
+					</div>
+
+					{selectionMenu.mode === 'menu' ?
+						<div className='flex flex-col gap-1'>
+							<button
+								type='button'
+								onClick={() => {
+									setSelActionError(null);
+									setSelCreateConflict(null);
+									setSelectionMenu((prev) => (prev ? { ...prev, mode: 'create' } : null));
+								}}
+								className='flex w-full cursor-pointer items-center justify-between rounded border border-transparent px-2.5 py-1.5 text-left hover:border-[#F97316]/40 hover:bg-[#F97316]/10'>
+								<span className='font-semibold'>+ Create new profile page…</span>
+								<span className='text-[10px] opacity-65'>{TYPE_META[selCreateType]?.label}</span>
+							</button>
+
+							<button
+								type='button'
+								onClick={() => {
+									setSelActionError(null);
+									setSelectionMenu((prev) => (prev ? { ...prev, mode: 'connect' } : null));
+								}}
+								className='flex w-full cursor-pointer items-center justify-between rounded border border-transparent px-2.5 py-1.5 text-left hover:border-sky-500/40 hover:bg-sky-500/10'>
+								<span className='font-semibold'>Connect to existing profile…</span>
+								<span className='text-[10px] opacity-65'>Add to Other names</span>
+							</button>
+
+							{detail?.profile &&
+							selectionMenu.text.toLowerCase() !== detail.profile.name.trim().toLowerCase() ?
+								<button
+									type='button'
+									disabled={selActionBusy}
+									onClick={() =>
+										void handleSelectionConnectToProfile({
+											id: detail.profile.id,
+											slug: detail.profile.slug,
+											name: detail.profile.name,
+											profileType: detail.profile.profileType,
+										})
+									}
+									className='flex w-full cursor-pointer items-center justify-between rounded border border-transparent px-2.5 py-1.5 text-left hover:border-emerald-500/40 hover:bg-emerald-500/10 disabled:opacity-50'>
+									<span>Add to this profile’s Other names</span>
+									<span className='text-[10px] opacity-65'>Alias</span>
+								</button>
+							:	null}
+
+							<div className='my-0.5 border-t border-[var(--app-border)]' />
+
+							<button
+								type='button'
+								onClick={() => {
+									void navigator.clipboard?.writeText(selectionMenu.text).catch(() => {});
+									setSelectionMenu(null);
+								}}
+								className='flex w-full cursor-pointer items-center justify-between rounded border border-transparent px-2.5 py-1 text-left opacity-80 hover:bg-[var(--app-bg)] hover:opacity-100'>
+								<span>Copy text</span>
+							</button>
+						</div>
+					: selectionMenu.mode === 'create' ?
+						<div className='space-y-2'>
+							<div>
+								<label className='mb-0.5 block text-[10px] font-semibold uppercase tracking-wide opacity-65'>
+									Page title
+								</label>
+								<input
+									type='text'
+									value={selCreateName}
+									onChange={(e) => setSelCreateName(e.target.value)}
+									autoFocus
+									className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs focus:border-[#F97316] focus:outline-none'
+								/>
+							</div>
+							<div>
+								<label className='mb-0.5 block text-[10px] font-semibold uppercase tracking-wide opacity-65'>
+									Profile type
+								</label>
+								<select
+									value={selCreateType}
+									onChange={(e) => setSelCreateType(e.target.value as ProfileType)}
+									className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs focus:border-[#F97316] focus:outline-none'>
+									{ALL_TYPES.map((t) => (
+										<option key={t} value={t}>
+											{TYPE_META[t].label}
+										</option>
+									))}
+								</select>
+							</div>
+							<div className='flex flex-col gap-1 text-[11px]'>
+								{detail?.profile ?
+									<label className='flex cursor-pointer items-center gap-1.5'>
+										<input
+											type='checkbox'
+											checked={selCreateLinkCurrent}
+											onChange={(e) => setSelCreateLinkCurrent(e.target.checked)}
+										/>
+										<span>Link to “{detail.profile.name}”</span>
+									</label>
+								:	null}
+								<label className='flex cursor-pointer items-center gap-1.5'>
+									<input
+										type='checkbox'
+										checked={selCreateAutoResearch}
+										onChange={(e) => setSelCreateAutoResearch(e.target.checked)}
+									/>
+									<span>Run auto-research on new page</span>
+								</label>
+							</div>
+							{selActionError ?
+								<div className='rounded border border-red-500/40 bg-red-500/10 px-2 py-1.5 text-[11px] text-red-700 dark:text-red-300'>
+									<div>{selActionError}</div>
+									{selCreateConflict ?
+										<div className='mt-1.5 flex flex-wrap gap-1.5'>
+											<button
+												type='button'
+												disabled={selActionBusy}
+												onClick={() => void handleSelectionConnectToProfile(selCreateConflict)}
+												className='cursor-pointer rounded border border-sky-500/50 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200'>
+												Connect to “{selCreateConflict.name}” instead
+											</button>
+											<button
+												type='button'
+												disabled={selActionBusy}
+												onClick={() => void handleSelectionCreateProfile(false, true)}
+												className='cursor-pointer rounded border border-[var(--app-border)] px-2 py-0.5 text-[11px]'>
+												Create anyway
+											</button>
+										</div>
+									:	null}
+								</div>
+							:	null}
+							<div className='flex items-center justify-between gap-1.5 pt-1'>
+								<button
+									type='button'
+									onClick={() => setSelectionMenu((prev) => (prev ? { ...prev, mode: 'menu' } : null))}
+									className='cursor-pointer rounded border border-[var(--app-border)] px-2 py-1 text-[11px] opacity-75 hover:opacity-100'>
+									← Back
+								</button>
+								<div className='flex items-center gap-1.5'>
+									<button
+										type='button'
+										disabled={selActionBusy}
+										onClick={() => void handleSelectionCreateProfile(false)}
+										className='cursor-pointer rounded border border-[#F97316]/50 bg-[#F97316]/15 px-2.5 py-1 text-[11px] font-semibold text-[#9a3412] hover:bg-[#F97316]/25 disabled:opacity-50 dark:text-orange-200'>
+										{selActionBusy ? 'Creating…' : 'Create & Stay'}
+									</button>
+									<button
+										type='button'
+										disabled={selActionBusy}
+										onClick={() => void handleSelectionCreateProfile(true)}
+										className='cursor-pointer rounded border border-[#F97316] bg-[#F97316] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50'>
+										Create & Open
+									</button>
+								</div>
+							</div>
+						</div>
+					:	<div className='space-y-2'>
+							<div className='rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-900 dark:text-sky-200'>
+								Saves <strong>“{selectionMenu.text}”</strong> into the chosen profile’s <strong>Other names</strong> so it auto-matches later.
+							</div>
+							<div>
+								<input
+									type='text'
+									value={selConnectQuery}
+									onChange={(e) => setSelConnectQuery(e.target.value)}
+									placeholder='Search existing profile by name, alias, slug…'
+									autoFocus
+									className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs focus:border-[#F97316] focus:outline-none'
+								/>
+							</div>
+							{detail?.profile ?
+								<label className='flex cursor-pointer items-center gap-1.5 text-[11px]'>
+									<input
+										type='checkbox'
+										checked={selConnectLinkCurrent}
+										onChange={(e) => setSelConnectLinkCurrent(e.target.checked)}
+									/>
+									<span>Also link to “{detail.profile.name}”</span>
+								</label>
+							:	null}
+							{selActionError ?
+								<div className='rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-700 dark:text-red-300'>
+									{selActionError}
+								</div>
+							:	null}
+							<div className='max-h-52 space-y-1 overflow-y-auto rounded border border-[var(--app-border)] bg-[var(--app-bg)] p-1'>
+								{selConnectLoading ?
+									<div className='px-2 py-2 text-center text-[11px] opacity-65'>Searching profiles…</div>
+								: selConnectHits.length === 0 ?
+									<div className='px-2 py-2 text-center text-[11px] opacity-65'>
+										No matching profiles found. Try another search or{' '}
+										<button
+											type='button'
+											onClick={() => setSelectionMenu((prev) => (prev ? { ...prev, mode: 'create' } : null))}
+											className='cursor-pointer border-0 bg-transparent p-0 font-semibold text-[#F97316] underline'>
+											create a new page
+										</button>
+										.
+									</div>
+								:	selConnectHits.map((hit) => {
+										const tm = TYPE_META[hit.profileType];
+										return (
+											<button
+												key={hit.id}
+												type='button'
+												disabled={selActionBusy}
+												onClick={() => void handleSelectionConnectToProfile(hit)}
+												className='flex w-full cursor-pointer items-start justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-[#F97316]/15 disabled:opacity-50'>
+												<div className='min-w-0'>
+													<div className='truncate text-xs font-semibold'>{hit.name}</div>
+													<div className='truncate text-[10px] opacity-65'>{hit.slug}</div>
+												</div>
+												<span className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-semibold ${tm?.badge || ''}`}>
+													{tm?.label || hit.profileType}
+												</span>
+											</button>
+										);
+									})
+								}
+							</div>
+							<div className='flex items-center justify-between pt-0.5'>
+								<button
+									type='button'
+									onClick={() => setSelectionMenu((prev) => (prev ? { ...prev, mode: 'menu' } : null))}
+									className='cursor-pointer rounded border border-[var(--app-border)] px-2 py-1 text-[11px] opacity-75 hover:opacity-100'>
+									← Back
+								</button>
+								<button
+									type='button'
+									onClick={() => setSelectionMenu(null)}
+									className='cursor-pointer rounded border border-[var(--app-border)] px-2 py-1 text-[11px] opacity-75 hover:opacity-100'>
+									Cancel
+								</button>
+							</div>
+						</div>
+					}
+				</div>
+			:	null}
 		</div>
 	);
 }
