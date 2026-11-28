@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const DATA_DIR = path.join(ROOT, '.data', 'dallas-deeds');
+const DEEDS_OUT = String(process.env.DEEDS_OUT || 'dallas-deeds').trim();
+const DATA_DIR = path.join(ROOT, '.data', DEEDS_OUT);
 const BASE_URL = String(process.env.BASE_URL || 'http://127.0.0.1:3333').replace(/\/$/, '');
 const PROJECT_NAME = String(process.env.DALLAS_PROJECT_NAME || 'Dallas County Deeds').trim();
 const MAX_CHARS = Number(process.env.DALLAS_MAX_CHARS || 47_000);

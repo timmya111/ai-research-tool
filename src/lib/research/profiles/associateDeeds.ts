@@ -395,10 +395,14 @@ export function associateDeedsToProfiles(
 }
 
 export type AssociateTylerJsonlOptions = {
-	/** Directory containing records/RP/YYYY/*.jsonl (e.g. .data/rockwall-deeds). */
+	/** Directory containing records/RP/YYYY/*.jsonl (e.g. .data/rockwall-deeds or .data/dallas-deeds). */
 	deedsDir: string;
-	/** County label for timeline titles (e.g. "Rockwall County"). */
+	/** County label for timeline titles (e.g. "Rockwall County", "Dallas County"). */
 	countyLabel: string;
+	/** Optional source_corpus override (default "tyler-deeds-jsonl"; use "publicsearch-deeds-jsonl" for Kofile PublicSearch). */
+	sourceCorpus?: string;
+	/** Optional human-readable source label in summary (default "Tyler index"). */
+	sourceLabel?: string;
 	/** Max JSONL rows to scan (default all). */
 	limit?: number;
 	dryRun?: boolean;
@@ -447,6 +451,12 @@ export function associateTylerJsonlToProfiles(
 	const pdb = getProfilesDb();
 	const nameIndex = buildNameIndex(pdb);
 	const county = String(opts.countyLabel || 'Tyler County').trim() || 'Tyler County';
+	const sourceCorpus = String(opts.sourceCorpus || 'tyler-deeds-jsonl').trim() || 'tyler-deeds-jsonl';
+	const sourceLabel = String(opts.sourceLabel || 'Tyler index').trim() || 'Tyler index';
+	const dedupePrefix = sourceCorpus.startsWith('publicsearch') ? 'publicsearch' : 'tyler';
+	const countySlug = county.replace(/\s+County$/i, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+	const geoKey = countySlug ? `us:tx:county:${countySlug}` : null;
+	const geoLabel = `${county}, TX`;
 	const limit = opts.limit && opts.limit > 0 ? opts.limit : Number.POSITIVE_INFINITY;
 
 	const years = fs
@@ -487,6 +497,15 @@ export function associateTylerJsonlToProfiles(
 
 				const matchedParties: MatchedDeedParty[] = [];
 
+				const legalText =
+					asNameList(rec.legal).join('; ') || asNameList(rec.legalDescription).join('; ') || '';
+				const grantorSummary = grantorNames.join('; ');
+				const granteeSummary = granteeNames.join('; ');
+				const detailSuffix =
+					grantorSummary || granteeSummary
+						? ` Grantor: ${grantorSummary || '—'} → Grantee: ${granteeSummary || '—'}.${legalText ? ` Legal: ${legalText.slice(0, 180)}.` : ''}`
+						: '';
+
 				for (const party of parties) {
 					const norm = normalizeText(party.name);
 					if (!isSafeDeedPartyKey(norm)) {
@@ -508,13 +527,15 @@ export function associateTylerJsonlToProfiles(
 					upsertTimelineEntry(
 						{
 							profileId: hits[0]!,
-							entryKind: 'observation',
+							entryKind: 'filing',
 							title: `${county}: ${docType} ${instrument} (${party.role})`,
-							summary: `${party.role}: ${party.name}. Exact name match on ${county} Tyler index.`,
+							summary: `${party.role}: ${party.name}. Exact name match on ${county} ${sourceLabel}.${detailSuffix}`.slice(0, 900),
 							eventDate: recorded,
 							angle: 'land_records',
-							sourceCorpus: 'tyler-deeds-jsonl',
-							dedupeHint: `tyler:${county}:${docId}:${party.role}:${norm}`,
+							geoKey,
+							geoLabel,
+							sourceCorpus,
+							dedupeHint: `${dedupePrefix}:${county}:${docId}:${party.role}:${norm}`,
 						},
 						pdb,
 					);
@@ -530,10 +551,10 @@ export function associateTylerJsonlToProfiles(
 							instrument,
 							recordedIso: recorded,
 							book: String(rec.bookVolumePage || '').trim() || undefined,
-							legal: asNameList(rec.legal).join('; ') || String(rec.legalDescription || '').trim() || undefined,
-							grantors: grantorNames.join('; '),
-							grantees: granteeNames.join('; '),
-							docKey: `tyler:${county}:${docId}`,
+							legal: legalText || undefined,
+							grantors: grantorSummary,
+							grantees: granteeSummary,
+							docKey: `${dedupePrefix}:${county}:${docId}`,
 						},
 						pdb,
 					);

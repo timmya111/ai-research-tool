@@ -52,6 +52,8 @@ export async function GET(request: Request) {
 	const geo = url.searchParams.get('geo') || undefined;
 	const countryCodeRaw = url.searchParams.get('country') || url.searchParams.get('countryCode') || undefined;
 	const countryCode = countryCodeRaw ? String(countryCodeRaw).trim().toLowerCase() : undefined;
+	const sortRaw = (url.searchParams.get('sort') || '').trim().toLowerCase();
+	const sort: 'default' | 'newest' = sortRaw === 'newest' ? 'newest' : 'default';
 	const limit = Number(url.searchParams.get('limit') || 50);
 	const offset = Number(url.searchParams.get('offset') || 0);
 	const includeStats = url.searchParams.get('stats') !== '0';
@@ -76,6 +78,7 @@ export async function GET(request: Request) {
 			corpus,
 			geo,
 			countryCode,
+			sort,
 			limit,
 			offset,
 		});

@@ -40,6 +40,8 @@ function arg(flag, fallback = null) {
 const dryRun = argv.includes('--dry-run');
 const dirArg = String(arg('--dir', 'rockwall-deeds') || 'rockwall-deeds').trim();
 const county = String(arg('--county', 'Rockwall County') || 'Rockwall County').trim();
+const sourceCorpus = arg('--source-corpus') ? String(arg('--source-corpus')).trim() : undefined;
+const sourceLabel = arg('--source-label') ? String(arg('--source-label')).trim() : undefined;
 const limitRaw = arg('--limit');
 const limit = limitRaw ? Math.max(1, Number(limitRaw) || 0) : undefined;
 const deedsDir = path.isAbsolute(dirArg) ? dirArg : path.join(ROOT, '.data', dirArg);
@@ -49,12 +51,14 @@ const { associateTylerJsonlToProfiles } = await import(
 );
 
 console.log(
-	JSON.stringify({ dryRun, deedsDir, county, limit: limit ?? 'all' }),
+	JSON.stringify({ dryRun, deedsDir, county, sourceCorpus: sourceCorpus ?? 'tyler-deeds-jsonl', limit: limit ?? 'all' }),
 );
 
 const report = associateTylerJsonlToProfiles({
 	deedsDir,
 	countyLabel: county,
+	sourceCorpus,
+	sourceLabel,
 	limit,
 	dryRun,
 });

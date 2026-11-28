@@ -4347,6 +4347,7 @@ export default function ProfilesClient({
 	/** Draft text in the header search box — does not hit the API until submitted. */
 	const [queryDraft, setQueryDraft] = useState('');
 	const [typeFilter, setTypeFilter] = useState<string>('all');
+	const [historicSort, setHistoricSort] = useState<'default' | 'newest'>('default');
 	const [countryCode, setCountryCode] = useState<string>('');
 	const [countryQuery, setCountryQuery] = useState('');
 	const [countryMenuOpen, setCountryMenuOpen] = useState(false);
@@ -4706,6 +4707,9 @@ export default function ProfilesClient({
 			const params = new URLSearchParams();
 			if (query.trim()) params.set('q', query.trim());
 			if (typeFilter && typeFilter !== 'all') params.set('type', typeFilter);
+			if ((typeFilter === 'historic_event' || typeFilter === 'narratives') && historicSort === 'newest') {
+				params.set('sort', 'newest');
+			}
 			if (countryCode) params.set('country', countryCode);
 			params.set('limit', '60');
 			params.set('offset', String(effectiveOffset));
@@ -4727,7 +4731,7 @@ export default function ProfilesClient({
 		} finally {
 			setLoadingList(false);
 		}
-	}, [query, typeFilter, countryCode, offset, selectedId]);
+	}, [query, typeFilter, historicSort, countryCode, offset, selectedId]);
 
 	const loadDetail = useCallback(
 		async (id: string) => {
@@ -7883,7 +7887,7 @@ export default function ProfilesClient({
 						{/* Left Sidebar: tracks detail column; lg:h-0 lg:min-h-full keeps list from inflating the row; scrolls inside */}
 						<aside
 							className={`flex min-h-0 min-w-0 flex-col self-stretch overflow-hidden rounded-lg border border-[#1e3a8a]/50 lg:h-0 lg:min-h-full dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
-							<div className={`flex shrink-0 items-center justify-between px-3 py-2 text-[11px] ${LEFT_PANEL_TOP_CONTROLS}`}>
+							<div className={`flex shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 py-2 text-[11px] ${LEFT_PANEL_TOP_CONTROLS}`}>
 								<span className='opacity-80'>
 									{loadingList ?
 										'Loading…'
@@ -7891,7 +7895,22 @@ export default function ProfilesClient({
 										`${totalProfiles.toLocaleString()} matching “${query}”`
 									:	`${totalProfiles.toLocaleString()} matching`}
 								</span>
-								<div className='flex gap-1.5'>
+								<div className='flex items-center gap-1.5'>
+									{typeFilter === 'historic_event' || typeFilter === 'narratives' ?
+										<select
+											aria-label='Sort historic events'
+											title='Sort historic events by event date (default) or newest created first'
+											value={historicSort}
+											onChange={(e) => {
+												const next = e.target.value === 'newest' ? 'newest' : 'default';
+												setHistoricSort(next);
+												setOffset(0);
+											}}
+											className='cursor-pointer rounded border border-[#3b82f6]/40 bg-[#0b1530] px-1.5 py-0.5 text-[10px] text-[#e8eeff] focus:outline-none focus:ring-1 focus:ring-[#F97316]'>
+											<option value='default'>Sort: Default</option>
+											<option value='newest'>Sort: Newest first</option>
+										</select>
+									:	null}
 									<button
 										type='button'
 										disabled={offset === 0}
