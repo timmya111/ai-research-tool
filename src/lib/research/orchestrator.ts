@@ -3,6 +3,7 @@ import {
 	filterFreeLocalOllamaModels,
 	getOllamaBaseUrl,
 	ollamaChat,
+	ollamaShowCapabilities,
 	ollamaTags,
 	PREFERRED_CHAT_MODELS,
 	PREFERRED_FACTCHECK_MODELS,
@@ -10,6 +11,7 @@ import {
 	PREFERRED_ROUTER_MODELS,
 	PREFERRED_TOOLS_MODELS,
 	resolveInstalledModel,
+	type OllamaModelCapabilities,
 } from '@/lib/research/ollama';
 
 export const RESEARCH_AUTO_MODEL = 'auto';
@@ -40,7 +42,54 @@ export type ResearchRouteDecision = {
 	mergeModel?: string;
 	/** Optional post-answer fact-check model (e.g. bespoke-minicheck). */
 	factCheckModel?: string | null;
+	/** Dynamic Ollama `/api/show` capabilities for the chosen primary model, when available. */
+	modelCapabilities?: OllamaModelCapabilities | null;
 };
+
+const PLANNER_RESPONSE_SCHEMA: Record<string, unknown> = {
+	type: 'object',
+	properties: {
+		mode: { type: 'string', enum: ['single', 'pipeline'] },
+		model: { type: 'string' },
+		reason: { type: 'string' },
+		mergeModel: { type: 'string' },
+		workers: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					role: { type: 'string', enum: ['tools', 'fetch', 'reason', 'critique'] },
+					model: { type: 'string' },
+					focus: { type: 'string' },
+					useTools: { type: 'boolean' },
+				},
+				required: ['role', 'model', 'focus', 'useTools'],
+			},
+		},
+	},
+	required: ['mode', 'reason'],
+};
+
+/**
+ * Filter candidate models using cached `/api/show` capabilities so newly pulled
+ * tool-capable models are recognized automatically and non-tool models are avoided
+ * for tool-calling passes. Falls back to the full list if `/api/show` is unavailable.
+ */
+async function probeModelCapabilities(
+	candidates: string[],
+	baseUrl = getOllamaBaseUrl(),
+): Promise<Map<string, OllamaModelCapabilities>> {
+	const out = new Map<string, OllamaModelCapabilities>();
+	if (!candidates.length) return out;
+	const toCheck = candidates.slice(0, 12);
+	const results = await Promise.all(
+		toCheck.map(async (m) => [m, await ollamaShowCapabilities(m, baseUrl)] as const),
+	);
+	for (const [m, caps] of results) {
+		if (caps) out.set(m, caps);
+	}
+	return out;
+}
 
 const TOOLISH_RE =
 	/\b(fetch|url|http|https|lookup|look up|search|scrape|read (the )?page|open (the )?link|source|cite|citation|document|pdf|api|crd|brokercheck|adviserinfo|finra|sidecar|employment history|registration history|firm connections|roster|connections for)\b/i;
@@ -355,40 +404,58 @@ export async function routeResearchModel(options: {
 	availableModels?: string[];
 	forceModel?: string | null;
 }): Promise<ResearchRouteDecision> {
+	const baseUrl = getOllamaBaseUrl();
 	const forced = String(options.forceModel || '').trim();
 	if (forced && forced !== RESEARCH_AUTO_MODEL) {
 		const installed = options.availableModels?.length
 			? options.availableModels
-			: (await ollamaTags(getOllamaBaseUrl())).models;
+			: (await ollamaTags(baseUrl)).models;
+		const resolvedForced = resolveInstalledModel(forced, installed) || forced;
+		const modelCapabilities = await ollamaShowCapabilities(resolvedForced, baseUrl);
 		return {
 			mode: 'manual',
 			pipeline: 'single',
-			model: resolveInstalledModel(forced, installed) || forced,
+			model: resolvedForced,
 			reason: 'manual model selection',
-			candidates: [resolveInstalledModel(forced, installed) || forced],
+			candidates: [resolvedForced],
 			factCheckModel: factCheckModelOf(installed),
+			modelCapabilities,
 		};
 	}
 
 	let installed = options.availableModels;
 	if (!installed?.length) {
-		const tags = await ollamaTags(getOllamaBaseUrl());
+		const tags = await ollamaTags(baseUrl);
 		installed = tags.models;
 	}
-	const candidates = listAutoChatCandidates(installed || []);
+	const rawCandidates = listAutoChatCandidates(installed || []);
+	const capsMap = await probeModelCapabilities(rawCandidates, baseUrl);
+	// Prefer dynamically verified tool-capable models when routing tool queries, while keeping fallback safe.
+	const verifiedToolCandidates = rawCandidates.filter((m) => {
+		const c = capsMap.get(m);
+		return !c || c.hasTools;
+	});
+	const candidates = verifiedToolCandidates.length ? verifiedToolCandidates : rawCandidates;
 	const factCheckModel = factCheckModelOf(installed || []);
 	const fallback = heuristicRouteModel(options.question, candidates, factCheckModel);
+	const attachCaps = (decision: ResearchRouteDecision): ResearchRouteDecision => ({
+		...decision,
+		modelCapabilities: capsMap.get(decision.model) ?? null,
+	});
 	if (!plannerEnabled()) {
-		return {
+		return attachCaps({
 			...fallback,
 			reason: `${fallback.reason} (planner skipped: one GPU-resident tools model)`,
-		};
+		});
 	}
 	const routerModel = pickAvailable(candidates, PREFERRED_ROUTER_MODELS, DEFAULT_RESEARCH_MODEL);
 
 	try {
 		const { message } = await ollamaChat({
 			model: routerModel,
+			format: PLANNER_RESPONSE_SCHEMA,
+			think: false,
+			numCtx: 8192,
 			messages: [
 				{
 					role: 'system',
@@ -421,7 +488,7 @@ Reply JSON only, one of:
 					plan.pipeline === 'multi' &&
 					(plan.workers || []).some((w) => w.model && w.model !== toolsModel);
 				if (!heavyReasonEnabled() && (plan.pipeline === 'multi' || plan.model !== toolsModel || multiWouldSwap)) {
-					return {
+					return attachCaps({
 						mode: 'auto',
 						pipeline: 'single',
 						model: toolsModel,
@@ -429,14 +496,14 @@ Reply JSON only, one of:
 						routerModel,
 						candidates,
 						factCheckModel,
-					};
+					});
 				}
 				if (
 					plan.pipeline === 'multi' &&
 					!shouldHeuristicMulti(options.question) &&
 					!HARD_RE.test(options.question)
 				) {
-					return {
+					return attachCaps({
 						mode: 'auto',
 						pipeline: 'single',
 						model: toolsModel,
@@ -444,14 +511,14 @@ Reply JSON only, one of:
 						routerModel,
 						candidates,
 						factCheckModel,
-					};
+					});
 				}
-				return plan;
+				return attachCaps(plan);
 			}
 		}
 	} catch {
 		/* heuristic fallback */
 	}
 
-	return { ...fallback, routerModel };
+	return attachCaps({ ...fallback, routerModel });
 }

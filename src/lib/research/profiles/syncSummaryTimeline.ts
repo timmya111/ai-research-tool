@@ -753,6 +753,7 @@ export async function ollamaReorderTimelineSection(
 		const { message } = await ollamaChat({
 			model,
 			numCtx: 8192,
+			think: false,
 			messages: [
 				{
 					role: 'system',

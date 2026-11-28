@@ -75,7 +75,9 @@ import type {
 } from '@/lib/research/profiles/types';
 import {
 	assistantMessageText,
+	findInstalledDecisionModel,
 	ollamaChat,
+	ollamaDecide,
 	ollamaTags,
 } from '@/lib/research/ollama';
 import {
@@ -1168,6 +1170,9 @@ async function crawlInternetForProfile(
 		return Boolean(hasState || hasCounty || (hasTown && hasChoctaw));
 	};
 
+	// Optional `/v1/systemone` decision model triage (no-op when no local decision model is installed).
+	const decisionModel = await findInstalledDecisionModel();
+
 	const candidateUrls: Array<{ hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' }> = [];
 	const searchSnippets: string[] = [];
 	const seenUrl = new Set<string>();
@@ -1187,6 +1192,21 @@ async function crawlInternetForProfile(
 			// Drop obviously irrelevant foreign / off-state results before crawling or keeping snippets
 			if (isPersonWithDeeds && !isRelevantPersonDeedContent(cleanUrl, hit.title || '', hit.snippet || '')) {
 				continue;
+			}
+			if (decisionModel && isPersonWithDeeds) {
+				const triage = await ollamaDecide({
+					model: decisionModel,
+					state: `Target profile: ${name} (${detail.profile.profileType})${locHint ? ` in ${locHint}` : ''}.\nWeb hit title: ${hit.title || ''}\nURL: ${cleanUrl}\nSnippet: ${(hit.snippet || '').slice(0, 400)}`,
+					questions: [
+						{
+							id: 'relevant',
+							type: 'boolean',
+							question: `Is this web result about the target profile "${name}"${locHint ? ` (${locHint})` : ''} rather than an unrelated namesake or generic spam page?`,
+						},
+					],
+				});
+				const prob = triage?.answers[0]?.yesProbability;
+				if (typeof prob === 'number' && prob < 0.35) continue;
 			}
 			seenUrl.add(cleanUrl);
 			if (hit.snippet && hit.snippet.length >= 35 && searchSnippets.length < 10) {
@@ -1345,6 +1365,70 @@ function refineEntityType(entity: DiscoveredEntity, wikiHit: WikiHit | null): Pr
 	return entity.profileType;
 }
 
+const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
+	type: 'object',
+	properties: {
+		lead: { type: 'string' },
+		milestones: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					date: { type: 'string' },
+					title: { type: 'string' },
+					summary: { type: 'string' },
+					sourceUrl: { type: ['string', 'null'] },
+					sourceKind: { type: 'string', enum: ['website', 'pdf', 'data_layer', 'api', 'rss', 'local'] },
+				},
+				required: ['date', 'title', 'summary'],
+			},
+		},
+		notes: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					label: { type: 'string' },
+					text: { type: 'string' },
+				},
+				required: ['label', 'text'],
+			},
+		},
+		entities: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					name: { type: 'string' },
+					profileType: {
+						type: 'string',
+						enum: [
+							'person',
+							'firm',
+							'government',
+							'nonprofit',
+							'education',
+							'medical_hospital',
+							'historic_event',
+							'region',
+						],
+					},
+					role: { type: ['string', 'null'] },
+					affiliation: { type: ['string', 'null'] },
+					location: { type: ['string', 'null'] },
+					milestone: { type: 'string' },
+					relationType: {
+						type: 'string',
+						enum: ['participated_in', 'affiliated_with', 'business_tie', 'employed_by', 'mentioned_in'],
+					},
+				},
+				required: ['name', 'profileType'],
+			},
+		},
+	},
+	required: ['lead', 'milestones', 'notes', 'entities'],
+};
+
 /** Stage 4: Use the existing Ollama "auto"-routed model to extract grounded milestones & discovered entities. */
 async function extractMilestonesAndEntitiesWithAutoModel(
 	detail: ProfileDetail,
@@ -1411,18 +1495,33 @@ Rules:
 === VERIFIED RESEARCH MATERIAL ===
 ${evidenceBundle.slice(0, 16_000)}`;
 
-	const { message } = await ollamaChat({
-		model,
-		numCtx: 16384,
-		messages: [
-			{
-				role: 'system',
-				content:
-					'You are a careful local research analyst specializing in county land records, public filings, and historical timelines. Never hallucinate dates, addresses, or facts. Output valid JSON only.',
-			},
-			{ role: 'user', content: prompt },
-		],
-	});
+	const synthThink = String(process.env.RESEARCH_PROFILE_SYNTH_THINK || '0').trim() === '1';
+	const synthMessages = [
+		{
+			role: 'system' as const,
+			content:
+				'You are a careful local research analyst specializing in county land records, public filings, and historical timelines. Never hallucinate dates, addresses, or facts. Output valid JSON matching the schema.',
+		},
+		{ role: 'user' as const, content: prompt },
+	];
+
+	let message: Awaited<ReturnType<typeof ollamaChat>>['message'];
+	try {
+		({ message } = await ollamaChat({
+			model,
+			numCtx: 16384,
+			format: PROFILE_SYNTHESIS_JSON_SCHEMA,
+			think: synthThink,
+			messages: synthMessages,
+		}));
+	} catch {
+		// Graceful fallback if an older/custom model rejects JSON Schema `format` or `think`
+		({ message } = await ollamaChat({
+			model,
+			numCtx: 16384,
+			messages: synthMessages,
+		}));
+	}
 
 	let raw = assistantMessageText(message).trim();
 	if (/^```/.test(raw)) {

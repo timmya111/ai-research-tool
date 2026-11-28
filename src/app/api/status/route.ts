@@ -8,7 +8,13 @@ import { ensureDefaultProject } from '@/lib/research/knowledge/projects';
 import { getSchemaMeta, needsReindex } from '@/lib/research/knowledge/schema';
 import { getKnowledgeDb } from '@/lib/research/knowledge/db';
 import { getProfileStats } from '@/lib/research/profiles/store';
-import { DEFAULT_RESEARCH_MODEL, getOllamaBaseUrl, ollamaTags } from '@/lib/research/ollama';
+import {
+	DEFAULT_RESEARCH_MODEL,
+	findInstalledDecisionModel,
+	getOllamaBaseUrl,
+	ollamaShowCapabilities,
+	ollamaTags,
+} from '@/lib/research/ollama';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -72,6 +78,12 @@ export async function GET(request: Request) {
 
 	const baseUrl = getOllamaBaseUrl();
 	const tags = await ollamaTags(baseUrl);
+	const [defaultModelCapabilities, decisionModel] = tags.ok
+		? await Promise.all([
+				ollamaShowCapabilities(DEFAULT_RESEARCH_MODEL, baseUrl),
+				findInstalledDecisionModel(tags.models, baseUrl),
+			])
+		: [null, null];
 	const knowledge = await buildKnowledgeStatus(request);
 	const detailOk = canExposeKnowledgeStatusDetail(request);
 	let profiles: Record<string, unknown> = { ok: true, restricted: true };
@@ -102,6 +114,8 @@ export async function GET(request: Request) {
 			ok: tags.ok,
 			baseUrl,
 			defaultModel: DEFAULT_RESEARCH_MODEL,
+			defaultModelCapabilities,
+			decisionModel,
 			models: tags.models,
 			error: tags.error || null,
 			localOnly: true,

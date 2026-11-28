@@ -3,7 +3,9 @@ import {
 	DEFAULT_RESEARCH_MODEL,
 	normalizeToolCallArguments,
 	ollamaChat,
+	ollamaChatStream,
 	type OllamaChatMessage,
+	type OllamaToolCall,
 } from '@/lib/research/ollama';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { ensureDefaultProject } from '@/lib/research/knowledge/projects';
@@ -219,6 +221,20 @@ Fraud / anomaly pattern rules (critical):
 ${canvasLine}${knowledgeBlock}`;
 }
 
+/** Tools with side effects (DB writes / file outputs) stay sequential; read-only tools run in parallel. */
+const MUTATING_RESEARCH_TOOLS = new Set([
+	'upsert_profile',
+	'enrich_profile',
+	'chart_filings',
+	'make_logo',
+]);
+
+export type ResearchAgentStreamEvent =
+	| { type: 'thinking'; delta: string }
+	| { type: 'content'; delta: string }
+	| { type: 'tool_call'; tool: string; args: Record<string, unknown> }
+	| { type: 'tool_result'; tool: string; ok: boolean };
+
 export type ResearchAgentResult = {
 	ok: boolean;
 	model: string;
@@ -249,6 +265,8 @@ async function runToolAgentLoop(options: {
 	knowledgeSnippets?: string;
 	workerFocus?: string;
 	priorContext?: string;
+	stream?: boolean;
+	onEvent?: (event: ResearchAgentStreamEvent) => void;
 }): Promise<{
 	ok: boolean;
 	answer: string;
@@ -299,11 +317,32 @@ async function runToolAgentLoop(options: {
 		for (let round = 0; round < options.maxRounds; round++) {
 			let message: OllamaChatMessage;
 			try {
-				({ message } = await ollamaChat({
-					model: options.model,
-					messages,
-					tools: activeTools,
-				}));
+				if (options.stream && options.onEvent) {
+					const streamed = await ollamaChatStream({
+						model: options.model,
+						messages,
+						tools: activeTools,
+						onThinkingDelta: (delta) => options.onEvent?.({ type: 'thinking', delta }),
+						onContentDelta: (delta) => options.onEvent?.({ type: 'content', delta }),
+						onToolCall: (call: OllamaToolCall) => {
+							const tName = String(call?.function?.name || '').trim();
+							if (tName) {
+								options.onEvent?.({
+									type: 'tool_call',
+									tool: tName,
+									args: normalizeToolCallArguments(call?.function?.arguments),
+								});
+							}
+						},
+					});
+					message = streamed.message;
+				} else {
+					({ message } = await ollamaChat({
+						model: options.model,
+						messages,
+						tools: activeTools,
+					}));
+				}
 			} catch (chatErr: unknown) {
 				const errText = chatErr instanceof Error ? chatErr.message : String(chatErr);
 				const isXml =
@@ -340,15 +379,49 @@ async function runToolAgentLoop(options: {
 				};
 			}
 
-			for (const call of toolCalls) {
-				const toolName = String(call?.function?.name || '').trim();
-				const args = normalizeToolCallArguments(call?.function?.arguments);
-				const ran = await runResearchTool(toolName, args, toolContext);
-				toolTrace.push({ tool: toolName, args, result: ran.result });
+			// Execute independent read-only tool calls in parallel when a model emits multiple calls;
+			// run mutating tools sequentially to preserve deterministic write ordering.
+			const parsedCalls = toolCalls.map((call) => ({
+				toolName: String(call?.function?.name || '').trim(),
+				args: normalizeToolCallArguments(call?.function?.arguments),
+			}));
+			const canParallelize =
+				parsedCalls.length > 1 && parsedCalls.every((c) => !MUTATING_RESEARCH_TOOLS.has(c.toolName));
+
+			const executed = canParallelize
+				? await Promise.all(
+						parsedCalls.map(async (c) => {
+							if (!options.stream) {
+								options.onEvent?.({ type: 'tool_call', tool: c.toolName, args: c.args });
+							}
+							const ran = await runResearchTool(c.toolName, c.args, toolContext);
+							options.onEvent?.({ type: 'tool_result', tool: c.toolName, ok: Boolean(ran.ok) });
+							return { ...c, ran };
+						}),
+					)
+				: await (async () => {
+						const seq: Array<{
+							toolName: string;
+							args: Record<string, unknown>;
+							ran: Awaited<ReturnType<typeof runResearchTool>>;
+						}> = [];
+						for (const c of parsedCalls) {
+							if (!options.stream) {
+								options.onEvent?.({ type: 'tool_call', tool: c.toolName, args: c.args });
+							}
+							const ran = await runResearchTool(c.toolName, c.args, toolContext);
+							options.onEvent?.({ type: 'tool_result', tool: c.toolName, ok: Boolean(ran.ok) });
+							seq.push({ ...c, ran });
+						}
+						return seq;
+					})();
+
+			for (const item of executed) {
+				toolTrace.push({ tool: item.toolName, args: item.args, result: item.ran.result });
 				messages.push({
 					role: 'tool',
-					tool_name: toolName,
-					content: stringifyToolResultForModel(ran.result),
+					tool_name: item.toolName,
+					content: stringifyToolResultForModel(item.ran.result),
 				});
 			}
 		}
@@ -471,6 +544,7 @@ async function maybeFactCheckAnswer(options: {
 		const { message } = await ollamaChat({
 			model,
 			numCtx: 8192,
+			think: false,
 			messages: [
 				{
 					role: 'system',
@@ -509,6 +583,8 @@ export async function runResearchAgent(options: {
 	projectId?: string | null;
 	ragAuto?: boolean;
 	knowledgeSnippets?: string;
+	stream?: boolean;
+	onEvent?: (event: ResearchAgentStreamEvent) => void;
 }): Promise<ResearchAgentResult> {
 	const requested = String(options.model || RESEARCH_AUTO_MODEL).trim() || RESEARCH_AUTO_MODEL;
 	const history = compactSessionHistory(Array.isArray(options.history) ? options.history : []);
@@ -602,6 +678,8 @@ export async function runResearchAgent(options: {
 			aboutNodeGraph,
 			projectId,
 			knowledgeSnippets,
+			stream: options.stream,
+			onEvent: options.onEvent,
 		});
 		const shouldCheck =
 			ran.ok &&

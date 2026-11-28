@@ -32,20 +32,7 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
 	return dot;
 }
 
-export async function ollamaEmbed(
-	prompt: string,
-	model = process.env.RESEARCH_EMBED_MODEL || DEFAULT_EMBED_MODEL,
-): Promise<Float32Array> {
-	const baseUrl = getOllamaBaseUrl();
-	const res = await fetch(`${baseUrl}/api/embeddings`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ model, prompt }),
-		cache: 'no-store',
-	});
-	if (!res.ok) throw new Error(`ollama embeddings HTTP ${res.status}`);
-	const data = (await res.json()) as { embedding?: unknown };
-	const arr = data?.embedding;
+function normalizeEmbedVector(arr: unknown): Float32Array {
 	if (!Array.isArray(arr) || arr.length !== EXPECTED_EMBED_DIMS) {
 		throw new Error(
 			`expected ${EXPECTED_EMBED_DIMS}-d embedding, got ${Array.isArray(arr) ? arr.length : typeof arr}`,
@@ -54,26 +41,98 @@ export async function ollamaEmbed(
 	return l2Normalize(Float32Array.from(arr as number[]));
 }
 
+async function ollamaLegacyEmbedSingle(prompt: string, model: string, baseUrl: string): Promise<Float32Array> {
+	const res = await fetch(`${baseUrl}/api/embeddings`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ model, prompt }),
+		cache: 'no-store',
+	});
+	if (!res.ok) throw new Error(`ollama embeddings HTTP ${res.status}`);
+	const data = (await res.json()) as { embedding?: unknown };
+	return normalizeEmbedVector(data?.embedding);
+}
+
+/**
+ * Batch embed inputs via Ollama's modern `POST /api/embed` endpoint (`input: string[]`),
+ * falling back to legacy `POST /api/embeddings` if an older Ollama server returns 404.
+ */
+async function ollamaEmbedBatch(
+	inputs: string[],
+	model = process.env.RESEARCH_EMBED_MODEL || DEFAULT_EMBED_MODEL,
+): Promise<Float32Array[]> {
+	if (!inputs.length) return [];
+	const baseUrl = getOllamaBaseUrl();
+	const res = await fetch(`${baseUrl}/api/embed`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ model, input: inputs.length === 1 ? inputs[0] : inputs }),
+		cache: 'no-store',
+	});
+	if (res.status === 404) {
+		const fallback: Float32Array[] = [];
+		for (const item of inputs) fallback.push(await ollamaLegacyEmbedSingle(item, model, baseUrl));
+		return fallback;
+	}
+	if (!res.ok) throw new Error(`ollama embed HTTP ${res.status}`);
+	const data = (await res.json()) as { embeddings?: unknown };
+	if (!Array.isArray(data?.embeddings) || data.embeddings.length !== inputs.length) {
+		throw new Error(
+			`ollama embed returned ${Array.isArray(data?.embeddings) ? data.embeddings.length : typeof data?.embeddings} vectors for ${inputs.length} inputs`,
+		);
+	}
+	return data.embeddings.map((vec) => normalizeEmbedVector(vec));
+}
+
+export async function ollamaEmbed(
+	prompt: string,
+	model = process.env.RESEARCH_EMBED_MODEL || DEFAULT_EMBED_MODEL,
+): Promise<Float32Array> {
+	const [vec] = await ollamaEmbedBatch([prompt], model);
+	if (!vec) throw new Error('ollama embed returned empty result');
+	return vec;
+}
+
 export async function embedMany(
 	texts: string[],
-	options: { concurrency?: number; model?: string } = {},
+	options: { concurrency?: number; batchSize?: number; model?: string } = {},
 ): Promise<Float32Array[]> {
+	if (!texts.length) return [];
+	const envBatch = Number(process.env.RESEARCH_EMBED_BATCH_SIZE);
+	const batchSize = Math.max(
+		1,
+		Math.min(64, options.batchSize ?? (Number.isFinite(envBatch) && envBatch > 0 ? Math.floor(envBatch) : 16)),
+	);
 	const fromEnv = Number(process.env.RESEARCH_EMBED_CONCURRENCY);
 	const concurrency = Math.max(
 		1,
-		Math.min(8, options.concurrency ?? (Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 4)),
+		Math.min(4, options.concurrency ?? (Number.isFinite(fromEnv) && fromEnv > 0 ? Math.floor(fromEnv) : 2)),
 	);
+
+	const batches: Array<{ start: number; items: string[] }> = [];
+	for (let i = 0; i < texts.length; i += batchSize) {
+		batches.push({ start: i, items: texts.slice(i, i + batchSize) });
+	}
+
 	const out: Float32Array[] = new Array(texts.length);
 	let next = 0;
 
 	async function worker() {
-		while (next < texts.length) {
-			const i = next++;
-			out[i] = await ollamaEmbed(texts[i], options.model);
+		while (next < batches.length) {
+			const b = batches[next++]!;
+			try {
+				const vecs = await ollamaEmbedBatch(b.items, options.model);
+				for (let j = 0; j < vecs.length; j++) out[b.start + j] = vecs[j]!;
+			} catch {
+				// Graceful per-item fallback if a single malformed/oversized chunk breaks the batch
+				for (let j = 0; j < b.items.length; j++) {
+					out[b.start + j] = await ollamaEmbed(b.items[j]!, options.model);
+				}
+			}
 		}
 	}
 
-	const workers = Array.from({ length: Math.min(concurrency, texts.length || 1) }, () => worker());
+	const workers = Array.from({ length: Math.min(concurrency, batches.length) }, () => worker());
 	await Promise.all(workers);
 	return out;
 }

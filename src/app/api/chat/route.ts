@@ -56,6 +56,54 @@ export async function POST(request: Request) {
 	const persistFetches = truthyFlag(body?.persistFetches);
 	const ragAuto =
 		body?.ragAuto === undefined ? undefined : truthyFlag(body.ragAuto);
+	const wantStream = truthyFlag(body?.stream);
+
+	if (wantStream) {
+		const encoder = new TextEncoder();
+		const readable = new ReadableStream<Uint8Array>({
+			async start(controller) {
+				const send = (event: string, data: unknown) => {
+					controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+				};
+				try {
+					const result = await runResearchAgent({
+						question,
+						model,
+						history,
+						availableModels,
+						aboutNodeGraph,
+						canvasSnapshot,
+						projectId: projectId || null,
+						ragAuto,
+						stream: true,
+						onEvent: (ev) => send(ev.type, ev),
+					});
+					send('done', {
+						...result,
+						knowledge: {
+							...(result.knowledge && typeof result.knowledge === 'object' ? result.knowledge : {}),
+							retrieved: result.knowledge?.retrieved ?? 0,
+							projectId: projectId || result.knowledge?.projectId || null,
+							persistScheduled: false,
+							persistChat: false,
+							persistFetches: false,
+						},
+					});
+				} catch (err: unknown) {
+					send('error', { error: err instanceof Error ? err.message : String(err) });
+				} finally {
+					controller.close();
+				}
+			},
+		});
+		return new Response(readable, {
+			headers: {
+				'Content-Type': 'text/event-stream; charset=utf-8',
+				'Cache-Control': 'no-cache, no-store, must-revalidate',
+				Connection: 'keep-alive',
+			},
+		});
+	}
 
 	const result = await runResearchAgent({
 		question,

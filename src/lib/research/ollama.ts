@@ -65,6 +65,17 @@ export const PREFERRED_ROUTER_MODELS: readonly string[] = [
 /** Optional post-answer fact-check specialist (not a general chat model). */
 export const PREFERRED_FACTCHECK_MODELS: readonly string[] = ['bespoke-minicheck:7b'];
 
+/** Optional local decision models usable with Ollama `/v1/systemone` (TypeSafe Jev API). */
+export const PREFERRED_DECISION_MODELS: readonly string[] = [
+	'nimble:latest',
+	'autotrust-jev:9b',
+	'autotrust-jev:latest',
+	'clef-flash:latest',
+	'd3:latest',
+	'tev1:latest',
+	'pplx-decider:latest',
+];
+
 /**
  * Resolve a planner-emitted model name against installed tags.
  * Accepts exact match, missing `:latest`, or same base name (e.g. `nemotron-3.5-lightning` → `…:latest`).
@@ -160,16 +171,120 @@ export async function ollamaTags(baseUrl = getOllamaBaseUrl()): Promise<{
 	}
 }
 
+export type OllamaThinkLevel = boolean | 'low' | 'medium' | 'high';
+
+export type OllamaChatStats = {
+	promptEvalCount?: number;
+	evalCount?: number;
+	cachedPromptTokens?: number;
+	totalDurationMs?: number;
+};
+
+export type OllamaModelCapabilities = {
+	model: string;
+	capabilities: string[];
+	hasTools: boolean;
+	hasThinking: boolean;
+	hasVision: boolean;
+	hasCompletion: boolean;
+	contextLength: number | null;
+	family: string | null;
+	parameterSize: string | null;
+};
+
+const MODEL_CAPABILITIES_CACHE = new Map<
+	string,
+	{ fetchedAt: number; data: OllamaModelCapabilities }
+>();
+const MODEL_CAPABILITIES_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Inspect model capabilities (`tools`, `thinking`, `vision`, `context_length`)
+ * via Ollama `POST /api/show`, cached in memory per baseUrl + model tag.
+ */
+export async function ollamaShowCapabilities(
+	model: string,
+	baseUrl = getOllamaBaseUrl(),
+): Promise<OllamaModelCapabilities | null> {
+	const name = String(model || '').trim();
+	if (!name) return null;
+	const key = `${baseUrl}::${name}`;
+	const cached = MODEL_CAPABILITIES_CACHE.get(key);
+	if (cached && Date.now() - cached.fetchedAt < MODEL_CAPABILITIES_TTL_MS) {
+		return cached.data;
+	}
+	try {
+		const res = await fetch(`${baseUrl}/api/show`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ model: name }),
+			signal: AbortSignal.timeout(4000),
+			cache: 'no-store',
+		});
+		if (!res.ok) return null;
+		const data = (await res.json()) as {
+			capabilities?: unknown;
+			details?: { family?: string; parameter_size?: string };
+			model_info?: Record<string, unknown>;
+		};
+		const caps = Array.isArray(data?.capabilities)
+			? data.capabilities.map((c) => String(c || '').toLowerCase()).filter(Boolean)
+			: [];
+		let contextLength: number | null = null;
+		if (data?.model_info && typeof data.model_info === 'object') {
+			for (const [k, v] of Object.entries(data.model_info)) {
+				if (/context_length$/i.test(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+					contextLength = Math.floor(v);
+					break;
+				}
+			}
+		}
+		const out: OllamaModelCapabilities = {
+			model: name,
+			capabilities: caps,
+			hasTools: caps.includes('tools'),
+			hasThinking: caps.includes('thinking'),
+			hasVision: caps.includes('vision'),
+			hasCompletion: caps.includes('completion') || caps.length === 0,
+			contextLength,
+			family: data?.details?.family ? String(data.details.family) : null,
+			parameterSize: data?.details?.parameter_size ? String(data.details.parameter_size) : null,
+		};
+		MODEL_CAPABILITIES_CACHE.set(key, { fetchedAt: Date.now(), data: out });
+		return out;
+	} catch {
+		return null;
+	}
+}
+
+function extractChatStats(raw: Record<string, unknown> | null | undefined): OllamaChatStats {
+	if (!raw || typeof raw !== 'object') return {};
+	const stats: OllamaChatStats = {};
+	if (typeof raw.prompt_eval_count === 'number') stats.promptEvalCount = raw.prompt_eval_count;
+	if (typeof raw.eval_count === 'number') stats.evalCount = raw.eval_count;
+	if (typeof raw.prompt_eval_cached === 'number') stats.cachedPromptTokens = raw.prompt_eval_cached;
+	else if (typeof raw.cached_prompt_tokens === 'number') stats.cachedPromptTokens = raw.cached_prompt_tokens;
+	if (typeof raw.total_duration === 'number') stats.totalDurationMs = Math.round(raw.total_duration / 1e6);
+	return stats;
+}
+
 export async function ollamaChat(options: {
 	model?: string;
 	messages: OllamaChatMessage[];
 	tools?: unknown[];
+	/** Structured output constraint: `'json'` or a JSON Schema object. */
+	format?: 'json' | Record<string, unknown>;
+	/** Per-request thinking control (`false` skips CoT on thinking models for fast extraction/routing). */
+	think?: OllamaThinkLevel;
+	/** Optional Ollama runner options merged with `{ num_ctx }`. */
+	ollamaOptions?: Record<string, unknown>;
 	baseUrl?: string;
 	/** Override RESEARCH_OLLAMA_NUM_CTX / default 32768 for this call. */
 	numCtx?: number;
 }): Promise<{
 	message: OllamaChatMessage;
 	raw: unknown;
+	stats: OllamaChatStats;
 }> {
 	const baseUrl = options.baseUrl || getOllamaBaseUrl();
 	const model = options.model || DEFAULT_RESEARCH_MODEL;
@@ -178,24 +293,28 @@ export async function ollamaChat(options: {
 			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))
 			: getOllamaNumCtx();
 	const keepAlive = String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '30m').trim() || '30m';
+	const payload: Record<string, unknown> = {
+		model,
+		messages: options.messages,
+		stream: false,
+		keep_alive: keepAlive,
+		options: { ...(options.ollamaOptions || {}), num_ctx: numCtx },
+	};
+	if (options.tools !== undefined) payload.tools = options.tools;
+	if (options.format !== undefined) payload.format = options.format;
+	if (options.think !== undefined) payload.think = options.think;
+
 	const res = await fetch(`${baseUrl}/api/chat`, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({
-			model,
-			messages: options.messages,
-			tools: options.tools,
-			stream: false,
-			keep_alive: keepAlive,
-			options: { num_ctx: numCtx },
-		}),
+		body: JSON.stringify(payload),
 		cache: 'no-store',
 	});
 	if (!res.ok) {
 		const text = await res.text().catch(() => '');
 		throw new Error(`ollama chat HTTP ${res.status}: ${text.slice(0, 400)}`);
 	}
-	const raw = await res.json();
+	const raw = (await res.json()) as Record<string, unknown>;
 	const rawMessage = (raw?.message || {}) as Record<string, unknown>;
 	const message: OllamaChatMessage = {
 		role: (rawMessage.role as OllamaChatMessage['role']) || 'assistant',
@@ -206,7 +325,249 @@ export async function ollamaChat(options: {
 		...(Array.isArray(rawMessage.tool_calls) ? { tool_calls: rawMessage.tool_calls as OllamaToolCall[] } : {}),
 		...(rawMessage.tool_name != null ? { tool_name: String(rawMessage.tool_name) } : {}),
 	};
-	return { message, raw };
+	return { message, raw, stats: extractChatStats(raw) };
+}
+
+/**
+ * Streaming `/api/chat` client supporting incremental content, thinking traces,
+ * and Ollama streaming tool calls.
+ */
+export async function ollamaChatStream(options: {
+	model?: string;
+	messages: OllamaChatMessage[];
+	tools?: unknown[];
+	format?: 'json' | Record<string, unknown>;
+	think?: OllamaThinkLevel;
+	ollamaOptions?: Record<string, unknown>;
+	baseUrl?: string;
+	numCtx?: number;
+	onContentDelta?: (delta: string) => void;
+	onThinkingDelta?: (delta: string) => void;
+	onToolCall?: (call: OllamaToolCall) => void;
+}): Promise<{
+	message: OllamaChatMessage;
+	stats: OllamaChatStats;
+}> {
+	const baseUrl = options.baseUrl || getOllamaBaseUrl();
+	const model = options.model || DEFAULT_RESEARCH_MODEL;
+	const numCtx =
+		options.numCtx != null && Number.isFinite(Number(options.numCtx))
+			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))
+			: getOllamaNumCtx();
+	const keepAlive = String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '30m').trim() || '30m';
+	const payload: Record<string, unknown> = {
+		model,
+		messages: options.messages,
+		stream: true,
+		keep_alive: keepAlive,
+		options: { ...(options.ollamaOptions || {}), num_ctx: numCtx },
+	};
+	if (options.tools !== undefined) payload.tools = options.tools;
+	if (options.format !== undefined) payload.format = options.format;
+	if (options.think !== undefined) payload.think = options.think;
+
+	const res = await fetch(`${baseUrl}/api/chat`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(payload),
+		cache: 'no-store',
+	});
+	if (!res.ok) {
+		const text = await res.text().catch(() => '');
+		throw new Error(`ollama chat stream HTTP ${res.status}: ${text.slice(0, 400)}`);
+	}
+	if (!res.body) {
+		const fallback = await ollamaChat(options);
+		if (fallback.message.thinking && options.onThinkingDelta) options.onThinkingDelta(fallback.message.thinking);
+		if (fallback.message.content && options.onContentDelta) options.onContentDelta(fallback.message.content);
+		for (const tc of fallback.message.tool_calls || []) options.onToolCall?.(tc);
+		return { message: fallback.message, stats: fallback.stats };
+	}
+
+	const reader = res.body.getReader();
+	const decoder = new TextDecoder();
+	let buf = '';
+	let role: OllamaChatMessage['role'] = 'assistant';
+	let content = '';
+	let thinking = '';
+	const toolCalls: OllamaToolCall[] = [];
+	let finalStats: OllamaChatStats = {};
+
+	const handleLine = (line: string) => {
+		const trimmed = line.trim();
+		if (!trimmed) return;
+		let chunk: Record<string, unknown>;
+		try {
+			chunk = JSON.parse(trimmed) as Record<string, unknown>;
+		} catch {
+			return;
+		}
+		if (typeof chunk.error === 'string' && chunk.error) {
+			throw new Error(`ollama stream error: ${chunk.error}`);
+		}
+		const msg = (chunk.message || {}) as Record<string, unknown>;
+		if (msg.role) role = msg.role as OllamaChatMessage['role'];
+		if (typeof msg.thinking === 'string' && msg.thinking) {
+			thinking += msg.thinking;
+			options.onThinkingDelta?.(msg.thinking);
+		}
+		if (typeof msg.content === 'string' && msg.content) {
+			content += msg.content;
+			options.onContentDelta?.(msg.content);
+		}
+		if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+			for (const tc of msg.tool_calls as OllamaToolCall[]) {
+				toolCalls.push(tc);
+				options.onToolCall?.(tc);
+			}
+		}
+		if (chunk.done === true) {
+			finalStats = extractChatStats(chunk);
+		}
+	};
+
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		buf += decoder.decode(value, { stream: true });
+		let nl = buf.indexOf('\n');
+		while (nl !== -1) {
+			handleLine(buf.slice(0, nl));
+			buf = buf.slice(nl + 1);
+			nl = buf.indexOf('\n');
+		}
+	}
+	buf += decoder.decode();
+	if (buf.trim()) handleLine(buf);
+
+	const message: OllamaChatMessage = {
+		role,
+		content,
+		...(thinking.trim() ? { thinking } : {}),
+		...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+	};
+	return { message, stats: finalStats };
+}
+
+export type OllamaDecisionQuestion = {
+	id?: string;
+	question: string;
+	type?: 'boolean' | 'choice' | 'rating';
+	choices?: string[];
+};
+
+export type OllamaDecisionAnswer = {
+	id?: string;
+	question: string;
+	yesProbability?: number;
+	choice?: string;
+	score?: number;
+	raw: unknown;
+};
+
+/**
+ * Resolve an installed local decision model (`nimble`, `autotrust-jev`, `clef-flash`, `d3`, etc.)
+ * suitable for Ollama `/v1/systemone`. Returns `null` if none are installed locally.
+ */
+export async function findInstalledDecisionModel(
+	installed?: readonly string[],
+	baseUrl = getOllamaBaseUrl(),
+): Promise<string | null> {
+	const envOverride = String(process.env.RESEARCH_DECISION_MODEL || '').trim();
+	const list = installed?.length ? installed : (await ollamaTags(baseUrl)).models;
+	const free = filterFreeLocalOllamaModels([...list]);
+	if (envOverride) {
+		return resolveInstalledModel(envOverride, free);
+	}
+	for (const p of PREFERRED_DECISION_MODELS) {
+		const hit = resolveInstalledModel(p, free);
+		if (hit) return hit;
+	}
+	return null;
+}
+
+/**
+ * Call Ollama's `/v1/systemone` endpoint (TypeSafe Jev API) with a local decision model.
+ * Gracefully returns `null` if no local decision model is installed or the endpoint fails.
+ */
+export async function ollamaDecide(options: {
+	model?: string | null;
+	state: string;
+	questions: OllamaDecisionQuestion[];
+	baseUrl?: string;
+}): Promise<{ model: string; answers: OllamaDecisionAnswer[]; raw: unknown } | null> {
+	const baseUrl = options.baseUrl || getOllamaBaseUrl();
+	const model = options.model || (await findInstalledDecisionModel(undefined, baseUrl));
+	if (!model || !options.questions.length) return null;
+
+	try {
+		const res = await fetch(`${baseUrl}/v1/systemone`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				model,
+				state: options.state,
+				questions: options.questions.map((q, idx) => ({
+					id: q.id || `q${idx + 1}`,
+					question: q.question,
+					...(q.type ? { type: q.type } : {}),
+					...(q.choices?.length ? { choices: q.choices } : {}),
+				})),
+			}),
+			signal: AbortSignal.timeout(8000),
+			cache: 'no-store',
+		});
+		if (!res.ok) return null;
+		const raw = (await res.json()) as Record<string, unknown>;
+		const rawAnswers = Array.isArray(raw.answers)
+			? raw.answers
+			: Array.isArray(raw.results)
+				? raw.results
+				: Array.isArray(raw.decisions)
+					? raw.decisions
+					: [];
+		const answers: OllamaDecisionAnswer[] = options.questions.map((q, idx) => {
+			const item = (rawAnswers[idx] || {}) as Record<string, unknown>;
+			const probs =
+				item.probabilities && typeof item.probabilities === 'object'
+					? (item.probabilities as Record<string, unknown>)
+					: null;
+			const yesProb =
+				typeof item.yes_probability === 'number'
+					? item.yes_probability
+					: typeof item.probability === 'number'
+						? item.probability
+						: typeof probs?.yes === 'number'
+							? probs.yes
+							: typeof probs?.true === 'number'
+								? probs.true
+								: typeof item.answer === 'boolean'
+									? item.answer
+										? 1
+										: 0
+									: undefined;
+			const choice =
+				typeof item.choice === 'string'
+					? item.choice
+					: typeof item.label === 'string'
+						? item.label
+						: typeof item.answer === 'string'
+							? item.answer
+							: undefined;
+			const score = typeof item.score === 'number' ? item.score : typeof item.rating === 'number' ? item.rating : undefined;
+			return {
+				id: q.id || `q${idx + 1}`,
+				question: q.question,
+				yesProbability: yesProb,
+				choice,
+				score,
+				raw: item,
+			};
+		});
+		return { model, answers, raw };
+	} catch {
+		return null;
+	}
 }
 
 export function normalizeToolCallArguments(
