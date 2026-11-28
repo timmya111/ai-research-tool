@@ -1456,7 +1456,7 @@ export function evaluateIdentityMatch(
 		}
 	}
 
-	// 9. Decision logic (STRICT: never merge on name-only match!)
+	// 9. Decision logic (STRICT: never merge on name-only match; absolute strict person rules!)
 	const strongIdentCorrobs = corroborations.filter((c) => c.kind === 'shared_identifier');
 	const profileEins = profile.identifiers
 		.filter((i) => i.scheme === 'irs_ein')
@@ -1465,18 +1465,110 @@ export function evaluateIdentityMatch(
 		.filter((i) => i.scheme === 'irs_ein')
 		.map((i) => i.value);
 	const einConflict = irsEinSetsConflict(profileEins, candidateEins);
-	// A copied Wikidata/CIK/ticker must not outrank two different IRS EINs.
+
+	// Strict personal identifier conflict check (never merge two different CRDs, ORCIDs, Wikidatas, passports, or DLs)
+	const STRICT_PERSON_ID_SCHEMES = new Set([
+		'finra_crd',
+		'orcid',
+		'wikidata',
+		'us_passport',
+		'driver_license',
+	]);
+	let personIdentConflictReason: string | null = null;
+	if (profile.profileType === 'person') {
+		for (const scheme of STRICT_PERSON_ID_SCHEMES) {
+			const pVals = new Set(
+				profile.identifiers
+					.filter((i) => i.scheme === scheme)
+					.map((i) => String(i.normalizedValue || i.value || '').trim().toLowerCase())
+					.filter(Boolean),
+			);
+			const cVals = new Set(
+				candidateIdents
+					.filter((i) => i.scheme === scheme)
+					.map((i) => String(i.value || '').trim().toLowerCase())
+					.filter(Boolean),
+			);
+			if (pVals.size > 0 && cVals.size > 0) {
+				const overlaps = [...pVals].some((v) => cVals.has(v));
+				if (!overlaps) {
+					personIdentConflictReason = `Conflicting ${scheme} identifier (${[...pVals].join(', ')} vs ${[...cVals].join(', ')})`;
+					break;
+				}
+			}
+		}
+	}
+
+	// Strict middle-name / middle-initial conflict check for person profiles (e.g. "Bob R. Simpson" vs "Robert Donald Simpson")
+	let middleInitialConflictReason: string | null = null;
+	if (profile.profileType === 'person' && !personIdentConflictReason) {
+		const pParts = parsePersonNameParts(profile.name);
+		const cParts = parsePersonNameParts(candidate.candidateName);
+		if (pParts.middles.length > 0 && cParts.middles.length > 0) {
+			const pInit = pParts.middles.map((m) => m[0]).filter(Boolean);
+			const cInit = cParts.middles.map((m) => m[0]).filter(Boolean);
+			const anyOverlap = pInit.some((ch) => cInit.includes(ch));
+			if (!anyOverlap) {
+				middleInitialConflictReason = `Middle name/initial mismatch ("${pParts.middles.join(' ')}" vs "${cParts.middles.join(' ')}")`;
+			}
+		}
+	}
+
+	// A copied Wikidata/CIK/ticker must not outrank conflicting IRS EINs or conflicting strict personal IDs.
 	const hasStrongIdent =
-		!einConflict && strongIdentCorrobs.length > 0;
+		!einConflict && !personIdentConflictReason && strongIdentCorrobs.length > 0;
 	let decision: IdentityDecision = 'reject';
 	let score = 0;
 	let rationale = '';
 	let missingValidationHint: string | null = null;
 
+	// For person profiles without a shared strict identifier, require strong multi-signal corroboration:
+	//   - >= 2 distinct corroboration categories (e.g. address/county + employer/firm/ranch/institution), OR
+	//   - exact street address match, OR
+	//   - distinct non-overlapping alternate name match (e.g. stage name + legal name), OR
+	//   - exact full name (with matching middle or >=3 tokens) + strong org/military/institution/graph tie.
+	const personCorroborationSufficient = (() => {
+		if (profile.profileType !== 'person') return corroborations.length >= 1;
+		if (corroborations.length === 0) return false;
+		const distinctKinds = new Set(corroborations.map((c) => c.kind));
+		if (distinctKinds.size >= 2) return true;
+		if (corroborations.some((c) => c.kind === 'address_or_geo' && /^Matched street address/i.test(c.detail))) {
+			return true;
+		}
+		if (corroborations.some((c) => c.kind === 'description_keyword_match' && /^Matched distinct known full\/alternate name/i.test(c.detail))) {
+			return true;
+		}
+		const hasStrongInstitutionalTie = corroborations.some(
+			(c) =>
+				c.kind === 'employer_or_firm' ||
+				c.kind === 'military_base_or_unit' ||
+				c.kind === 'education_or_institution' ||
+				c.kind === 'graph_neighbor',
+		);
+		const pParts = parsePersonNameParts(profile.name);
+		const cParts = parsePersonNameParts(candidate.candidateName);
+		const bothHaveMatchingMiddle =
+			pParts.middles.length > 0 &&
+			cParts.middles.length > 0 &&
+			pParts.middles.some((m) => cParts.middles.some((cm) => cm[0] === m[0]));
+		if (nameRes.kind === 'exact_name' && hasStrongInstitutionalTie && (bothHaveMatchingMiddle || corroborations.length >= 2)) {
+			return true;
+		}
+		return false;
+	})();
+
 	if (einConflict) {
 		decision = 'reject';
 		score = 0.1;
 		rationale = `IRS EINs do not match (${profileEins.join(', ') || '—'} vs ${candidateEins.join(', ') || '—'}). A shared identifier is not a stronger indicator.`;
+	} else if (personIdentConflictReason) {
+		decision = 'reject';
+		score = 0.08;
+		rationale = `Rejected "${candidate.candidateName}" due to strict identifier conflict: ${personIdentConflictReason}.`;
+	} else if (middleInitialConflictReason && !hasStrongIdent) {
+		decision = 'reject';
+		score = 0.12;
+		rationale = `Rejected "${candidate.candidateName}" due to ${middleInitialConflictReason}.`;
 	} else if (dateConflict && !hasStrongIdent) {
 		decision = 'reject';
 		score = 0.1;
@@ -1487,7 +1579,7 @@ export function evaluateIdentityMatch(
 		rationale = `Validated by exact shared identifier (${strongIdentCorrobs
 			.map((c) => c.value)
 			.join(', ')}).`;
-	} else if (nameRes.kind !== 'none' && corroborations.length >= 1) {
+	} else if (nameRes.kind !== 'none' && personCorroborationSufficient) {
 		decision = 'validated_merge';
 		const base =
 			nameRes.kind === 'exact_name'
@@ -1499,15 +1591,18 @@ export function evaluateIdentityMatch(
 		rationale = `Validated (${nameRes.kind}: "${nameRes.matchedQueryName}" ↔ "${nameRes.matchedCandidateName}") corroborated by ${corroborations
 			.map((c) => `${c.kind}=${c.value}`)
 			.join('; ')}.`;
-	} else if (nameRes.kind !== 'none' && corroborations.length === 0) {
-		// HARD RULE: Name match ONLY -> NEVER merge! Record possible-match note until validated.
+	} else if (nameRes.kind !== 'none') {
+		// HARD RULE: Name-only or single weak contextual match for a person -> NEVER merge!
 		decision = 'name_only_note';
 		score = nameRes.kind === 'exact_name' ? 0.48 : nameRes.kind === 'fuzzy_name' ? 0.42 : 0.36;
 		missingValidationHint =
 			profile.profileType === 'person'
-				? 'Needs corroborating address/location, firm/employer, military base/unit, education/institution, or CRD/identifier before merging.'
+				? 'Strict person validation: requires a shared identifier (CRD/ORCID/Wikidata/deed instrument) OR >=2 independent contextual signals (e.g. exact address/county + employer/firm/ranch/institution) before merging.'
 				: 'Needs corroborating address/HQ, linked person/firm, identifier (CIK/ticker/EIN), or matching domain context before merging.';
-		rationale = `Name-only match (${nameRes.kind}: "${nameRes.matchedQueryName}" ↔ "${nameRes.matchedCandidateName}") with NO corroborating address, firm, military base, institution, or identifier. Data NOT merged — held as possible-match note pending validation.`;
+		rationale =
+			corroborations.length > 0
+				? `Held "${candidate.candidateName}" (${nameRes.kind}) — only single weak contextual hit (${corroborations.map((c) => `${c.kind}=${c.value}`).join('; ')}); strict person matching requires a shared identifier or >=2 independent contextual signals before merging.`
+				: `Name-only match (${nameRes.kind}: "${nameRes.matchedQueryName}" ↔ "${nameRes.matchedCandidateName}") with NO corroborating address, firm, military base, institution, or identifier. Data NOT merged — held as possible-match note pending validation.`;
 	} else {
 		decision = 'reject';
 		score = 0;

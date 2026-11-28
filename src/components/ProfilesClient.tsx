@@ -6,6 +6,7 @@ import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
 import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerView';
 import ThemeToggle from '@/components/ThemeToggle';
+import OllamaStatusBar from '@/components/OllamaStatusBar';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
 import { detectFirmActiveFinraScope, detectFirmLiveSourceUrl } from '@/lib/research/profiles/liveListing';
@@ -119,6 +120,58 @@ const CAUTION_BADGE: Record<CautionTier, string> = {
 	stronger_indicator: 'bg-rose-500/15 text-rose-800 dark:text-rose-200 border-rose-500/35',
 };
 
+function isValidCoordinatePair(lat: unknown, lon: unknown): boolean {
+	if (lat == null || lon == null || lat === '' || lon === '') return false;
+	const a = typeof lat === 'number' ? lat : Number(lat);
+	const b = typeof lon === 'number' ? lon : Number(lon);
+	if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+	if (Math.abs(a) > 90 || Math.abs(b) > 180) return false;
+	if (a === 0 && b === 0) return false;
+	return true;
+}
+
+function parseCoordinatePairText(raw: string): { lat: number; lon: number } | null {
+	const s = String(raw || '')
+		.replace(/\*\*|__|\*|`/g, '')
+		.trim();
+	const dec = s.match(/^([+-]?\d{1,2}\.\d{2,})\s*,\s*([+-]?\d{1,3}\.\d{2,})$/);
+	if (dec) {
+		const lat = Number(dec[1]);
+		const lon = Number(dec[2]);
+		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
+	}
+	const hemi = s.match(/^(\d{1,2}\.\d{2,})\s*°?\s*([NS])\s*,\s*(\d{1,3}\.\d{2,})\s*°?\s*([EW])$/i);
+	if (hemi) {
+		const lat = Number(hemi[1]) * (hemi[2].toUpperCase() === 'S' ? -1 : 1);
+		const lon = Number(hemi[3]) * (hemi[4].toUpperCase() === 'W' ? -1 : 1);
+		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
+	}
+	return null;
+}
+
+function googleMapsCoordUrl(lat: number, lon: number): string {
+	return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lon}`)}`;
+}
+
+function getProfilePrimaryCoords(detail: ProfileDetail): { lat: number; lon: number } | null {
+	const locs = detail.locations || [];
+	const locWithCoords =
+		locs.find((l) => isValidCoordinatePair(l.lat, l.lon) && (String(l.role) === 'site' || l.role === 'hq' || l.role === 'event_site')) ||
+		locs.find((l) => isValidCoordinatePair(l.lat, l.lon));
+	if (locWithCoords && locWithCoords.lat != null && locWithCoords.lon != null) {
+		return { lat: Number(locWithCoords.lat), lon: Number(locWithCoords.lon) };
+	}
+	const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
+	const mLat = meta.lat ?? meta.latitude;
+	const mLon = meta.lon ?? meta.lng ?? meta.longitude;
+	if (isValidCoordinatePair(mLat, mLon)) {
+		return { lat: Number(mLat), lon: Number(mLon) };
+	}
+	const m = String(detail.profile.summary || '').match(/\|\s*\*\*Coordinates\*\*\s*\|\s*([^|\n]+)\|/i);
+	if (m) return parseCoordinatePairText(m[1]);
+	return null;
+}
+
 /** Person/firm with an endDate = deceased / defunct; keep legacy card colors. */
 function profileHasEnded(p: Pick<Profile, 'endDate'>): boolean {
 	return Boolean(p.endDate && String(p.endDate).trim());
@@ -179,8 +232,32 @@ function orgHasClosedClues(p: Pick<Profile, 'status' | 'summary' | 'metadata'>):
 }
 
 /**
+ * True when a FINRA/SEC-tracked person has recorded FINRA BrokerCheck and/or SEC IA
+ * scope(s) and EVERY recorded scope is inactive (e.g. both FINRA: INACTIVE & SEC: INACTIVE,
+ * or FINRA: INACTIVE with SEC absent / NOT IN SCOPE).
+ */
+function personHasInactiveFinraSecScopes(
+	p: Pick<Profile, 'profileType' | 'summary' | 'metadata' | 'hasActiveFinraScope'>,
+): boolean {
+	if (p.profileType !== 'person') return false;
+	if (p.hasActiveFinraScope === true) return false;
+	const meta = (p.metadata || {}) as Record<string, unknown>;
+	const bcRaw = formatFinraScopeLabel(meta.finraBcScope);
+	const iaRaw = formatFinraScopeLabel(meta.finraIaScope);
+	const scopes = [bcRaw, iaRaw].filter(Boolean);
+	if (scopes.length > 0) {
+		return scopes.every((s) => scopeLooksInactive(s));
+	}
+	const sum = String(p.summary || '');
+	if (/\bBrokerCheck:\s*InActive\b/i.test(sum) && !/\b(?:BrokerCheck|IA):\s*Active\b/i.test(sum)) {
+		return true;
+	}
+	return false;
+}
+
+/**
  * Soft green / electric-blue “current” tint:
- * - people: living (no endDate)
+ * - people: living (no endDate) AND not inactive across both FINRA & SEC scopes
  * - firms: not ended, and either a confirmed startDate, live external listing URL,
  *   or ACTIVE FINRA BrokerCheck / SEC IA scope from the visualizer API
  * - education / nonprofit / hospital / government: green by default; gray when
@@ -194,7 +271,7 @@ function isCurrentPersonOrFirm(
 ): boolean {
 	if (p.profileType === 'region' || p.profileType === 'historic_event') return true;
 	if (profileHasEnded(p)) return false;
-	if (p.profileType === 'person') return true;
+	if (p.profileType === 'person') return !personHasInactiveFinraSecScopes(p);
 	if (p.profileType === 'firm') {
 		return profileHasStartDate(p) || firmHasLiveSourceUrl(p, identifiers) || firmHasActiveFinraScope(p);
 	}
@@ -2825,19 +2902,23 @@ function SummaryMarkdown({
 	inline = false,
 	className,
 	highlightMatches = false,
+	disableAutoLinks = false,
 }: {
 	text: string;
 	inline?: boolean;
 	className?: string;
 	highlightMatches?: boolean;
+	disableAutoLinks?: boolean;
 }) {
 	const highlightMatcher = useContext(ProfileHighlightContext);
 	// Do not auto-bold year/date tokens inside summary prose — timeline rail date
 	// chips already carry the date styling via summaryTimelineDateLabel.
 	const rawHtml = styleResearchDriveCitationsInHtml(summaryMarkdownToHtml(String(text || ''), { inline }));
-	const html = highlightMatches
-		? highlightProfileMatchesInHtml(rawHtml, highlightMatcher)
-		: highlightPeersAndLandAreasInHtml(rawHtml, highlightMatcher);
+	const html = disableAutoLinks
+		? rawHtml
+		: highlightMatches
+			? highlightProfileMatchesInHtml(rawHtml, highlightMatcher)
+			: highlightPeersAndLandAreasInHtml(rawHtml, highlightMatcher);
 	if (!html) return null;
 	const handleClick = (e: React.MouseEvent<HTMLElement>) => {
 		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -4489,6 +4570,18 @@ function ProfileSummaryText({
 						);
 					}
 					if (block.kind === 'table') {
+						const h0 = String(block.headers[0] || '')
+							.replace(/\*\*|__|\*|`/g, '')
+							.trim();
+						const h1 = String(block.headers[1] || '')
+							.replace(/\*\*|__|\*|`/g, '')
+							.trim();
+						const isKeyValueTable =
+							/^(?:attribute|field|property|parameter|metric|specification|spec|key|label|item|category|detail|metadata|legend|column|indicator|variable)s?$/i.test(
+								h0,
+							) ||
+							(block.headers.length === 2 &&
+								/^(?:value|values|details?|description|data|info|information|reading|measurement)$/i.test(h1));
 						return (
 							<div
 								key={`tbl-${idx}`}
@@ -4504,6 +4597,7 @@ function ProfileSummaryText({
 														<SummaryMarkdown
 															text={h}
 															inline
+															disableAutoLinks
 														/>
 													</th>
 												))}
@@ -4515,20 +4609,37 @@ function ProfileSummaryText({
 											<tr
 												key={ri}
 												className='align-top'>
-												{cells.map((cell, ci) => (
-													<td
-														key={ci}
-														className={
-															ci === 0 ?
-																'w-[28%] min-w-[8.5rem] px-2.5 py-1.5 font-medium text-white/85'
-															:	'px-2.5 py-1.5 leading-relaxed text-white/95'
-														}>
-														<SummaryMarkdown
-															text={cell}
-															inline
-														/>
-													</td>
-												))}
+												{cells.map((cell, ci) => {
+													const coords = ci >= 1 ? parseCoordinatePairText(cell) : null;
+													return (
+														<td
+															key={ci}
+															className={
+																ci === 0 ?
+																	'w-[28%] min-w-[8.5rem] px-2.5 py-1.5 font-medium text-white/85'
+																:	'px-2.5 py-1.5 leading-relaxed text-white/95'
+															}>
+															{coords ?
+																<a
+																	href={googleMapsCoordUrl(coords.lat, coords.lon)}
+																	target='_blank'
+																	rel='noopener noreferrer'
+																	title={`Open ${coords.lat}, ${coords.lon} in Google Maps`}
+																	className='inline-flex items-center gap-1.5 font-medium text-sky-300 underline decoration-sky-400/50 underline-offset-2 transition hover:text-sky-200'>
+																	<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
+																	<span className='rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold no-underline text-sky-200'>
+																		Google Maps ↗
+																	</span>
+																</a>
+															:	<SummaryMarkdown
+																	text={cell}
+																	inline
+																	disableAutoLinks={isKeyValueTable && ci === 0}
+																/>
+															}
+														</td>
+													);
+												})}
 											</tr>
 										))}
 									</tbody>
@@ -6217,7 +6328,11 @@ export default function ProfilesClient({
 			// 3. Standalone uppercase acronyms (3–7 chars, e.g. HUD, DOI, USDA, NAHASDA)
 			for (const m of src.matchAll(/\b([A-Z]{3,7})\b/g)) {
 				const tok = m[1]!;
-				if (!/^(?:THE|AND|FOR|NOT|ARE|BUT|ALL|HAS|WAS|HIS|HER|ITS|OUR|WHO|MAY|CAN|INC|LLC|LTD|USA|EST|SEQ|BOX|TOLL)$/.test(tok)) {
+				if (
+					!/^(?:THE|AND|FOR|NOT|ARE|BUT|ALL|HAS|WAS|HIS|HER|ITS|OUR|WHO|MAY|CAN|INC|LLC|LTD|USA|EST|SEQ|BOX|TOLL|NID|GIS|GPS|URL|PDF|CSV|SQL|API|MAX|MIN|AVG|REF|ZIP|FIPS|EIN|CRD|CIK|ELEV|LAT|LON)$/.test(
+						tok,
+					)
+				) {
 					pushQ(tok);
 				}
 			}
@@ -8159,6 +8274,8 @@ export default function ProfilesClient({
 					</div>
 				</header>
 
+				<OllamaStatusBar />
+
 				{banner ?
 					<div className='mb-3 flex items-center justify-between rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs'>
 						<span>{banner}</span>
@@ -9240,18 +9357,24 @@ export default function ProfilesClient({
 														</div>
 													);
 												})()
-											: detail.profile.primaryLocation ?
-												(() => {
+											: (() => {
 													const primary = detail.profile.primaryLocation;
-													const match = detail.locations.find((l) => l.raw === primary) || detail.locations.find((l) => primary.includes(l.raw) || l.raw.includes(primary));
+													const primaryCoords = getProfilePrimaryCoords(detail);
+													if (!primary && !primaryCoords) return null;
+													const match = primary
+														? detail.locations.find((l) => l.raw === primary) ||
+															detail.locations.find((l) => primary.includes(l.raw) || l.raw.includes(primary))
+														: null;
 													const isConfirmedResidence = match?.role === 'residence' && Boolean(match.confirmed);
 													const isConfirmedHq = match?.role === 'hq' && Boolean(match.confirmed);
 													return (
-														<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs opacity-80'>
-															<span>
-																📍 <strong>{primary}</strong>
-																{detail.locations.length > 1 ? ` (+${detail.locations.length - 1} more location${detail.locations.length === 2 ? '' : 's'})` : ''}
-															</span>
+														<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs opacity-90'>
+															{primary ?
+																<span className='opacity-90'>
+																	📍 <strong>{primary}</strong>
+																	{detail.locations.length > 1 ? ` (+${detail.locations.length - 1} more location${detail.locations.length === 2 ? '' : 's'})` : ''}
+																</span>
+															:	null}
 															{isConfirmedResidence ?
 																<span
 																	className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'
@@ -9267,16 +9390,32 @@ export default function ProfilesClient({
 																	{match.role.replace(/_/g, ' ')}
 																</span>
 															:	null}
+															{primaryCoords ?
+																<a
+																	href={googleMapsCoordUrl(primaryCoords.lat, primaryCoords.lon)}
+																	target='_blank'
+																	rel='noopener noreferrer'
+																	title={`Open ${primaryCoords.lat.toFixed(5)}, ${primaryCoords.lon.toFixed(5)} in Google Maps`}
+																	className='inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 transition hover:bg-sky-500/25 dark:text-sky-200'>
+																	<span>🗺️ Google Maps</span>
+																	<span className='font-mono opacity-80'>
+																		({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
+																	</span>
+																	<span aria-hidden>↗</span>
+																</a>
+															:	null}
 														</div>
 													);
-												})()
-											:	null}
+												})()}
 											{(() => {
 												const ar = (
 													detail.profile.metadata as {
 														autoResearch?: {
 															status?: string;
 															model?: string | null;
+															currentStep?: string | null;
+															stepNumber?: number | null;
+															totalSteps?: number | null;
 															stages?: {
 																localValidation?: { rssEventsLinked?: number; duplicateAlignments?: number };
 																internetCrawl?: { urlsCrawled?: number; pdfsExtracted?: number; dataLayersFound?: number; milestonesAdded?: number };
@@ -9289,10 +9428,16 @@ export default function ProfilesClient({
 												if (!ar?.status) return null;
 												if (ar.status === 'running') {
 													return (
-														<div className='mt-1.5 flex items-center gap-2 rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200'>
+														<div className='mt-1.5 flex flex-wrap items-center gap-2 rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200'>
 															<span className='inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400' />
+															{ar.stepNumber && ar.totalSteps ?
+																<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-100'>
+																	Step {ar.stepNumber}/{ar.totalSteps}
+																</span>
+															:	null}
 															<span>
-																Auto-research running{ar.model ? ` (${ar.model})` : ' (auto)'} — local validation · APIs/RSS · web/PDF/data-layer crawl · entity discovery…
+																Auto-research running{ar.model ? ` (${ar.model})` : ' (auto)'}
+																{ar.currentStep ? ` — ${ar.currentStep}…` : ' — local validation · APIs/RSS · web/PDF/data-layer crawl · entity discovery…'}
 															</span>
 														</div>
 													);
@@ -10498,18 +10643,34 @@ export default function ProfilesClient({
 																			<li
 																				key={loc.id}
 																				className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5'>
-																				<div>
-																					📍 {loc.raw} <span className='text-[10px] opacity-60'>({loc.role.replace(/_/g, ' ')})</span>
+																				<div className='flex flex-wrap items-center gap-1.5'>
+																					<span>
+																						📍 {loc.raw} <span className='text-[10px] opacity-60'>({loc.role.replace(/_/g, ' ')})</span>
+																					</span>
 																					{loc.confirmed ?
-																						<span className='ml-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-800 dark:text-emerald-200'>
+																						<span className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-800 dark:text-emerald-200'>
 																							confirmed
 																						</span>
 																					: loc.role === 'residence' ?
 																						<span
-																							className='ml-1 rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-800 dark:text-amber-200'
+																							className='rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-800 dark:text-amber-200'
 																							title='Residence is not shown as primary until confirmed'>
 																							unconfirmed
 																						</span>
+																					:	null}
+																					{isValidCoordinatePair(loc.lat, loc.lon) ?
+																						<a
+																							href={googleMapsCoordUrl(Number(loc.lat), Number(loc.lon))}
+																							target='_blank'
+																							rel='noopener noreferrer'
+																							title={`Open ${Number(loc.lat).toFixed(5)}, ${Number(loc.lon).toFixed(5)} in Google Maps`}
+																							className='inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300'>
+																							<span>Google Maps</span>
+																							<span className='font-mono opacity-75'>
+																								({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
+																							</span>
+																							<span aria-hidden>↗</span>
+																						</a>
 																					:	null}
 																				</div>
 																			</li>

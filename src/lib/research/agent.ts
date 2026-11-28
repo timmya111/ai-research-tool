@@ -7,6 +7,11 @@ import {
 	type OllamaChatMessage,
 	type OllamaToolCall,
 } from '@/lib/research/ollama';
+import {
+	finishOllamaActivity,
+	startOllamaActivity,
+	updateOllamaActivity,
+} from '@/lib/research/ollamaActivity';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { ensureDefaultProject } from '@/lib/research/knowledge/projects';
 import { formatSnippetsForPrompt, retrieve } from '@/lib/research/knowledge/retrieve';
@@ -182,7 +187,7 @@ Rules:
 - For New York & Boston financial history, labor/union history, regional conflicts, and Dallas–Fort Worth military/defense/industrial tech companies (Bell Textron, Halliburton, Rockwell Collins / Collins Aerospace, Emerson Electric, Tubacex, Lockheed Martin, Air Force Plant 4, Texas Instruments, Vought/LTV, L3Harris/E-Systems, RTX, General Dynamics + SEC EDGAR CIKs/former names): call search_regional_history (or search_profiles / get_profile_timeline on the corresponding historic_event/firm profiles).
 - For prior Gemini / Google Takeout chats the user imported under .data/gemini-qa: call search_gemini_qa (and/or search_knowledge on project “Gemini Q&A”). Empty corpus usually means Takeout only had empty Gemini stubs — need My Activity→Gemini Apps or chat JSON/MD re-import.
 - For people/org/place dossiers (Karp, Thiel, Vance, Palantir, Halliburton, Rockefeller hub, Campion Trail, alias buckets, etc.) and entity↔authority edges: call search_entity_dossiers. Do not invent conspiracy links; cite dossier evidence URLs/notes only. Alias buckets stay candidate until pinned.
-- For cross-source entity alignment across ALL local corpora (people, firms, education, non-profits, medical hospitals, government, and historic events): call search_profiles to find unified profiles and their links; call enrich_profile to research and fill missing details from local offline Wikipedia, FINRA BrokerCheck (by CRD), county deeds/Research Drive, and Bryan County UCC filings (strictly validated: NEVER merges name-only matches — holds uncorroborated matches as possible_match_name_only notes until validated by address, firm, military base, institution, or identifier); call get_profile_timeline on a historic_event or actor to compare multiple source angles and surface chronological timeline gaps with cross-source gap-fill leads; call find_profile_alignments to inspect candidate cross-corpus matches. Always respect caution tiers (observation / closer_look / stronger_indicator) and treat proposed alignments & possible_match_name_only notes as leads to verify, not proven conclusions.
+- For cross-source entity alignment across ALL local corpora (people, firms, education, non-profits, medical hospitals, government, and historic events): call search_profiles to find unified profiles and their links; call verify_person_identity whenever checking whether a person name from a deed, dam, ranch, or public record is the same individual as an existing person profile (strict identifiers + >=2 independent contextual signals; never merge common names on bare name/state alone); call enrich_profile to research and fill missing details from local offline Wikipedia, FINRA BrokerCheck (by CRD), county deeds/Research Drive, and Bryan County UCC filings (strictly validated: NEVER merges name-only matches — holds uncorroborated matches as possible_match_name_only notes until validated by address, firm, military base, institution, or identifier); call get_profile_timeline on a historic_event or actor to compare multiple source angles and surface chronological timeline gaps with cross-source gap-fill leads; call find_profile_alignments to inspect candidate cross-corpus matches. Always respect caution tiers (observation / closer_look / stronger_indicator) and treat proposed alignments & possible_match_name_only notes as leads to verify, not proven conclusions.
 - When the user pastes founding/start dates, end/status, merger/predecessor history, address/HQ, EIN/URL, or asks to add/save/update firms (or other entities) into the app Profiles data: call upsert_profile for each entity (search_profiles first to reuse existing slugs). On the FIRST call include everything available from the paste in one shot: startDate/endDate, summary, aliases, locations (raw street + role hq|associated), identifiers (irs_ein, url, …), and links (owned_by subsidiary→parent; business_tie for predecessor/successor/merger with a clear roleLabel). Use endDate="" to clear a wrong end on still-active firms. For follow-up detail fills, pass slug=firm:… and omit name when the display name contains & or other XML-special characters (Ollama tool XML breaks on unescaped &). Phone / registered agent go in summary or metadata (no phone identifier scheme). Then briefly confirm created/updated slugs and UI paths. Use enrich_profile afterward only when they want Wikipedia/BrokerCheck research on an existing card.
 - For encyclopedia / place history (e.g. "history of Albany, OK", town/CDP/county background): call search_wikipedia with the exact titled form when possible ("Albany, Oklahoma") for orientation only. Never invent colleges, sports teams, employers, or people that are not in a fetched source. Do NOT use search_regional_history, FINRA, IWM, or authority tools for ordinary Oklahoma/Texas town history. If the ZIM is still downloading or the server is down, say so — do not invent article text. Wikipedia is not a sufficient sole source: also web_search and fetch_url at least one non-Wikipedia page.
 - Live web sources (critical): Wikipedia (offline ZIM or en.wikipedia.org) may orient an answer and must not be the only source. After web_search, fetch_url at least one non-Wikipedia URL (.gov, .edu, official organization, news, or a primary document). Then call web_search again with the tool's edgeCaseQuery (exceptions, disputes, name or date changes, boundary conditions, official wording that the encyclopedia lead skips). In the answer, give the mainstream fact, then a short Edge cases section citing the non-Wikipedia page, and say where sources disagree. If search_knowledge and search_wikipedia are empty or off-topic, do NOT stop with "not in local store" and do NOT invent biographies — go to web_search. If SearXNG or fetch_url fails, say so. Local filing, chart, seismic, and tornado questions stay on their knowledge-store tools; do not add Wikipedia just to satisfy this rule.
@@ -589,6 +594,15 @@ export async function runResearchAgent(options: {
 	const requested = String(options.model || RESEARCH_AUTO_MODEL).trim() || RESEARCH_AUTO_MODEL;
 	const history = compactSessionHistory(Array.isArray(options.history) ? options.history : []);
 	const followUpQuery = buildFollowUpAwareQuery(options.question, history);
+	const chatActivityId = startOllamaActivity({
+		kind: 'chat',
+		title: `Research Chat: ${String(options.question || '').trim().slice(0, 64) || 'Query'}`,
+		step: 'Routing model & retrieving local knowledge',
+		stepNumber: 1,
+		totalSteps: 3,
+		model: requested === RESEARCH_AUTO_MODEL ? null : requested,
+	});
+	try {
 	const route = await routeResearchModel({
 		// Route on follow-up-aware text so "tell me more" keeps the prior topic's tools/model.
 		question: followUpQuery,
@@ -668,6 +682,12 @@ export async function runResearchAgent(options: {
 
 	if (!workers.length) {
 		const model = route.model || DEFAULT_RESEARCH_MODEL;
+		updateOllamaActivity(chatActivityId, {
+			step: `Running tools & reasoning (${model})`,
+			stepNumber: 2,
+			totalSteps: 3,
+			model,
+		});
 		const ran = await runToolAgentLoop({
 			model,
 			question: options.question,
@@ -679,7 +699,31 @@ export async function runResearchAgent(options: {
 			projectId,
 			knowledgeSnippets,
 			stream: options.stream,
-			onEvent: options.onEvent,
+			onEvent: (ev) => {
+				if (ev.type === 'tool_call') {
+					updateOllamaActivity(chatActivityId, {
+						step: `Calling tool: ${ev.tool} (${model})`,
+						stepNumber: 2,
+						totalSteps: 3,
+						model,
+					});
+				} else if (ev.type === 'thinking') {
+					updateOllamaActivity(chatActivityId, {
+						step: `Reasoning (${model})`,
+						stepNumber: 2,
+						totalSteps: 3,
+						model,
+					});
+				} else if (ev.type === 'content') {
+					updateOllamaActivity(chatActivityId, {
+						step: `Streaming answer (${model})`,
+						stepNumber: 3,
+						totalSteps: 3,
+						model,
+					});
+				}
+				options.onEvent?.(ev);
+			},
 		});
 		const shouldCheck =
 			ran.ok &&
@@ -687,6 +731,14 @@ export async function runResearchAgent(options: {
 			(route.pipeline === 'multi' ||
 				shouldHeuristicMulti(options.question) ||
 				/\b(fact[- ]?check|shell|nominee|fraud|fraudulent|straw[- ]?party)\b/i.test(options.question));
+		if (shouldCheck) {
+			updateOllamaActivity(chatActivityId, {
+				step: `Fact-checking answer (${route.factCheckModel})`,
+				stepNumber: 3,
+				totalSteps: 3,
+				model: route.factCheckModel || model,
+			});
+		}
 		const answer = shouldCheck
 			? await maybeFactCheckAnswer({
 					question: options.question,
@@ -742,6 +794,12 @@ export async function runResearchAgent(options: {
 	}
 
 	const mergeModel = route.mergeModel || route.model || DEFAULT_RESEARCH_MODEL;
+	updateOllamaActivity(chatActivityId, {
+		step: `Merging multi-worker findings (${mergeModel})`,
+		stepNumber: 3,
+		totalSteps: 3,
+		model: mergeModel,
+	});
 	const merged = await mergeWorkerAnswers({
 		question: options.question,
 		mergeModel,
@@ -787,4 +845,7 @@ export async function runResearchAgent(options: {
 		canvas: canvasMeta,
 		knowledge: knowledgeMeta,
 	};
+	} finally {
+		finishOllamaActivity(chatActivityId);
+	}
 }

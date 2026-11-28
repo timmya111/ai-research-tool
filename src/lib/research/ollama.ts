@@ -1,3 +1,5 @@
+import { finishOllamaActivity, startOllamaActivity } from '@/lib/research/ollamaActivityStore';
+
 export const DEFAULT_RESEARCH_MODEL = 'ornith:latest';
 export const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
 
@@ -281,6 +283,8 @@ export async function ollamaChat(options: {
 	baseUrl?: string;
 	/** Override RESEARCH_OLLAMA_NUM_CTX / default 32768 for this call. */
 	numCtx?: number;
+	/** Optional live UI label describing the current step for OllamaStatusBar. */
+	activityLabel?: string;
 }): Promise<{
 	message: OllamaChatMessage;
 	raw: unknown;
@@ -304,28 +308,38 @@ export async function ollamaChat(options: {
 	if (options.format !== undefined) payload.format = options.format;
 	if (options.think !== undefined) payload.think = options.think;
 
-	const res = await fetch(`${baseUrl}/api/chat`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(payload),
-		cache: 'no-store',
+	const actId = startOllamaActivity({
+		kind: 'ollama_call',
+		title: options.activityLabel || 'Ollama Inference',
+		step: options.activityLabel || `Generating response (${model})`,
+		model,
 	});
-	if (!res.ok) {
-		const text = await res.text().catch(() => '');
-		throw new Error(`ollama chat HTTP ${res.status}: ${text.slice(0, 400)}`);
+	try {
+		const res = await fetch(`${baseUrl}/api/chat`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload),
+			cache: 'no-store',
+		});
+		if (!res.ok) {
+			const text = await res.text().catch(() => '');
+			throw new Error(`ollama chat HTTP ${res.status}: ${text.slice(0, 400)}`);
+		}
+		const raw = (await res.json()) as Record<string, unknown>;
+		const rawMessage = (raw?.message || {}) as Record<string, unknown>;
+		const message: OllamaChatMessage = {
+			role: (rawMessage.role as OllamaChatMessage['role']) || 'assistant',
+			content: String(rawMessage.content || ''),
+			...(rawMessage.thinking != null && String(rawMessage.thinking).trim()
+				? { thinking: String(rawMessage.thinking) }
+				: {}),
+			...(Array.isArray(rawMessage.tool_calls) ? { tool_calls: rawMessage.tool_calls as OllamaToolCall[] } : {}),
+			...(rawMessage.tool_name != null ? { tool_name: String(rawMessage.tool_name) } : {}),
+		};
+		return { message, raw, stats: extractChatStats(raw) };
+	} finally {
+		finishOllamaActivity(actId);
 	}
-	const raw = (await res.json()) as Record<string, unknown>;
-	const rawMessage = (raw?.message || {}) as Record<string, unknown>;
-	const message: OllamaChatMessage = {
-		role: (rawMessage.role as OllamaChatMessage['role']) || 'assistant',
-		content: String(rawMessage.content || ''),
-		...(rawMessage.thinking != null && String(rawMessage.thinking).trim()
-			? { thinking: String(rawMessage.thinking) }
-			: {}),
-		...(Array.isArray(rawMessage.tool_calls) ? { tool_calls: rawMessage.tool_calls as OllamaToolCall[] } : {}),
-		...(rawMessage.tool_name != null ? { tool_name: String(rawMessage.tool_name) } : {}),
-	};
-	return { message, raw, stats: extractChatStats(raw) };
 }
 
 /**
@@ -344,6 +358,7 @@ export async function ollamaChatStream(options: {
 	onContentDelta?: (delta: string) => void;
 	onThinkingDelta?: (delta: string) => void;
 	onToolCall?: (call: OllamaToolCall) => void;
+	activityLabel?: string;
 }): Promise<{
 	message: OllamaChatMessage;
 	stats: OllamaChatStats;
@@ -366,87 +381,97 @@ export async function ollamaChatStream(options: {
 	if (options.format !== undefined) payload.format = options.format;
 	if (options.think !== undefined) payload.think = options.think;
 
-	const res = await fetch(`${baseUrl}/api/chat`, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(payload),
-		cache: 'no-store',
+	const actId = startOllamaActivity({
+		kind: 'ollama_call',
+		title: options.activityLabel || 'Ollama Streaming Chat',
+		step: options.activityLabel || `Streaming response (${model})`,
+		model,
 	});
-	if (!res.ok) {
-		const text = await res.text().catch(() => '');
-		throw new Error(`ollama chat stream HTTP ${res.status}: ${text.slice(0, 400)}`);
-	}
-	if (!res.body) {
-		const fallback = await ollamaChat(options);
-		if (fallback.message.thinking && options.onThinkingDelta) options.onThinkingDelta(fallback.message.thinking);
-		if (fallback.message.content && options.onContentDelta) options.onContentDelta(fallback.message.content);
-		for (const tc of fallback.message.tool_calls || []) options.onToolCall?.(tc);
-		return { message: fallback.message, stats: fallback.stats };
-	}
+	try {
+		const res = await fetch(`${baseUrl}/api/chat`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload),
+			cache: 'no-store',
+		});
+		if (!res.ok) {
+			const text = await res.text().catch(() => '');
+			throw new Error(`ollama chat stream HTTP ${res.status}: ${text.slice(0, 400)}`);
+		}
+		if (!res.body) {
+			const fallback = await ollamaChat(options);
+			if (fallback.message.thinking && options.onThinkingDelta) options.onThinkingDelta(fallback.message.thinking);
+			if (fallback.message.content && options.onContentDelta) options.onContentDelta(fallback.message.content);
+			for (const tc of fallback.message.tool_calls || []) options.onToolCall?.(tc);
+			return { message: fallback.message, stats: fallback.stats };
+		}
 
-	const reader = res.body.getReader();
-	const decoder = new TextDecoder();
-	let buf = '';
-	let role: OllamaChatMessage['role'] = 'assistant';
-	let content = '';
-	let thinking = '';
-	const toolCalls: OllamaToolCall[] = [];
-	let finalStats: OllamaChatStats = {};
+		const reader = res.body.getReader();
+		const decoder = new TextDecoder();
+		let buf = '';
+		let role: OllamaChatMessage['role'] = 'assistant';
+		let content = '';
+		let thinking = '';
+		const toolCalls: OllamaToolCall[] = [];
+		let finalStats: OllamaChatStats = {};
 
-	const handleLine = (line: string) => {
-		const trimmed = line.trim();
-		if (!trimmed) return;
-		let chunk: Record<string, unknown>;
-		try {
-			chunk = JSON.parse(trimmed) as Record<string, unknown>;
-		} catch {
-			return;
-		}
-		if (typeof chunk.error === 'string' && chunk.error) {
-			throw new Error(`ollama stream error: ${chunk.error}`);
-		}
-		const msg = (chunk.message || {}) as Record<string, unknown>;
-		if (msg.role) role = msg.role as OllamaChatMessage['role'];
-		if (typeof msg.thinking === 'string' && msg.thinking) {
-			thinking += msg.thinking;
-			options.onThinkingDelta?.(msg.thinking);
-		}
-		if (typeof msg.content === 'string' && msg.content) {
-			content += msg.content;
-			options.onContentDelta?.(msg.content);
-		}
-		if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
-			for (const tc of msg.tool_calls as OllamaToolCall[]) {
-				toolCalls.push(tc);
-				options.onToolCall?.(tc);
+		const handleLine = (line: string) => {
+			const trimmed = line.trim();
+			if (!trimmed) return;
+			let chunk: Record<string, unknown>;
+			try {
+				chunk = JSON.parse(trimmed) as Record<string, unknown>;
+			} catch {
+				return;
+			}
+			if (typeof chunk.error === 'string' && chunk.error) {
+				throw new Error(`ollama stream error: ${chunk.error}`);
+			}
+			const msg = (chunk.message || {}) as Record<string, unknown>;
+			if (msg.role) role = msg.role as OllamaChatMessage['role'];
+			if (typeof msg.thinking === 'string' && msg.thinking) {
+				thinking += msg.thinking;
+				options.onThinkingDelta?.(msg.thinking);
+			}
+			if (typeof msg.content === 'string' && msg.content) {
+				content += msg.content;
+				options.onContentDelta?.(msg.content);
+			}
+			if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+				for (const tc of msg.tool_calls as OllamaToolCall[]) {
+					toolCalls.push(tc);
+					options.onToolCall?.(tc);
+				}
+			}
+			if (chunk.done === true) {
+				finalStats = extractChatStats(chunk);
+			}
+		};
+
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			buf += decoder.decode(value, { stream: true });
+			let nl = buf.indexOf('\n');
+			while (nl !== -1) {
+				handleLine(buf.slice(0, nl));
+				buf = buf.slice(nl + 1);
+				nl = buf.indexOf('\n');
 			}
 		}
-		if (chunk.done === true) {
-			finalStats = extractChatStats(chunk);
-		}
-	};
+		buf += decoder.decode();
+		if (buf.trim()) handleLine(buf);
 
-	while (true) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		buf += decoder.decode(value, { stream: true });
-		let nl = buf.indexOf('\n');
-		while (nl !== -1) {
-			handleLine(buf.slice(0, nl));
-			buf = buf.slice(nl + 1);
-			nl = buf.indexOf('\n');
-		}
+		const message: OllamaChatMessage = {
+			role,
+			content,
+			...(thinking.trim() ? { thinking } : {}),
+			...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+		};
+		return { message, stats: finalStats };
+	} finally {
+		finishOllamaActivity(actId);
 	}
-	buf += decoder.decode();
-	if (buf.trim()) handleLine(buf);
-
-	const message: OllamaChatMessage = {
-		role,
-		content,
-		...(thinking.trim() ? { thinking } : {}),
-		...(toolCalls.length ? { tool_calls: toolCalls } : {}),
-	};
-	return { message, stats: finalStats };
 }
 
 export type OllamaDecisionQuestion = {

@@ -3603,6 +3603,10 @@ export const MAJOR_IDENTITY_SCHEMES = [
 	'ticker',
 	'irs_ein',
 	'cusip',
+	'orcid',
+	'wikidata',
+	'us_passport',
+	'driver_license',
 ] as const;
 
 export type MajorIdentityScheme = (typeof MAJOR_IDENTITY_SCHEMES)[number];
@@ -3632,7 +3636,7 @@ export function getMajorIdentityMap(
        FROM profile_identifiers i
        JOIN profiles p ON p.id = i.profile_id
        WHERE i.profile_id = ?
-         AND lower(i.scheme) IN ('finra_crd','sec_cik','ticker','irs_ein','cusip')`,
+         AND lower(i.scheme) IN ('finra_crd','sec_cik','ticker','irs_ein','cusip','orcid','wikidata','us_passport','driver_license')`,
 		)
 		.all(profileId) as Array<{ scheme?: string; value?: string; exchange?: string | null }>;
 	for (const r of rows) {

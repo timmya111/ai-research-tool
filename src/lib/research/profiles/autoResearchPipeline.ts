@@ -39,6 +39,7 @@ import {
 	evaluateIdentityMatch,
 	hasStrongLocationAlignments,
 } from '@/lib/research/profiles/identity';
+import { verifyPersonIdentityWithOllama } from '@/lib/research/profiles/ollamaIdentityVerify';
 import {
 	classifyOrgType,
 	makeProfileSlug,
@@ -80,6 +81,11 @@ import {
 	ollamaDecide,
 	ollamaTags,
 } from '@/lib/research/ollama';
+import {
+	finishOllamaActivity,
+	startOllamaActivity,
+	updateOllamaActivity,
+} from '@/lib/research/ollamaActivity';
 import {
 	RESEARCH_AUTO_MODEL,
 	routeResearchModel,
@@ -276,6 +282,9 @@ export type AutoResearchStatus = {
 	startedAt: string;
 	finishedAt?: string;
 	model?: string | null;
+	currentStep?: string | null;
+	stepNumber?: number | null;
+	totalSteps?: number | null;
 	stages: {
 		localValidation: {
 			enrichValidatedSources: number;
@@ -1207,15 +1216,41 @@ async function crawlInternetForProfile(
 }> {
 	const name = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
 	const primaryLoc = detail.locations[0];
-	const countyHint = (primaryLoc?.county || localDeeds[0]?.county || '').trim();
-	const stateInfo = expandUsStateName(primaryLoc?.state || (countyHint ? 'OK' : ''));
-	const stateFull = stateInfo.full || (countyHint ? 'Oklahoma' : '');
+	// Also pull county/state & site context (e.g. dam, pond, lake, ranch) from linked region profiles when researching a person
+	let linkedSiteName = '';
+	let linkedSiteCounty = '';
+	let linkedSiteState = '';
+	let linkedSiteRiver = '';
+	if (detail.profile.profileType === 'person') {
+		for (const lnk of detail.links || []) {
+			const peerType = lnk.fromProfileId === detail.profile.id ? lnk.toType : lnk.fromType;
+			const peerId = lnk.fromProfileId === detail.profile.id ? lnk.toProfileId : lnk.fromProfileId;
+			if (peerType !== 'region' || !peerId) continue;
+			const peerDetail = getProfileDetail(peerId);
+			if (!peerDetail) continue;
+			const pm = (peerDetail.profile.metadata || {}) as Record<string, unknown>;
+			linkedSiteName = peerDetail.profile.name
+				.replace(/\s*\([^)]*\)\s*$/, '')
+				.replace(/\b(?:dam|no\.?\s*\d+|#\d+)\b/gi, ' ')
+				.replace(/\s+/g, ' ')
+				.trim();
+			linkedSiteCounty = String(pm.county || peerDetail.locations[0]?.county || '').trim();
+			linkedSiteState = String(pm.stateAbbrev || pm.state || peerDetail.locations[0]?.state || '').trim();
+			linkedSiteRiver = String(pm.river || '').replace(/^tr-/i, '').trim();
+			break;
+		}
+	}
+	const countyHint = (primaryLoc?.county || localDeeds[0]?.county || linkedSiteCounty || '').trim();
+	const stateInfo = expandUsStateName(primaryLoc?.state || linkedSiteState || (localDeeds.length ? 'OK' : ''));
+	const stateFull = stateInfo.full || (localDeeds.length ? 'Oklahoma' : '');
 	const stateAbbrev = stateInfo.abbrev;
 	const cityHint = (primaryLoc?.city || '').trim();
 	const locHint = [cityHint, countyHint, stateFull].filter(Boolean).slice(0, 2).join(' ') || '';
 	const quoted = `"${name.replace(/"/g, '')}"`;
 	const nameNoMiddle = name.replace(/\s+[A-Z]\.?\s+/g, ' ').replace(/\s+/g, ' ').trim();
-	const isPersonWithDeeds = detail.profile.profileType === 'person' && (localDeeds.length > 0 || Boolean(countyHint));
+	const isPersonWithDeeds =
+		detail.profile.profileType === 'person' &&
+		(localDeeds.length > 0 || Boolean(countyHint) || Boolean(linkedSiteName));
 
 	// Collect distinct alternate / other names (e.g. maiden/married names or recorder variants)
 	const altNameVariants: string[] = [];
@@ -1267,11 +1302,16 @@ async function crawlInternetForProfile(
 		const cueParts = [
 			countyHint ? `"${countyHint}"` : '',
 			subdivTownHint ? `"${subdivTownHint}"` : '',
-			'residence',
-			'address',
+			linkedSiteName && linkedSiteName.length >= 4 ? `"${linkedSiteName.replace(/"/g, '')}"` : '',
+			linkedSiteRiver && linkedSiteRiver.length >= 4 ? `"${linkedSiteRiver.replace(/"/g, '')}"` : '',
+			'deed',
 			'property',
+			'ranch',
+			'dam',
+			'lake',
+			'pond',
+			'residence',
 			'obituary',
-			'patent',
 		].filter(Boolean);
 		queries.push({
 			q: `${nameGroup} "${stateFull || 'Oklahoma'}" (${cueParts.join(' OR ')})`.replace(/\s+/g, ' ').trim(),
@@ -1735,7 +1775,16 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		if (normalizeText(name) === selfNorm) continue;
 		if (NEWS_OUTLET_SKIP_RE.test(name) || GEO_OR_CONCEPT_SKIP_RE.test(name)) continue;
 		if (isGeneralTermEntity(name, pType)) continue;
-		if (pType === 'person' && !/\s/.test(name)) continue;
+		// Never create single-word person, region, or historic_event profiles (strip honorifics first for people)
+		if (pType === 'person') {
+			const withoutHonorific = name
+				.replace(/^(?:mr|mrs|ms|miss|dr|prof|judge|justice|chief\s+justice|associate\s+justice|sen|rep|gov|gen|lt\s*gen|maj\s*gen|brig\s*gen|col|lt\s*col|maj|capt|lt|sgt|rev|hon|sir|lord|lady)\.?\s+/i, '')
+				.trim();
+			const nameTokens = withoutHonorific.split(/\s+/).filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
+			if (nameTokens.length < 2) continue;
+		} else if ((pType === 'region' || pType === 'historic_event') && !/\s/.test(name)) {
+			continue;
+		}
 		if (
 			/^(?:the\s+)?(?:united states|u\.s\.|uk|britain|israel|egypt|texas|oklahoma|china|russia|iran|europe|eu|european union|gaza|cairo)$/i.test(
 				name,
@@ -2022,8 +2071,10 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		score: number;
 		hasSharedId: boolean;
 		evalRes: ReturnType<typeof evaluateIdentityMatch>;
+		ollamaRationale?: string | null;
 	} | null = null;
 	let ambiguousDetail: ProfileDetail | null = null;
+	let ambiguousEval: ReturnType<typeof evaluateIdentityMatch> | null = null;
 
 	for (const pid of candidateIds) {
 		const detail = getProfileDetail(pid);
@@ -2046,6 +2097,48 @@ async function matchUpdateOrCreateDiscoveredEntity(
 			}
 		} else if (evalRes.decision === 'name_only_note' || exactName) {
 			ambiguousDetail = detail;
+			ambiguousEval = evalRes;
+		}
+	}
+
+	// Ollama strict person identity verification gate (runs on contextual/borderline person matches without a shared strict ID)
+	if (entity.profileType === 'person') {
+		if (bestMatch && !bestMatch.hasSharedId) {
+			const audit = await verifyPersonIdentityWithOllama({
+				profileDetail: bestMatch.detail,
+				candidate: candInput,
+				precomputedEval: bestMatch.evalRes,
+			});
+			if (audit.decision === 'reject') {
+				bestMatch = null;
+			} else if (audit.decision === 'name_only_note') {
+				ambiguousDetail = bestMatch.detail;
+				ambiguousEval = bestMatch.evalRes;
+				bestMatch = null;
+			} else {
+				bestMatch.ollamaRationale = `Ollama verified (${Math.round(audit.confidence * 100)}%): ${audit.matchedSignals.slice(0, 3).join('; ')}`;
+			}
+		} else if (!bestMatch && ambiguousDetail && ambiguousEval && ambiguousEval.decision !== 'reject') {
+			const audit = await verifyPersonIdentityWithOllama({
+				profileDetail: ambiguousDetail,
+				candidate: candInput,
+				precomputedEval: ambiguousEval,
+			});
+			if (audit.decision === 'validated_merge') {
+				bestMatch = {
+					detail: ambiguousDetail,
+					score: Math.max(ambiguousEval.score, audit.confidence),
+					hasSharedId: false,
+					evalRes: {
+						...ambiguousEval,
+						decision: 'validated_merge',
+						score: audit.confidence,
+						rationale: audit.rationale,
+					},
+					ollamaRationale: `Ollama verified (${Math.round(audit.confidence * 100)}%): ${audit.matchedSignals.slice(0, 3).join('; ')}`,
+				};
+				ambiguousDetail = null;
+			}
 		}
 	}
 
@@ -2088,7 +2181,9 @@ async function matchUpdateOrCreateDiscoveredEntity(
 			status: 'observed',
 			confidence: Math.max(0.8, Math.min(0.98, bestMatch.score || 0.85)),
 			sourceCorpus: PIPELINE_CORPUS,
-			evidenceNote: entity.milestone || `Discovered from ${parentDetail.profile.name}`,
+			evidenceNote: [entity.milestone || `Discovered from ${parentDetail.profile.name}`, bestMatch.ollamaRationale || '']
+				.filter(Boolean)
+				.join(' · '),
 		});
 		if (existing.profileType === 'person' && entity.affiliation) {
 			try {
@@ -2362,6 +2457,9 @@ export async function runAutoProfileResearchPipeline(
 		trigger: opts.trigger || 'update',
 		startedAt: new Date().toISOString(),
 		model: null,
+		currentStep: 'Initializing auto-research pipeline',
+		stepNumber: 1,
+		totalSteps: 6,
 		stages: {
 			localValidation: {
 				enrichValidatedSources: 0,
@@ -2394,10 +2492,33 @@ export async function runAutoProfileResearchPipeline(
 		error: null,
 	};
 
+	const initialDetail = getProfileDetail(profileId);
+	const activityId = startOllamaActivity({
+		kind: 'auto_research',
+		title: initialDetail?.profile?.name ? `Auto-Research: ${initialDetail.profile.name}` : 'Profile Auto-Research',
+		step: 'Selecting Ollama model',
+		stepNumber: 1,
+		totalSteps: 6,
+		targetSlug: initialDetail?.profile?.slug || null,
+	});
+	const setStep = (stepNumber: number, stepLabel: string, model?: string | null) => {
+		status.stepNumber = stepNumber;
+		status.totalSteps = 6;
+		status.currentStep = stepLabel;
+		if (model !== undefined) status.model = model;
+		updateOllamaActivity(activityId, {
+			step: stepLabel,
+			stepNumber,
+			totalSteps: 6,
+			...(model !== undefined ? { model } : {}),
+		});
+		saveStatusMetadata(profileId, status);
+	};
+
 	saveStatusMetadata(profileId, status);
 
 	try {
-		let detail = getProfileDetail(profileId);
+		let detail = initialDetail || getProfileDetail(profileId);
 		if (!detail) {
 			status.status = 'failed';
 			status.error = 'Profile not found';
@@ -2406,6 +2527,7 @@ export async function runAutoProfileResearchPipeline(
 		}
 
 		// 1. Resolve "auto" Ollama model using existing orchestrator
+		setStep(1, 'Selecting Ollama model');
 		const tags = await ollamaTags();
 		const route = await routeResearchModel({
 			question: `Research and extract dated milestones and named entities for ${detail.profile.name}`,
@@ -2415,6 +2537,7 @@ export async function runAutoProfileResearchPipeline(
 		status.model = autoModel;
 
 		// 2. Stage 1 — Local validation checks (built-in enrichProfile + DB duplicate/RSS cross-checks)
+		setStep(2, 'Local validation, deeds & RSS cross-checks', autoModel);
 		if (!opts.skipLocalEnrich) {
 			try {
 				const enrichReport = await enrichProfile(profileId, {
@@ -2439,6 +2562,7 @@ export async function runAutoProfileResearchPipeline(
 		status.stages.localValidation.rssFeedHits = rssStateHits.length;
 
 		// 3. Stage 2 — External & Local Offline Wikipedia / Wikidata / ProPublica APIs
+		setStep(3, 'Looking up Wikipedia, Wikidata, ProPublica & TX SOS', autoModel);
 		let wikiHit = await lookupVerifiedWikipediaForProfile(detail);
 		if (!wikiHit) {
 			try {
@@ -2540,6 +2664,7 @@ export async function runAutoProfileResearchPipeline(
 		const localDeeds = gatherLocalDeedsForProfile(detail);
 
 		// 4. Stage 3 — New Internet Crawl for websites, PDFs, and data layers (person/deed-aware when applicable)
+		setStep(4, 'Crawling websites, PDFs & public data layers', autoModel);
 		const crawl = await crawlInternetForProfile(detail, localDeeds);
 		status.stages.internetCrawl.queriesRun = crawl.queriesRun;
 		status.stages.internetCrawl.urlsCrawled = crawl.resources.length;
@@ -2638,6 +2763,7 @@ export async function runAutoProfileResearchPipeline(
 		}
 
 		// 5. Stage 4 — Ollama "auto" extraction of milestones, analytical notes & discovered named entities
+		setStep(5, `Synthesizing timeline & entities via Ollama (${autoModel})`, autoModel);
 		const extracted = await extractMilestonesAndEntitiesWithAutoModel(
 			detail,
 			bundleParts.join('\n\n'),
@@ -2801,6 +2927,7 @@ export async function runAutoProfileResearchPipeline(
 		}
 
 		// 6. Stage 5 — Strong ID + Fuzzy Name Matching → update or create profiles for discovered names
+		setStep(6, `Verifying & linking ${extracted.entities.length} discovered entities`, autoModel);
 		detail = getProfileDetail(profileId) || detail;
 		status.stages.entitiesDiscovered.extracted = extracted.entities.length;
 		for (const ent of extracted.entities) {
@@ -2824,16 +2951,19 @@ export async function runAutoProfileResearchPipeline(
 		}
 
 		status.status = 'completed';
+		status.currentStep = null;
 		status.finishedAt = new Date().toISOString();
 		saveStatusMetadata(profileId, status);
 		return status;
 	} catch (error: unknown) {
 		status.status = 'failed';
+		status.currentStep = null;
 		status.error = error instanceof Error ? error.message : String(error);
 		status.finishedAt = new Date().toISOString();
 		saveStatusMetadata(profileId, status);
 		return status;
 	} finally {
+		finishOllamaActivity(activityId);
 		state.running.delete(profileId);
 		state.lastFinishedAt.set(profileId, Date.now());
 	}

@@ -29,6 +29,7 @@ import {
 	searchProfilesTool,
 	upsertProfileTool,
 } from '@/lib/research/profileAlignmentTools';
+import { verifyPersonIdentityTool } from '@/lib/research/profiles/ollamaIdentityVerify';
 import { ensureDefaultProject, listProjectsLite } from '@/lib/research/knowledge/projects';
 import { retrieve } from '@/lib/research/knowledge/retrieve';
 import type { KnowledgeSourceType } from '@/lib/research/knowledge/types';
@@ -52,6 +53,7 @@ export type ResearchToolName =
 	| 'find_profile_alignments'
 	| 'enrich_profile'
 	| 'upsert_profile'
+	| 'verify_person_identity'
 	| 'search_concealment_scrubs'
 	| 'search_twdb_trinity'
 	| 'search_digital_earth'
@@ -213,6 +215,37 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					limit: { type: 'number', description: 'Max hits (default 20, max 40)' },
 				},
 				required: [],
+			},
+		},
+	},
+	{
+		type: 'function' as const,
+		function: {
+			name: 'verify_person_identity',
+			description:
+				'Run strict multi-signal person identity verification (deterministic strict ID / middle-initial / lifespan conflict checks + local Ollama forensic crosswalk) to determine whether a candidate person mention (e.g. a dam owner, county deed grantor/grantee, or article mention with a common name like "Bob Simpson") truly matches an existing person profile. Returns verdict (verified_same_person | different_person | needs_more_evidence), confidence, commonNameRisk, matchedSignals, conflicts, verificationGaps, and rationale. Never merges on name-only or single weak geo matches.',
+			parameters: {
+				type: 'object',
+				properties: {
+					profile: { type: 'string', description: 'Existing profile id, slug (e.g. person:bob-r-simpson), or name' },
+					candidateName: { type: 'string', description: 'Candidate person name from the deed/dam/source record' },
+					candidateContext: { type: 'string', description: 'Full factual context from the candidate record (dam/ranch/deed details, river, county, state, employer, entities)' },
+					candidateCounty: { type: 'string', description: 'Optional county (e.g. Palo Pinto County)' },
+					candidateState: { type: 'string', description: 'Optional state (e.g. TX or Texas)' },
+					candidateFirms: { type: 'array', items: { type: 'string' }, description: 'Optional associated firms/entities/ranches' },
+					candidateIdentifiers: {
+						type: 'array',
+						items: {
+							type: 'object',
+							properties: {
+								scheme: { type: 'string' },
+								value: { type: 'string' },
+							},
+						},
+						description: 'Optional strict identifiers (finra_crd, orcid, wikidata, okcr_instrument, source_id)',
+					},
+				},
+				required: ['profile', 'candidateName', 'candidateContext'],
 			},
 		},
 	},
@@ -1574,6 +1607,9 @@ export function selectResearchToolsForQuestion(
 	if (aboutNodeGraph || /\b(canvas|node\s*graph|on[- ]?screen|graph\s+snapshot)\b/.test(q)) {
 		selected.add('inspect_canvas_graph');
 	}
+	if (/\b(verify|same\s+person|namesake|identity|merge|deed|dam|ranch|owner|crosswalk|match|bob\s+simpson|middle\s+initial)\b/.test(q)) {
+		selected.add('verify_person_identity');
+	}
 	if (/\b(finra|crd|brokercheck|adviserinfo|sec\b|broker|roster|registered|firm\s+connection|unclaimed|shell|nominee)\b/.test(q)) {
 		selected.add('search_finra_sidecar');
 		selected.add('lookup_brokercheck');
@@ -1815,6 +1851,26 @@ export async function runResearchTool(
 			cautionTier: args.cautionTier != null ? String(args.cautionTier) : undefined,
 			minScore: args.minScore as number | undefined,
 			limit: args.limit as number | undefined,
+		});
+	}
+
+	if (tool === 'verify_person_identity') {
+		const candidateIdentifiers = Array.isArray(args.candidateIdentifiers)
+			? (args.candidateIdentifiers as Array<Record<string, unknown>>)
+					.filter((i) => i?.scheme && i?.value)
+					.map((i) => ({ scheme: String(i.scheme), value: String(i.value) }))
+			: undefined;
+		const candidateFirms = Array.isArray(args.candidateFirms)
+			? args.candidateFirms.map(String)
+			: undefined;
+		return verifyPersonIdentityTool({
+			profile: String(args.profile || ''),
+			candidateName: String(args.candidateName || ''),
+			candidateContext: String(args.candidateContext || ''),
+			candidateCounty: args.candidateCounty != null ? String(args.candidateCounty) : undefined,
+			candidateState: args.candidateState != null ? String(args.candidateState) : undefined,
+			candidateFirms,
+			candidateIdentifiers,
 		});
 	}
 

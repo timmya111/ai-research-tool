@@ -119,6 +119,11 @@
 		"profiles:import-lippe-biesterfeld": "node scripts/import-lippe-biesterfeld-dutch-royals.mjs",
 		"profiles:import-dallas-elite": "node scripts/import-dallas-elite.mjs",
 		"profiles:backfill-bryan-oil-ids": "node scripts/backfill-bryan-oil-ids.mjs",
+		"dams:import-nid": "node scripts/import-us-dams-nid.mjs",
+		"dams:ollama-worker": "node scripts/enrich-us-dams-ollama.mjs",
+		"bridges:download": "node scripts/download-us-bridges-feeds.mjs",
+		"bridges:import": "node scripts/import-us-bridges-nbi.mjs",
+		"bridges:ollama-worker": "node scripts/enrich-us-bridges-ollama.mjs",
 		"mcp:research": "node scripts/mcp-research-server.mjs"
 	},
 	"dependencies": {

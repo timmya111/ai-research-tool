@@ -374,10 +374,282 @@ function lookupHistoricEventByUrl(
 	return null;
 }
 
+type SourceProfileCorroborationCtx = {
+	id: string;
+	name: string;
+	profileType: string;
+	nameCores: string[];
+	counties: Set<string>;
+	cities: Set<string>;
+	states: Set<string>;
+	river: string | null;
+	linkedPeerIds: Set<string>;
+	confirmedAlignedIds: Set<string>;
+};
+
+const US_STATE_ABBREV_MAP: Record<string, string> = {
+	alabama: 'al', alaska: 'ak', arizona: 'az', arkansas: 'ar', california: 'ca',
+	colorado: 'co', connecticut: 'ct', delaware: 'de', 'district of columbia': 'dc',
+	florida: 'fl', georgia: 'ga', hawaii: 'hi', idaho: 'id', illinois: 'il',
+	indiana: 'in', iowa: 'ia', kansas: 'ks', kentucky: 'ky', louisiana: 'la',
+	maine: 'me', maryland: 'md', massachusetts: 'ma', michigan: 'mi', minnesota: 'mn',
+	mississippi: 'ms', missouri: 'mo', montana: 'mt', nebraska: 'ne', nevada: 'nv',
+	'new hampshire': 'nh', 'new jersey': 'nj', 'new mexico': 'nm', 'new york': 'ny',
+	'north carolina': 'nc', 'north dakota': 'nd', ohio: 'oh', oklahoma: 'ok',
+	oregon: 'or', pennsylvania: 'pa', 'rhode island': 'ri', 'south carolina': 'sc',
+	'south dakota': 'sd', tennessee: 'tn', texas: 'tx', utah: 'ut', vermont: 'vt',
+	virginia: 'va', washington: 'wa', 'west virginia': 'wv', wisconsin: 'wi', wyoming: 'wy',
+};
+
+function normStateCode(raw: unknown): string {
+	const s = String(raw || '').trim().toLowerCase();
+	if (!s) return '';
+	if (s.length === 2) return s;
+	return US_STATE_ABBREV_MAP[s] || s;
+}
+
+function normCountyStem(raw: unknown): string {
+	return String(raw || '')
+		.toLowerCase()
+		.replace(/\b(?:county|parish|borough)\b/g, '')
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+}
+
+function buildSourceCorroborationCtx(
+	db: DatabaseSync,
+	sourceProfileId: string | null | undefined,
+): SourceProfileCorroborationCtx | null {
+	if (!sourceProfileId) return null;
+	const row = db
+		.prepare('SELECT id, name, profile_type, metadata_json FROM profiles WHERE id = ? LIMIT 1')
+		.get(sourceProfileId) as Record<string, unknown> | undefined;
+	if (!row?.id) return null;
+
+	const id = String(row.id);
+	const name = String(row.name || '').trim();
+	const profileType = String(row.profile_type || '').trim();
+	let meta: Record<string, unknown> = {};
+	try {
+		if (row.metadata_json) meta = JSON.parse(String(row.metadata_json)) as Record<string, unknown>;
+	} catch {
+		meta = {};
+	}
+
+	const counties = new Set<string>();
+	const cities = new Set<string>();
+	const states = new Set<string>();
+	const pushLoc = (city: unknown, county: unknown, state: unknown) => {
+		const st = normStateCode(state);
+		const co = normCountyStem(county);
+		const ci = normTimelineTitle(String(city || ''));
+		if (st) states.add(st);
+		if (co) counties.add(st ? `${co}|${st}` : co);
+		if (ci && st) cities.add(`${ci}|${st}`);
+	};
+	pushLoc(meta.city, meta.county, meta.stateAbbrev || meta.state);
+
+	const locRows = db
+		.prepare('SELECT city, county, state FROM profile_locations WHERE profile_id = ? LIMIT 12')
+		.all(id) as Array<Record<string, unknown>>;
+	for (const l of locRows) pushLoc(l.city, l.county, l.state);
+
+	const linkedPeerIds = new Set<string>();
+	const linkRows = db
+		.prepare('SELECT from_profile_id, to_profile_id FROM profile_links WHERE from_profile_id = ? OR to_profile_id = ? LIMIT 200')
+		.all(id, id) as Array<Record<string, unknown>>;
+	for (const lr of linkRows) {
+		const f = String(lr.from_profile_id || '');
+		const t = String(lr.to_profile_id || '');
+		if (f && f !== id) linkedPeerIds.add(f);
+		if (t && t !== id) linkedPeerIds.add(t);
+	}
+
+	const confirmedAlignedIds = new Set<string>();
+	try {
+		const alignRows = db
+			.prepare(
+				`SELECT left_profile_id, right_profile_id FROM alignment_candidates
+         WHERE status = 'confirmed' AND (left_profile_id = ? OR right_profile_id = ?) LIMIT 60`,
+			)
+			.all(id, id) as Array<Record<string, unknown>>;
+		for (const ar of alignRows) {
+			const l = String(ar.left_profile_id || '');
+			const r = String(ar.right_profile_id || '');
+			if (l && l !== id) confirmedAlignedIds.add(l);
+			if (r && r !== id) confirmedAlignedIds.add(r);
+		}
+	} catch {
+		/* non-fatal */
+	}
+
+	const nameCores: string[] = [];
+	const pushCore = (s: string) => {
+		const n = normTimelineTitle(s);
+		if (n.length >= 5 && !nameCores.includes(n)) nameCores.push(n);
+	};
+	const strippedName = name.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+	pushCore(strippedName);
+	const siteStem = strippedName
+		.replace(/\b(?:dam|lock and dam|reservoir|lake|pond|levee|no\.?\s*\d+|#\d+)\b/gi, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (siteStem.length >= 5) pushCore(siteStem);
+	const riverRaw = String(meta.river || '').replace(/^tr-/i, '').trim();
+	const river = riverRaw.length >= 5 && !/^n\/a$/i.test(riverRaw) ? normTimelineTitle(riverRaw) : null;
+
+	return {
+		id,
+		name,
+		profileType,
+		nameCores,
+		counties,
+		cities,
+		states,
+		river,
+		linkedPeerIds,
+		confirmedAlignedIds,
+	};
+}
+
+/**
+ * Strict person-entity validation: NEVER auto-link a `person` profile on a bare name/alias
+ * match alone. Requires concrete corroboration via an existing link/confirmed alignment,
+ * public-record county deed or county+state / city+state overlap, shared linked organization,
+ * or non-FINRA biographical text explicitly referencing the source profile/site context.
+ */
+function isCorroboratedPersonMatch(
+	db: DatabaseSync,
+	personId: string,
+	sourceCtx: SourceProfileCorroborationCtx | null,
+): boolean {
+	if (!sourceCtx) return false;
+	if (sourceCtx.linkedPeerIds.has(personId) || sourceCtx.confirmedAlignedIds.has(personId)) {
+		return true;
+	}
+
+	// Strict multi-signal contextual corroboration for unlinked `person` profiles:
+	// Count distinct independent signals (location, deed/public-record, shared org, direct bio/site mention).
+	// Require >= 2 distinct signals OR a direct public-record deed mentioning the specific site/river/entity!
+	let signalCount = 0;
+	let hasDirectDeedSiteMatch = false;
+	let hasGeoMatch = false;
+
+	if (sourceCtx.counties.size > 0 || sourceCtx.cities.size > 0) {
+		const pLocs = db
+			.prepare('SELECT city, county, state, raw FROM profile_locations WHERE profile_id = ? LIMIT 15')
+			.all(personId) as Array<Record<string, unknown>>;
+		for (const pl of pLocs) {
+			const st = normStateCode(pl.state);
+			const co = normCountyStem(pl.county);
+			const ci = normTimelineTitle(String(pl.city || ''));
+			if (co && ((st && sourceCtx.counties.has(`${co}|${st}`)) || sourceCtx.counties.has(co))) {
+				hasGeoMatch = true;
+				break;
+			}
+			if (ci && st && sourceCtx.cities.has(`${ci}|${st}`)) {
+				hasGeoMatch = true;
+				break;
+			}
+			const rawNorm = normTimelineTitle(String(pl.raw || ''));
+			if (rawNorm && st && sourceCtx.states.has(st)) {
+				for (const cKey of sourceCtx.counties) {
+					const cStem = cKey.split('|')[0] || '';
+					if (cStem.length >= 4 && rawNorm.includes(cStem)) {
+						hasGeoMatch = true;
+						break;
+					}
+				}
+			}
+			if (hasGeoMatch) break;
+		}
+	}
+	if (hasGeoMatch) signalCount += 1;
+
+	let hasDeedGeoMatch = false;
+	const deedRows = db
+		.prepare(
+			`SELECT title, summary, geo_label FROM timeline_entries
+       WHERE profile_id = ?
+         AND (angle = 'land_records' OR source_corpus LIKE '%deed%' OR source_corpus LIKE '%okcr%')
+       LIMIT 25`,
+		)
+		.all(personId) as Array<Record<string, unknown>>;
+	for (const dr of deedRows) {
+		const hay = normTimelineTitle(`${dr.title || ''} ${dr.summary || ''} ${dr.geo_label || ''}`);
+		if (!hay) continue;
+		for (const core of sourceCtx.nameCores) {
+			if (core.length >= 6 && hay.includes(core)) {
+				hasDirectDeedSiteMatch = true;
+				break;
+			}
+		}
+		if (sourceCtx.river && hay.includes(sourceCtx.river)) {
+			hasDirectDeedSiteMatch = true;
+		}
+		if (hasDirectDeedSiteMatch) break;
+		for (const cKey of sourceCtx.counties) {
+			const [cStem, st] = cKey.split('|');
+			if (cStem && cStem.length >= 4 && hay.includes(cStem)) {
+				if (
+					!st ||
+					sourceCtx.states.size === 0 ||
+					hay.includes(st) ||
+					!/\b(?:al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)\b/.test(
+						hay,
+					)
+				) {
+					hasDeedGeoMatch = true;
+				}
+			}
+		}
+	}
+	if (hasDirectDeedSiteMatch) return true;
+	if (hasDeedGeoMatch) signalCount += 1;
+
+	let hasSharedOrg = false;
+	if (sourceCtx.linkedPeerIds.size > 0 && sourceCtx.linkedPeerIds.size <= 60) {
+		const pLinks = db
+			.prepare('SELECT from_profile_id, to_profile_id FROM profile_links WHERE from_profile_id = ? OR to_profile_id = ? LIMIT 80')
+			.all(personId, personId) as Array<Record<string, unknown>>;
+		for (const pl of pLinks) {
+			const other = String(pl.from_profile_id) === personId ? String(pl.to_profile_id) : String(pl.from_profile_id);
+			if (other && sourceCtx.linkedPeerIds.has(other)) {
+				hasSharedOrg = true;
+				break;
+			}
+		}
+	}
+	if (hasSharedOrg) signalCount += 1;
+
+	const pRow = db
+		.prepare('SELECT summary FROM profiles WHERE id = ? LIMIT 1')
+		.get(personId) as { summary?: string } | undefined;
+	const summaryRaw = String(pRow?.summary || '').trim();
+	// Never auto-link a FINRA-only broker stub on contextual text alone
+	if (summaryRaw && !/^FINRA\/SEC registered individual\b/i.test(summaryRaw)) {
+		const summaryNorm = normTimelineTitle(summaryRaw.slice(0, 4000));
+		let bioMentionsSite = false;
+		for (const core of sourceCtx.nameCores) {
+			if (core.length >= 6 && summaryNorm.includes(core)) {
+				bioMentionsSite = true;
+				break;
+			}
+		}
+		if (!bioMentionsSite && sourceCtx.river && sourceCtx.river.length >= 6 && summaryNorm.includes(sourceCtx.river)) {
+			bioMentionsSite = true;
+		}
+		if (bioMentionsSite) signalCount += 1;
+	}
+
+	return signalCount >= 2;
+}
+
 function lookupAnyProfileByTitle(
 	db: DatabaseSync,
 	rawTitle: string,
 	excludeProfileId?: string | null,
+	sourceCtx?: SourceProfileCorroborationCtx | null,
 ): LinkedHistoricEventHit | null {
 	const cleaned = String(rawTitle || '')
 		.replace(/^\[[^\]]+\]\s*/, '')
@@ -402,15 +674,35 @@ function lookupAnyProfileByTitle(
 		pushVar(`The ${noParen}`);
 	}
 
+	const resolvedSourceCtx = sourceCtx !== undefined ? sourceCtx : buildSourceCorroborationCtx(db, excludeProfileId);
+
+	const acceptRow = (row: Record<string, unknown>): LinkedHistoricEventHit | null => {
+		if (!row?.id) return null;
+		const pid = String(row.id);
+		const pType = String(row.profile_type || '');
+		if (pType === 'person' && !isCorroboratedPersonMatch(db, pid, resolvedSourceCtx)) {
+			return null;
+		}
+		return { id: pid, slug: String(row.slug), name: String(row.name) };
+	};
+
 	for (const candidate of variants) {
 		const norm = normTimelineTitle(candidate);
 		const isUpperAcronym = /^[A-Z][A-Z0-9&-]{1,7}$/.test(candidate);
 		if (norm.length < 3 && !isUpperAcronym) continue;
+		if (
+			isUpperAcronym &&
+			/^(?:NID|ID|NO|NA|US|USA|GIS|GPS|URL|PDF|CSV|SQL|API|MAX|MIN|AVG|REF|ZIP|FIPS|EIN|CRD|CIK|ELEV|LAT|LON|FT|AC|MI|KM|SQ)$/.test(
+				candidate,
+			)
+		) {
+			continue;
+		}
 
-		// 1. Exact name / normalized_name / alias match (fast & highest confidence)
-		const exact = db
+		// 1. Exact name / normalized_name / alias match (check up to 12 rows so corroborated person or non-person wins)
+		const exactRows = db
 			.prepare(
-				`SELECT id, slug, name FROM profiles
+				`SELECT id, slug, name, profile_type FROM profiles
          WHERE status IN ('active', 'pinned')
            AND (? IS NULL OR id != ?)
            AND (lower(name) = lower(?) OR normalized_name = ?)
@@ -419,20 +711,20 @@ function lookupAnyProfileByTitle(
            CASE profile_type
              WHEN 'region' THEN 0
              WHEN 'historic_event' THEN 1
+             WHEN 'person' THEN 3
              ELSE 2
            END ASC
-         LIMIT 1`,
+         LIMIT 12`,
 			)
-			.get(excludeProfileId || null, excludeProfileId || null, candidate, norm) as
-			| Record<string, unknown>
-			| undefined;
-		if (exact?.id) {
-			return { id: String(exact.id), slug: String(exact.slug), name: String(exact.name) };
+			.all(excludeProfileId || null, excludeProfileId || null, candidate, norm) as Array<Record<string, unknown>>;
+		for (const r of exactRows) {
+			const hit = acceptRow(r);
+			if (hit) return hit;
 		}
 
-		const aliasHit = db
+		const aliasRows = db
 			.prepare(
-				`SELECT p.id, p.slug, p.name
+				`SELECT p.id, p.slug, p.name, p.profile_type
          FROM profile_aliases pa
          JOIN profiles p ON p.id = pa.profile_id
          WHERE p.status IN ('active', 'pinned')
@@ -443,66 +735,71 @@ function lookupAnyProfileByTitle(
            CASE p.profile_type
              WHEN 'region' THEN 0
              WHEN 'historic_event' THEN 1
+             WHEN 'person' THEN 3
              ELSE 2
            END ASC
-         LIMIT 1`,
+         LIMIT 12`,
 			)
-			.get(excludeProfileId || null, excludeProfileId || null, norm) as
-			| Record<string, unknown>
-			| undefined;
-		if (aliasHit?.id) {
-			return { id: String(aliasHit.id), slug: String(aliasHit.slug), name: String(aliasHit.name) };
+			.all(excludeProfileId || null, excludeProfileId || null, norm) as Array<Record<string, unknown>>;
+		for (const r of aliasRows) {
+			const hit = acceptRow(r);
+			if (hit) return hit;
 		}
 
 		// 1b. Acronym parenthetical match: "HUD" → "U.S. Department of Housing and Urban Development (HUD)"
+		// Strictly non-person, non-region entities AND case-sensitive exact "(ACRONYM)" match
+		// so dams like "Kadoka (Nid)" or state-tagged regions never hijack technical acronyms.
 		if (isUpperAcronym && candidate.length >= 3) {
-			const parenLike = `%(${candidate})%`;
-			const acroHit = db
+			const exactParenToken = `(${candidate})`;
+			const parenLike = `%${exactParenToken}%`;
+			const acroRows = db
 				.prepare(
-					`SELECT id, slug, name FROM profiles
+					`SELECT id, slug, name, profile_type FROM profiles
            WHERE status IN ('active', 'pinned')
              AND (? IS NULL OR id != ?)
+             AND profile_type NOT IN ('person', 'region')
              AND name LIKE ?
            ORDER BY
              CASE WHEN status = 'pinned' THEN 0 ELSE 1 END ASC,
              length(name) ASC
-           LIMIT 1`,
+           LIMIT 10`,
 				)
-				.get(excludeProfileId || null, excludeProfileId || null, parenLike) as
-				| Record<string, unknown>
-				| undefined;
-			if (acroHit?.id) {
-				return { id: String(acroHit.id), slug: String(acroHit.slug), name: String(acroHit.name) };
+				.all(excludeProfileId || null, excludeProfileId || null, parenLike) as Array<Record<string, unknown>>;
+			for (const r of acroRows) {
+				if (!String(r.name || '').includes(exactParenToken)) continue;
+				const hit = acceptRow(r);
+				if (hit) return hit;
 			}
-			const acroAliasHit = db
+			const acroAliasRows = db
 				.prepare(
-					`SELECT p.id, p.slug, p.name
+					`SELECT p.id, p.slug, p.name, p.profile_type, pa.alias
            FROM profile_aliases pa
            JOIN profiles p ON p.id = pa.profile_id
            WHERE p.status IN ('active', 'pinned')
              AND (? IS NULL OR p.id != ?)
+             AND p.profile_type NOT IN ('person', 'region')
              AND pa.alias LIKE ?
            ORDER BY
              CASE WHEN p.status = 'pinned' THEN 0 ELSE 1 END ASC,
              length(p.name) ASC
-           LIMIT 1`,
+           LIMIT 10`,
 				)
-				.get(excludeProfileId || null, excludeProfileId || null, parenLike) as
-				| Record<string, unknown>
-				| undefined;
-			if (acroAliasHit?.id) {
-				return { id: String(acroAliasHit.id), slug: String(acroAliasHit.slug), name: String(acroAliasHit.name) };
+				.all(excludeProfileId || null, excludeProfileId || null, parenLike) as Array<Record<string, unknown>>;
+			for (const r of acroAliasRows) {
+				if (!String(r.alias || '').includes(exactParenToken)) continue;
+				const hit = acceptRow(r);
+				if (hit) return hit;
 			}
 		}
 
-		// 2. Strong prefix match ONLY when the DB title extends the query (e.g. "Oklahoma Structural Provinces" -> "Oklahoma Structural Provinces (Arbuckle–Wichita)")
-		// Never swallow a long multi-entity phrase like "U.S. Supreme Court opinion by Justice Sonia Sotomayor" into "U.S. Supreme Court"!
+		// 2. Strong prefix match ONLY for non-person entities when DB title extends query
 		if (norm.length >= 8 && !/\b(?:opinion|ruling|decision|order|judgment|by|versus|vs|against)\b/i.test(candidate)) {
 			const prefixRows = db
 				.prepare(
-					`SELECT id, slug, name, normalized_name FROM profiles
+					`SELECT id, slug, name, normalized_name, profile_type FROM profiles
            WHERE status IN ('active', 'pinned')
              AND (? IS NULL OR id != ?)
+             AND profile_type != 'person'
              AND (
                normalized_name LIKE ?
                OR name LIKE ?
@@ -527,8 +824,19 @@ function lookupAnyProfileByTitle(
 			for (const r of prefixRows) {
 				const dbNorm = normTimelineTitle(String(r.name || ''));
 				if (!dbNorm || dbNorm.length < 6) continue;
-				if (dbNorm === norm || (dbNorm.startsWith(norm) && dbNorm.length - norm.length <= 28)) {
-					return { id: String(r.id), slug: String(r.slug), name: String(r.name) };
+				if (dbNorm === norm) {
+					const hit = acceptRow(r);
+					if (hit) return hit;
+					continue;
+				}
+				if (dbNorm.startsWith(norm) && dbNorm.length - norm.length <= 28) {
+					// Never prefix-match a bare geographic/short name (e.g. "Kentucky", "Perry County")
+					// onto a different specific facility/dam/center region profile.
+					if (String(r.profile_type || '') === 'region') {
+						continue;
+					}
+					const hit = acceptRow(r);
+					if (hit) return hit;
 				}
 			}
 		}
@@ -538,7 +846,8 @@ function lookupAnyProfileByTitle(
 
 /**
  * Resolve free-text profile names (from ## Related profiles / ## Linked regions / ## See also)
- * across ALL profile types. Never returns the excluded profile.
+ * across ALL profile types with strict context corroboration for `person` entities.
+ * Never returns the excluded profile.
  */
 export function resolveAnyProfileLinks(
 	titles: string[],
@@ -546,13 +855,14 @@ export function resolveAnyProfileLinks(
 ): Array<{ query: string; hit: LinkedHistoricEventHit | null }> {
 	const db = getProfilesDb();
 	const exclude = opts.excludeProfileId || null;
+	const sourceCtx = buildSourceCorroborationCtx(db, exclude);
 	const out: Array<{ query: string; hit: LinkedHistoricEventHit | null }> = [];
 	const seen = new Set<string>();
 	for (const raw of titles) {
 		const q = String(raw || '').trim();
 		if (!q || seen.has(q)) continue;
 		seen.add(q);
-		out.push({ query: q, hit: lookupAnyProfileByTitle(db, q, exclude) });
+		out.push({ query: q, hit: lookupAnyProfileByTitle(db, q, exclude, sourceCtx) });
 	}
 	return out;
 }

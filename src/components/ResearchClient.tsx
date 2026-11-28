@@ -6,6 +6,7 @@ import ChatMarkdown from '@/components/ChatMarkdown';
 import { ComposerAttach } from '@/components/ComposerAttach';
 import KnowledgePanel from '@/components/KnowledgePanel';
 import ThemeToggle from '@/components/ThemeToggle';
+import OllamaStatusBar from '@/components/OllamaStatusBar';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { parseCanvasSnapshotJson } from '@/lib/research/canvasSnapshot';
 import {
@@ -1057,6 +1058,8 @@ export default function ResearchClient() {
 					project, turn on <strong>Auto-retrieve</strong>, then pick a suggested question below.
 				</p>
 			</header>
+
+			<OllamaStatusBar />
 
 			<KnowledgePanel
 				knowledgeStatus={status?.knowledge}

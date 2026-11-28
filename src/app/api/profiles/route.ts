@@ -110,6 +110,32 @@ export async function POST(request: Request) {
 				{ status: 400 },
 			);
 		}
+		// Reject bare single-word names for person / region / historic_event profiles unless forceCreate is set.
+		if (body.forceCreate !== true) {
+			if (profileType === 'person') {
+				const withoutHonorific = name
+					.replace(/^(?:mr|mrs|ms|miss|dr|prof|judge|justice|chief\s+justice|associate\s+justice|sen|rep|gov|gen|lt\s*gen|maj\s*gen|brig\s*gen|col|lt\s*col|maj|capt|lt|sgt|rev|hon|sir|lord|lady)\.?\s+/i, '')
+					.trim();
+				const tokens = withoutHonorific.split(/\s+/).filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
+				if (tokens.length < 2) {
+					return NextResponse.json(
+						{
+							ok: false,
+							error: 'Person profiles require a full name (first and last name) — single-name profiles are not allowed.',
+						},
+						{ status: 400 },
+					);
+				}
+			} else if ((profileType === 'region' || profileType === 'historic_event') && !/\s/.test(name)) {
+				return NextResponse.json(
+					{
+						ok: false,
+						error: `${profileType === 'region' ? 'Region' : 'Historic event'} profiles require a specific multi-word name — single-word profiles are not allowed.`,
+					},
+					{ status: 400 },
+				);
+			}
+		}
 
 		const metaInput: Record<string, unknown> =
 			body.metadata && typeof body.metadata === 'object'
