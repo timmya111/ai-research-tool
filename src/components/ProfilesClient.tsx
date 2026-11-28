@@ -2106,13 +2106,24 @@ function isHighlightableTimelineEntry(
 	return isStructuredRecordText(`${title} ${summary}`);
 }
 
-/** Section-Township-Range PLSS tracts + Subdivision/Block/Lot legal land descriptions (e.g., "S07 T2S R10E SW SW SE", "G H VILLAGE II B18 L36", "FRONTIER SHORES I L730"). */
-const PLSS_LAND_AREA_SRC =
-	'\\b(?:[Ss]\\d{1,2}\\s+[Tt]\\d{1,2}[NnSs]?\\s+[Rr]\\d{1,2}[EeWw]?(?:\\s+(?:NE|NW|SE|SW|N2|S2|E2|W2|NE4|NW4|SE4|SW4|ne|nw|se|sw|n2|s2|e2|w2|ne4|nw4|se4|sw4|L\\d+|Partial|partial)){0,6}|(?:NE4|NW4|SE4|SW4|N2|S2|E2|W2|ne4|nw4|se4|sw4|n2|s2|e2|w2)(?:\\s+(?:NE4|NW4|SE4|SW4|N2|S2|E2|W2|ne4|nw4|se4|sw4|n2|s2|e2|w2)){0,3}\\s+[Ss]\\d{1,2}\\s+[Tt]\\d{1,2}[NnSs]?\\s+[Rr]\\d{1,2}[EeWw]?)\\b';
+/** Section-Township-Range PLSS tracts + Subdivision/Block/Lot legal land descriptions (including comma/hyphen/& lot lists, e.g. "SOUTH BENTLEY ADDITION L1, 2, 3, 4, 5, 6, 7, 8, 9 & 10", "KEOTA B36 L1,2,3,4,9,10,11,12", "ALL OF LOTS 4-6 AND PART OF LOT 7 BLK 51 TALIHINA"). */
+const PLSS_QTR_SRC = '(?:NE4?|NW4?|SE4?|SW4?|N2|S2|E2|W2|ne4?|nw4?|se4?|sw4?|n2|s2|e2|w2)';
+const PLSS_LAND_AREA_SRC = `\\b(?:(?:[Pp][Tt]\\.?\\s+)?(?:[Ss]\\d{1,2}\\s+[Tt]\\d{1,2}[NnSs]?\\s+[Rr]\\d{1,2}[EeWw]?(?:\\s+(?:${PLSS_QTR_SRC}|L\\d+|Partial|partial|Part|part)){0,6}|${PLSS_QTR_SRC}(?:\\s+${PLSS_QTR_SRC}){0,3}\\s+[Ss]\\d{1,2}\\s+[Tt]\\d{1,2}[NnSs]?\\s+[Rr]\\d{1,2}[EeWw]?|${PLSS_QTR_SRC}(?:[-\\s]+${PLSS_QTR_SRC}){0,3}\\s+[Ss][Ee][Cc]\\.?\\s+\\d{1,2}-\\d{1,2}[NnSs]?-\\d{1,2}[EeWw]?))\\b`;
+const LOT_NUM_SRC = '\\d+[A-Z]?(?:\\s*-\\s*\\d+[A-Z]?)*';
+const LOT_LIST_SRC = `${LOT_NUM_SRC}(?:(?:\\s*,\\s*|\\s+(?:and|AND|&amp;|&)\\s+)(?:[Ll](?:ots?)?\\s*)?${LOT_NUM_SRC})*`;
 const SUBDIV_LOT_WORD_SRC =
-	"(?!Partial\\b|Legal\\b|Book\\b|Pages\\b|BOKF\\b|GRANTOR\\b|GRANTEE\\b|NOTICE\\b|MTG\\b|QCD\\b|WD\\b|REL\\b|OG\\b|UCC\\b|SEE\\b|INST\\b|B\\d+[A-Z]?\\b|L\\d+[A-Z]?\\b)[A-Z][A-Z0-9'’./-]{0,18}";
-const SUBDIV_LOT_AREA_SRC = `(?<![A-Za-z0-9])(?:${SUBDIV_LOT_WORD_SRC}\\s+){1,5}(?:(?:B\\d+[A-Z]?\\s+L\\d+[A-Z]?)|(?:BLK\\s*\\d+[A-Z]?\\s+LOT\\s*\\d+[A-Z]?)|(?:L\\d+[A-Z]?))(?:\\s+(?:Partial|E2|W2|N2|S2|NE|NW|SE|SW|[NSEW]\\s+\\d+['"]?)){0,3}(?![A-Za-z0-9])`;
-const PLSS_LAND_AREA_RE = new RegExp(`(?:${PLSS_LAND_AREA_SRC}|${SUBDIV_LOT_AREA_SRC})`, 'g');
+	"(?!Partial\\b|Part\\b|PART\\b|Legal\\b|Book\\b|Pages\\b|BOKF\\b|GRANTOR\\b|GRANTEE\\b|NOTICE\\b|MTG\\b|QCD\\b|WD\\b|REL\\b|OG\\b|UCC\\b|SEE\\b|INST\\b|AND\\b|B\\d+[A-Z]?\\b|L\\d+[A-Z]?\\b|Blots?\\b)[A-Z][A-Z0-9'’./#-]{0,18}";
+const SUBDIV_LOT_AREA_SRC = `(?<![A-Za-z0-9])(?:${SUBDIV_LOT_WORD_SRC}\\s+){1,5}(?:(?:B\\d+[A-Z]?\\s+(?:L|Blots?\\s*)${LOT_LIST_SRC})|(?:BLK\\.?\\s*\\d+[A-Z]?\\s+LOTS?\\s*${LOT_LIST_SRC})|(?:(?:L|Blots?\\s+)${LOT_LIST_SRC}))(?:\\s+(?:Partial|partial|Part|PART|E2|W2|N2|S2|NE|NW|SE|SW|[NSEW]\\s+\\d+['"]?)){0,3}(?![A-Za-z0-9])`;
+const LOT_KW_SRC = '(?:[Ll][Oo][Tt][Ss]?)';
+const BLK_KW_SRC = '(?:[Bb][Ll][Kk]\\.?|[Bb][Ll][Oo][Cc][Kk])';
+const LOT_PREFIX_KW_SRC = '(?:(?:[Aa][Ll][Ll]\\s+[Oo][Ff]|[Pp][Aa][Rr][Tt]\\s+[Oo][Ff]|[Pp][Tt]\\.?)\\s+)';
+const LOT_AND_KW_SRC = '(?:[Aa][Nn][Dd]|&amp;|&)';
+const LOT_BLK_AREA_SRC = `(?<![A-Za-z0-9])${LOT_PREFIX_KW_SRC}?${LOT_KW_SRC}\\s+${LOT_LIST_SRC}(?:\\s+${LOT_AND_KW_SRC}\\s+${LOT_PREFIX_KW_SRC}?${LOT_KW_SRC}\\s+${LOT_LIST_SRC})*\\s+${BLK_KW_SRC}\\s*\\d+[A-Z]?\\s+(?:[A-Za-z0-9#][A-Za-z0-9'’./#-]{0,18}(?:\\s+[A-Za-z0-9#][A-Za-z0-9'’./#-]{0,18}){0,4})(?![A-Za-z0-9])`;
+const LOT_FIRST_AREA_SRC = `(?<![A-Za-z0-9])${LOT_PREFIX_KW_SRC}?${LOT_KW_SRC}\\s+${LOT_LIST_SRC}(?:\\s+${LOT_AND_KW_SRC}\\s+${LOT_PREFIX_KW_SRC}?${LOT_KW_SRC}\\s+${LOT_LIST_SRC})*(?:\\s+${BLK_KW_SRC}\\s*\\d+[A-Z]?)?\\s+(?:(?:[A-Z0-9#][A-Z0-9'’./#-]{0,18}(?:\\s+[A-Z0-9#][A-Z0-9'’./#-]{0,18}){0,4})|(?:(?:tsadd|tsa|fourche|osi)[a-z0-9'’./#-]{0,18}(?:\\s+[a-z0-9'’./#-]{1,18}){0,3}))(?![A-Za-z0-9])`;
+const PLSS_LAND_AREA_RE = new RegExp(
+	`(?:${PLSS_LAND_AREA_SRC}|${SUBDIV_LOT_AREA_SRC}|${LOT_BLK_AREA_SRC}|${LOT_FIRST_AREA_SRC})`,
+	'g',
+);
 
 function escapeRegExpChars(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -2387,15 +2398,18 @@ function renderPeerChipHtml(
 	if (variant === 'link') {
 		if (!info) return peerHit;
 		const linkStyle =
-			'color:#7dd3fc;font-weight:600;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(125,211,252,0.45);cursor:pointer';
-		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${linkStyle}">${peerHit}</a>`;
+			'color:#7dd3fc;font-size:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(125,211,252,0.45);cursor:pointer';
+		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${linkStyle}">${peerHit}<span aria-hidden="true" style="margin-left:2px;opacity:0.75;text-decoration:none;display:inline-block">↗</span></a>`;
 	}
-	const chipStyle =
-		'display:inline-block;white-space:nowrap;vertical-align:baseline;margin:1px 2px;background:rgba(56,189,248,0.22);color:#bae6fd;border:1px solid rgba(56,189,248,0.62);border-radius:5px;padding:0 6px;font-weight:600;text-decoration:none;cursor:pointer';
 	if (info) {
-		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${chipStyle}">${peerHit}</a>`;
+		const clickableChipStyle =
+			'display:inline-flex;align-items:baseline;gap:2px;white-space:nowrap;vertical-align:baseline;margin:0 1px;background:rgba(56,189,248,0.11);color:#7dd3fc;border:1px solid rgba(56,189,248,0.38);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:600;text-decoration:none;cursor:pointer';
+		const indicator = '<span aria-hidden="true" style="opacity:0.8;font-size:inherit;line-height:1">↗</span>';
+		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${clickableChipStyle}">${peerHit}${indicator}</a>`;
 	}
-	return `<mark style="${chipStyle}">${peerHit}</mark>`;
+	const plainChipStyle =
+		'display:inline-block;white-space:nowrap;vertical-align:baseline;margin:0 1px;background:rgba(56,189,248,0.16);color:#bae6fd;border:1px solid rgba(56,189,248,0.45);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:600';
+	return `<mark style="${plainChipStyle}">${peerHit}</mark>`;
 }
 
 function mapNonUrlTextSegments(text: string, fn: (segment: string) => string): string {
@@ -2496,9 +2510,9 @@ function renderSpansToHtml(
 	for (const sp of spans) {
 		if (sp.start > cursor) out += plain.slice(cursor, sp.start);
 		if (sp.kind === 'active') {
-			out += `<mark style="display:inline-block;white-space:nowrap;vertical-align:baseline;margin:1px 2px;background:rgba(249,115,22,0.34);color:#fef3c7;border:1px solid rgba(251,191,36,0.75);border-radius:4px;padding:0 5px;font-weight:700">${sp.text}</mark>`;
+			out += `<mark style="display:inline-block;white-space:nowrap;vertical-align:baseline;margin:1px 2px;background:rgba(249,115,22,0.34);color:#fef3c7;border:1px solid rgba(251,191,36,0.75);border-radius:4px;padding:0 5px;font-size:inherit;line-height:1.3;font-weight:700">${sp.text}</mark>`;
 		} else if (sp.kind === 'area') {
-			out += `<mark style="display:inline-block;white-space:nowrap;vertical-align:baseline;margin:1px 2px;background:rgba(16,185,129,0.22);color:#a7f3d0;border:1px solid rgba(52,211,153,0.55);border-radius:4px;padding:0 5px;font-family:ui-monospace,monospace;font-style:normal;font-weight:600">${sp.text}</mark>`;
+			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0 1px;background:rgba(16,185,129,0.08);color:rgba(167,243,208,0.82);border:1px solid rgba(52,211,153,0.24);border-radius:3px;padding:0 4px;font-family:inherit;font-size:inherit;line-height:1.3;font-style:normal;font-weight:500">${sp.text}</mark>`;
 		} else if (sp.kind === 'peer' && matcher) {
 			out += renderPeerChipHtml(sp.text, matcher, peerVariant);
 		} else {
@@ -2571,7 +2585,7 @@ function HighlightProfileText({ text, className }: { text: string; className?: s
 				parts.push(
 					<mark
 						key={`${segKey}-area-${idx++}`}
-						className='mx-0.5 my-0.5 inline-block whitespace-nowrap rounded border border-emerald-500/55 bg-emerald-400/20 px-1.5 align-baseline font-mono text-[11px] font-semibold text-emerald-900 dark:border-emerald-400/55 dark:bg-emerald-400/20 dark:text-emerald-200'>
+						className='mx-[1px] inline-block max-w-full rounded-[3px] border border-emerald-500/25 bg-emerald-400/[0.08] px-1 align-baseline font-sans text-[inherit] leading-snug font-medium not-italic text-emerald-900/80 dark:border-emerald-400/25 dark:bg-emerald-400/[0.08] dark:text-emerald-200/80'>
 						{sp.text}
 					</mark>,
 				);
@@ -2589,15 +2603,20 @@ function HighlightProfileText({ text, className }: { text: string; className?: s
 								e.stopPropagation();
 								matcher.onJumpProfile?.(info.target);
 							}}
-							className='mx-0.5 my-0.5 inline-block cursor-pointer whitespace-nowrap rounded border border-sky-500/60 bg-sky-400/20 px-1.5 align-baseline font-semibold text-sky-900 no-underline transition hover:bg-sky-400/35 dark:border-sky-400/60 dark:bg-sky-400/20 dark:text-sky-200 dark:hover:bg-sky-400/35'>
-							{sp.text}
+							className='mx-[1px] inline-flex cursor-pointer items-baseline gap-0.5 whitespace-nowrap rounded-[3px] border border-sky-500/40 bg-sky-400/10 px-1 align-baseline text-[inherit] leading-snug font-semibold text-sky-900 no-underline transition hover:border-sky-400/70 hover:bg-sky-400/25 dark:border-sky-400/38 dark:bg-sky-400/10 dark:text-sky-300 dark:hover:border-sky-300/70 dark:hover:bg-sky-400/25'>
+							<span>{sp.text}</span>
+							<span
+								aria-hidden='true'
+								className='leading-none opacity-80'>
+								↗
+							</span>
 						</a>,
 					);
 				} else {
 					parts.push(
 						<mark
 							key={`${segKey}-peer-${idx++}`}
-							className='mx-0.5 my-0.5 inline-block whitespace-nowrap rounded border border-sky-500/55 bg-sky-400/20 px-1.5 align-baseline font-semibold text-sky-900 dark:border-sky-400/55 dark:bg-sky-400/20 dark:text-sky-200'>
+							className='mx-[1px] inline-block whitespace-nowrap rounded-[3px] border border-sky-500/45 bg-sky-400/15 px-1 align-baseline text-[inherit] leading-snug font-semibold text-sky-900 dark:border-sky-400/45 dark:bg-sky-400/15 dark:text-sky-200'>
 							{sp.text}
 						</mark>,
 					);
@@ -2720,7 +2739,11 @@ function TimelineEntryMarkdown({
 					text={body}
 					inline
 					highlightMatches={isDeedOrFilingLine}
-					className='block text-[12px] leading-relaxed text-white/90'
+					className={
+						isDeedOrFilingLine
+							? 'block text-[12px] leading-relaxed text-white/90 [&_a]:text-[12px] [&_code]:text-[12px] [&_em]:text-[12px] [&_mark]:text-[12px]'
+							: 'block text-[12px] leading-relaxed text-white/90'
+					}
 				/>
 			:	null}
 			{citation ?
@@ -2814,9 +2837,19 @@ function isOverviewTimelineHeading(text: string | null | undefined): boolean {
 /** Pull ## Timeline (+ following body until next ##) up under the lead prose so dense dossiers stay scannable. */
 function promoteOverviewTimeline(items: SummaryBlock[]): SummaryBlock[] {
 	let start = -1;
+	let currentH2: string | null = null;
 	for (let i = 0; i < items.length; i++) {
 		const b = items[i];
-		if ((b.kind === 'heading' && isOverviewTimelineHeading(b.text)) || b.kind === 'timeline') {
+		if (b.kind === 'heading' && (b.level ?? 2) <= 2) {
+			currentH2 = b.text;
+			if (isOverviewTimelineHeading(b.text)) {
+				start = i;
+				break;
+			}
+			continue;
+		}
+		// Never rip dated deed/filing rails out from under a non-timeline ## section (e.g. ## Land Deeds → ### County (N)).
+		if (b.kind === 'timeline' && (!currentH2 || isOverviewTimelineHeading(currentH2))) {
 			start = i;
 			break;
 		}
