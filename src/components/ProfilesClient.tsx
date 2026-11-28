@@ -2983,7 +2983,78 @@ const OVERVIEW_PRIORITY_SECTION_RE =
 	/^(timeline|chronolog|milestones?|key dates|history|linked region|dual-node|see also|related)\b/i;
 
 function isOverviewTimelineHeading(text: string | null | undefined): boolean {
-	return /^(timeline|chronolog|milestones?|key dates)\b/i.test(String(text || '').trim());
+	return /^(timeline|chronolog|milestones?|key dates|history)\b/i.test(String(text || '').trim());
+}
+
+/**
+ * If a profile summary contains more than one narrative timeline rail (e.g. an
+ * inline dated chronology plus a second `## Timeline` section appended below),
+ * consolidate all narrative timeline rails into ONE deduplicated timeline rail
+ * while leaving non-timeline sections (like `## Land Deeds` county rails) intact.
+ */
+function consolidateOverviewTimelines(items: SummaryBlock[]): SummaryBlock[] {
+	const eligibleIndices: number[] = [];
+	let currentH2: string | null = null;
+	for (let i = 0; i < items.length; i++) {
+		const b = items[i];
+		if (b.kind === 'heading' && (b.level ?? 2) <= 2) {
+			currentH2 = b.text;
+			continue;
+		}
+		if (b.kind === 'timeline' && (!currentH2 || isOverviewTimelineHeading(currentH2))) {
+			eligibleIndices.push(i);
+		}
+	}
+	if (eligibleIndices.length <= 1) return items;
+
+	const primaryIdx = eligibleIndices[0]!;
+	const absorbedSet = new Set(eligibleIndices.slice(1));
+	const mergedEntries: SummaryTimelineEntry[] = [];
+	const seen = new Set<string>();
+	const pushEntry = (e: SummaryTimelineEntry) => {
+		const yearKey = summaryTimelineYearBucket(e.date);
+		const textKey = String(e.text || '')
+			.replace(/\*\*|__|[*`]/g, '')
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim()
+			.slice(0, 64);
+		const dedupeKey = `${yearKey}|${textKey}`;
+		if (!textKey || seen.has(dedupeKey)) return;
+		seen.add(dedupeKey);
+		mergedEntries.push(e);
+	};
+
+	for (const idx of eligibleIndices) {
+		const b = items[idx];
+		if (b && b.kind === 'timeline') {
+			for (const entry of b.entries) pushEntry(entry);
+		}
+	}
+
+	const afterMerge: SummaryBlock[] = [];
+	for (let i = 0; i < items.length; i++) {
+		if (absorbedSet.has(i)) continue;
+		if (i === primaryIdx) {
+			afterMerge.push({ kind: 'timeline', entries: mergedEntries });
+		} else {
+			afterMerge.push(items[i]!);
+		}
+	}
+
+	// Drop any now-empty timeline heading (e.g. a trailing `## Timeline` whose rail was absorbed).
+	const cleaned: SummaryBlock[] = [];
+	for (let i = 0; i < afterMerge.length; i++) {
+		const b = afterMerge[i]!;
+		if (b.kind === 'heading' && isOverviewTimelineHeading(b.text)) {
+			const next = afterMerge[i + 1];
+			if (!next || (next.kind === 'heading' && (next.level ?? 2) <= (b.level ?? 2))) {
+				continue;
+			}
+		}
+		cleaned.push(b);
+	}
+	return cleaned;
 }
 
 /** Pull ## Timeline (+ following body until next ##) up under the lead prose so dense dossiers stay scannable. */
@@ -3697,6 +3768,32 @@ function resolveOverviewEventLink(
 	return null;
 }
 
+/**
+ * Only wrap an entire overview timeline bullet in a single clickable link when the
+ * bullet text IS essentially the linked event's own headline (e.g. an EO title or
+ * concise sub-event name). Multi-clause prose sentences mentioning multiple entities
+ * must render through TimelineEntryMarkdown so ONLY the individual entity names link.
+ */
+function shouldWrapWholeTimelineBulletAsLink(entryText: string, link: OverviewEventLink): boolean {
+	const { body } = splitTrailingResearchDriveCitation(entryText);
+	const normText = String(body || entryText || '')
+		.replace(/\*\*|__|[*`]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+	const normLinkName = String(link.name || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+	if (!normText || !normLinkName) return false;
+	if (normText === normLinkName) return true;
+	if (normText.length <= normLinkName.length + 24 && normText.includes(normLinkName)) return true;
+	const eoA = normText.match(/\beo\s*(\d{4,5})\b/);
+	const eoB = normLinkName.match(/\beo\s*(\d{4,5})\b/);
+	if (eoA && eoB && eoA[1] === eoB[1] && normText.length <= 130) return true;
+	return false;
+}
+
 function SummaryTimelineRail({
 	entries,
 	eventLinks = null,
@@ -3708,7 +3805,7 @@ function SummaryTimelineRail({
 }) {
 	const renderEntryBody = (entry: SummaryTimelineEntry, key: string) => {
 		const link = onOpenProfile ? resolveOverviewEventLink(entry.text, eventLinks) : null;
-		if (link && onOpenProfile) {
+		if (link && onOpenProfile && shouldWrapWholeTimelineBulletAsLink(entry.text, link)) {
 			const { body, citation } = splitTrailingResearchDriveCitation(entry.text);
 			return (
 				<div
@@ -4313,7 +4410,8 @@ function ProfileSummaryText({
 		renderItems.push(b);
 		i += 1;
 	}
-	const promoted = promoteOverviewTimeline(renderItems);
+	const consolidated = consolidateOverviewTimelines(renderItems);
+	const promoted = promoteOverviewTimeline(consolidated);
 
 	// Split into lead + ## sections so dense dossiers can collapse catalog chapters.
 	type OverviewSection = { heading: SummaryBlock & { kind: 'heading' }; body: SummaryBlock[] };
@@ -6261,8 +6359,12 @@ export default function ProfilesClient({
 								slug: String(e.linkedProfileSlug || slug),
 								name: String(e.linkedProfileName || e.title || slug),
 							};
-							if (e.title) links[String(e.title)] = hit;
-							if (e.summary) links[String(e.summary)] = hit;
+							if (e.title && shouldWrapWholeTimelineBulletAsLink(String(e.title), hit)) {
+								links[String(e.title)] = hit;
+							}
+							if (e.summary && shouldWrapWholeTimelineBulletAsLink(String(e.summary), hit)) {
+								links[String(e.summary)] = hit;
+							}
 						}
 					}
 					if (claims.length) {
