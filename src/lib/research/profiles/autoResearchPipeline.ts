@@ -111,6 +111,154 @@ const NEWS_OUTLET_SKIP_RE =
 const GEO_OR_CONCEPT_SKIP_RE =
 	/\b(?:ocean|routes?|ring road|neighbourhood|neighborhood|city centre|parliamentary bloc|coalition government|stock exchange index|small island economies|least developed countries|developing countries|regional public prosecutor|public prosecutor|prosecutors?|state-owned media|local authorities)\b/i;
 
+/** Broad/general historical, geographic, demographic, or unnamed institutional terms that must NOT become standalone profiles. */
+const GENERAL_TERM_SKIP_RE =
+	/^(?:the\s+)?(?:indian territor(?:y|ies)|oklahoma territory|louisiana territory|missouri territory|arkansas territory|northwest territory|western territory|unassigned lands|southeastern united states|southern united states|northern united states|western united states|eastern united states|american south|midwest|great plains|old west|wild west|new england|england\s*(?:&|and)\s*wales|great britain|united kingdom|north america|south america|latin america|middle east|southeast asia|sub-saharan africa|western europe|eastern europe|colonial america|new world|old world|native americans?|american indians?|indigenous peoples?|five civilized tribes|federal government|u\.?s\.?\s+federal government|state government|local government|tribal governments?|indian removal|manifest destiny|reconstruction era|antebellum(?:\s+south)?|gilded age|great depression|progressive era|national advisory council|advisory council|advisory board|executive committee|board of directors|supreme court|district court|federal court|state court|state legislature|congress|senate|parliament|civil war|american civil war|world war|cold war)$/i;
+
+/** Auto-created `region` profiles must name a specific physical/geographic/boundary feature — not a broad historical territory or vague area. */
+const SPECIFIC_REGION_CUE_RE =
+	/\b(?:aquifer|lake|reservoir|dam|creek|river|basin|watershed|valley|canyon|bay|gulf|strait|island|mountain|peak|ridge|fault|shale|oilfield|gas field|reservation|national park|state park|park|forest|trail|corridor|port|harbor|harbour|canal|mine)\b/i;
+
+/** Wikipedia leads that explicitly define the subject as a general/umbrella term rather than a specific entity. */
+const WIKI_GENERAL_TERM_LEAD_RE =
+	/\b(?:is a (?:general |broad |collective |umbrella )?term|are terms? that (?:generally )?describe|refers? generally to|general term for|umbrella term|collective term|loosely defined (?:region|area|territory)|informal (?:region|name|term)|broad geographic(?:al)?|geographical concept)\b/i;
+
+function isGeneralTermEntity(
+	name: string,
+	profileType: ProfileType,
+	wikiExtract?: string | null,
+): boolean {
+	const cleaned = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!cleaned) return true;
+	if (GENERAL_TERM_SKIP_RE.test(cleaned)) return true;
+	// Broad historical/colonial territories (e.g. "Indian Territory", "Missouri Territory") are general terms, not specific entities.
+	if (/\bterritor(?:y|ies)\b/i.test(cleaned)) return true;
+	if (profileType === 'region' && !SPECIFIC_REGION_CUE_RE.test(cleaned)) return true;
+	if (wikiExtract) {
+		const lead = String(wikiExtract).split(/\n{2,}/)[0]?.slice(0, 420) || '';
+		if (WIKI_GENERAL_TERM_LEAD_RE.test(lead)) return true;
+	}
+	return false;
+}
+
+/** Matches laws, treaties, acts, statutes, compacts, or two-party legal disputes ("X v. Y" / "X vs. Y"). */
+const LEGAL_STATUTE_OR_DISPUTE_RE =
+	/\b(?:law|laws|statute|statutes|treaty|treaties|compact|doctrine|ordinance|case\s+no\.|lawsuit|litigation|settlement\s+agreement)\b|\b(?:act\s+of\s+\d{4}|[A-Z][A-Za-z0-9&'’ -]{1,60}\s+Act(?:\s*\([^)]+\))?)\b|\b[A-Z][A-Za-z0-9.&'’ -]{1,60}\s+(?:v\.|vs\.?|versus)\s+[A-Z][A-Za-z0-9.&'’ -]{1,60}\b/i;
+
+/**
+ * Abbreviation-safe sentence splitter that will NOT chop legal citations (`v.`, `vs.`, `No.`, `W.D. Okla.`),
+ * federal references (`U.S.`, `U.K.`), honorifics (`Dr.`, `St.`, `Sen.`), or middle initials (`Robert J. Troester`).
+ */
+function splitSentencesSafe(text: string): string[] {
+	const src = String(text || '').replace(/\r/g, '').trim();
+	if (!src) return [];
+	const out: string[] = [];
+	const ABBREV_TAIL_RE =
+		/(?:^|[\s([{"'“])(?:U\.S|U\.K|U\.N|D\.C|W\.D|E\.D|N\.D|S\.D|Okla|Tex|Cal|Cir|Dist|Supp|App|Rev|Stat|Fed|Rep|Sen|Gov|Gen|Pres|Hon|Mr|Mrs|Ms|Dr|Prof|St|Mt|Ft|Jr|Sr|Inc|Corp|Ltd|Co|No|Nos|Sec|Art|Ch|Vol|Pt|Ed|Dept|Assn|Assoc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|v|vs|[A-Z])\.$/i;
+	let start = 0;
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+		// Include closing quotes/parens right after punctuation
+		let end = i + 1;
+		while (end < src.length && /[)"'”’\]]/.test(src[end]!)) end++;
+		// Must be followed by whitespace + uppercase/digit/quote (or end of string)
+		if (end < src.length) {
+			if (!/\s/.test(src[end]!)) continue;
+			let nextNonWs = end;
+			while (nextNonWs < src.length && /\s/.test(src[nextNonWs]!)) nextNonWs++;
+			if (nextNonWs < src.length && !/[A-Z0-9"“'‘(\[]/.test(src[nextNonWs]!)) continue;
+		}
+		const candidate = src.slice(start, end).trim();
+		if (ch === '.' && ABBREV_TAIL_RE.test(src.slice(start, i + 1))) {
+			continue;
+		}
+		if (candidate) out.push(candidate);
+		start = end;
+		while (start < src.length && /\s/.test(src[start]!)) start++;
+		i = Math.max(i, start - 1);
+	}
+	const tail = src.slice(start).trim();
+	if (tail) out.push(tail);
+	return out;
+}
+
+/**
+ * Extract any pre-existing summary lines or sentences mentioning laws, treaties, acts,
+ * or two-party legal disputes (`v.` / `vs.`) so hydration/summary upgrades NEVER drop them.
+ */
+function collectLegalContentToPreserve(
+	previousSummary: string,
+	nextSummary: string,
+): { datedBullets: string[]; undatedLines: string[] } {
+	const prev = String(previousSummary || '').trim();
+	const nextNorm = normalizeText(nextSummary || '');
+	if (!prev) return { datedBullets: [], undatedLines: [] };
+
+	const datedBullets: string[] = [];
+	const undatedLines: string[] = [];
+	const seen = new Set<string>();
+
+	const isAlreadyCovered = (line: string): boolean => {
+		const n = normalizeText(line);
+		if (!n || n.length < 12) return true;
+		if (nextNorm.includes(n.slice(0, 60))) return true;
+		// Also check distinctive legal phrases (specific law/act/treaty/vs dispute name)
+		const legalMatches = line.match(
+			/\b(?:\d{4}\s+[A-Z][A-Za-z0-9&'’ -]{3,60}\s+(?:Law|Act|Treaty)|[A-Z][A-Za-z0-9&'’ -]{2,60}\s+(?:Act|Treaty|Law)(?:\s+of\s+\d{4})?|[A-Z][A-Za-z0-9.&'’ -]{2,50}\s+(?:v\.|vs\.?|versus)\s+[A-Z][A-Za-z0-9.&'’ -]{2,50})\b/g,
+		);
+		if (legalMatches && legalMatches.length > 0) {
+			return legalMatches.every((ph) => nextNorm.includes(normalizeText(ph)));
+		}
+		return false;
+	};
+
+	let inSources = false;
+	for (const rawLine of prev.split('\n')) {
+		const line = rawLine.trim();
+		if (!line) continue;
+		if (/^##\s+Sources?\b/i.test(line)) {
+			inSources = true;
+			continue;
+		}
+		if (/^##\s+/.test(line)) {
+			inSources = false;
+			continue;
+		}
+		if (inSources) continue;
+
+		// Dated markdown bullet: keep intact if it mentions a law/treaty/act/vs dispute
+		if (/^[-*•]\s+\*\*[^*]+\*\*/.test(line)) {
+			if (LEGAL_STATUTE_OR_DISPUTE_RE.test(line) && !isAlreadyCovered(line)) {
+				const k = normalizeText(line).slice(0, 70);
+				if (!seen.has(k)) {
+					seen.add(k);
+					datedBullets.push(line.replace(/^[*•]/, '-'));
+				}
+			}
+			continue;
+		}
+
+		// Prose paragraph or undated bullet: check individual sentences
+		const cleaned = line.replace(/^[-*•]\s+/, '').trim();
+		for (const sent of splitSentencesSafe(cleaned)) {
+			if (sent.length < 20 || !LEGAL_STATUTE_OR_DISPUTE_RE.test(sent)) continue;
+			if (isAlreadyCovered(sent)) continue;
+			const k = normalizeText(sent).slice(0, 70);
+			if (seen.has(k)) continue;
+			seen.add(k);
+			const date = extractMilestoneDateFromText(sent);
+			if (date) {
+				datedBullets.push(`- **${date}** — ${sent}`);
+			} else {
+				undatedLines.push(`- ${sent}`);
+			}
+		}
+	}
+
+	return { datedBullets, undatedLines };
+}
+
 const HOSPITAL_NAME_CUE_RE =
 	/\b(?:hospital|medical|clinic|health|cancer|infirmary|sanatorium|centre|center|veterans affairs|va\b|children'?s|memorial|general|university medical)\b/i;
 
@@ -1476,7 +1624,7 @@ Return STRICT JSON ONLY with this exact shape:
   ],
   "entities": [
     {
-      "name": "Specific named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or named aquifer/lake/reservoir/basin mentioned in the profile or crawled sources (NEVER the profile itself, NEVER generic groups, bare countries/cities, news outlets, or multi-entity clauses like 'Court opinion by Judge X' — split those into separate entities)",
+      "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation) mentioned in the profile or crawled sources — NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'",
       "profileType": "person|firm|government|nonprofit|education|medical_hospital|historic_event|region",
       "role": "concise role/title/category or null",
       "affiliation": "employer/parent org/agency or null",
@@ -1488,8 +1636,8 @@ Return STRICT JSON ONLY with this exact shape:
 }
 
 Rules:
-- Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below.
-- Entities: extract ALL specifically named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), and named aquifers/lakes/reservoirs/basins (as "region", e.g. Antlers Aquifer, Sardis Lake) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
+- Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
+- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), and specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
 - Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}
 
 === VERIFIED RESEARCH MATERIAL ===
@@ -1586,6 +1734,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		if (!VALID_ENTITY_TYPES.has(pType)) continue;
 		if (normalizeText(name) === selfNorm) continue;
 		if (NEWS_OUTLET_SKIP_RE.test(name) || GEO_OR_CONCEPT_SKIP_RE.test(name)) continue;
+		if (isGeneralTermEntity(name, pType)) continue;
 		if (pType === 'person' && !/\s/.test(name)) continue;
 		if (
 			/^(?:the\s+)?(?:united states|u\.s\.|uk|britain|israel|egypt|texas|oklahoma|china|russia|iran|europe|eu|european union|gaza|cairo)$/i.test(
@@ -1648,12 +1797,11 @@ function extractHistoricalTimelineBullets(
 		.replace(/\n{3,}/g, '\n\n')
 		.trim();
 	if (cleaned.length < 180) return [];
-	const sentences = cleaned
-		.split(/(?<=[.!?])\s+(?=[A-Z0-9"“])/)
+	const sentences = splitSentencesSafe(cleaned)
 		.map((s) => s.replace(/\s+/g, ' ').trim())
-		.filter((s) => s.length >= 45 && s.length <= 360);
+		.filter((s) => s.length >= 45 && s.length <= 380);
 	const MILESTONE_CUE_RE =
-		/\b(founded|established|incorporated|formed|launched|listed|ipo|initial public offering|acquir|merg|bought|sold|divest|discover|farmed|sanction|award|contract|deal|expand|opened|headquarter|rebrand|renamed|spin[- ]?off|spinoff|ruling|judgment|tribunal|approved|completed|entered|commenced|production|first oil|inaugurated|elected|appointed|joined|retired|filed|bankrupt|restructur)\b/i;
+		/\b(founded|established|incorporated|formed|launched|listed|ipo|initial public offering|acquir|merg|bought|sold|divest|discover|farmed|sanction|award|contract|deal|expand|opened|headquarter|rebrand|renamed|spin[- ]?off|spinoff|ruling|judgment|tribunal|approved|completed|entered|commenced|production|first oil|inaugurated|elected|appointed|joined|retired|filed|bankrupt|restructur|law|laws|treaty|treaties|act|statute|compact|doctrine|lawsuit|litigation|dispute|settlement|enacted|ratified|signed|passed|appealed|v\.|vs\.?|versus)\b/i;
 	const picked: Array<{ date: string; text: string; score: number }> = [];
 	const seenKey = new Set<string>();
 	for (const s of sentences) {
@@ -1987,8 +2135,12 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		}
 	}
 
-	// Gate: Validate entity name is a real, corroborated entity before creating a new profile.
-	if (INVALID_DISCOVERED_ENTITY_NAMES.has(norm) || INVALID_DISCOVERED_ENTITY_NAMES.has(stripped)) {
+	// Gate: Validate entity name is a real, corroborated, specific entity (not a general term/broad territory) before creating a new profile.
+	if (
+		INVALID_DISCOVERED_ENTITY_NAMES.has(norm) ||
+		INVALID_DISCOVERED_ENTITY_NAMES.has(stripped) ||
+		isGeneralTermEntity(entity.name, entity.profileType, wikiHit?.extract)
+	) {
 		return { action: 'skipped_missing_dates', slug: null };
 	}
 	const verifiedStartDate = resolvedDates.startDate
@@ -2004,7 +2156,11 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	if (!verifiedStartDate && entity.profileType !== 'region') {
 		return { action: 'skipped_missing_dates', slug: null };
 	}
-	if (entity.profileType === 'historic_event' && (!verifiedStartDate || !/^\d{4}-\d{2}-\d{2}$/.test(verifiedStartDate))) {
+	const isLegalStatuteOrDispute = LEGAL_STATUTE_OR_DISPUTE_RE.test(entity.name);
+	if (
+		entity.profileType === 'historic_event' &&
+		(!verifiedStartDate || (!isLegalStatuteOrDispute && !/^\d{4}-\d{2}-\d{2}$/.test(verifiedStartDate)))
+	) {
 		return { action: 'skipped_missing_dates', slug: null };
 	}
 
@@ -2024,9 +2180,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 
 	// Build grounded top Summary (2–4 sentences) + rich newest-first ## Timeline milestones
 	const leadSentences = fullWikiExtract
-		? fullWikiExtract
-				.split(/\n{2,}/)[0]!
-				.split(/(?<=[.!?])\s+/)
+		? splitSentencesSafe(fullWikiExtract.split(/\n{2,}/)[0] || '')
 				.slice(0, 4)
 				.join(' ')
 				.trim()
@@ -2613,6 +2767,17 @@ export async function runAutoProfileResearchPipeline(
 					'## Record & Parcel Notes',
 					...extracted.notes.map((n) => `- **${n.label}:** ${n.text}`),
 				);
+			}
+			// Preserve any prior laws, treaties, acts, or "v." / "vs." legal disputes from the pre-hydration summary
+			const preservedLegal = collectLegalContentToPreserve(currentSum, nextSummaryLines.join('\n'));
+			if (preservedLegal.datedBullets.length > 0) {
+				const tlIdx = nextSummaryLines.indexOf('## Timeline');
+				if (tlIdx !== -1) {
+					nextSummaryLines.splice(tlIdx + 1, 0, ...preservedLegal.datedBullets);
+				}
+			}
+			if (preservedLegal.undatedLines.length > 0) {
+				nextSummaryLines.push('', '## Laws, Treaties & Legal Disputes', ...preservedLegal.undatedLines);
 			}
 			if (preservedLandDeeds) {
 				nextSummaryLines.push('', preservedLandDeeds);

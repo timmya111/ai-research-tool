@@ -784,10 +784,17 @@ function applyValidatedWikipediaEnrichment(
 
 	const nextStartDate = detail.profile.startDate || article.birthDate || foundedDate || null;
 	const nextEndDate = detail.profile.endDate || article.deathDate || defunctDate || null;
-	const nextSummary =
-		article.leadSummary.length > detail.profile.summary.trim().length + 25
-			? article.leadSummary
-			: detail.profile.summary;
+	const existingTrim = detail.profile.summary.trim();
+	const LEGAL_PRESERVE_RE =
+		/\b(?:law|laws|statute|statutes|treaty|treaties|compact|doctrine|ordinance|case\s+no\.|lawsuit|litigation|settlement\s+agreement)\b|\b(?:act\s+of\s+\d{4}|[A-Z][A-Za-z0-9&'’ -]{1,60}\s+Act(?:\s*\([^)]+\))?)\b|\b[A-Z][A-Za-z0-9.&'’ -]{1,60}\s+(?:v\.|vs\.?|versus)\s+[A-Z][A-Za-z0-9.&'’ -]{1,60}\b/i;
+	let nextSummary = detail.profile.summary;
+	if (article.leadSummary.length > existingTrim.length + 25) {
+		if (existingTrim && LEGAL_PRESERVE_RE.test(existingTrim) && !article.leadSummary.toLowerCase().includes(existingTrim.toLowerCase().slice(0, 48))) {
+			nextSummary = `${article.leadSummary}\n\n${existingTrim}`;
+		} else {
+			nextSummary = article.leadSummary;
+		}
+	}
 
 	if (nextSummary !== detail.profile.summary) fieldsUpdated.push('summary');
 	if (nextStartDate && !detail.profile.startDate) fieldsUpdated.push('startDate');

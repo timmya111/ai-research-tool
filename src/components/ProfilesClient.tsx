@@ -803,6 +803,16 @@ function collectHistoricEventSourceTags(opts: {
 	const newsFeedName = typeof meta.newsFeedName === 'string' ? meta.newsFeedName.trim() : '';
 	if (newsFeedName) push(newsFeedName, { fromNewsFeed: true, corpus: `news_rss:${meta.newsFeedId || 'feed'}` });
 
+	const isHiddenInternalCorpus = (low: string) =>
+		low === 'manual' ||
+		low === 'curated' ||
+		low.startsWith('manual-') ||
+		low.startsWith('manual_') ||
+		low === 'auto-profile-pipeline' ||
+		low === 'auto_profile_pipeline' ||
+		low === 'summary-timeline' ||
+		low === 'summary_timeline';
+
 	const corpora = Array.isArray(meta.corpora) ? meta.corpora.map(String) : [];
 	for (const c of corpora) {
 		const raw = String(c || '').trim();
@@ -811,6 +821,7 @@ function collectHistoricEventSourceTags(opts: {
 		if (low.startsWith('cluster:')) continue;
 		if (low === 'topic_consolidated' || low === 'topic-consolidated') continue;
 		if (low === 'news_rss' || low === 'news-rss') continue;
+		if (isHiddenInternalCorpus(low)) continue;
 		if (newsFeedName && (low.startsWith('news_rss:') || low.startsWith('news-rss:'))) continue;
 		push(humanizeHistoricSourceLabel(raw), { corpus: raw });
 	}
@@ -818,7 +829,13 @@ function collectHistoricEventSourceTags(opts: {
 	if (opts.sourceCorpus) {
 		const sc = String(opts.sourceCorpus).trim();
 		const low = sc.toLowerCase();
-		if (sc && !low.startsWith('cluster:') && low !== 'topic_consolidated' && low !== 'news_rss') {
+		if (
+			sc &&
+			!low.startsWith('cluster:') &&
+			low !== 'topic_consolidated' &&
+			low !== 'news_rss' &&
+			!isHiddenInternalCorpus(low)
+		) {
 			if (!(newsFeedName && (low.startsWith('news_rss:') || low.startsWith('news-rss:')))) {
 				push(humanizeHistoricSourceLabel(sc), { corpus: sc });
 			}
