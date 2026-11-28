@@ -545,6 +545,152 @@ function runLocalDbCrossChecks(detail: ProfileDetail): {
 		}
 	}
 
+	// 2b. Reverse direction: when this profile IS a historic_event / news article,
+	// deterministically match capitalized firm/org/person keywords in the article text
+	// against existing active/pinned profiles in profiles.sqlite and link them immediately.
+	if (p.profileType === 'historic_event') {
+		const articleBody = `${p.name}\n${(p.summary || '').split(/\n##\s+(?:Local Wikipedia cross-check|Source articles)\b/i)[0] || ''}`;
+		if (articleBody.trim().length >= 30) {
+			const GENERIC_ARTICLE_MATCH_SKIP = new Set([
+				'united states',
+				'united kingdom',
+				'european union',
+				'united nations',
+				'north america',
+				'south america',
+				'middle east',
+				'new york',
+				'los angeles',
+				'white house',
+				'supreme court',
+				'foreign secretary',
+				'attorney general',
+				'prime minister',
+				'secretary of state',
+				'falkland islands',
+				'british overseas',
+				'international law',
+				'marine environment',
+				'november',
+				'december',
+				'january',
+				'february',
+				'march',
+				'april',
+				'august',
+				'september',
+				'october',
+				'saturday',
+				'sunday',
+				'monday',
+				'tuesday',
+				'wednesday',
+				'thursday',
+				'friday',
+				'employees',
+				'various',
+				'government',
+				'president',
+				'company',
+				'companies',
+			]);
+			const candNorms = new Set<string>();
+			const phraseRe = /\b[A-Z][A-Za-z0-9&.'’-]*(?:\s+(?:of|for|the|and|&|in|on|de|la|del|van|von|[A-Z][A-Za-z0-9&.'’-]*)){0,6}\b/g;
+			let pm: RegExpExecArray | null;
+			while ((pm = phraseRe.exec(articleBody)) !== null) {
+				const rawPhrase = pm[0].trim();
+				const words = rawPhrase.split(/\s+/).filter(Boolean);
+				const maxLen = Math.min(words.length, 6);
+				for (let start = 0; start < words.length; start += 1) {
+					if (!/^[A-Z]/.test(words[start]!)) continue;
+					for (let len = 1; len <= maxLen - start; len += 1) {
+						const slice = words.slice(start, start + len).join(' ').replace(/[.,;:!?]+$/, '').trim();
+						if (len === 1 && slice.length < 6) continue;
+						if (slice.length < 5) continue;
+						const norm = normalizeText(slice);
+						if (!norm || norm.length < 5 || GENERIC_ARTICLE_MATCH_SKIP.has(norm)) continue;
+						candNorms.add(norm);
+						const stripped = stripLegalSuffixes(slice);
+						if (stripped && stripped.length >= 5 && !GENERIC_ARTICLE_MATCH_SKIP.has(stripped)) {
+							candNorms.add(stripped);
+						}
+					}
+				}
+			}
+
+			if (candNorms.size > 0) {
+				const normArr = [...candNorms].slice(0, 260);
+				const placeholders = normArr.map(() => '?').join(',');
+				const matchedByProfile = new Map<string, { id: string; name: string; profileType: string; matchedTerm: string }>();
+				const byNameRows = db
+					.prepare(
+						`SELECT id, name, profile_type, normalized_name
+             FROM profiles
+             WHERE id != ?
+               AND status IN ('active', 'pinned')
+               AND profile_type IN ('firm', 'government', 'nonprofit', 'education', 'medical_hospital', 'person')
+               AND normalized_name IN (${placeholders})
+             LIMIT 30`,
+					)
+					.all(p.id, ...normArr) as Array<{ id: string; name: string; profile_type: string; normalized_name: string }>;
+				for (const r of byNameRows) {
+					if (!matchedByProfile.has(r.id)) {
+						matchedByProfile.set(r.id, { id: r.id, name: r.name, profileType: r.profile_type, matchedTerm: r.name });
+					}
+				}
+				const byAliasRows = db
+					.prepare(
+						`SELECT p.id, p.name, p.profile_type, pa.alias
+             FROM profile_aliases pa
+             JOIN profiles p ON p.id = pa.profile_id
+             WHERE p.id != ?
+               AND p.status IN ('active', 'pinned')
+               AND p.profile_type IN ('firm', 'government', 'nonprofit', 'education', 'medical_hospital', 'person')
+               AND pa.alias_kind IN ('name', 'other_name', 'former_name', 'legal_name')
+               AND pa.normalized_alias IN (${placeholders})
+             LIMIT 30`,
+					)
+					.all(p.id, ...normArr) as Array<{ id: string; name: string; profile_type: string; alias: string }>;
+				for (const r of byAliasRows) {
+					if (!matchedByProfile.has(r.id)) {
+						matchedByProfile.set(r.id, { id: r.id, name: r.name, profileType: r.profile_type, matchedTerm: r.alias });
+					}
+				}
+
+				for (const hit of matchedByProfile.values()) {
+					const esc = hit.matchedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+					const wb = new RegExp(`(?:^|[^A-Za-z0-9])${esc}(?:[^A-Za-z0-9]|$)`);
+					if (!wb.test(articleBody)) continue;
+					upsertProfileLink({
+						fromProfileId: hit.id,
+						toProfileId: p.id,
+						relationType: 'mentioned_in',
+						roleLabel: `Named in article (${hit.profileType.replace(/_/g, ' ')})`,
+						startDate: p.startDate,
+						status: 'observed',
+						confidence: 0.9,
+						angle: 'corporate',
+						sourceCorpus: PIPELINE_CORPUS,
+						evidenceNote: `Matched "${hit.matchedTerm}" in ${p.name}`,
+					});
+					upsertTimelineEntry({
+						profileId: hit.id,
+						eventDate: p.startDate,
+						title: p.name.slice(0, 180),
+						summary: articleBody.replace(/\s+/g, ' ').trim().slice(0, 420),
+						angle: 'general',
+						entryKind: 'observation',
+						sourceCorpus: PIPELINE_CORPUS,
+						dedupeHint: `rss-event|${p.id}`,
+						confidence: 0.9,
+						metadata: { linkedProfileId: p.id, sourceKind: 'rss' },
+					});
+					rssEventsLinked += 1;
+				}
+			}
+		}
+	}
+
 	return { duplicateAlignments, rssEventsLinked, rssExcerpts };
 }
 
@@ -908,6 +1054,94 @@ ${evidenceBundle.slice(0, 16_000)}`;
 	return { lead, milestones, entities };
 }
 
+function extractMilestoneDateFromText(text: string): string | null {
+	const raw = String(text || '');
+	if (!raw) return null;
+	const iso = raw.match(/\b(1[6-9]\d{2}|20[0-2]\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/);
+	if (iso) return iso[0];
+	const mdy = raw.match(
+		/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(1[6-9]\d{2}|20[0-2]\d)\b/i,
+	);
+	if (mdy) return normalizeIsoDate(mdy[0]).date;
+	const dmy = raw.match(
+		/\b(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(1[6-9]\d{2}|20[0-2]\d)\b/i,
+	);
+	if (dmy) return normalizeIsoDate(dmy[0]).date;
+	const my = raw.match(
+		/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(1[6-9]\d{2}|20[0-2]\d)\b/i,
+	);
+	if (my) return normalizeIsoDate(my[0]).date;
+	const yr = raw.match(/\b(1[89]\d{2}|20[0-2]\d)\b/);
+	return yr ? yr[1]! : null;
+}
+
+function extractHistoricalTimelineBullets(
+	fullText: string,
+	maxBullets = 10,
+): Array<{ date: string; text: string }> {
+	const cleaned = String(fullText || '')
+		.replace(/\r/g, '')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+	if (cleaned.length < 180) return [];
+	const sentences = cleaned
+		.split(/(?<=[.!?])\s+(?=[A-Z0-9"“])/)
+		.map((s) => s.replace(/\s+/g, ' ').trim())
+		.filter((s) => s.length >= 45 && s.length <= 360);
+	const MILESTONE_CUE_RE =
+		/\b(founded|established|incorporated|formed|launched|listed|ipo|initial public offering|acquir|merg|bought|sold|divest|discover|farmed|sanction|award|contract|deal|expand|opened|headquarter|rebrand|renamed|spin[- ]?off|spinoff|ruling|judgment|tribunal|approved|completed|entered|commenced|production|first oil|inaugurated|elected|appointed|joined|retired|filed|bankrupt|restructur)\b/i;
+	const picked: Array<{ date: string; text: string; score: number }> = [];
+	const seenKey = new Set<string>();
+	for (const s of sentences) {
+		if (/^(see also|references|external links|bibliography|notes|further reading)\b/i.test(s)) break;
+		const date = extractMilestoneDateFromText(s);
+		if (!date) continue;
+		const hasCue = MILESTONE_CUE_RE.test(s);
+		const isFull = /^\d{4}-\d{2}-\d{2}$/.test(date);
+		const isMonth = /^\d{4}-\d{2}$/.test(date);
+		if (!hasCue && !isFull && !isMonth) continue;
+		const normKey = `${date.slice(0, 7)}|${normalizeText(s).slice(0, 48)}`;
+		if (seenKey.has(normKey)) continue;
+		seenKey.add(normKey);
+		const score = (hasCue ? 3 : 1) + (isFull ? 3 : isMonth ? 2 : 0) + (s.length >= 90 && s.length <= 260 ? 1 : 0);
+		picked.push({ date, text: s, score });
+	}
+	const byYearCount = new Map<string, number>();
+	const selected: Array<{ date: string; text: string }> = [];
+	for (const item of picked.sort((a, b) => b.score - a.score || b.date.localeCompare(a.date))) {
+		const y = item.date.slice(0, 4);
+		const count = byYearCount.get(y) || 0;
+		if (count >= 2) continue;
+		byYearCount.set(y, count + 1);
+		selected.push({ date: item.date, text: item.text });
+		if (selected.length >= maxBullets) break;
+	}
+	return selected.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+const INVALID_DISCOVERED_ENTITY_NAMES = new Set([
+	'employees',
+	'partners',
+	'shareholders',
+	'members',
+	'founders',
+	'management',
+	'public',
+	'private',
+	'various',
+	'none',
+	'unknown',
+	'government',
+	'tribunal',
+	'court',
+	'company',
+	'companies',
+	'venture',
+	'oilfield',
+	'oil company',
+	'oil companies',
+]);
+
 /** Stage 5: Match discovered entity via strong ID + fuzzy name (`identity.ts`), then update or create. */
 async function matchUpdateOrCreateDiscoveredEntity(
 	entity: DiscoveredEntity,
@@ -1103,7 +1337,11 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		}
 	}
 
-	const eventDate = parentDetail.profile.startDate || null;
+	const milestoneOwnDate = extractMilestoneDateFromText(entity.milestone || '');
+	const eventDate =
+		milestoneOwnDate ||
+		(parentDetail.profile.profileType === 'historic_event' ? parentDetail.profile.startDate : null) ||
+		null;
 
 	if (bestMatch) {
 		const existing = bestMatch.detail.profile;
@@ -1185,8 +1423,10 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		}
 	}
 
-	// Gate: Do NOT auto-create a new profile until we have collected its verified start (and end, if applicable) dates.
-	// New historic_event profiles specifically require a full YYYY-MM-DD date.
+	// Gate: Validate entity name is a real, corroborated entity before creating a new profile.
+	if (INVALID_DISCOVERED_ENTITY_NAMES.has(norm) || INVALID_DISCOVERED_ENTITY_NAMES.has(stripped)) {
+		return { action: 'skipped_missing_dates', slug: null };
+	}
 	const verifiedStartDate = resolvedDates.startDate
 		? normalizeIsoDate(resolvedDates.startDate).date
 		: wikiHit?.inception
@@ -1204,26 +1444,94 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		return { action: 'skipped_missing_dates', slug: null };
 	}
 
-	// Build grounded lead + ## Timeline summary for newly discovered profile
-	const lead =
-		wikiHit?.extract
-			? wikiHit.extract.split(/(?<=[.!?])\s+/).slice(0, 2).join(' ').trim()
-			: `${entity.name}${entity.role ? ` — ${entity.role}` : ''}${entity.affiliation ? ` (${entity.affiliation})` : ''}${entity.location ? `, ${entity.location}` : ''}.`;
-	const bullets: string[] = [];
-	if (entity.milestone) {
-		bullets.push(`- **${eventDate || verifiedStartDate || 'Undated'}** — ${entity.milestone}`);
+	// Gather full Wikipedia article history when we only had a short intro extract so the
+	// newly created profile gets a strong top Summary + rich dated ## Timeline history view.
+	let fullWikiExtract = wikiHit?.extract || '';
+	if (wikiHit?.title && fullWikiExtract.length < 1500) {
+		try {
+			const fullHit = await fetchWikipediaByTitle(wikiHit.title, false);
+			if (fullHit?.extract && fullHit.extract.length > fullWikiExtract.length) {
+				fullWikiExtract = fullHit.extract;
+			}
+		} catch {
+			/* keep existing extract */
+		}
 	}
-	if (verifiedStartDate) {
+
+	// Build grounded top Summary (2–4 sentences) + rich newest-first ## Timeline milestones
+	const leadSentences = fullWikiExtract
+		? fullWikiExtract
+				.split(/\n{2,}/)[0]!
+				.split(/(?<=[.!?])\s+/)
+				.slice(0, 4)
+				.join(' ')
+				.trim()
+		: '';
+	const roleContext =
+		entity.role || entity.affiliation || entity.location
+			? `${entity.name}${entity.role ? ` — ${entity.role}` : ''}${entity.affiliation ? ` (${entity.affiliation})` : ''}${entity.location ? `, ${entity.location}` : ''}.`
+			: '';
+	const lead = leadSentences
+		? roleContext && !leadSentences.toLowerCase().includes((entity.role || '').toLowerCase().slice(0, 20))
+			? `${leadSentences}\n\n${roleContext}`
+			: leadSentences
+		: roleContext || `${entity.name} (${entity.profileType.replace(/_/g, ' ')}).`;
+
+	const timelineItems: Array<{ date: string; text: string }> = [];
+	const seenBullet = new Set<string>();
+	const pushBullet = (dateRaw: string | null | undefined, textRaw: string) => {
+		const d = dateRaw ? normalizeIsoDate(dateRaw).date || dateRaw : 'Undated';
+		const t = String(textRaw || '').replace(/\s+/g, ' ').trim();
+		if (!t) return;
+		const key = `${d.slice(0, 7)}|${normalizeText(t).slice(0, 45)}`;
+		if (seenBullet.has(key)) return;
+		seenBullet.add(key);
+		timelineItems.push({ date: d, text: t });
+	};
+
+	if (entity.milestone) {
+		pushBullet(eventDate || verifiedStartDate, entity.milestone);
+	}
+	if (fullWikiExtract) {
+		for (const m of extractHistoricalTimelineBullets(fullWikiExtract, 10)) {
+			pushBullet(m.date, m.text);
+		}
+	}
+	if (txHit?.startDate) {
+		pushBullet(
+			txHit.startDate,
+			`Registered with the Texas Secretary of State (Filing No. ${txHit.sosFileNumber || 'on record'}${txHit.address ? `, ${txHit.address}` : ''}).`,
+		);
+	}
+	if (ppHit?.ein && ppHit.rulingDate) {
+		pushBullet(ppHit.rulingDate, `IRS tax-exempt ruling recorded (EIN ${ppHit.ein}).`);
+	}
+	if (verifiedStartDate && !timelineItems.some((b) => b.date.startsWith(verifiedStartDate.slice(0, 4)))) {
 		const verb = entity.profileType === 'person' ? 'Born' : 'Founded / established';
-		bullets.push(`- **${verifiedStartDate}** — ${verb}${wikiHit?.title ? ` (${wikiHit.title})` : ''}.`);
+		pushBullet(verifiedStartDate, `${verb}${wikiHit?.title ? ` (${wikiHit.title})` : ''}.`);
 	}
 	if (verifiedEndDate) {
 		const verb = entity.profileType === 'person' ? 'Died' : 'Dissolved / merged / ended';
-		bullets.push(`- **${verifiedEndDate}** — ${verb}${wikiHit?.title ? ` (${wikiHit.title})` : ''}.`);
+		pushBullet(verifiedEndDate, `${verb}${wikiHit?.title ? ` (${wikiHit.title})` : ''}.`);
 	}
-	const summaryLines = [lead, '', '## Timeline', ...(bullets.length ? bullets : [`- **${verifiedStartDate || eventDate || 'Undated'}** — Associated with ${parentDetail.profile.name}.`])];
-	if (wikiHit?.url) {
-		summaryLines.push('', '## Sources', `- ${wikiHit.url}`);
+	timelineItems.sort((a, b) => {
+		if (a.date === 'Undated' && b.date !== 'Undated') return 1;
+		if (b.date === 'Undated' && a.date !== 'Undated') return -1;
+		return b.date.localeCompare(a.date);
+	});
+
+	const bullets = timelineItems.slice(0, 14).map((b) => `- **${b.date}** — ${b.text}`);
+	const summaryLines = [
+		lead,
+		'',
+		'## Timeline',
+		...(bullets.length ? bullets : [`- **${verifiedStartDate || eventDate || 'Undated'}** — Associated with ${parentDetail.profile.name}.`]),
+	];
+	const sources: string[] = [];
+	if (wikiHit?.url) sources.push(`- ${wikiHit.url}`);
+	if (ppHit?.url) sources.push(`- ${ppHit.url}`);
+	if (sources.length) {
+		summaryLines.push('', '## Sources', ...sources);
 	}
 	const newSummary = `${summaryLines.join('\n').trim()}\n`;
 
@@ -1292,6 +1600,18 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		}
 	}
 	syncSummaryTimelineToEntries(created.id, { summary: newSummary });
+	// Run lightweight local Wikipedia/FreeOrg enrichment so HQ, identifiers, and extra infobox timelines populate immediately
+	try {
+		await enrichProfile(created.id, {
+			includeWikipedia: true,
+			includeBrokercheck: false,
+			includeKnowledge: false,
+			includeBryanUcc: false,
+			includeFreeOrgEnrich: true,
+		});
+	} catch {
+		/* non-fatal */
+	}
 	return { action: 'created', slug: created.slug };
 }
 

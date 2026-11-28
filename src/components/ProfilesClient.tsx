@@ -1697,6 +1697,58 @@ function FirmOwnershipTree({
 }
 
 /** Color accents for Captured Entity Details cards (by field key). */
+const FINANCIAL_DETAIL_KEYS = new Set(['revenue', 'netIncome', 'assets', 'netWorth', 'marketCap']);
+
+const CURRENCY_SYMBOL_NOTES: Array<{ pattern: RegExp; symbol: string; code: string; name: string }> = [
+	{ pattern: /₪|\bNIS\b/i, symbol: '₪', code: 'ILS', name: 'Israeli New Shekel' },
+	{ pattern: /€/, symbol: '€', code: 'EUR', name: 'Euro' },
+	{ pattern: /£/, symbol: '£', code: 'GBP', name: 'British Pound' },
+	{ pattern: /₹/, symbol: '₹', code: 'INR', name: 'Indian Rupee' },
+	{ pattern: /₩/, symbol: '₩', code: 'KRW', name: 'South Korean Won' },
+	{ pattern: /₽/, symbol: '₽', code: 'RUB', name: 'Russian Ruble' },
+	{ pattern: /₺/, symbol: '₺', code: 'TRY', name: 'Turkish Lira' },
+	{ pattern: /฿/, symbol: '฿', code: 'THB', name: 'Thai Baht' },
+	{ pattern: /₫/, symbol: '₫', code: 'VND', name: 'Vietnamese Dong' },
+	{ pattern: /₱/, symbol: '₱', code: 'PHP', name: 'Philippine Peso' },
+	{ pattern: /₴/, symbol: '₴', code: 'UAH', name: 'Ukrainian Hryvnia' },
+	{ pattern: /₦/, symbol: '₦', code: 'NGN', name: 'Nigerian Naira' },
+	{ pattern: /\bzł\b/i, symbol: 'zł', code: 'PLN', name: 'Polish Zloty' },
+	{ pattern: /CN¥|\bRMB\b|\bCNY\b/, symbol: 'CN¥', code: 'CNY', name: 'Chinese Yuan' },
+	{ pattern: /JP¥|\bJPY\b/, symbol: 'JP¥', code: 'JPY', name: 'Japanese Yen' },
+	{ pattern: /¥/, symbol: '¥', code: 'JPY / CNY', name: 'Japanese Yen / Chinese Yuan' },
+	{ pattern: /\bAU?\$|\bAUD\b/, symbol: 'A$', code: 'AUD', name: 'Australian Dollar' },
+	{ pattern: /\bCA?\$|\bCAD\b/, symbol: 'C$', code: 'CAD', name: 'Canadian Dollar' },
+	{ pattern: /\bHK\$|\bHKD\b/, symbol: 'HK$', code: 'HKD', name: 'Hong Kong Dollar' },
+	{ pattern: /\bSG?\$|\bSGD\b/, symbol: 'S$', code: 'SGD', name: 'Singapore Dollar' },
+	{ pattern: /\bNT\$|\bTWD\b/, symbol: 'NT$', code: 'TWD', name: 'New Taiwan Dollar' },
+	{ pattern: /\bNZ\$|\bNZD\b/, symbol: 'NZ$', code: 'NZD', name: 'New Zealand Dollar' },
+	{ pattern: /\bR\$|\bBRL\b/, symbol: 'R$', code: 'BRL', name: 'Brazilian Real' },
+	{ pattern: /\bMex\$|\bMXN\b/, symbol: 'Mex$', code: 'MXN', name: 'Mexican Peso' },
+	{ pattern: /\bCHF\b/, symbol: 'CHF', code: 'CHF', name: 'Swiss Franc' },
+	{ pattern: /\bSEK\b/, symbol: 'SEK', code: 'SEK', name: 'Swedish Krona' },
+	{ pattern: /\bNOK\b/, symbol: 'NOK', code: 'NOK', name: 'Norwegian Krone' },
+	{ pattern: /\bDKK\b/, symbol: 'DKK', code: 'DKK', name: 'Danish Krone' },
+	{ pattern: /\bZAR\b/, symbol: 'ZAR', code: 'ZAR', name: 'South African Rand' },
+	{ pattern: /\bSAR\b/, symbol: 'SAR', code: 'SAR', name: 'Saudi Riyal' },
+	{ pattern: /\bAED\b/, symbol: 'AED', code: 'AED', name: 'UAE Dirham' },
+];
+
+function getFinancialCurrencyNote(key: string, value: string): string | null {
+	if (!FINANCIAL_DETAIL_KEYS.has(key) || !value) return null;
+	const notes: string[] = [];
+	const seenCodes = new Set<string>();
+	for (const entry of CURRENCY_SYMBOL_NOTES) {
+		if (!entry.pattern.test(value)) continue;
+		if (entry.code === 'JPY / CNY' && (seenCodes.has('JPY') || seenCodes.has('CNY'))) continue;
+		if (seenCodes.has(entry.code)) continue;
+		if (new RegExp(`\\b${entry.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(value)) continue;
+		seenCodes.add(entry.code);
+		const label = entry.symbol === entry.code ? `${entry.code} (${entry.name})` : `${entry.symbol} = ${entry.code} (${entry.name})`;
+		notes.push(label);
+	}
+	return notes.length > 0 ? notes.join(' · ') : null;
+}
+
 function enrichedDetailCardClass(key: string): string {
 	if (MILITARY_DETAIL_KEYS.has(key)) {
 		return 'border-emerald-700/40 bg-emerald-950/30';
@@ -7899,7 +7951,7 @@ export default function ProfilesClient({
 									{typeFilter === 'historic_event' || typeFilter === 'narratives' ?
 										<select
 											aria-label='Sort historic events'
-											title='Sort historic events by event date (default) or newest created first'
+											title='Sort historic events by default (recently updated/created) or latest dated event first'
 											value={historicSort}
 											onChange={(e) => {
 												const next = e.target.value === 'newest' ? 'newest' : 'default';
@@ -8906,8 +8958,9 @@ export default function ProfilesClient({
 													if (raw == null || raw === '') return null;
 													const text = Array.isArray(raw) ? raw.map(String).filter(Boolean).join(' · ') : String(raw).trim();
 													if (!text) return null;
-													return { key, label, text };
-												}).filter((x): x is { key: string; label: string; text: string } => x !== null);
+													const currencyNote = getFinancialCurrencyNote(key, text);
+													return { key, label, text, currencyNote };
+												}).filter((x): x is { key: string; label: string; text: string; currencyNote: string | null } => x !== null);
 												const militaryRows = detailRows.filter((r) => MILITARY_DETAIL_KEYS.has(r.key));
 												const knownForRow = detailRows.find((r) => r.key === 'knownFor') || null;
 												const notableWorksRow = detailRows.find((r) => r.key === 'notableWorks') || null;
@@ -9040,6 +9093,9 @@ export default function ProfilesClient({
 																				className={`min-w-0 overflow-hidden rounded border px-2.5 py-1.5 ${enrichedDetailCardClass(row.key)}`}>
 																				<div className='text-[10px] font-semibold uppercase opacity-65'>{row.label}</div>
 																				<div className='mt-0.5 break-words [overflow-wrap:anywhere] leading-snug'>{row.text}</div>
+																				{row.currencyNote ?
+																					<div className='mt-0.5 text-[10px] opacity-70'>{row.currencyNote}</div>
+																				:	null}
 																			</div>
 																		))}
 																		{wideRows.map((row) => (
@@ -9048,6 +9104,9 @@ export default function ProfilesClient({
 																				className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass(row.key)}`}>
 																				<div className='text-[10px] font-semibold uppercase opacity-65'>{row.label}</div>
 																				<div className='mt-0.5 break-words [overflow-wrap:anywhere] leading-snug'>{row.text}</div>
+																				{row.currencyNote ?
+																					<div className='mt-0.5 text-[10px] opacity-70'>{row.currencyNote}</div>
+																				:	null}
 																			</div>
 																		))}
 																		{familyPeers.length > 0 ?

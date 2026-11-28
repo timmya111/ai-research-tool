@@ -458,7 +458,7 @@ export async function POST(request: Request) {
 			body.autoResearch === 'true';
 		const autoResearchScheduled =
 			!skipAutoResearch &&
-			(sourceCorpusStr === 'manual' || forceAutoResearch) &&
+			(sourceCorpusStr === 'manual' || sourceCorpusStr.startsWith('news_rss') || forceAutoResearch) &&
 			shouldScheduleAutoResearch(profile.id, { force: forceAutoResearch });
 		if (autoResearchScheduled) {
 			const pid = profile.id;

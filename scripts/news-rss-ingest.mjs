@@ -509,6 +509,7 @@ async function createEvent({ feed, item, article }) {
 		},
 		identifiers: [{ scheme: 'url', value: normalizeUrl(item.link) }],
 		categoryTags,
+		autoResearch: true,
 	};
 	if (DRY_RUN) return { dryRun: true, slug: body.slug, articleChars: summary.length };
 

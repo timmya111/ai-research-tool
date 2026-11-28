@@ -2222,7 +2222,7 @@ export type ListProfilesFilter = {
 	geo?: string;
 	/** Flag / country code (ISO or special: un, eu) matching detected country flags. */
 	countryCode?: string;
-	/** Sort mode for Historic Events: 'default' (event date desc) or 'newest' (created_at desc). */
+	/** Sort mode for Historic Events: 'default' (recently updated/created, matching other tabs) or 'newest' (latest dated event first). */
 	sort?: 'default' | 'newest';
 	limit?: number;
 	offset?: number;
@@ -2433,13 +2433,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		filter.profileType === 'narratives'
 	) {
 		if (filter.sort === 'newest') {
-			// Newest created historic event profiles first (surfaces recently added events regardless of historical year).
-			orderSql = `COALESCE(datetime(p.created_at), '') DESC,
-           COALESCE(p.created_at, '') DESC,
-           datetime(p.updated_at) DESC,
-           p.name ASC`;
-		} else {
-			// Historic Events default: most recent event date first; undated last.
+			// Newest first: latest dated event first; undated last.
 			// Same calendar day (common for news_rss pubDate=today): newest ingest / update
 			// first so fresh RSS cards float instead of sinking alphabetically by title.
 			orderSql = `CASE
@@ -2456,6 +2450,9 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
            ) DESC,
            datetime(p.updated_at) DESC,
            p.name ASC`;
+		} else {
+			// Default: same recency order as all other tabs (most recently created/updated first).
+			orderSql = updatedThenName;
 		}
 	} else {
 		orderSql = updatedThenName;
