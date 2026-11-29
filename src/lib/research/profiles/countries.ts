@@ -465,6 +465,7 @@ export type DetectCountryInput = {
 		state?: string | null;
 		country?: string | null;
 		geoKey?: string | null;
+		confirmed?: boolean;
 	}>;
 	identifiers?: Array<{ scheme: string; value: string }>;
 	metadata?: Record<string, unknown>;
@@ -478,6 +479,7 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 	const validMap = getCountryMap();
 	const exactNames = getExactNameToCode();
 	const weights = new Map<string, number>();
+	const confirmedLocationCodes = new Set<string>();
 
 	const add = (codeRaw: string, w: number) => {
 		const c = String(codeRaw || '').trim().toLowerCase();
@@ -487,33 +489,37 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 
 	const meta = input.metadata || {};
 
-	// 0. If explicit manual countryCodes override exists in metadata, honor it
-	if (Array.isArray(meta.manualCountryCodes) && meta.manualCountryCodes.length > 0) {
+	// 0. If an explicit manual override exists, honor it, including an empty list.
+	if (Array.isArray(meta.manualCountryCodes)) {
 		return [...new Set(meta.manualCountryCodes.map((c) => String(c).toLowerCase()).filter((c) => validMap.has(c)))].slice(0, 8);
 	}
 
-	// 1. Structured locations (highest signal!)
+	// 1. Only confirmed, internally consistent location records establish address-based flags.
 	for (const loc of input.locations || []) {
+		if (!loc.confirmed) continue;
 		const gk = String(loc.geoKey || '').toLowerCase();
+		const locationCodes = new Set<string>();
 		if (gk.startsWith('us:')) {
-			add('us', 4);
+			locationCodes.add('us');
 		} else if (gk.startsWith('country:')) {
 			const slug = gk.slice('country:'.length).replace(/-/g, ' ');
 			const mapped = exactNames.get(slug);
-			if (mapped) add(mapped, 4);
+			if (!mapped) continue;
+			locationCodes.add(mapped);
 		}
 		if (loc.state && US_STATE_ABBR_SET.has(String(loc.state).toUpperCase())) {
-			add('us', 3);
+			locationCodes.add('us');
 		}
 		if (loc.country) {
 			const cNorm = String(loc.country).trim().toLowerCase();
 			const mapped = exactNames.get(cNorm);
-			if (mapped) add(mapped, 4);
-			else scanTextForCountries(loc.country, add, 3);
+			if (!mapped) continue;
+			locationCodes.add(mapped);
 		}
-		if (loc.raw) {
-			scanTextForCountries(loc.raw, add, 3);
-		}
+		if (locationCodes.size !== 1) continue;
+		const code = [...locationCodes][0];
+		confirmedLocationCodes.add(code);
+		add(code, 10);
 	}
 
 	// 2. Structured identifiers (US regulatory IDs & ISIN prefix)
@@ -581,6 +587,13 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 			summaryLead = firstSentMatch ? firstSentMatch[0] : summaryRaw.slice(0, 200);
 		}
 		scanTextForCountries(summaryLead, add, 2.5);
+		if (input.profileType !== 'person') {
+			for (const sentence of summaryRaw.match(/[^.!?\n]+[.!?]?/g) || []) {
+				if (/\b(?:acquir(?:e|ed|ing)|acquisitions?|bought|takeover|subsidiar(?:y|ies)|parent company|owned by|ownership)\b/i.test(sentence)) {
+					scanTextForCountries(sentence, add, 6);
+				}
+			}
+		}
 	}
 
 	// 6. Corpus-level fallback ONLY when profile is unambiguously US-domestic (e.g. county filings, FINRA, CDC/DoD US timelines)
@@ -597,14 +610,14 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 		}
 	}
 
-	// Sort by strength descending; filter out weak incidental mentions (weight < 2)
+	// Keep confirmed addresses first; only add non-address flags with multiple signals or a
+	// direct ownership/acquisition reference, which is strong evidence of another country.
 	const ranked = [...weights.entries()]
-		.filter(([, w]) => w >= 2)
+		.filter(([code, weight]) => !confirmedLocationCodes.has(code) && weight >= 6)
 		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
 		.map(([code]) => code);
 
-	// Cap at 6 flags for clean visual display
-	return ranked.slice(0, 6);
+	return [...confirmedLocationCodes, ...ranked].slice(0, 6);
 }
 
 /** Extra aliases used when filtering profiles by a flag / country code. */

@@ -1,5 +1,6 @@
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
+import { matchSummaryDateRangeBullet } from '@/lib/research/profiles/timelineRangeNest';
 import { getProfile, upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { TimelineAngle } from '@/lib/research/profiles/types';
 
@@ -45,6 +46,8 @@ const MONTH_INDEX: Record<string, string> = {
 	dec: '12',
 	december: '12',
 };
+const MONTH_NAME_PATTERN =
+	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
 
 export type ParsedSummaryTimelineItem = {
 	eventDate: string | null;
@@ -150,12 +153,16 @@ export function parseTimelineDateLabel(raw: string): {
 	}
 
 	const range = s.match(
-		/^(.+?)\s*[–—-]\s*(present|Present|(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?|(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?)$/i,
+		new RegExp(
+			`^(.+?)\\s*[–—-]\\s*(present|Present|(?:1[6-9]|20)\\d{2}(?:-\\d{2}(?:-\\d{2})?)?|(?:(?:Late|Early|Mid)(?:-|\\s+))?(?:1[6-9]|20)\\d{2}s?|${MONTH_NAME_PATTERN}\\.?(?:\\s+\\d{1,2},?)?\\s+(?:1[6-9]|20)\\d{2})$`,
+			'i',
+		),
 	);
 	if (range) {
-		const start = parseTimelineDateLabel(range[1]!).eventDate;
 		const endRaw = range[2]!;
 		const end = /^present$/i.test(endRaw) ? null : parseTimelineDateLabel(endRaw).eventDate;
+		const fallbackYear = end ? Number(end.slice(0, 4)) : undefined;
+		const start = parseTimelineDateRangeEndpoint(range[1]!, fallbackYear);
 		return { eventDate: start, endDate: end };
 	}
 
@@ -194,6 +201,23 @@ export function parseTimelineDateLabel(raw: string): {
 	return { eventDate: iso.date, endDate: null };
 }
 
+function parseTimelineDateRangeEndpoint(raw: string, fallbackYear?: number): string | null {
+	const parsed = parseTimelineDateLabel(raw).eventDate;
+	if (parsed || !fallbackYear) return parsed;
+	const s = stripMd(raw);
+	const monthOnly = s.match(new RegExp(`^${MONTH_NAME_PATTERN}\\.?$`, 'i'));
+	if (monthOnly) return parseTimelineDateLabel(`${s} ${fallbackYear}`).eventDate;
+	const monthDay = s.match(new RegExp(`^(${MONTH_NAME_PATTERN})\\.?\\s+(\\d{1,2})$`, 'i'));
+	if (monthDay) return parseTimelineDateLabel(`${monthDay[1]} ${monthDay[2]}, ${fallbackYear}`).eventDate;
+	const quarter = s.match(/^Q([1-4])$/i);
+	if (quarter) {
+		const month = (Number(quarter[1]) - 1) * 3 + 1;
+		return `${fallbackYear}-${String(month).padStart(2, '0')}`;
+	}
+	const namedYear = s.match(/^(?:Early|Mid|Late)(?:-|\s+)((?:1[6-9]|20)\d{2})$/i);
+	return namedYear?.[1] || null;
+}
+
 /**
  * Extract dated bullets under Timeline / Chronology / Milestones / Key dates headings,
  * or from an implicit chronology (dated bullets without a ## Timeline heading, including
@@ -218,17 +242,22 @@ export function parseSummaryTimelineItems(summary: string): ParsedSummaryTimelin
 			if (!bullet) continue;
 			const firstBody = bullet[1]!.trim();
 			const dated = matchDatedBullet(firstBody);
-			if (!dated) continue;
-
-			const rawDateLabel = stripMd(dated[1] || '');
-			const firstText = stripMd(dated[2] || '');
 			const extraProse = block.lines
 				.slice(1)
 				.map((l) => stripMd(l))
 				.filter((l) => Boolean(l) && !/^[-*_]{3,}$/.test(l))
 				.join(' ')
 				.trim();
-			const combinedText = extraProse ? `${firstText} — ${extraProse}` : firstText;
+			const fullBody = extraProse ? `${firstBody} — ${extraProse}` : firstBody;
+			const datedRange = matchSummaryDateRangeBullet(fullBody);
+			if (!dated && !datedRange) continue;
+
+			const rawDateLabel = datedRange?.dateLabel || stripMd(dated?.[1] || '');
+			const firstText = datedRange?.text || stripMd(dated?.[2] || '');
+			const combinedText =
+				datedRange ? firstText
+				: extraProse ? `${firstText} — ${extraProse}`
+				: firstText;
 			if (!combinedText) continue;
 			const { eventDate, endDate } = parseTimelineDateLabel(rawDateLabel);
 			items.push({
@@ -505,9 +534,10 @@ function isDatedBulletContent(content: string): {
 	sortKey: number;
 	rawDateLabel: string;
 } {
+	const ranged = matchSummaryDateRangeBullet(content);
 	const dated = matchDatedBullet(content);
-	if (!dated) return { dated: false, sortKey: -1, rawDateLabel: '' };
-	const rawDateLabel = stripMd(dated[1] || '');
+	if (!dated && !ranged) return { dated: false, sortKey: -1, rawDateLabel: '' };
+	const rawDateLabel = ranged?.dateLabel || stripMd(dated?.[1] || '');
 	const { eventDate, endDate } = parseTimelineDateLabel(rawDateLabel);
 	return {
 		dated: true,

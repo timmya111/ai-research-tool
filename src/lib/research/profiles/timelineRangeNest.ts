@@ -64,6 +64,7 @@ const MONTH_INDEX: Record<string, number> = {
 function parseSingleDateEndpoint(
 	raw: string | null | undefined,
 	side: 'start' | 'end',
+	fallbackYear?: number,
 ): { key: number; year: number } | null {
 	const s = String(raw || '')
 		.replace(/\*\*/g, '')
@@ -134,6 +135,21 @@ function parseSingleDateEndpoint(
 		return { key: y * 10_000 + m * 100 + defaultDay, year: y };
 	}
 
+	const monOnly = s.match(
+		/^(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?$/i,
+	);
+	if (monOnly && fallbackYear) {
+		const m = MONTH_INDEX[monOnly[1]!.toLowerCase().replace(/\.$/, '')] || defaultMonth;
+		return { key: fallbackYear * 10_000 + m * 100 + defaultDay, year: fallbackYear };
+	}
+
+	const quarterOnly = s.match(/^Q([1-4])$/i);
+	if (quarterOnly && fallbackYear) {
+		const q = Number(quarterOnly[1]);
+		const m = side === 'start' ? (q - 1) * 3 + 1 : q * 3;
+		return { key: fallbackYear * 10_000 + m * 100 + defaultDay, year: fallbackYear };
+	}
+
 	const seasonYear = s.match(/^(Spring|Summer|Fall|Autumn|Winter)\s+((?:1[6-9]|20)\d{2})$/i);
 	if (seasonYear) {
 		const m =
@@ -158,6 +174,12 @@ function parseSingleDateEndpoint(
 		return { key: y * 10_000 + defaultMonth * 100 + defaultDay, year: y };
 	}
 
+	const namedYear = s.match(/^(?:Early|Mid|Late)(?:-|\s+)((?:1[6-9]|20)\d{2})$/i);
+	if (namedYear) {
+		const y = Number(namedYear[1]);
+		return { key: y * 10_000 + defaultMonth * 100 + defaultDay, year: y };
+	}
+
 	const plainYear = s.match(/^(\d{3,4})$/);
 	if (plainYear) {
 		const y = Number(plainYear[1]);
@@ -178,7 +200,7 @@ export function parseSummaryDateBounds(raw: string | null | undefined): DateRang
 	if (!s || /^undated$/i.test(s)) return null;
 
 	// Avoid splitting single ISO/US dates like "2026-11-27" or "11-27-2026" on their internal hyphens.
-	const singleFirst = parseSingleDateEndpoint(s, 'start');
+	const singleFirst = /[–—]|\s-\s/.test(s) ? null : parseSingleDateEndpoint(s, 'start');
 	if (singleFirst) {
 		// Decade labels like "1980s" span 1980–1989.
 		if (/^(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d0s$/i.test(s)) {
@@ -218,10 +240,10 @@ export function parseSummaryDateBounds(raw: string | null | undefined): DateRang
 		/^(.+?)\s*[–—-]\s*(present|current|now|(?:\d{1,4}\s*(?:BCE|BC))|(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?|(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?|\d{2}-\d{2}-(?:1[6-9]|20)\d{2}|\d{2}-(?:1[6-9]|20)\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(?:\d{1,2},?\s+)?(?:1[6-9]|20)\d{2}|\d{3,4})$/i,
 	);
 	if (rangeMatch) {
-		const start = parseSingleDateEndpoint(rangeMatch[1], 'start');
-		if (!start) return null;
 		const endRaw = String(rangeMatch[2] || '').trim();
 		if (/^(?:present|current|now)$/i.test(endRaw)) {
+			const start = parseSingleDateEndpoint(rangeMatch[1], 'start');
+			if (!start) return null;
 			return {
 				startKey: start.key,
 				endKey: 9999_12_31,
@@ -232,7 +254,9 @@ export function parseSummaryDateBounds(raw: string | null | undefined): DateRang
 			};
 		}
 		const end = parseSingleDateEndpoint(endRaw, 'end');
-		if (!end || end.key <= start.key) return null;
+		if (!end) return null;
+		const start = parseSingleDateEndpoint(rangeMatch[1], 'start', end.year);
+		if (!start || end.key <= start.key) return null;
 		return {
 			startKey: start.key,
 			endKey: end.key,
@@ -243,6 +267,85 @@ export function parseSummaryDateBounds(raw: string | null | undefined): DateRang
 		};
 	}
 
+	return null;
+}
+
+type ExplicitSummaryDate = { key: number; iso: string; year: number; month: number };
+
+function findExplicitSummaryDates(text: string): ExplicitSummaryDate[] {
+	const dates: ExplicitSummaryDate[] = [];
+	const source = String(text || '');
+	const isoDate = /\b((?:1[6-9]|20)\d{2})-(\d{2})-(\d{2})\b/g;
+	for (const match of source.matchAll(isoDate)) {
+		const year = Number(match[1]);
+		const month = Number(match[2]);
+		const day = Number(match[3]);
+		if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+		dates.push({
+			key: year * 10_000 + month * 100 + day,
+			iso: `${match[1]}-${match[2]}-${match[3]}`,
+			year,
+			month,
+		});
+	}
+
+	const monthDate =
+		/\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2}),?\s+((?:1[6-9]|20)\d{2})\b/gi;
+	for (const match of source.matchAll(monthDate)) {
+		const month = MONTH_INDEX[match[1]!.toLowerCase().replace(/\.$/, '')];
+		const year = Number(match[3]);
+		const day = Number(match[2]);
+		if (!month || day < 1 || day > 31) continue;
+		dates.push({
+			key: year * 10_000 + month * 100 + day,
+			iso: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+			year,
+			month,
+		});
+	}
+
+	return dates.sort((a, b) => a.key - b.key);
+}
+
+function endpointHasExplicitDay(raw: string): boolean {
+	return (
+		/\b(?:1[6-9]|20)\d{2}-\d{2}-\d{2}\b/.test(raw) ||
+		/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+(?:1[6-9]|20)\d{2}\b/i.test(raw)
+	);
+}
+
+export function matchSummaryDateRangeBullet(
+	raw: string,
+): { dateLabel: string; text: string } | null {
+	const source = String(raw || '').trim();
+	for (const separator of source.matchAll(/[:—–-]/g)) {
+		const index = separator.index;
+		if (index == null) continue;
+		let dateLabel = source.slice(0, index).replace(/\*\*/g, '').trim();
+		const text = source.slice(index + separator[0].length).trim();
+		const bounds = parseSummaryDateBounds(dateLabel);
+		if (!text || !bounds?.isRange) continue;
+		const endpoints = dateLabel.match(/^(.+?)\s*[–—-]\s*(.+)$/);
+		if (endpoints) {
+			const startMonth = Math.floor((bounds.startKey % 10_000) / 100);
+			const endMonth = Math.floor((bounds.endKey % 10_000) / 100);
+			const dates = findExplicitSummaryDates(text);
+			const startDate =
+				!endpointHasExplicitDay(endpoints[1]!) ?
+					dates.find((date) => date.year === bounds.startYear && date.month === startMonth)
+				:	undefined;
+			const endDate =
+				!endpointHasExplicitDay(endpoints[2]!) && bounds.endYear != null ?
+					[...dates]
+						.reverse()
+						.find((date) => date.year === bounds.endYear && date.month === endMonth)
+				:	undefined;
+			if (startDate || endDate) {
+				dateLabel = `${startDate?.iso || endpoints[1]!.trim()} – ${endDate?.iso || endpoints[2]!.trim()}`;
+			}
+		}
+		return { dateLabel, text };
+	}
 	return null;
 }
 

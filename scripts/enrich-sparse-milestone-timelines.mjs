@@ -495,6 +495,7 @@ Using ONLY the verified source material below, write a clean markdown profile su
 3. Under ## Timeline, write 4 to 9 dated milestone bullets sorted NEWEST date on top to OLDEST date on bottom.
    - Bullet format: - **DATE** — concise factual milestone (1-2 sentences).
    - Use real dates from the sources: YYYY, Month YYYY, or Month DD, YYYY (e.g. **2024**, **December 2022**, **March 16, 1940**).
+   - Preserve the most precise event date stated in the sources, including the day; do not reduce an explicit full date to only a month or year. Split distinct events into separate bullets rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless a source states one.
    - Do NOT invent any dates, statistics, or facts that are not in the source material.
    - Do NOT include meta commentary, disclaimers about being an AI, or placeholder bullets.
 4. If verified source URLs exist below, finish with a blank line, ## Sources, and bulleted URLs (max 4).

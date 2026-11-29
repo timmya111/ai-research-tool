@@ -315,6 +315,7 @@ export function findNearbyProfilesForProfile(
 		geo_key: string;
 		lat: number | null;
 		lon: number | null;
+		confirmed: boolean;
 	}>;
 
 	const srcParsed = srcRows
@@ -446,7 +447,7 @@ export function findNearbyProfilesForProfile(
 			? (db
 					.prepare(
 						`SELECT p.id, p.slug, p.name, p.profile_type, p.status, p.summary, p.metadata_json,
-              pl.raw, pl.city, pl.state, pl.country, pl.geo_key, pl.lat, pl.lon, pl.role
+              pl.raw, pl.city, pl.state, pl.country, pl.geo_key, pl.lat, pl.lon, pl.role, pl.confirmed
        FROM profile_locations pl
        JOIN profiles p ON p.id = pl.profile_id
        WHERE p.id != ?
@@ -471,6 +472,7 @@ export function findNearbyProfilesForProfile(
 					lat: number | null;
 					lon: number | null;
 					role: string | null;
+					confirmed: boolean;
 				}>)
 			: [];
 
@@ -532,6 +534,7 @@ export function findNearbyProfilesForProfile(
 			geo_key: string;
 			lat: number | null;
 			lon: number | null;
+			confirmed?: boolean;
 		},
 		peerLoc: ParsedLocFingerprint,
 	) => {
@@ -582,6 +585,7 @@ export function findNearbyProfilesForProfile(
 							city: peerLoc.city,
 							state: peerLoc.state,
 							country: peerLoc.country,
+							confirmed: Boolean(row.confirmed),
 						},
 					],
 					identifiers: [],
@@ -760,7 +764,7 @@ export function findNearbyProfilesForProfile(
 		if (!info.proximityCue) continue;
 		const peerLocRows = db
 			.prepare(
-				`SELECT raw, city, state, country, geo_key, lat, lon FROM profile_locations
+				`SELECT raw, city, state, country, geo_key, lat, lon, confirmed FROM profile_locations
          WHERE profile_id = ?
          ORDER BY confirmed DESC, CASE role WHEN 'hq' THEN 0 WHEN 'residence' THEN 1 ELSE 2 END, length(raw) DESC
          LIMIT 4`,
@@ -773,6 +777,7 @@ export function findNearbyProfilesForProfile(
 			geo_key: string;
 			lat: number | null;
 			lon: number | null;
+			confirmed: boolean;
 		}>;
 
 		// Run full address proximity check on all locations of this linked peer (catches candidate-status peers like Lake Park Tower at 6525 N. Meridian!)

@@ -17,6 +17,7 @@ import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/resear
 import {
 	formatRangeSpanDuration,
 	formatTimelineSpanHeaderLabel,
+	matchSummaryDateRangeBullet,
 	nestTimelineItemsIntoRangeSpans,
 	parseSummaryDateBounds,
 	parseTimelineEntryBounds,
@@ -2016,6 +2017,18 @@ function formatSummaryDatePart(part: string): string {
 	return s;
 }
 
+function summaryDatePartHasMonth(part: string): boolean {
+	const s = String(part || '').trim();
+	const hasNamedMonth = SUMMARY_MONTH_NAMES.some((month) =>
+		new RegExp(`\\b${month.slice(0, 3)}(?:${month.slice(3)})?\\b`, 'i').test(s),
+	);
+	return (
+		hasNamedMonth ||
+		/\b(?:0?[1-9]|1[0-2])[-/](?:\d{1,2}[-/])?\d{2,4}\b/.test(s) ||
+		/\b(?:1[6-9]|20)\d{2}[-/](?:0?[1-9]|1[0-2])\b/.test(s)
+	);
+}
+
 function formatSummaryDateLabel(label: string): string {
 	const raw = String(label || '').trim();
 	if (!raw) return '';
@@ -2023,7 +2036,9 @@ function formatSummaryDateLabel(label: string): string {
 	// En/em dash ranges (preferred in curated summaries).
 	const enRange = raw.match(/^(.+?)\s*[–—]\s*(.+)$/);
 	if (enRange) {
-		formatted = `${formatSummaryDatePart(enRange[1])} – ${formatSummaryDatePart(enRange[2])}`;
+		const start = enRange[1];
+		const end = enRange[2];
+		formatted = `${formatSummaryDatePart(start)} – ${formatSummaryDatePart(end)}`;
 	} else {
 		// Hyphen year–year / year–present only (avoid splitting MM-DD-YYYY).
 		const yearRange = raw.match(/^((?:1[6-9]|20)\d{2})\s*-\s*((?:1[6-9]|20)\d{2}|present|Present)$/i);
@@ -3353,7 +3368,9 @@ function looksLikeSummaryDateLabel(raw: string | null | undefined): boolean {
 		.replace(/\*\*/g, '')
 		.trim();
 	if (!s || /^undated$/i.test(s)) return false;
+	if (parseSummaryDateBounds(s)?.isRange) return true;
 	if (/^(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?$/.test(s)) return true;
+	if (/^(?:Early|Mid|Late)(?:-|\s+)(?:1[6-9]|20)\d{2}$/i.test(s)) return true;
 	// Decade / open-ended labels used on region synthesis rails (2020s, 2011+, 1980s–2000s).
 	if (/^(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s$/i.test(s)) return true;
 	if (/^(?:1[6-9]|20)\d{2}\+$/.test(s)) return true;
@@ -3527,10 +3544,18 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 		if (bullet) {
 			flushGrid();
 			const body = bullet[1].trim();
+			const datedRange = matchSummaryDateRangeBullet(body);
 			const dated = body.match(SUMMARY_DATED_BULLET_RE);
-			if (dated || sectionKind === 'timeline') {
+			if (datedRange || dated || sectionKind === 'timeline') {
 				flushBullets();
-				if (dated) {
+				if (datedRange) {
+					const split = splitSourceTag(datedRange.text);
+					timelineEntries.push({
+						date: resolveSummaryTimelineDate(datedRange.dateLabel, sourceDate),
+						text: split.body,
+						sourceTag: split.sourceTag,
+					});
+				} else if (dated) {
 					const split = splitSourceTag(dated[2]);
 					timelineEntries.push({
 						date: resolveSummaryTimelineDate(dated[1], sourceDate),
@@ -3627,7 +3652,13 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 			// milestones share one rail (one year header, not N single-entry rails).
 			const last = timelineEntries[timelineEntries.length - 1]!;
 			const extra = line.trim();
-			if (extra) last.text = last.text ? `${last.text}\n\n${extra}` : extra;
+			if (extra) {
+				last.text = last.text ? `${last.text}\n\n${extra}` : extra;
+				const refinedRange = matchSummaryDateRangeBullet(`${last.date} — ${extra}`);
+				if (refinedRange) {
+					last.date = resolveSummaryTimelineDate(refinedRange.dateLabel, opts?.sourceDate);
+				}
+			}
 		} else {
 			flushCollections();
 			// Wikipedia prose: only sentence-starting years become date cards
@@ -3764,6 +3795,7 @@ function summaryTimelineDateLabelInYear(
 	date: string | null | undefined,
 	yearBucket: string,
 ): string | null {
+	const raw = String(date || '').trim();
 	const full = summaryTimelineDateLabel(date);
 	if (!full || full === 'Undated') return full === 'Undated' ? 'Undated' : null;
 	const year = String(yearBucket || '').trim();
@@ -3774,11 +3806,27 @@ function summaryTimelineDateLabelInYear(
 	if (fullNorm === year || fullNorm === yearUpper) return null;
 	if (/^\d{3,4}(?:\s*BCE)?$/i.test(fullNorm) && fullNorm.toUpperCase() === yearUpper) return null;
 
-	// Keep multi-year ranges intact ("1995 – 1999", "OCTOBER 2008 – PRESENT").
-	if (/[–—]/.test(fullNorm) || /\s–\s/.test(fullNorm)) return full;
-
 	const yearNum = year.match(/^(\d{3,4})(?:\s*BCE)?$/i)?.[1];
 	if (!yearNum) return full;
+
+	const range = fullNorm.match(/^(.+?)\s*[–—]\s*(.+)$/);
+	if (range) {
+		const bounds = parseSummaryDateBounds(raw);
+		const sameYearRange =
+			bounds?.isRange &&
+			bounds.startYear === Number(yearNum) &&
+			bounds.endYear === Number(yearNum);
+		const start = range[1]!.trim();
+		const end = range[2]!.trim();
+		if (!summaryDatePartHasMonth(start) && summaryDatePartHasMonth(end) && sameYearRange) {
+			return end.replace(new RegExp(`,?\\s+${yearNum}\\b`, 'i'), '').trim();
+		}
+		const stripYearFromPart = (part: string) =>
+			summaryDatePartHasMonth(part)
+				? part.replace(new RegExp(`,?\\s+${yearNum}\\b`, 'i'), '').trim()
+				: part;
+		return `${stripYearFromPart(start)} – ${stripYearFromPart(end)}`;
+	}
 
 	// "NOVEMBER 13, 2009" / "NOVEMBER 13, 2009" (already uppercased)
 	let stripped = fullNorm.replace(new RegExp(`,\\s*${yearNum}\\b`, 'i'), '').trim();
@@ -4015,7 +4063,11 @@ function SummaryTimelineRail({
 		key: string,
 		depth = 0,
 	): ReactNode => {
-		const spanLabel = summaryTimelineDateLabel(chapter.span.date);
+		const spanLabel =
+			summaryTimelineDateLabelInYear(
+				chapter.span.date,
+				summaryTimelineYearBucket(chapter.span.date),
+			) || summaryTimelineDateLabel(chapter.span.date);
 		const duration = formatRangeSpanDuration(chapter.bounds);
 		const innerItems: Array<
 			| { kind: 'child'; sortKey: number; chapter: RangeSpanChapter<SummaryTimelineEntry> }
@@ -4958,6 +5010,7 @@ export default function ProfilesClient({
 	const [lifeStartDraft, setLifeStartDraft] = useState('');
 	const [lifeEndDraft, setLifeEndDraft] = useState('');
 	const [nameDraft, setNameDraft] = useState('');
+	const [countryFlagCodesDraft, setCountryFlagCodesDraft] = useState<string[]>([]);
 	const [altNamesDraft, setAltNamesDraft] = useState('');
 	const [summaryDraft, setSummaryDraft] = useState('');
 	const [savingCore, setSavingCore] = useState(false);
@@ -6743,6 +6796,7 @@ export default function ProfilesClient({
 		if (!detail) return;
 		setTypeDraft(detail.profile.profileType);
 		setNameDraft(detail.profile.name);
+		setCountryFlagCodesDraft([...(detail.profile.countryCodes || [])]);
 		setAltNamesDraft(collectAltNamesForEdit(detail).join(' · '));
 		setSummaryDraft(detail.profile.summary || '');
 		setLifeStartDraft(formatDateDraftOnBlur(detail.profile.startDate || ''));
@@ -6975,14 +7029,20 @@ export default function ProfilesClient({
 
 			const nameChanged = nameDraft.trim() !== detail.profile.name;
 			const typeChanged = typeDraft !== detail.profile.profileType;
+			const originalFlagCodes = [...new Set((detail.profile.countryCodes || []).map((code) => code.toLowerCase()))].sort();
+			const nextFlagCodes = [...new Set(countryFlagCodesDraft.map((code) => code.toLowerCase()))].sort();
+			const countryFlagsChanged =
+				originalFlagCodes.length !== nextFlagCodes.length ||
+				originalFlagCodes.some((code, index) => code !== nextFlagCodes[index]);
 			const summaryChanged = summaryDraft !== (detail.profile.summary || '');
 			const startChanged = !sameProfileDate(lifeStartDraft, detail.profile.startDate);
 			const endChanged = !sameProfileDate(lifeEndDraft, detail.profile.endDate);
-			if (nameChanged || typeChanged || summaryChanged || startChanged || endChanged) {
+			if (nameChanged || typeChanged || summaryChanged || startChanged || endChanged || countryFlagsChanged) {
 				latest = await patchProfile(profileKey, {
 					...(nameChanged ? { name: nameDraft.trim() } : {}),
 					...(typeChanged ? { profileType: typeDraft } : {}),
 					...(summaryChanged ? { summary: summaryDraft } : {}),
+					...(countryFlagsChanged ? { metadata: { manualCountryCodes: nextFlagCodes } } : {}),
 					...(startChanged || endChanged ?
 						{
 							startDate: lifeStartDraft.trim() ? normalizeIsoDate(lifeStartDraft.trim()).date || lifeStartDraft.trim() : null,
@@ -9219,7 +9279,7 @@ export default function ProfilesClient({
 																		autoFocus
 																	/>
 																	<CountryFlags
-																		codes={detail.profile.countryCodes}
+																		codes={countryFlagCodesDraft}
 																		size='md'
 																	/>
 																</span>
@@ -9257,6 +9317,58 @@ export default function ProfilesClient({
 																</span>
 															}
 														</h2>
+														{profileEditing ?
+															<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
+																<span className='opacity-75'>Flags</span>
+																{countryFlagCodesDraft.map((code) => (
+																	<span
+																		key={code}
+																		className='inline-flex items-center gap-1 rounded border border-[var(--app-border)] px-1.5 py-0.5'>
+																		<CountryFlags
+																			codes={[code]}
+																			size='sm'
+																		/>
+																		<span>{countryOptions.find((option) => option.code === code)?.name || getFlagLabel(code)}</span>
+																		<button
+																			type='button'
+																			aria-label={`Remove ${getFlagLabel(code)} flag`}
+																			onClick={() =>
+																				setCountryFlagCodesDraft((codes) => codes.filter((item) => item !== code))
+																			}
+																			className='cursor-pointer border-0 bg-transparent px-0.5 font-semibold opacity-70 hover:opacity-100'>
+																			×
+																		</button>
+																	</span>
+																))}
+																<select
+																	aria-label='Add country flag'
+																	value=''
+																	onChange={(event) => {
+																		const code = event.target.value;
+																		if (code) {
+																			setCountryFlagCodesDraft((codes) =>
+																				codes.length < 8 ? [...new Set([...codes, code])] : codes,
+																			);
+																		}
+																	}}
+																	disabled={countryFlagCodesDraft.length >= 8}
+																	className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																	<option value=''>Add flag…</option>
+																	{countryOptions
+																		.filter((option) => !countryFlagCodesDraft.includes(option.code))
+																		.map((option) => (
+																			<option
+																				key={option.code}
+																				value={option.code}>
+																				{option.name}
+																			</option>
+																		))}
+																</select>
+																<span className='opacity-60'>
+																	Automatic flags use confirmed locations and strong country evidence; up to 8 flags.
+																</span>
+															</div>
+														:	null}
 														{historicSourceTags.length > 0 ?
 															<div
 																className='mb-1.5 flex flex-wrap items-center gap-1.5'
