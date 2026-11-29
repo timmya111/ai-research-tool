@@ -1,18 +1,32 @@
 import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDbPath } from '@/lib/research/profiles/paths';
 import { migrateProfilesDb } from '@/lib/research/profiles/schema';
+import { PROFILES_SCHEMA_VERSION } from '@/lib/research/profiles/types';
 
 const g = globalThis as typeof globalThis & {
 	__researchProfilesDb?: DatabaseSync;
 	__researchProfilesDbPath?: string;
+	__researchProfilesMigratedVersion?: string;
 };
+
+function applyProfilesDbPragmas(db: DatabaseSync): void {
+	db.exec('PRAGMA journal_mode = WAL;');
+	db.exec('PRAGMA foreign_keys = ON;');
+	db.exec('PRAGMA busy_timeout = 5000;');
+	db.exec('PRAGMA synchronous = NORMAL;');
+	db.exec('PRAGMA cache_size = -262144;');
+	db.exec('PRAGMA mmap_size = 2147483648;');
+	db.exec('PRAGMA temp_store = MEMORY;');
+}
 
 export function getProfilesDb(): DatabaseSync {
 	const dbPath = getProfilesDbPath();
 	if (g.__researchProfilesDb && g.__researchProfilesDbPath === dbPath) {
-		// Re-run idempotent migrations so hot-reloaded schema changes (e.g. new columns)
-		// apply without restarting the Next.js process.
-		migrateProfilesDb(g.__researchProfilesDb);
+		if (g.__researchProfilesMigratedVersion !== PROFILES_SCHEMA_VERSION) {
+			applyProfilesDbPragmas(g.__researchProfilesDb);
+			migrateProfilesDb(g.__researchProfilesDb);
+			g.__researchProfilesMigratedVersion = PROFILES_SCHEMA_VERSION;
+		}
 		return g.__researchProfilesDb;
 	}
 	if (g.__researchProfilesDb) {
@@ -23,12 +37,11 @@ export function getProfilesDb(): DatabaseSync {
 		}
 	}
 	const db = new DatabaseSync(dbPath);
-	db.exec('PRAGMA journal_mode = WAL;');
-	db.exec('PRAGMA foreign_keys = ON;');
-	db.exec('PRAGMA busy_timeout = 5000;');
+	applyProfilesDbPragmas(db);
 	migrateProfilesDb(db);
 	g.__researchProfilesDb = db;
 	g.__researchProfilesDbPath = dbPath;
+	g.__researchProfilesMigratedVersion = PROFILES_SCHEMA_VERSION;
 	return db;
 }
 

@@ -4881,6 +4881,13 @@ export default function ProfilesClient({
 	// Workspace mode & URL/scroll sync
 	const [mainView, setMainView] = useState<'profile' | 'alignments'>(initialView || 'profile');
 	const [selectedId, setSelectedId] = useState<string | null>(initialProfileSlug || null);
+	const selectedIdRef = useRef<string | null>(initialProfileSlug || null);
+	selectedIdRef.current = selectedId;
+	const statsLoadedRef = useRef(false);
+	statsLoadedRef.current = Boolean(stats);
+	const listAbortRef = useRef<AbortController | null>(null);
+	const detailAbortRef = useRef<AbortController | null>(null);
+	const timelineAbortRef = useRef<AbortController | null>(null);
 	const [detail, setDetail] = useState<ProfileDetail | null>(null);
 	const [loadingDetail, setLoadingDetail] = useState(false);
 	const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'alignments'>('overview');
@@ -5169,6 +5176,9 @@ export default function ProfilesClient({
 	}, []);
 
 	const loadList = useCallback(async (opts?: { resetOffset?: boolean }) => {
+		listAbortRef.current?.abort();
+		const controller = new AbortController();
+		listAbortRef.current = controller;
 		setLoadingList(true);
 		setError(null);
 		try {
@@ -5215,14 +5225,19 @@ export default function ProfilesClient({
 				setProfiles(page);
 				setTotalProfiles(entries.length);
 				// Keep global stats fresh without changing the history list source
-				try {
-					const statsRes = await fetch('/api/profiles?statsOnly=1', { cache: 'no-store' });
-					const statsData = await statsRes.json();
-					if (statsRes.ok && statsData?.ok && statsData.stats) {
-						setStats(statsData.stats as ProfileStats);
+				if (!statsLoadedRef.current) {
+					try {
+						const statsRes = await fetch('/api/profiles?statsOnly=1', {
+							cache: 'no-store',
+							signal: controller.signal,
+						});
+						const statsData = await statsRes.json();
+						if (statsRes.ok && statsData?.ok && statsData.stats) {
+							setStats(statsData.stats as ProfileStats);
+						}
+					} catch {
+						/* non-fatal */
 					}
-				} catch {
-					/* non-fatal */
 				}
 				return;
 			}
@@ -5236,31 +5251,41 @@ export default function ProfilesClient({
 			if (countryCode) params.set('country', countryCode);
 			params.set('limit', '60');
 			params.set('offset', String(effectiveOffset));
-			params.set('stats', '1');
+			params.set('stats', statsLoadedRef.current ? '0' : '1');
 
-			const res = await fetch(`/api/profiles?${params.toString()}`, { cache: 'no-store' });
+			const res = await fetch(`/api/profiles?${params.toString()}`, {
+				cache: 'no-store',
+				signal: controller.signal,
+			});
 			const data = await res.json();
 			if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
 			setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
 			setTotalProfiles(Number(data.total || 0));
 			if (data.stats) setStats(data.stats as ProfileStats);
 			const pathProfile = typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
-			if (!selectedId && !pathProfile && Array.isArray(data.profiles) && data.profiles.length > 0) {
+			if (!selectedIdRef.current && !pathProfile && Array.isArray(data.profiles) && data.profiles.length > 0) {
 				skipNextPushRef.current = true;
 				setSelectedId(String(data.profiles[0].slug || data.profiles[0].id));
 			}
 		} catch (e: unknown) {
+			if (e instanceof Error && e.name === 'AbortError') return;
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
-			setLoadingList(false);
+			if (listAbortRef.current === controller) setLoadingList(false);
 		}
-	}, [query, typeFilter, historicSort, countryCode, offset, selectedId]);
+	}, [query, typeFilter, historicSort, countryCode, offset]);
 
 	const loadDetail = useCallback(
 		async (id: string) => {
+			detailAbortRef.current?.abort();
+			const controller = new AbortController();
+			detailAbortRef.current = controller;
 			setLoadingDetail(true);
 			try {
-				const res = await fetch(`/api/profiles/${encodeURIComponent(id)}`, { cache: 'no-store' });
+				const res = await fetch(`/api/profiles/${encodeURIComponent(id)}`, {
+					cache: 'no-store',
+					signal: controller.signal,
+				});
 				const data = await res.json();
 				if (!res.ok || !data?.ok) {
 					// Soft-journalism / removed cards 404 — leave the dead URL.
@@ -5287,15 +5312,19 @@ export default function ProfilesClient({
 				skipNextPushRef.current = false;
 				syncUrl({ profile: loaded.profile.slug, view: 'profile' }, mode);
 			} catch (e: unknown) {
+				if (e instanceof Error && e.name === 'AbortError') return;
 				setError(e instanceof Error ? e.message : String(e));
 			} finally {
-				setLoadingDetail(false);
+				if (detailAbortRef.current === controller) setLoadingDetail(false);
 			}
 		},
 		[syncUrl],
 	);
 
 	const loadTimeline = useCallback(async (id: string, opts?: { includeLinkedEvents?: boolean }) => {
+		timelineAbortRef.current?.abort();
+		const controller = new AbortController();
+		timelineAbortRef.current = controller;
 		setLoadingTimeline(true);
 		try {
 			const params = new URLSearchParams();
@@ -5303,14 +5332,18 @@ export default function ProfilesClient({
 			params.set('limit', '2500');
 			if (opts?.includeLinkedEvents === false) params.set('includeLinkedEvents', '0');
 			if (opts?.includeLinkedEvents === true) params.set('includeLinkedEvents', '1');
-			const res = await fetch(`/api/profiles/${encodeURIComponent(id)}/timeline?${params.toString()}`, { cache: 'no-store' });
+			const res = await fetch(`/api/profiles/${encodeURIComponent(id)}/timeline?${params.toString()}`, {
+				cache: 'no-store',
+				signal: controller.signal,
+			});
 			const data = await res.json();
 			if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
 			setTimeline(data as ProfileTimelineResult);
 		} catch (e: unknown) {
+			if (e instanceof Error && e.name === 'AbortError') return;
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
-			setLoadingTimeline(false);
+			if (timelineAbortRef.current === controller) setLoadingTimeline(false);
 		}
 	}, []);
 

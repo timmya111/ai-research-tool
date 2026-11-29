@@ -429,7 +429,7 @@ export function findNearbyProfilesForProfile(
 				params.push(s.city.toLowerCase(), s.state.toUpperCase());
 			}
 		}
-		if (s.zip && !seenZips.has(s.zip)) {
+		if (s.zip && !seenZips.has(s.zip) && !(s.city && s.state)) {
 			seenZips.add(s.zip);
 			whereClauses.push('pl.raw LIKE ?');
 			params.push(`%${s.zip}%`);

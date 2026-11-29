@@ -1264,7 +1264,11 @@ export function deleteProfile(idOrSlug: string): boolean {
 	const current = getProfile(idOrSlug, db);
 	if (!current) return false;
 	const info = db.prepare('DELETE FROM profiles WHERE id = ?').run(current.id);
-	return Number(info.changes || 0) > 0;
+	if (Number(info.changes || 0) > 0) {
+		invalidateProfileStatsCache();
+		return true;
+	}
+	return false;
 }
 
 export function getProfile(idOrSlug: string, dbOverride?: DatabaseSync): Profile | null {
@@ -2238,6 +2242,33 @@ export type ListProfilesFilter = {
 	offset?: number;
 };
 
+function prefixUpperBound(prefix: string): string {
+	if (!prefix) return '\uffff';
+	return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+}
+
+const gStats = globalThis as typeof globalThis & {
+	__researchProfileStatsCache?: { stats: ProfileStats; softJournalismCount: number; expiresAt: number };
+};
+const PROFILE_STATS_TTL_MS = 15_000;
+
+export function invalidateProfileStatsCache(): void {
+	delete gStats.__researchProfileStatsCache;
+}
+
+function getSoftJournalismExcludedCount(db: DatabaseSync): number {
+	const hit = gStats.__researchProfileStatsCache;
+	if (hit && hit.expiresAt > Date.now()) return hit.softJournalismCount;
+	const row = db
+		.prepare(
+			`SELECT COUNT(*) AS c FROM profiles
+       WHERE status = 'archived'
+         AND json_extract(metadata_json, '$.newsSkipReason') = 'soft_journalism'`,
+		)
+		.get() as { c?: number } | undefined;
+	return Number(row?.c || 0);
+}
+
 export function listProfiles(filter: ListProfilesFilter = {}): {
 	profiles: Profile[];
 	total: number;
@@ -2268,7 +2299,14 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	}
 
 	// Soft interview/opinion journalism is archived out of historic timelines — never list it.
-	where.push(`COALESCE(json_extract(p.metadata_json, '$.newsSkipReason'), '') != 'soft_journalism'`);
+	// Uses idx_profiles_status on the small set of archived rows instead of a 990K-row JSON scan.
+	where.push(
+		`p.id NOT IN (
+       SELECT id FROM profiles
+       WHERE status = 'archived'
+         AND json_extract(metadata_json, '$.newsSkipReason') = 'soft_journalism'
+     )`,
+	);
 
 	if (filter.tag && PROFILE_TYPES.includes(filter.tag)) {
 		where.push(
@@ -2308,50 +2346,33 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	if (filter.countryCode) {
 		const hints = getCountryFilterHints(filter.countryCode);
 		if (hints) {
-			const locParts: string[] = [];
-			const locParams: string[] = [];
+			const unionSqls: string[] = [];
+			const unionParams: string[] = [];
 			for (const c of hints.locationCountries) {
-				// Exact country-field match only (safe for short codes like us/un/eu)
-				locParts.push(`lower(COALESCE(pl.country,'')) = ?`);
-				locParams.push(c);
+				unionSqls.push(
+					`SELECT p2.rowid FROM profile_locations pl JOIN profiles p2 ON p2.id = pl.profile_id WHERE lower(pl.country) = ?`,
+				);
+				unionParams.push(c.toLowerCase());
 			}
 			for (const prefix of hints.geoPrefixes) {
-				locParts.push(`lower(COALESCE(pl.geo_key,'')) LIKE ?`);
-				locParams.push(`${prefix}%`);
-			}
-			for (const term of hints.textTerms) {
-				// Avoid short tokens in LIKE (e.g. "un" matching "Manhattan")
-				if (term.length < 4) continue;
-				locParts.push(`lower(COALESCE(pl.raw,'')) LIKE ?`);
-				locParams.push(`%${term}%`);
-			}
-			const textParts: string[] = [];
-			const textParams: string[] = [];
-			for (const term of hints.textTerms) {
-				if (term.length < 4) continue;
-				textParts.push(`lower(p.name) LIKE ?`);
-				textParams.push(`%${term}%`);
-				textParts.push(`lower(COALESCE(p.summary,'')) LIKE ?`);
-				textParams.push(`%${term}%`);
-				textParts.push(`lower(COALESCE(p.metadata_json,'')) LIKE ?`);
-				textParams.push(`%${term}%`);
-			}
-			const clauses: string[] = [];
-			if (locParts.length) {
-				clauses.push(
-					`EXISTS (
-             SELECT 1 FROM profile_locations pl
-             WHERE pl.profile_id = p.id AND (${locParts.join(' OR ')})
-           )`,
+				const pfx = prefix.toLowerCase();
+				unionSqls.push(
+					`SELECT p2.rowid FROM profile_locations pl JOIN profiles p2 ON p2.id = pl.profile_id WHERE pl.geo_key >= ? AND pl.geo_key < ?`,
 				);
-				params.push(...locParams);
+				unionParams.push(pfx, prefixUpperBound(pfx));
 			}
-			if (textParts.length) {
-				clauses.push(`(${textParts.join(' OR ')})`);
-				params.push(...textParams);
+			const ftsTerms = hints.textTerms
+				.map((t) => t.trim())
+				.filter((t) => t.length >= 4)
+				.slice(0, 10)
+				.map((t) => `"${t.replace(/"/g, '')}"`);
+			if (ftsTerms.length > 0) {
+				unionSqls.push(`SELECT rowid FROM profiles_fts WHERE profiles_fts MATCH ?`);
+				unionParams.push(ftsTerms.join(' OR '));
 			}
-			if (clauses.length) {
-				where.push(`(${clauses.join(' OR ')})`);
+			if (unionSqls.length > 0) {
+				where.push(`p.rowid IN (${unionSqls.join(' UNION ')})`);
+				params.push(...unionParams);
 			}
 		}
 	}
@@ -2360,43 +2381,70 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	if (q) {
 		const fts = buildSafeFtsQuery(q);
 		const normQ = normalizeText(q);
-		const like = `%${normQ}%`;
-		if (fts) {
-			where.push(
-				`(
-           p.rowid IN (SELECT rowid FROM profiles_fts WHERE profiles_fts MATCH ?)
-           OR p.normalized_name LIKE ?
-           OR EXISTS (SELECT 1 FROM profile_aliases pa WHERE pa.profile_id = p.id AND pa.normalized_alias LIKE ?)
-           OR EXISTS (SELECT 1 FROM profile_identifiers pi WHERE pi.profile_id = p.id AND pi.normalized_value LIKE ?)
-         )`,
+		const compactQ = q.toLowerCase().replace(/\s+/g, '');
+		if (fts && normQ) {
+			const unionParts: string[] = [`SELECT rowid FROM profiles_fts WHERE profiles_fts MATCH ?`];
+			const unionParams: string[] = [fts];
+			unionParts.push(
+				`SELECT rowid FROM profiles WHERE normalized_name >= ? AND normalized_name < ?`,
 			);
-			params.push(fts, like, like, `%${q.toLowerCase().replace(/\s+/g, '')}%`);
-		} else {
-			where.push(`(p.normalized_name LIKE ? OR p.slug LIKE ?)`);
-			params.push(like, like);
+			unionParams.push(normQ, prefixUpperBound(normQ));
+			unionParts.push(
+				`SELECT p2.rowid FROM profile_aliases pa JOIN profiles p2 ON p2.id = pa.profile_id WHERE pa.normalized_alias >= ? AND pa.normalized_alias < ?`,
+			);
+			unionParams.push(normQ, prefixUpperBound(normQ));
+			if (compactQ) {
+				unionParts.push(
+					`SELECT p3.rowid FROM profile_identifiers pi JOIN profiles p3 ON p3.id = pi.profile_id WHERE pi.normalized_value >= ? AND pi.normalized_value < ?`,
+				);
+				unionParams.push(compactQ, prefixUpperBound(compactQ));
+			}
+			where.push(`p.rowid IN (${unionParts.join(' UNION ')})`);
+			params.push(...unionParams);
+		} else if (normQ) {
+			where.push(`(p.normalized_name >= ? AND p.normalized_name < ?)`);
+			params.push(normQ, prefixUpperBound(normQ));
 		}
 	}
 
 	const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-	const totalRow = db
-		.prepare(`SELECT COUNT(*) AS c FROM profiles p ${whereSql}`)
-		.get(...params) as { c?: number } | undefined;
-	const total = Number(totalRow?.c || 0);
+	const isSimpleBrowse =
+		!q && !filter.tag && !filter.corpus && !filter.geo && !filter.countryCode && !filter.status;
+	let total: number;
+	if (isSimpleBrowse) {
+		const st = getProfileStats();
+		const sj = getSoftJournalismExcludedCount(db);
+		const pt = filter.profileType || 'all';
+		if (pt === 'all') {
+			total = Math.max(0, st.totalProfiles - sj);
+		} else if (pt === 'actors') {
+			total =
+				st.byType.person +
+				st.byType.firm +
+				st.byType.education +
+				st.byType.nonprofit +
+				st.byType.medical_hospital +
+				st.byType.government;
+		} else if (pt === 'narratives' || pt === 'historic_event') {
+			total = Math.max(0, st.byType.historic_event - sj);
+		} else if (pt in st.byType) {
+			total = st.byType[pt as ProfileType];
+		} else {
+			total = Math.max(0, st.totalProfiles - sj);
+		}
+	} else {
+		const totalRow = db
+			.prepare(`SELECT COUNT(*) AS c FROM profiles p ${whereSql}`)
+			.get(...params) as { c?: number } | undefined;
+		total = Number(totalRow?.c || 0);
+	}
 
 	// Left-list browse (all columns except History): most recently refreshed/updated profile
-	// floats to the top (`MAX(updated_at, metadata.userTouchedAt)` DESC, then name).
+	// floats to the top (`p.updated_at DESC, p.name ASC`, backed by covering B-tree indexes).
 	// Text search: rank name/alias matches above FTS summary hits, then the same recency keys.
 	const orderParams: Array<string | number> = [];
 	let orderSql: string;
-	const updatedThenName = `MAX(
-             COALESCE(datetime(p.updated_at), ''),
-             COALESCE(datetime(json_extract(p.metadata_json, '$.userTouchedAt')), '')
-           ) DESC,
-           MAX(
-             COALESCE(p.updated_at, ''),
-             COALESCE(json_extract(p.metadata_json, '$.userTouchedAt'), '')
-           ) DESC,
-           p.name ASC`;
+	const updatedThenName = `p.updated_at DESC, p.name ASC`;
 	if (q) {
 		// Closest name matches first (exact → prefix → contains). Prefer primary name over
 		// alias; among prefix/contains hits, shorter names rank closer. Recency is secondary.
@@ -4115,7 +4163,12 @@ export function mergeProfiles(
 	return { kept, mergedId: merge.id, mergedName: merge.name };
 }
 
-export function getProfileStats(): ProfileStats {
+export function getProfileStats(opts?: { fresh?: boolean }): ProfileStats {
+	const now = Date.now();
+	const cached = gStats.__researchProfileStatsCache;
+	if (!opts?.fresh && cached && cached.expiresAt > now) {
+		return cached.stats;
+	}
 	const db = getProfilesDb();
 	const byType: Record<ProfileType, number> = {
 		person: 0,
@@ -4167,7 +4220,19 @@ export function getProfileStats(): ProfileStats {
 			.all() as Array<{ corpus: string; records: number }>
 	).map((r) => ({ corpus: String(r.corpus), records: Number(r.records || 0) }));
 
-	return {
+	const softJournalismCount = Number(
+		(
+			db
+				.prepare(
+					`SELECT COUNT(*) AS c FROM profiles
+           WHERE status = 'archived'
+             AND json_extract(metadata_json, '$.newsSkipReason') = 'soft_journalism'`,
+				)
+				.get() as { c?: number } | undefined
+		)?.c || 0,
+	);
+
+	const stats: ProfileStats = {
 		totalProfiles,
 		byType,
 		totalAliases: countOf('profile_aliases'),
@@ -4182,6 +4247,12 @@ export function getProfileStats(): ProfileStats {
 		corpora,
 		path: getProfilesDir(),
 	};
+	gStats.__researchProfileStatsCache = {
+		stats,
+		softJournalismCount,
+		expiresAt: now + PROFILE_STATS_TTL_MS,
+	};
+	return stats;
 }
 
 export { rowToAlignment, rowToLink, rowToProfile, rowToTimeline };

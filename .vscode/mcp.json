@@ -1,0 +1,15 @@
+{
+	"servers": {
+		"ai-research-tool": {
+			"type": "stdio",
+			"command": "/home/lenny/.nvm/versions/node/v26.2.0/bin/node",
+			"args": ["${workspaceFolder}/scripts/mcp-research-server.mjs"],
+			"env": {
+				"RESEARCH_APP_URL": "http://127.0.0.1:3333",
+				"MCP_TOOL_PROFILE": "core",
+				"MCP_TOOLS_CACHE_MS": "60000",
+				"MCP_MAX_RESULT_CHARS": "32000"
+			}
+		}
+	}
+}
