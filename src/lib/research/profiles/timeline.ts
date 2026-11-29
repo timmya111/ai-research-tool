@@ -698,16 +698,11 @@ function lookupAnyProfileByTitle(
 
 	for (const candidate of variants) {
 		const norm = normTimelineTitle(candidate);
-		const isUpperAcronym = /^[A-Z][A-Z0-9&-]{1,7}$/.test(candidate);
+		const wordCount = norm.split(/\s+/).filter(Boolean).length;
+		const isSingleWord = wordCount === 1;
+		const isUpperAcronym = /^[A-Z][A-Z0-9&-]{1,11}$/.test(candidate);
+		if (isSingleWord && (isUpperAcronym || candidate.length < 8)) continue;
 		if (norm.length < 3 && !isUpperAcronym) continue;
-		if (
-			isUpperAcronym &&
-			/^(?:NID|ID|NO|NA|US|USA|GIS|GPS|URL|PDF|CSV|SQL|API|MAX|MIN|AVG|REF|ZIP|FIPS|EIN|CRD|CIK|ELEV|LAT|LON|FT|AC|MI|KM|SQ)$/.test(
-				candidate,
-			)
-		) {
-			continue;
-		}
 
 		// 1. Exact name / normalized_name / alias match (check up to 12 rows so corroborated person or non-person wins)
 		const exactRows = db
@@ -742,9 +737,12 @@ function lookupAnyProfileByTitle(
 				norm,
 			) as Array<Record<string, unknown>>;
 		for (const r of exactRows) {
+			if (isSingleWord && String(r.name || '') !== candidate) continue;
 			const hit = acceptRow(r);
 			if (hit) return hit;
 		}
+
+		if (isSingleWord) continue;
 
 		const aliasRows = db
 			.prepare(

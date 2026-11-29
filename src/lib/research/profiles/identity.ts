@@ -106,6 +106,17 @@ export type CandidateIdentityInput = {
 	candidateExchange?: string | null;
 };
 
+function normalizeIdentityIdentifier(scheme: string, value: string): string {
+	const raw = String(value || '').trim();
+	if (scheme === 'sec_cik') {
+		const digits = raw.replace(/\D/g, '');
+		return digits ? digits.padStart(10, '0') : '';
+	}
+	if (scheme === 'irs_ein') return raw.replace(/\D/g, '');
+	if (scheme === 'finra_crd') return raw.replace(/\D/g, '');
+	return raw.toLowerCase().replace(/\s+/g, '');
+}
+
 const NICKNAME_GROUPS: string[][] = [
 	['alex', 'alexander', 'alexandra', 'alec', 'lex', 'sandy'],
 	['larry', 'lawrence', 'laurence'],
@@ -1112,9 +1123,8 @@ export function extractIdentifyingKeywords(
  * Evaluate whether a candidate external/local record represents the SAME entity as `profile`,
  * strictly enforcing the no-name-only-merge policy:
  *
- * - `validated_merge`: exact shared identifier OR (exact/fuzzy/initials name match AND >= 1 independent
- *   corroborating signal: address/geo, employer/firm, military base/unit, or education/institution;
- *   plus non-conflicting life/activity dates).
+ * - `validated_merge`: exact shared non-ticker identifier OR (a firm name match plus a verified
+ *   ticker listing) OR (name match plus independent contextual corroboration; with non-conflicting dates).
  * - `name_only_note`: name matched (exact, fuzzy, or initials/partial) with NO corroborating second factor
  *   and no disqualifying date conflict -> DO NOT MERGE; save as a reviewable possible-match note only.
  * - `reject`: no name match OR hard date-span conflict.
@@ -1133,7 +1143,7 @@ export function evaluateIdentityMatch(
 	};
 
 	// 1. Exact shared identifier check (CRD, CIK, EIN, Wikidata, ORCID, ROR, instrument).
-	// Tickers count only when symbol, listing country, and market all match.
+	// Tickers count only when symbol, listing country, and market match; they still need a name match.
 	const candidateIdents = candidate.candidateIdentifiers || [];
 	for (const pi of profile.identifiers) {
 		for (const ci of candidateIdents) {
@@ -1154,8 +1164,14 @@ export function evaluateIdentityMatch(
 				}
 				continue;
 			}
-			const cNorm = String(ci.value || '').trim().toLowerCase().replace(/\s+/g, '');
-			if (pi.normalizedValue && pi.normalizedValue === cNorm) {
+			const strictId = ['sec_cik', 'irs_ein', 'finra_crd'].includes(pi.scheme);
+			const pNorm = strictId
+				? normalizeIdentityIdentifier(pi.scheme, pi.value || pi.normalizedValue)
+				: pi.normalizedValue;
+			const cNorm = strictId
+				? normalizeIdentityIdentifier(ci.scheme, ci.value)
+				: String(ci.value || '').trim().toLowerCase().replace(/\s+/g, '');
+			if (pNorm && pNorm === cNorm) {
 				addCorrob({
 					kind: 'shared_identifier',
 					value: `${pi.scheme}:${pi.value}`,
@@ -1465,6 +1481,22 @@ export function evaluateIdentityMatch(
 		.filter((i) => i.scheme === 'irs_ein')
 		.map((i) => i.value);
 	const einConflict = irsEinSetsConflict(profileEins, candidateEins);
+	const profileCiks = new Set(
+		profile.identifiers
+			.filter((i) => i.scheme === 'sec_cik')
+			.map((i) => normalizeIdentityIdentifier(i.scheme, i.value || i.normalizedValue))
+			.filter(Boolean),
+	);
+	const candidateCiks = new Set(
+		candidateIdents
+			.filter((i) => i.scheme === 'sec_cik')
+			.map((i) => normalizeIdentityIdentifier(i.scheme, i.value))
+			.filter(Boolean),
+	);
+	const secCikConflict =
+		profileCiks.size > 0 &&
+		candidateCiks.size > 0 &&
+		![...profileCiks].some((value) => candidateCiks.has(value));
 
 	// Strict personal identifier conflict check (never merge two different CRDs, ORCIDs, Wikidatas, passports, or DLs)
 	const STRICT_PERSON_ID_SCHEMES = new Set([
@@ -1514,9 +1546,13 @@ export function evaluateIdentityMatch(
 		}
 	}
 
-	// A copied Wikidata/CIK/ticker must not outrank conflicting IRS EINs or conflicting strict personal IDs.
+	// A ticker is supporting evidence only; it cannot identify an issuer without a name match.
+	const nonTickerIdentCorrobs = strongIdentCorrobs.filter((c) => !c.value.startsWith('ticker:'));
 	const hasStrongIdent =
-		!einConflict && !personIdentConflictReason && strongIdentCorrobs.length > 0;
+		!einConflict &&
+		!secCikConflict &&
+		!personIdentConflictReason &&
+		nonTickerIdentCorrobs.length > 0;
 	let decision: IdentityDecision = 'reject';
 	let score = 0;
 	let rationale = '';
@@ -1528,7 +1564,16 @@ export function evaluateIdentityMatch(
 	//   - distinct non-overlapping alternate name match (e.g. stage name + legal name), OR
 	//   - exact full name (with matching middle or >=3 tokens) + strong org/military/institution/graph tie.
 	const personCorroborationSufficient = (() => {
-		if (profile.profileType !== 'person') return corroborations.length >= 1;
+		if (profile.profileType !== 'person') {
+			const hasNonTickerCorroboration = corroborations.some(
+				(c) => c.kind !== 'shared_identifier' || !c.value.startsWith('ticker:'),
+			);
+			const tickerWithName =
+				profile.profileType === 'firm' &&
+				nameRes.kind !== 'none' &&
+				corroborations.some((c) => c.value.startsWith('ticker:'));
+			return hasNonTickerCorroboration || tickerWithName;
+		}
 		if (corroborations.length === 0) return false;
 		const distinctKinds = new Set(corroborations.map((c) => c.kind));
 		if (distinctKinds.size >= 2) return true;
@@ -1561,6 +1606,10 @@ export function evaluateIdentityMatch(
 		decision = 'reject';
 		score = 0.1;
 		rationale = `IRS EINs do not match (${profileEins.join(', ') || '—'} vs ${candidateEins.join(', ') || '—'}). A shared identifier is not a stronger indicator.`;
+	} else if (secCikConflict) {
+		decision = 'reject';
+		score = 0.1;
+		rationale = `SEC CIKs do not match (${[...profileCiks].join(', ') || '—'} vs ${[...candidateCiks].join(', ') || '—'}). A ticker or name match cannot override conflicting issuer IDs.`;
 	} else if (personIdentConflictReason) {
 		decision = 'reject';
 		score = 0.08;
@@ -1576,9 +1625,18 @@ export function evaluateIdentityMatch(
 	} else if (hasStrongIdent) {
 		decision = 'validated_merge';
 		score = 0.98;
-		rationale = `Validated by exact shared identifier (${strongIdentCorrobs
+		rationale = `Validated by exact shared identifier (${nonTickerIdentCorrobs
 			.map((c) => c.value)
 			.join(', ')}).`;
+	} else if (
+		profile.profileType === 'firm' &&
+		nameRes.kind !== 'none' &&
+		corroborations.some((c) => c.value.startsWith('ticker:')) &&
+		personCorroborationSufficient
+	) {
+		decision = 'validated_merge';
+		score = Math.min(0.9, Number((0.72 + corroborations.length * 0.08).toFixed(3)));
+		rationale = `Validated by ${nameRes.kind} plus matching ticker listing; ticker is corroborative, not a standalone issuer match.`;
 	} else if (nameRes.kind !== 'none' && personCorroborationSufficient) {
 		decision = 'validated_merge';
 		const base =

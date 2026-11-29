@@ -1,6 +1,6 @@
 /**
- * A stock ticker is a company identifier only for one listing:
- * the same symbol, the same listing country, and the same market.
+ * A ticker identifies a listing candidate only for one venue:
+ * the same symbol, listing country, and market. It is not proof of issuer identity by itself.
  * NYSE:BA (Boeing, US) is not LSE:BA (BAE Systems, GB).
  * A symbol with no known country or market does not match anything.
  */

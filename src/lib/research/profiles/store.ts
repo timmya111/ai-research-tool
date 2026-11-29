@@ -3684,7 +3684,7 @@ export function addPersonEmployment(input: {
 	return { linkId, orgProfile };
 }
 
-/** Major firm/person identity schemes — shared value required to auto-merge distinct cards. */
+/** Major identity schemes; ticker overlap is supporting evidence, not an independent merge key. */
 export const MAJOR_IDENTITY_SCHEMES = [
 	'finra_crd',
 	'sec_cik',
@@ -3744,7 +3744,7 @@ export function getMajorIdentityMap(
 	return out;
 }
 
-/** True when both profiles share at least one major-ID value on the same scheme. */
+/** Shared ticker listings count only when firm names also match; other shared IDs count directly. */
 export function profilesShareMajorIdentity(
 	aId: string,
 	bId: string,
@@ -3753,19 +3753,33 @@ export function profilesShareMajorIdentity(
 	const db = dbOverride || getProfilesDb();
 	const a = getMajorIdentityMap(aId, db);
 	const b = getMajorIdentityMap(bId, db);
+	let sharedTicker = false;
 	for (const [scheme, vals] of a) {
 		const other = b.get(scheme);
 		if (!other) continue;
 		for (const v of vals) {
-			if (other.has(v)) return true;
+			if (!other.has(v)) continue;
+			if (scheme === 'ticker') {
+				sharedTicker = true;
+			} else {
+				return true;
+			}
 		}
 	}
-	return false;
+	if (!sharedTicker) return false;
+	const profileA = getProfile(aId, db);
+	const profileB = getProfile(bId, db);
+	return Boolean(
+		profileA &&
+			profileB &&
+			profileA.profileType === 'firm' &&
+			profileB.profileType === 'firm' &&
+			normalizeText(profileA.name) === normalizeText(profileB.name),
+	);
 }
 
 /**
- * True when both sides carry major IDs on the same scheme with no overlapping value
- * (e.g. two different FINRA CRDs / CIKs) — must stay separate profiles.
+ * Conflicting strong IDs block merges; a ticker conflict also blocks unless another major ID is shared.
  */
 export function profilesHaveConflictingMajorIds(
 	aId: string,
@@ -3775,6 +3789,8 @@ export function profilesHaveConflictingMajorIds(
 	const db = dbOverride || getProfilesDb();
 	const a = getMajorIdentityMap(aId, db);
 	const b = getMajorIdentityMap(bId, db);
+	let tickerConflict = false;
+	let sharedNonTickerIdentity = false;
 	for (const scheme of MAJOR_IDENTITY_SCHEMES) {
 		const av = a.get(scheme);
 		const bv = b.get(scheme);
@@ -3786,9 +3802,16 @@ export function profilesHaveConflictingMajorIds(
 				break;
 			}
 		}
-		if (!shared) return true;
+		if (!shared) {
+			if (scheme === 'ticker') {
+				tickerConflict = true;
+				continue;
+			}
+			return true;
+		}
+		if (scheme !== 'ticker') sharedNonTickerIdentity = true;
 	}
-	return false;
+	return tickerConflict && !sharedNonTickerIdentity;
 }
 
 /**
@@ -3844,8 +3867,7 @@ export function mergeProfiles(
 	let merge = getProfile(mergeIdOrSlug, db);
 	if (!keep || !merge || keep.id === merge.id) return null;
 
-	// Never collapse two entities that each have a distinct major ID (CRD/CIK/ticker/EIN/CUSIP)
-	// unless the user explicitly confirmed a forced manual merge.
+	// Never collapse entities with conflicting major IDs unless the user explicitly forced a manual merge.
 	if (!opts?.force && profilesHaveConflictingMajorIds(keep.id, merge.id, db)) {
 		return null;
 	}

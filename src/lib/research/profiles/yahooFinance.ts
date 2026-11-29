@@ -10,6 +10,11 @@ import {
 	evaluateIdentityMatch,
 	hasStrongLocationAlignments,
 } from '@/lib/research/profiles/identity';
+import { verifyFirmIdentityWithOllama } from '@/lib/research/profiles/ollamaIdentityVerify';
+import {
+	normalizeSecIssuerName,
+	stripSecJurisdictionSuffix,
+} from '@/lib/research/profiles/normalize';
 import {
 	addAlias,
 	addIdentifier,
@@ -18,10 +23,26 @@ import {
 	getProfileDetail,
 	upsertProfile,
 } from '@/lib/research/profiles/store';
+import { resolveTickerListing, tickerListingKey } from '@/lib/research/profiles/tickerListing';
 
 const FLARE = (process.env.FLARESOLVERR_URL || 'http://127.0.0.1:8191').replace(/\/$/, '');
 const CORPUS = 'yahoo-finance-profile';
+const SEC_CORPUS = 'sec-edgar-submissions';
 const STALE_MS = Number(process.env.RESEARCH_YAHOO_STALE_MS || 30 * 24 * 60 * 60 * 1000);
+const SEC_UA =
+	process.env.SEC_EDGAR_USER_AGENT || 'AI-Research-Tool/1.0 (local research; SEC EDGAR integration)';
+
+type SecTickerRecord = { cik_str: number; ticker: string; title: string };
+type SecCompanyIdentity = {
+	cik: string;
+	ein: string | null;
+	title: string;
+	exchange: string | null;
+	sourceUrl: string;
+};
+
+let secTickerRecordsPromise: Promise<SecTickerRecord[]> | null = null;
+const secSubmissionsCache = new Map<string, Promise<Record<string, unknown> | null>>();
 
 export type YahooFirmProfile = {
 	ticker: string;
@@ -40,6 +61,109 @@ export type YahooFirmProfile = {
 	officers: Array<{ name: string; title: string }>;
 	sourceUrl: string;
 };
+
+function canonicalFirmName(name: string): string {
+	return normalizeSecIssuerName(name);
+}
+
+function firmNamesMatch(left: string, right: string): boolean {
+	const a = canonicalFirmName(left);
+	const b = canonicalFirmName(right);
+	return Boolean(a && b && a === b);
+}
+
+async function getSecTickerRecords(): Promise<SecTickerRecord[]> {
+	if (!secTickerRecordsPromise) {
+		secTickerRecordsPromise = (async () => {
+			const response = await fetch('https://www.sec.gov/files/company_tickers.json', {
+				headers: { 'User-Agent': SEC_UA, Accept: 'application/json' },
+				signal: AbortSignal.timeout(15000),
+			});
+			if (!response.ok) throw new Error(`SEC company tickers HTTP ${response.status}`);
+			const json = (await response.json()) as Record<string, SecTickerRecord>;
+			return Object.values(json).filter(
+				(row) => row && Number.isFinite(Number(row.cik_str)) && row.ticker && row.title,
+			);
+		})().catch((error) => {
+			secTickerRecordsPromise = null;
+			throw error;
+		});
+	}
+	return secTickerRecordsPromise;
+}
+
+async function getSecSubmissions(cik: string): Promise<Record<string, unknown> | null> {
+	const paddedCik = String(cik).replace(/\D/g, '').padStart(10, '0');
+	if (!paddedCik || paddedCik === '0000000000') return null;
+	let pending = secSubmissionsCache.get(paddedCik);
+	if (!pending) {
+		pending = (async () => {
+			const response = await fetch(`https://data.sec.gov/submissions/CIK${paddedCik}.json`, {
+				headers: { 'User-Agent': SEC_UA, Accept: 'application/json' },
+				signal: AbortSignal.timeout(15000),
+			});
+			if (response.status === 404) return null;
+			if (!response.ok) throw new Error(`SEC submissions HTTP ${response.status}`);
+			return (await response.json()) as Record<string, unknown>;
+		})().catch((error) => {
+			secSubmissionsCache.delete(paddedCik);
+			throw error;
+		});
+		secSubmissionsCache.set(paddedCik, pending);
+	}
+	return pending;
+}
+
+async function resolveSecCompanyIdentity(
+	ticker: string,
+	expectedNames: string[],
+	exchangeHint?: string,
+): Promise<SecCompanyIdentity | null> {
+	const symbol = String(ticker || '').trim().toUpperCase();
+	const knownNames = expectedNames.map((name) => String(name || '').trim()).filter(Boolean);
+	if (!symbol || knownNames.length === 0) return null;
+
+	const possibleIssuers = (await getSecTickerRecords()).filter(
+		(row) =>
+			String(row.ticker || '').trim().toUpperCase() === symbol &&
+			knownNames.some((name) => firmNamesMatch(row.title, name)),
+	);
+	const distinctIssuers = new Map(
+		possibleIssuers.map((issuer) => [
+			String(issuer.cik_str).replace(/\D/g, '').padStart(10, '0'),
+			issuer,
+		]),
+	);
+	if (distinctIssuers.size !== 1) return null;
+
+	const [cik, listedIssuer] = [...distinctIssuers.entries()][0]!;
+	const submission = await getSecSubmissions(cik);
+	if (!submission) return null;
+	const secTitle = String(submission.name || listedIssuer.title || '').trim();
+	if (!knownNames.some((name) => firmNamesMatch(secTitle, name))) return null;
+
+	const tickers = Array.isArray(submission.tickers)
+		? submission.tickers.map((value) => String(value || '').trim().toUpperCase())
+		: [];
+	const tickerIndex = tickers.indexOf(symbol);
+	if (tickerIndex < 0) return null;
+	const exchanges = Array.isArray(submission.exchanges) ? submission.exchanges : [];
+	const secExchange = String(exchanges[tickerIndex] || '').trim().toUpperCase() || null;
+	const exchange = secExchange || String(exchangeHint || '').trim().toUpperCase() || null;
+	const secListingKey = tickerListingKey(resolveTickerListing(symbol, secExchange));
+	const hintListingKey = tickerListingKey(resolveTickerListing(symbol, exchangeHint));
+	if (!secListingKey || (hintListingKey && secListingKey !== hintListingKey)) return null;
+
+	const einDigits = String(submission.ein || '').replace(/\D/g, '');
+	const ein = einDigits.length === 9 && einDigits !== '000000000' ? `${einDigits.slice(0, 2)}-${einDigits.slice(2)}` : null;
+	return {
+		cik,
+		ein,
+		title: secTitle,
+		exchange,
+		sourceUrl: `https://www.sec.gov/edgar/browse/?CIK=${cik}`,
+	};
+}
 
 function yahooEnabled(): boolean {
 	return !/^(0|false|no)$/i.test(String(process.env.RESEARCH_YAHOO_ENRICH ?? '1'));
@@ -178,10 +302,10 @@ function needsYahooEnrich(profileId: string): boolean {
 	return Date.now() - ts > STALE_MS;
 }
 
-export function applyYahooFirmProfile(
+function applyYahooFirmProfile(
 	profileId: string,
 	yahoo: YahooFirmProfile,
-	opts?: { exchange?: string },
+	sec: SecCompanyIdentity,
 ): void {
 	const existing = getProfile(profileId);
 	if (!existing || existing.profileType !== 'firm') {
@@ -193,6 +317,8 @@ export function applyYahooFirmProfile(
 
 	const summaryParts: string[] = [];
 	if (yahoo.description) summaryParts.push(yahoo.description);
+	const secIssuerName = stripSecJurisdictionSuffix(sec.title);
+	summaryParts.push(`SEC issuer: ${secIssuerName} (CIK ${sec.cik}${sec.ein ? `; EIN ${sec.ein}` : ''}).`);
 	const bits = [
 		`Ticker ${yahoo.ticker}`,
 		yahoo.sector || null,
@@ -201,6 +327,7 @@ export function applyYahooFirmProfile(
 	].filter(Boolean);
 	if (bits.length) summaryParts.push(bits.join(' · ') + '.');
 	summaryParts.push(`Source: ${yahoo.sourceUrl}`);
+	summaryParts.push(`SEC source: ${sec.sourceUrl}`);
 
 	const prevSummary = String(existing.summary || '').trim();
 	const nextSummary =
@@ -217,7 +344,9 @@ export function applyYahooFirmProfile(
 		metadata: {
 			...existing.metadata,
 			ticker: yahoo.ticker,
-			exchange: opts?.exchange || existing.metadata?.exchange || 'NYSE',
+			...(sec.exchange || existing.metadata?.exchange
+				? { exchange: sec.exchange || existing.metadata?.exchange }
+				: {}),
 			website: yahoo.website || existing.metadata?.website,
 			yahooFinanceUrl: yahoo.sourceUrl,
 			phone: yahoo.phone || existing.metadata?.phone,
@@ -232,6 +361,7 @@ export function applyYahooFirmProfile(
 						? (existing.metadata.corpora as unknown[]).map(String)
 						: []),
 					CORPUS,
+					SEC_CORPUS,
 				]),
 			),
 		},
@@ -242,8 +372,12 @@ export function applyYahooFirmProfile(
 		profileId,
 		scheme: 'ticker',
 		value: yahoo.ticker,
-		sourceCorpus: CORPUS,
+		sourceCorpus: SEC_CORPUS,
 	});
+	addIdentifier({ profileId, scheme: 'sec_cik', value: sec.cik, sourceCorpus: SEC_CORPUS });
+	if (sec.ein) {
+		addIdentifier({ profileId, scheme: 'irs_ein', value: sec.ein, sourceCorpus: SEC_CORPUS });
+	}
 	if (yahoo.website) {
 		addIdentifier({ profileId, scheme: 'url', value: yahoo.website, sourceCorpus: CORPUS });
 	}
@@ -255,6 +389,9 @@ export function applyYahooFirmProfile(
 	});
 	if (yahoo.legalName) {
 		addAlias({ profileId, alias: yahoo.legalName, aliasKind: 'other_name', sourceCorpus: CORPUS });
+	}
+	if (sec.title) {
+		addAlias({ profileId, alias: secIssuerName, aliasKind: 'other_name', sourceCorpus: SEC_CORPUS });
 	}
 	if (yahoo.address || (yahoo.city && yahoo.state)) {
 		const raw = [
@@ -270,13 +407,18 @@ export function applyYahooFirmProfile(
 					candidateAliases: yahoo.legalName ? [yahoo.legalName] : [],
 					candidateIdentifiers: [
 						{ scheme: 'ticker', value: yahoo.ticker },
+						{ scheme: 'sec_cik', value: sec.cik },
+						...(sec.ein ? [{ scheme: 'irs_ein', value: sec.ein }] : []),
 						...(yahoo.website ? [{ scheme: 'url', value: yahoo.website }] : []),
 					],
-					candidateExchange: opts?.exchange || (existing.metadata?.exchange ? String(existing.metadata.exchange) : 'NYSE'),
+					candidateExchange: sec.exchange || (existing.metadata?.exchange ? String(existing.metadata.exchange) : null),
 					candidateLocations: [raw],
-					candidateFirms: yahoo.officers.map((o) => o.name).filter(Boolean),
 					candidateText: [
 						yahoo.legalName || existing.name,
+						`SEC issuer ${sec.title}`,
+						`CIK ${sec.cik}`,
+						sec.ein ? `EIN ${sec.ein}` : '',
+						sec.sourceUrl,
 						yahoo.ticker,
 						yahoo.sector || '',
 						yahoo.industry || '',
@@ -322,7 +464,69 @@ export function scheduleYahooFirmEnrich(
 				console.warn('[yahoo-finance] sparse parse — skip apply', ticker);
 				return;
 			}
-			applyYahooFirmProfile(profileId, yahoo, { exchange: opts?.exchange });
+			const existingDetail = getProfileDetail(profileId);
+			if (!existingDetail || existingDetail.profile.profileType !== 'firm') {
+				console.warn('[yahoo-finance] profile missing or not a firm — skip apply', ticker, profileId);
+				return;
+			}
+			const sec = await resolveSecCompanyIdentity(
+				ticker,
+				[
+					existingDetail.profile.name,
+					...existingDetail.aliases.map((alias) => alias.alias),
+					...(yahoo.legalName ? [yahoo.legalName] : []),
+				],
+				opts?.exchange,
+			);
+			if (!sec || (yahoo.legalName && !firmNamesMatch(yahoo.legalName, sec.title))) {
+				console.warn('[yahoo-finance] SEC/Yahoo issuer names did not corroborate — skip apply', ticker);
+				return;
+			}
+			const candidate = {
+				candidateName: stripSecJurisdictionSuffix(sec.title),
+				candidateAliases: yahoo.legalName ? [yahoo.legalName] : [],
+				candidateIdentifiers: [
+					{ scheme: 'ticker', value: yahoo.ticker },
+					{ scheme: 'sec_cik', value: sec.cik },
+					...(sec.ein ? [{ scheme: 'irs_ein', value: sec.ein }] : []),
+				],
+				candidateExchange: sec.exchange,
+				candidateLocations: [
+					[
+						yahoo.address,
+						yahoo.city && yahoo.state ? `${yahoo.city}, ${yahoo.state}` : null,
+						yahoo.country,
+					]
+						.filter(Boolean)
+						.join(', '),
+				].filter((value): value is string => Boolean(value)),
+				candidateText: [
+					`SEC issuer: ${sec.title}`,
+					`SEC CIK: ${sec.cik}`,
+					sec.ein ? `IRS EIN: ${sec.ein}` : '',
+					`SEC exchange: ${sec.exchange || 'not listed'}`,
+					`SEC source: ${sec.sourceUrl}`,
+					`Yahoo company name: ${yahoo.legalName || 'not listed'}`,
+					`Yahoo website: ${yahoo.website || ''}`,
+					`Yahoo description: ${yahoo.description || ''}`,
+				]
+					.filter(Boolean)
+					.join('\n'),
+			};
+			const audit = await verifyFirmIdentityWithOllama({
+				profileDetail: existingDetail,
+				candidate,
+			});
+			if (audit.decision !== 'validated_merge') {
+				console.warn(
+					'[yahoo-finance] Ollama did not verify issuer — skip apply',
+					ticker,
+					audit.verdict,
+					audit.rationale,
+				);
+				return;
+			}
+			applyYahooFirmProfile(profileId, yahoo, sec);
 			console.info('[yahoo-finance] enriched', ticker, profileId);
 		} catch (err) {
 			console.warn(

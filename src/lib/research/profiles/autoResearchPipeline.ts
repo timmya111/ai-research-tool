@@ -611,7 +611,9 @@ function runLocalDbCrossChecks(detail: ProfileDetail): {
 			candidateText: `${peer.profile.name} ${peer.profile.summary.slice(0, 800)}`,
 		});
 		if (evalRes.decision === 'reject') continue;
-		const hasSharedId = evalRes.corroborations.some((c) => c.kind === 'shared_identifier');
+		const hasSharedId = evalRes.corroborations.some(
+			(c) => c.kind === 'shared_identifier' && !c.value.startsWith('ticker:'),
+		);
 		const alignKind = hasSharedId
 			? 'shared_identifier'
 			: evalRes.decision === 'validated_merge'
@@ -2084,7 +2086,9 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		if (entity.profileType !== 'person' && detail.profile.profileType === 'person') continue;
 		const idCtx = buildProfileIdentityContext(detail);
 		const evalRes = evaluateIdentityMatch(idCtx, candInput);
-		const hasSharedId = evalRes.corroborations.some((c) => c.kind === 'shared_identifier');
+		const hasSharedId = evalRes.corroborations.some(
+			(c) => c.kind === 'shared_identifier' && !c.value.startsWith('ticker:'),
+		);
 		const exactName =
 			normalizeText(detail.profile.name) === norm ||
 			stripLegalSuffixes(detail.profile.name) === stripped;

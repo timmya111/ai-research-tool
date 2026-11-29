@@ -2171,6 +2171,7 @@ type ProfileHighlightMatcher = {
 	peerRegex: RegExp | null;
 	peerExactCaseTerms: Set<string>;
 	peerTargets: Map<string, PeerHighlightTarget>;
+	peerAcronymTargets: Map<string, Array<{ target: PeerHighlightTarget; contextName: string }>>;
 	onJumpProfile?: (idOrSlug: string) => void;
 };
 
@@ -2262,7 +2263,40 @@ function normalizePeerLookupKey(s: string): string {
 		.trim();
 }
 
-function lookupPeerTarget(matched: string, matcher: ProfileHighlightMatcher): PeerHighlightTarget | null {
+function contextualAcronymTarget(
+	matched: string,
+	matcher: ProfileHighlightMatcher,
+	contextText?: string,
+	matchStart?: number,
+): PeerHighlightTarget | null {
+	const key = normalizePeerLookupKey(matched);
+	const candidates = matcher.peerAcronymTargets.get(key);
+	if (!candidates?.length || contextText === undefined || matchStart === undefined) return null;
+
+	const start = Math.max(0, matchStart - 180);
+	const end = Math.min(contextText.length, matchStart + matched.length + 180);
+	const nearbyText = ` ${normalizePeerLookupKey(contextText.slice(start, end))} `;
+	const matches = new Map<string, PeerHighlightTarget>();
+	for (const candidate of candidates) {
+		const context = normalizePeerLookupKey(candidate.contextName);
+		if (!context || context.split(' ').length < 2) continue;
+		const withoutLeadingArticle = context.replace(/^the\s+/, '');
+		if (nearbyText.includes(` ${context} `) || nearbyText.includes(` ${withoutLeadingArticle} `)) {
+			matches.set(candidate.target.target, candidate.target);
+		}
+	}
+	return matches.size === 1 ? [...matches.values()][0]! : null;
+}
+
+function lookupPeerTarget(
+	matched: string,
+	matcher: ProfileHighlightMatcher,
+	contextText?: string,
+	matchStart?: number,
+): PeerHighlightTarget | null {
+	const contextualAcronym = contextualAcronymTarget(matched, matcher, contextText, matchStart);
+	if (matcher.peerAcronymTargets.has(normalizePeerLookupKey(matched))) return contextualAcronym;
+
 	const direct = matcher.peerTargets.get(normalizePeerLookupKey(matched));
 	if (direct) return direct;
 	const stripped = matched
@@ -2403,29 +2437,62 @@ function buildProfileHighlightMatcher(
 	// Build clickable blue-tag matcher for connected peer profiles (capped at 120 distinctive names)
 	const peerTerms = new Map<string, { pattern: string; length: number; exactCase: boolean; raw: string }>();
 	const peerTargets = new Map<string, PeerHighlightTarget>();
+	const peerAcronymTargets = new Map<string, Array<{ target: PeerHighlightTarget; contextName: string }>>();
 
 	const registerPeerVariant = (
 		variant: string,
 		info: PeerHighlightTarget,
-		opts?: { minLen?: number; suffixOptional?: boolean; exactCase?: boolean },
+		opts?: {
+			minLen?: number;
+			suffixOptional?: boolean;
+			exactCase?: boolean;
+			contextualAcronym?: boolean;
+			contextName?: string;
+		},
 	) => {
 		const normK = normalizePeerLookupKey(variant);
 		const low = variant.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/[,;:\s]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 		if (!low || !normK) return;
+		const words = low.split(' ').filter(Boolean);
+		const isSingleWord = words.length === 1;
+		const isAcronym = isSingleWord && /^[A-Z][A-Z0-9&-]{1,11}$/.test(variant.trim());
+		const contextName = opts?.contextName || info.name;
+		// Avoid ambiguous single-word matches unless they are exact-case names or context-validated acronyms.
+		if (
+			isSingleWord &&
+			(isAcronym
+				? !opts?.contextualAcronym || normalizePeerLookupKey(contextName).split(' ').length < 2
+				: low.length < 8 || !opts?.exactCase)
+		) {
+			return;
+		}
 		// Skip matching the active profile's own name/alias (unless it's a different resolved profile hit)
 		if (info.target === detail.profile.slug || info.target === detail.profile.id) return;
 		if (terms.has(`CI:${low}`) || (opts?.exactCase && terms.has(`EXACT:${variant.trim()}`))) return;
 		const addedLow = addTermInto(peerTerms, variant, opts);
+		if (addedLow && isAcronym) {
+			const contexts = peerAcronymTargets.get(normK) || [];
+			if (!contexts.some((candidate) => candidate.target.target === info.target)) {
+				contexts.push({ target: info, contextName });
+				peerAcronymTargets.set(normK, contexts);
+			}
+		}
 		if (addedLow && !peerTargets.has(normK)) {
 			peerTargets.set(normK, info);
 		}
 	};
 
 	const registerParentheticalAcronyms = (raw: string, info: PeerHighlightTarget) => {
-		for (const m of String(raw || '').matchAll(/\(([A-Z][A-Z0-9&-]{1,7})\)/g)) {
+		for (const m of String(raw || '').matchAll(/\(([A-Z][A-Z0-9&-]{1,11})\)/g)) {
 			const acro = m[1]?.trim();
 			if (acro && acro.length >= 2) {
-				registerPeerVariant(acro, info, { exactCase: true, minLen: 2 });
+				const contextName = String(raw).replace(/\s*\([^)]+\)\s*$/, '').trim();
+				registerPeerVariant(acro, info, {
+					exactCase: true,
+					minLen: 2,
+					contextualAcronym: true,
+					contextName,
+				});
 			}
 		}
 	};
@@ -2458,10 +2525,13 @@ function buildProfileHighlightMatcher(
 			href: profileSlugToHref(targetKey),
 		};
 		const isOrg = peerType !== 'person' && peerType !== 'historic_event' && peerType !== 'region';
-		const isShortAcronymName = /^[A-Z][A-Z0-9&-]{1,5}$/.test(peerName);
+		const isShortAcronymName = /^[A-Z][A-Z0-9&-]{1,11}$/.test(peerName);
+		const peerNameWordCount = normalizePeerLookupKey(peerName).split(' ').filter(Boolean).length;
+		const isDistinctiveSingleWordName =
+			peerNameWordCount === 1 && !isShortAcronymName && peerName.length >= 8;
 		registerPeerVariant(peerName, info, {
-			minLen: isShortAcronymName ? 2 : 5,
-			exactCase: isShortAcronymName,
+			minLen: isShortAcronymName || isDistinctiveSingleWordName ? 2 : 5,
+			exactCase: isShortAcronymName || isDistinctiveSingleWordName,
 			suffixOptional: isOrg && !isShortAcronymName,
 		});
 		registerParentheticalAcronyms(peerName, info);
@@ -2520,14 +2590,18 @@ function buildProfileHighlightMatcher(
 				if (!al || al.toLowerCase() === peerName.toLowerCase()) continue;
 				registerParentheticalAcronyms(al, info);
 				if (isOrg) registerSubnames(al, info, isOrg);
-				const isAcronymAl = /^[A-Z][A-Z0-9&-]{1,7}$/.test(al);
+				const isAcronymAl = /^[A-Z][A-Z0-9&-]{1,11}$/.test(al);
 				if (isAcronymAl) {
-					registerPeerVariant(al, info, { exactCase: true, minLen: 2 });
+					registerPeerVariant(al, info, { exactCase: true, minLen: 2, contextualAcronym: true });
 					continue;
 				}
 				const words = al.split(/\s+/).filter(Boolean);
 				if (words.length >= 2 ? al.length >= 5 : al.length >= 7) {
-					registerPeerVariant(al, info, { minLen: 5, suffixOptional: isOrg });
+					registerPeerVariant(al, info, {
+						minLen: words.length === 1 ? 8 : 5,
+						exactCase: words.length === 1,
+						suffixOptional: isOrg,
+					});
 					if (peerType === 'person') registerPersonRecorderForms(al);
 				}
 			}
@@ -2594,6 +2668,7 @@ function buildProfileHighlightMatcher(
 			peerRegex,
 			peerExactCaseTerms,
 			peerTargets,
+			peerAcronymTargets,
 			onJumpProfile,
 		};
 	} catch {
@@ -2620,8 +2695,10 @@ function renderPeerChipHtml(
 	peerHit: string,
 	matcher: ProfileHighlightMatcher,
 	variant: 'chip' | 'link' = 'chip',
+	contextText?: string,
+	matchStart?: number,
 ): string {
-	const info = lookupPeerTarget(peerHit, matcher);
+	const info = lookupPeerTarget(peerHit, matcher, contextText, matchStart);
 	if (info) {
 		const linkStyle =
 			'color:#7dd3fc;font-size:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(125,211,252,0.45);cursor:pointer';
@@ -2677,15 +2754,20 @@ function collectHighlightSpans(
 		while ((m = matcher.peerRegex.exec(text))) {
 			const hit = m[0];
 			const hitUpper = hit.toUpperCase();
-			const isExactAcronym = matcher.peerExactCaseTerms.has(hitUpper);
-			const isShortOrExactOnly =
-				hit.length <= 3 || (hit.length <= 7 && isExactAcronym && !matcher.peerExactCaseTerms.has(hit));
-			if (isShortOrExactOnly && !matcher.peerExactCaseTerms.has(hit)) {
+			const isExactCaseOnly = matcher.peerExactCaseTerms.has(hitUpper);
+			if ((hit.length <= 3 || isExactCaseOnly) && !matcher.peerExactCaseTerms.has(hit)) {
+				if (m.index === matcher.peerRegex.lastIndex) matcher.peerRegex.lastIndex += 1;
+				continue;
+			}
+			if (
+				matcher.peerAcronymTargets.has(normalizePeerLookupKey(hit)) &&
+				!contextualAcronymTarget(hit, matcher, text, m.index)
+			) {
 				if (m.index === matcher.peerRegex.lastIndex) matcher.peerRegex.lastIndex += 1;
 				continue;
 			}
 			// Never split hyphenated compound acronyms/tokens (e.g. "HUD" inside "HUD-VASH")
-			if (isExactAcronym && hit.length <= 7) {
+			if (isExactCaseOnly) {
 				const prevCh = m.index > 0 ? text[m.index - 1] : '';
 				const nextCh = text[m.index + hit.length] || '';
 				if (prevCh === '-' || prevCh === '–' || nextCh === '-' || nextCh === '–') {
@@ -2761,7 +2843,7 @@ function renderSpansToHtml(
 		} else if (sp.kind === 'area') {
 			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0 1px;background:rgba(16,185,129,0.08);color:rgba(167,243,208,0.82);border:1px solid rgba(52,211,153,0.24);border-radius:3px;padding:0 4px;font-family:inherit;font-size:inherit;line-height:1.3;font-style:normal;font-weight:500">${sp.text}</mark>`;
 		} else if (sp.kind === 'peer' && matcher) {
-			out += renderPeerChipHtml(sp.text, matcher, peerVariant);
+			out += renderPeerChipHtml(sp.text, matcher, peerVariant, plain, sp.start);
 		} else {
 			out += sp.text;
 		}
@@ -2837,7 +2919,7 @@ function HighlightProfileText({ text, className }: { text: string; className?: s
 					</mark>,
 				);
 			} else if (sp.kind === 'peer' && matcher) {
-				const info = lookupPeerTarget(sp.text, matcher);
+				const info = lookupPeerTarget(sp.text, matcher, seg, sp.start);
 				if (info && matcher.onJumpProfile) {
 					parts.push(
 						<a

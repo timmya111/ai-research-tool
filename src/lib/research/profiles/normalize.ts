@@ -46,6 +46,115 @@ export function stripLegalSuffixes(name: string): string {
 		.trim();
 }
 
+/** Normalize only terminal legal forms; retain identity-bearing words like "Holdings". */
+export function normalizeCorporateLegalName(name: string): string {
+	const tokens = normalizeText(name).split(/\s+/).filter(Boolean);
+	const suffixes = [
+		'limited liability company',
+		'limited liability partnership',
+		'l l c',
+		'l l p',
+		'l p',
+		'incorporated',
+		'corporation',
+		'company',
+		'limited',
+		'inc',
+		'corp',
+		'llc',
+		'llp',
+		'ltd',
+		'plc',
+		'co',
+		'lp',
+	];
+	let changed = true;
+	while (changed && tokens.length > 1) {
+		changed = false;
+		for (const suffix of suffixes) {
+			const parts = suffix.split(' ');
+			if (parts.length > tokens.length) continue;
+			const start = tokens.length - parts.length;
+			if (!parts.every((part, index) => tokens[start + index] === part)) continue;
+			tokens.splice(start, parts.length);
+			changed = true;
+			break;
+		}
+	}
+	return tokens.join(' ');
+}
+
+const SEC_JURISDICTION_SUFFIXES = new Set([
+	'AK',
+	'AL',
+	'AR',
+	'AS',
+	'AZ',
+	'CA',
+	'CO',
+	'CT',
+	'DC',
+	'DE',
+	'FL',
+	'GA',
+	'GU',
+	'HI',
+	'IA',
+	'ID',
+	'IL',
+	'IN',
+	'KS',
+	'KY',
+	'LA',
+	'MA',
+	'MD',
+	'ME',
+	'MI',
+	'MN',
+	'MO',
+	'MP',
+	'MS',
+	'MT',
+	'NC',
+	'ND',
+	'NE',
+	'NH',
+	'NJ',
+	'NM',
+	'NV',
+	'NY',
+	'OH',
+	'OK',
+	'OR',
+	'PA',
+	'PR',
+	'RI',
+	'SC',
+	'SD',
+	'TN',
+	'TX',
+	'UT',
+	'VA',
+	'VI',
+	'VT',
+	'WA',
+	'WI',
+	'WV',
+	'WY',
+]);
+
+/** Strip SEC's trailing incorporation jurisdiction marker (e.g. "Wells Fargo & Company/MN"). */
+export function stripSecJurisdictionSuffix(name: string): string {
+	const raw = String(name || '').trim();
+	const match = raw.match(/\/\s*([A-Z]{2})\s*$/i);
+	if (!match || !SEC_JURISDICTION_SUFFIXES.has(match[1]!.toUpperCase())) return raw;
+	return raw.slice(0, match.index).trim();
+}
+
+export function normalizeSecIssuerName(name: string): string {
+	return normalizeCorporateLegalName(stripSecJurisdictionSuffix(name));
+}
+
 const MEDICAL_HOSPITAL_RE =
 	/\b(hospital|medical\s+center|medical\s+centre|health\s+system|healthcare\s+system|health\s+center|health\s+centre|infirmary|clinic\b|mayo\s+clinic|cleveland\s+clinic|va\s+medical|children'?s\s+hospital|general\s+hospital|memorial\s+hospital|regional\s+medical|surgical\s+center|trauma\s+center|cancer\s+center|maternity\s+hospital|psychiatric\s+(?:hospital|center|centre|institute|clinic|facility)|behavioral\s+health\s+(?:hospital|center|centre|system)|asylum|sanitarium|sanatorium|neuropsychiatric|mental\s+health\s+(?:hospital|center|centre|institute|facility|authority))\b/i;
 

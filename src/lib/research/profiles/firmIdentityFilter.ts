@@ -2,11 +2,12 @@
  * Public-entity name filter: map well-known firms to ticker/exchange and
  * correct wrong profileType (e.g. Walmart must not be `government`).
  *
- * Strong-ID order for firms: ticker → sec_cik → irs_ein → url.
+ * Tickers discover candidates; SEC CIK/EIN and name evidence validate them.
  * Yahoo Finance enrichment is separate (async) — see yahooFinance.ts.
  */
 import type { ProfileType } from '@/lib/research/profiles/types';
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import { normalizeCorporateLegalName } from '@/lib/research/profiles/normalize';
 
 export type KnownPublicFirm = {
 	ticker: string;
@@ -135,13 +136,17 @@ export type FirmIdentityResolution = {
 	} | null;
 };
 
-export function findFirmByTicker(ticker: string): FirmIdentityResolution['existingFirm'] {
+export function findFirmByTicker(
+	ticker: string,
+	expectedLegalName: string,
+): FirmIdentityResolution['existingFirm'] {
 	const sym = String(ticker || '')
 		.trim()
 		.toUpperCase();
 	if (!sym) return null;
-	const db = getProfilesDb();
-	const row = db
+	const expectedName = normalizeCorporateLegalName(expectedLegalName);
+	if (!expectedName) return null;
+	const rows = getProfilesDb()
 		.prepare(
 			`SELECT p.id, p.slug, p.name, p.status
        FROM profile_identifiers i
@@ -150,9 +155,10 @@ export function findFirmByTicker(ticker: string): FirmIdentityResolution['existi
          AND lower(i.scheme) = 'ticker'
          AND upper(i.normalized_value) = ?
        ORDER BY CASE p.status WHEN 'pinned' THEN 0 WHEN 'active' THEN 1 ELSE 2 END
-       LIMIT 1`,
+       LIMIT 20`,
 		)
-		.get(sym) as { id: string; slug: string; name: string; status: string } | undefined;
+		.all(sym) as Array<{ id: string; slug: string; name: string; status: string }>;
+	const row = rows.find((candidate) => normalizeCorporateLegalName(candidate.name) === expectedName);
 	return row
 		? { id: String(row.id), slug: String(row.slug), name: String(row.name), status: String(row.status) }
 		: null;
@@ -172,7 +178,7 @@ export function resolveFirmIdentityOnCreate(
 	let correctedType = false;
 
 	if (known) {
-		const existingFirm = findFirmByTicker(known.ticker);
+		const existingFirm = findFirmByTicker(known.ticker, known.legalName);
 		if (INVALID_TYPES_FOR_PUBLIC_FIRM.has(requestedType)) {
 			resolvedType = 'firm';
 			correctedType = true;

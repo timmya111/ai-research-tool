@@ -29,6 +29,19 @@ export type OllamaPersonIdentityVerdict = {
 	deterministicEval: IdentityEvaluation;
 };
 
+export type OllamaFirmIdentityVerdict = {
+	verdict: 'verified_same_firm' | 'different_firm' | 'needs_more_evidence';
+	decision: IdentityDecision;
+	confidence: number;
+	matchedSignals: string[];
+	conflicts: string[];
+	verificationGaps: string[];
+	rationale: string;
+	usedOllama: boolean;
+	model: string | null;
+	deterministicEval: IdentityEvaluation;
+};
+
 const PERSON_IDENTITY_VERDICT_SCHEMA: Record<string, unknown> = {
 	type: 'object',
 	properties: {
@@ -52,6 +65,22 @@ const PERSON_IDENTITY_VERDICT_SCHEMA: Record<string, unknown> = {
 		'verificationGaps',
 		'rationale',
 	],
+};
+
+const FIRM_IDENTITY_VERDICT_SCHEMA: Record<string, unknown> = {
+	type: 'object',
+	properties: {
+		verdict: {
+			type: 'string',
+			enum: ['verified_same_firm', 'different_firm', 'needs_more_evidence'],
+		},
+		confidence: { type: 'number' },
+		matchedSignals: { type: 'array', items: { type: 'string' } },
+		conflicts: { type: 'array', items: { type: 'string' } },
+		verificationGaps: { type: 'array', items: { type: 'string' } },
+		rationale: { type: 'string' },
+	},
+	required: ['verdict', 'confidence', 'matchedSignals', 'conflicts', 'verificationGaps', 'rationale'],
 };
 
 function formatProfileDossierForVerifier(ctx: ProfileIdentityContext, detail?: ProfileDetail | null): string {
@@ -122,6 +151,157 @@ function formatCandidateForVerifier(candidate: CandidateIdentityInput): string {
 		lines.push(`Candidate Context / Record Text:\n${candidate.candidateText.slice(0, 2200)}`);
 	}
 	return lines.join('\n');
+}
+
+/** Audits listed-firm API evidence; ticker matches are never sufficient by themselves. */
+export async function verifyFirmIdentityWithOllama(options: {
+	profileDetail: ProfileDetail;
+	candidate: CandidateIdentityInput;
+	precomputedEval?: IdentityEvaluation;
+	model?: string;
+}): Promise<OllamaFirmIdentityVerdict> {
+	const idCtx = buildProfileIdentityContext(options.profileDetail);
+	const deterministicEval = options.precomputedEval || evaluateIdentityMatch(idCtx, options.candidate);
+	const strongRegistrySchemes = new Set(['sec_cik', 'irs_ein', 'finra_crd', 'lei', 'cusip']);
+	const sharedNonTickerId = deterministicEval.corroborations.some((c) => {
+		if (c.kind !== 'shared_identifier') return false;
+		const scheme = c.value.slice(0, c.value.indexOf(':'));
+		return strongRegistrySchemes.has(scheme);
+	});
+	const hasRegulatoryId = (options.candidate.candidateIdentifiers || []).some((id) =>
+		['sec_cik', 'irs_ein'].includes(id.scheme.toLowerCase()) && Boolean(id.value.trim()),
+	);
+
+	if (idCtx.profileType !== 'firm' || !hasRegulatoryId || deterministicEval.decision === 'reject') {
+		return {
+			verdict: deterministicEval.decision === 'reject' ? 'different_firm' : 'needs_more_evidence',
+			decision: deterministicEval.decision === 'reject' ? 'reject' : 'name_only_note',
+			confidence: deterministicEval.score,
+			matchedSignals: [],
+			conflicts: deterministicEval.decision === 'reject' ? [deterministicEval.rationale] : [],
+			verificationGaps: hasRegulatoryId
+				? []
+				: ['No SEC CIK or IRS EIN was supplied by the registry cross-check.'],
+			rationale: deterministicEval.rationale,
+			usedOllama: false,
+			model: null,
+			deterministicEval,
+		};
+	}
+
+	const hasExactNameMatch = deterministicEval.nameMatch === 'exact_name';
+	if (!sharedNonTickerId && !hasExactNameMatch) {
+		return {
+			verdict: 'needs_more_evidence',
+			decision: 'name_only_note',
+			confidence: deterministicEval.score,
+			matchedSignals: [],
+			conflicts: [],
+			verificationGaps: ['The SEC issuer name does not exactly match the existing profile, and no strong ID is shared.'],
+			rationale: deterministicEval.rationale,
+			usedOllama: false,
+			model: null,
+			deterministicEval,
+		};
+	}
+
+	const model = options.model || DEFAULT_RESEARCH_MODEL;
+	const profileDossier = formatProfileDossierForVerifier(idCtx, options.profileDetail);
+	const candidateDossier = formatCandidateForVerifier(options.candidate);
+	const prompt = `Audit whether these records identify the exact same legal firm. The SEC CIK and IRS EIN are issuer identifiers; the ticker is only a discovery clue and MUST NOT be treated as proof by itself.
+
+Rules:
+1. Reject conflicting CIKs or EINs. Never let a matching ticker override a registry-ID conflict.
+2. Require the SEC issuer name to match the profile's legal/canonical name or a recorded alias, unless a strong shared registry ID proves the identity.
+3. Use Yahoo Finance only as independent corroboration for the SEC issuer name, listing, website, and business description; do not infer identity from a ticker alone.
+4. Require at least two concrete matched signals, such as exact legal-name plus SEC CIK, matching EIN plus CIK, or name plus verified listing and matching business context.
+5. Do not invent evidence. Treat missing/conflicting data as a verification gap.
+
+=== EXISTING PROFILE ===
+${profileDossier}
+
+=== SEC / YAHOO API EVIDENCE ===
+${candidateDossier}
+
+Deterministic pre-check: decision=${deterministicEval.decision}; nameMatch=${deterministicEval.nameMatch}; corroborations=${deterministicEval.corroborations.map((c) => `${c.kind}:${c.value}`).join('; ') || 'none'}.
+
+Return strict JSON matching the schema.`;
+
+	try {
+		const { message } = await ollamaChat({
+			model,
+			numCtx: 8192,
+			format: FIRM_IDENTITY_VERDICT_SCHEMA,
+			think: false,
+			ollamaOptions: { temperature: 0.1 },
+			messages: [
+				{
+					role: 'system',
+					content:
+						'You are a conservative corporate identity auditor. Tickers are discovery clues only; corroborate with legal names and registry identifiers.',
+				},
+				{ role: 'user', content: prompt },
+			],
+		});
+		const raw = assistantMessageText(message)
+			.trim()
+			.replace(/^```(?:json)?\s*/i, '')
+			.replace(/\s*```$/i, '')
+			.trim();
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
+		const verdict =
+			parsed.verdict === 'verified_same_firm' || parsed.verdict === 'different_firm'
+				? parsed.verdict
+				: 'needs_more_evidence';
+		const confidence = Math.max(0, Math.min(1, Number(parsed.confidence ?? 0.5)));
+		const matchedSignals = Array.isArray(parsed.matchedSignals)
+			? parsed.matchedSignals.map((signal) => String(signal || '').trim()).filter(Boolean).slice(0, 10)
+			: [];
+		const conflicts = Array.isArray(parsed.conflicts)
+			? parsed.conflicts.map((conflict) => String(conflict || '').trim()).filter(Boolean).slice(0, 10)
+			: [];
+		const verificationGaps = Array.isArray(parsed.verificationGaps)
+			? parsed.verificationGaps.map((gap) => String(gap || '').trim()).filter(Boolean).slice(0, 10)
+			: [];
+		const rationale = String(parsed.rationale || '').trim() || deterministicEval.rationale;
+		const accepted =
+			verdict === 'verified_same_firm' &&
+			confidence >= 0.85 &&
+			matchedSignals.length >= 2 &&
+			conflicts.length === 0;
+		const rejected = verdict === 'different_firm' || conflicts.length > 0;
+
+		return {
+			verdict: accepted ? 'verified_same_firm' : rejected ? 'different_firm' : 'needs_more_evidence',
+			decision: accepted ? 'validated_merge' : rejected ? 'reject' : 'name_only_note',
+			confidence,
+			matchedSignals,
+			conflicts,
+			verificationGaps,
+			rationale,
+			usedOllama: true,
+			model,
+			deterministicEval,
+		};
+	} catch (err) {
+		return {
+			verdict: sharedNonTickerId ? 'verified_same_firm' : 'needs_more_evidence',
+			decision: sharedNonTickerId ? 'validated_merge' : 'name_only_note',
+			confidence: sharedNonTickerId ? deterministicEval.score : 0,
+			matchedSignals: sharedNonTickerId
+				? deterministicEval.corroborations.map((c) => `${c.kind}: ${c.value}`)
+				: [],
+			conflicts: [],
+			verificationGaps: [
+				'Ollama firm identity verifier unavailable; ticker-only or name-only evidence was not accepted.',
+				err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120),
+			],
+			rationale: deterministicEval.rationale,
+			usedOllama: false,
+			model,
+			deterministicEval,
+		};
+	}
 }
 
 /**

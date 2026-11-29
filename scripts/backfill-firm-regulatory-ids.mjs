@@ -42,6 +42,9 @@ registerHooks({
 const { getProfile, addIdentifier, addAlias, updateProfileFields } = await import(
 	'../src/lib/research/profiles/store.ts'
 );
+const { normalizeSecIssuerName } = await import(
+	'../src/lib/research/profiles/normalize.ts'
+);
 
 const argv = process.argv.slice(2);
 function getArgNum(flag, fallback) {
@@ -79,16 +82,12 @@ const CURATED_CUSIP_BY_CIK = {
 };
 
 function normName(s) {
-	return String(s || '')
-		.toLowerCase()
-		.replace(/&/g, ' and ')
-		.replace(/[^a-z0-9]+/g, ' ')
-		.replace(
-			/\b(inc|incorporated|corp|corporation|co|company|llc|ltd|limited|plc|lp|the|group|holdings)\b/g,
-			' ',
-		)
-		.replace(/\s+/g, ' ')
-		.trim();
+	return normalizeSecIssuerName(String(s || ''));
+}
+
+function uniqueIssuer(records) {
+	const unique = new Map((records || []).map((record) => [record.cik, record]));
+	return unique.size === 1 ? [...unique.values()][0] : null;
 }
 
 function padCik(cik) {
@@ -115,9 +114,9 @@ if (!fs.existsSync(tickersPath) || fs.statSync(tickersPath).size < 50_000) {
 	fs.writeFileSync(tickersPath, await res.text());
 }
 const tickersObj = JSON.parse(fs.readFileSync(tickersPath, 'utf8'));
-/** @type {Map<string, {cik:string, title:string, ticker:string}>} */
+/** @type {Map<string, Array<{cik:string, title:string, ticker:string}>>} */
 const byNorm = new Map();
-/** @type {Map<string, {cik:string, title:string, ticker:string}>} */
+/** @type {Map<string, Array<{cik:string, title:string, ticker:string}>>} */
 const byTicker = new Map();
 for (const row of Object.values(tickersObj)) {
 	const cik = padCik(row.cik_str);
@@ -126,8 +125,8 @@ for (const row of Object.values(tickersObj)) {
 		.toUpperCase();
 	const entry = { cik, title: row.title, ticker };
 	const n = normName(row.title);
-	if (n && n.length >= 3 && !byNorm.has(n)) byNorm.set(n, entry);
-	if (ticker && !byTicker.has(ticker)) byTicker.set(ticker, entry);
+	if (n && n.length >= 3) byNorm.set(n, [...(byNorm.get(n) || []), entry]);
+	if (ticker) byTicker.set(ticker, [...(byTicker.get(ticker) || []), entry]);
 }
 
 const dbPath = path.join(ROOT, '.data/profiles/profiles.sqlite');
@@ -138,6 +137,8 @@ const firms = db
 		crdOnly
 			? `
 SELECT p.id, p.slug, p.name, p.metadata_json,
+  (SELECT json_group_array(alias) FROM profile_aliases
+   WHERE profile_id=p.id AND alias_kind NOT IN ('slug','ticker')) AS aliases_json,
   (SELECT value FROM profile_identifiers WHERE profile_id=p.id AND scheme='sec_cik' LIMIT 1) AS sec_cik,
   (SELECT value FROM profile_identifiers WHERE profile_id=p.id AND scheme='ticker' LIMIT 1) AS ticker_id,
   (SELECT value FROM profile_identifiers WHERE profile_id=p.id AND scheme='irs_ein' LIMIT 1) AS ein_id,
@@ -151,6 +152,8 @@ WHERE p.profile_type='firm'
 `
 			: `
 SELECT p.id, p.slug, p.name, p.metadata_json,
+  (SELECT json_group_array(alias) FROM profile_aliases
+   WHERE profile_id=p.id AND alias_kind NOT IN ('slug','ticker')) AS aliases_json,
   (SELECT value FROM profile_identifiers WHERE profile_id=p.id AND scheme='sec_cik' LIMIT 1) AS sec_cik,
   (SELECT value FROM profile_identifiers WHERE profile_id=p.id AND scheme='ticker' LIMIT 1) AS ticker_id,
   (SELECT value FROM profile_identifiers WHERE profile_id=p.id AND scheme='irs_ein' LIMIT 1) AS ein_id,
@@ -161,7 +164,7 @@ WHERE p.profile_type='firm'
 	)
 	.all();
 
-/** @type {Array<{id:string,slug:string,name:string,cik:string,matchVia:string,hasEin:boolean,hasCusip:boolean,meta:Record<string,unknown>}>} */
+/** @type {Array<{id:string,slug:string,name:string,expectedNames:string[],cik:string,matchVia:string,tickerHint:string|null,meta:Record<string,unknown>}>} */
 const queue = [];
 const seen = new Set();
 
@@ -172,8 +175,18 @@ for (const f of firms) {
 	} catch {
 		meta = {};
 	}
+	let aliases = [];
+	try {
+		aliases = JSON.parse(f.aliases_json || '[]') || [];
+	} catch {
+		aliases = [];
+	}
+	const expectedNames = [f.name, ...aliases.map((alias) => String(alias || '').trim())]
+		.map((name) => String(name || '').trim())
+		.filter(Boolean);
 	let cik = null;
 	let matchVia = null;
+	let tickerHint = null;
 
 	if (f.sec_cik) {
 		cik = padCik(f.sec_cik);
@@ -187,10 +200,19 @@ for (const f of firms) {
 			.toUpperCase()
 			.split(/[\s(/]/)[0];
 		if (tick && byTicker.has(tick)) {
-			cik = byTicker.get(tick).cik;
-			matchVia = 'ticker';
-		} else {
-			const hit = byNorm.get(normName(f.name));
+			const matching = (byTicker.get(tick) || []).filter((issuer) =>
+				expectedNames.some((name) => normName(issuer.title) === normName(name)),
+			);
+			const hit = uniqueIssuer(matching);
+			if (hit) {
+				cik = hit.cik;
+				matchVia = 'ticker';
+				tickerHint = tick;
+			}
+		}
+		if (!cik) {
+			const matching = expectedNames.flatMap((name) => byNorm.get(normName(name)) || []);
+			const hit = uniqueIssuer(matching);
 			if (hit) {
 				cik = hit.cik;
 				matchVia = 'name';
@@ -216,8 +238,10 @@ for (const f of firms) {
 		id: f.id,
 		slug: f.slug,
 		name: f.name,
+		expectedNames,
 		cik,
 		matchVia,
+		tickerHint,
 		meta,
 	});
 }
@@ -264,9 +288,25 @@ async function worker() {
 				skipped += 1;
 				console.log('NOSUB', row.slug, row.cik);
 			} else {
+				const secName = String(sub.name || '').trim();
+				if (!row.expectedNames.some((name) => normName(name) === normName(secName))) {
+					skipped += 1;
+					console.log('NAME_MISMATCH', row.slug, row.matchVia, row.name, '=>', secName);
+					await new Promise((r) => setTimeout(r, 160));
+					continue;
+				}
+				const submissionTickers = Array.isArray(sub.tickers)
+					? sub.tickers.map((value) => String(value || '').trim().toUpperCase())
+					: [];
+				if (row.tickerHint && !submissionTickers.includes(row.tickerHint)) {
+					skipped += 1;
+					console.log('TICKER_MISMATCH', row.slug, row.tickerHint, '=>', submissionTickers);
+					await new Promise((r) => setTimeout(r, 160));
+					continue;
+				}
 				const cik = padCik(sub.cik || row.cik);
 				const ein = formatEin(sub.ein);
-				const tickers = Array.isArray(sub.tickers) ? sub.tickers : [];
+				const tickers = submissionTickers;
 				const exchanges = Array.isArray(sub.exchanges) ? sub.exchanges : [];
 				const ticker = String(tickers[0] || '')
 					.trim()
