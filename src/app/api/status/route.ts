@@ -19,9 +19,11 @@ import {
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-async function buildKnowledgeStatus(request: Request) {
+async function buildKnowledgeStatus(
+	request: Request,
+	tags: { ok: boolean; models: string[]; error?: string },
+) {
 	const embedModel = process.env.RESEARCH_EMBED_MODEL || DEFAULT_EMBED_MODEL;
-	const tags = await ollamaTags();
 	const embedModelInstalled = tags.models.some(
 		(m) => m === embedModel || m.startsWith(`${embedModel}:`),
 	);
@@ -84,7 +86,7 @@ export async function GET(request: Request) {
 				findInstalledDecisionModel(tags.models, baseUrl),
 			])
 		: [null, null];
-	const knowledge = await buildKnowledgeStatus(request);
+	const knowledge = await buildKnowledgeStatus(request, tags);
 	const detailOk = canExposeKnowledgeStatusDetail(request);
 	let profiles: Record<string, unknown> = { ok: true, restricted: true };
 	if (detailOk) {

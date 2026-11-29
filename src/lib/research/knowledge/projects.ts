@@ -2,16 +2,27 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getKnowledgeDb, withKnowledgeTransaction } from '@/lib/research/knowledge/db';
 import { DEFAULT_PROJECT_NAME, type KnowledgeProject } from '@/lib/research/knowledge/types';
 
-/** In-process chunk-count cache (avoids ~370–500ms COUNT per retrieve on large counties). */
+/** In-process chunk-count + project-list caches (avoids 150–500ms COUNT scans across 3M+ docs). */
 type ChunkCountCacheEntry = { count: number; expiresAt: number };
 const CHUNK_COUNT_TTL_MS = 60_000;
-const chunkCountCache = new Map<string, ChunkCountCacheEntry>();
+const PROJECT_LIST_TTL_MS = 15_000;
+const gProj = globalThis as typeof globalThis & {
+	__researchChunkCountCache?: Map<string, ChunkCountCacheEntry>;
+	__researchProjectListCache?: { projects: KnowledgeProject[]; expiresAt: number };
+	__researchKnowledgeCountsCache?: {
+		counts: { documentCount: number; chunkCount: number; projectCount: number };
+		expiresAt: number;
+	};
+};
+const chunkCountCache = gProj.__researchChunkCountCache ?? (gProj.__researchChunkCountCache = new Map());
 
 function cacheKey(projectId: string, sourceType: string | null): string {
 	return `${projectId}::${sourceType || '*'}`;
 }
 
 export function invalidateProjectChunkCountCache(projectId?: string): void {
+	delete gProj.__researchProjectListCache;
+	delete gProj.__researchKnowledgeCountsCache;
 	if (!projectId) {
 		chunkCountCache.clear();
 		return;
@@ -59,6 +70,11 @@ function rowToProject(row: Record<string, unknown>, documentCount?: number): Kno
 }
 
 export function listProjects(db: DatabaseSync = getKnowledgeDb()): KnowledgeProject[] {
+	const now = Date.now();
+	const cached = gProj.__researchProjectListCache;
+	if (cached && cached.expiresAt > now) {
+		return cached.projects;
+	}
 	const rows = db
 		.prepare(
 			`SELECT p.id, p.name, p.created_at, p.updated_at,
@@ -67,7 +83,9 @@ export function listProjects(db: DatabaseSync = getKnowledgeDb()): KnowledgeProj
        ORDER BY p.name COLLATE NOCASE ASC`,
 		)
 		.all() as Array<Record<string, unknown>>;
-	return rows.map((r) => rowToProject(r, Number(r.document_count) || 0));
+	const projects = rows.map((r) => rowToProject(r, Number(r.document_count) || 0));
+	gProj.__researchProjectListCache = { projects, expiresAt: now + PROJECT_LIST_TTL_MS };
+	return projects;
 }
 
 /** Fast project list without correlated document counts (tool resolve / name lookup). */
@@ -140,6 +158,7 @@ export function createProject(name: string): KnowledgeProject {
 			if (/UNIQUE/i.test(message)) throw new Error(`project name already exists: ${trimmed}`);
 			throw error;
 		}
+		invalidateProjectChunkCountCache(id);
 		return { id, name: trimmed, createdAt: now, updatedAt: now, documentCount: 0 };
 	});
 }
@@ -159,6 +178,7 @@ export function renameProject(id: string, name: string): KnowledgeProject {
 			if (/UNIQUE/i.test(message)) throw new Error(`project name already exists: ${trimmed}`);
 			throw error;
 		}
+		invalidateProjectChunkCountCache(id);
 		return { ...existing, name: trimmed, updatedAt: now };
 	});
 }

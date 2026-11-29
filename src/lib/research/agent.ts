@@ -156,7 +156,9 @@ function buildSystemPrompt(
 	aboutNodeGraph = false,
 	workerFocus?: string,
 	knowledgeSnippets?: string,
+	activeToolNames?: ReadonlySet<string>,
 ) {
+	const has = (tool: string) => !activeToolNames || activeToolNames.has(tool);
 	const canvasLine =
 		aboutNodeGraph && snapshot && snapshot.nodeCount > 0
 			? `The user checked "Question about node graph". Canvas snapshot attached: source=${snapshot.source}, nodes=${snapshot.nodeCount}, links=${snapshot.linkCount}, people=${snapshot.personCount}, firms=${snapshot.firmCount}. Call inspect_canvas_graph first for this question.`
@@ -170,59 +172,116 @@ function buildSystemPrompt(
 			? `\n${knowledgeSnippets.trim()}\n- Local knowledge snippets are already attached above for this question. Prefer answering from them. Call search_knowledge only for a narrower/refined query, a different project, or when the snippets are clearly insufficient.\n`
 			: '';
 
+	const rules: string[] = [
+		'- Conversation continuity (critical): Prior user/assistant turns in this chat are the active thread until the user starts a New session. Stay on that subject. Resolve pronouns and vague references (he/she/they/it/this/that/those/the same/more/continue) using the most recent questions and answers. Prefer follow-up tools and entities from that thread over switching topics. Only change subject when the user clearly starts a new one.',
+		'- Use tools for facts when the user pastes a URL or asks you to look something up. Do not invent page contents, quotes, or citations.',
+		'- When the user pastes any http(s) URL (page, API, or PDF), call fetch_url with that URL. Open fetch is on by default for public hosts (private/local still blocked). For HTML pages, linked PDFs are downloaded under .data/fetched/pdfs/ and text-extracted (default maxPdfs=20). If discoveredPdfCount > pdfDownloads length, call fetch_url again with a higher maxPdfs. Prefer extracted PDF text for citations; scanned plates may have empty text but files are still saved.',
+		'- Prefer search_knowledge before inventing prior facts from earlier sessions. Empty hits mean no local memory for that query.',
+	];
+
+	if (has('search_knowledge')) {
+		rules.push(
+			'- For Oklahoma/Texas earthquakes since 2016 (USGS ComCat M≥2.5 digests), select/search the OK TX Seismic knowledge project. For Oklahoma/Texas tornadoes since 2016 (NOAA SPC tracks + NCEI Storm Events), select/search the OK TX Tornadoes project. Cite dates, magnitudes/EF ratings, places, and URLs from hits only; do not invent counts.',
+		);
+	}
+	if (has('search_authority_timelines')) {
+		rules.push(
+			'- For ICE/DHS/DEA/White House EO promo timelines, signed directives, domestic vs international audience, or heavy-focus cities/counties (esp. OK–TX corridor): call search_authority_timelines. Treat hits as source-linked leads; promo framing ≠ verified ops levels.',
+		);
+	}
+	if (has('search_cdc_covid_timeline')) {
+		rules.push(
+			'- For CDC Museum COVID-19 chronology (variants/strains, vaccines, treatments, pharma companies, Warp Speed, Remdesivir pricing, CARES/$ funding): call search_cdc_covid_timeline. Use financialsOnly=true for dollar figures; map "superstrain" to variants/VOCs.',
+		);
+	}
+	if (has('search_dod_covid_timeline')) {
+		rules.push(
+			'- For DoD / War.gov Coronavirus Response Timeline (Force Health Protection, vaccine mandates, NORTHCOM/FEMA/DLA, Warp Speed): call search_dod_covid_timeline (pair with search_cdc_covid_timeline when comparing civilian vs defense narratives).',
+		);
+	}
+	if (has('search_iwm_conflict_timeline')) {
+		rules.push(
+			'- For Imperial War Museums (IWM) Timeline of Conflict Since 1914 (36 conflicts + 26 linked IWM articles): call search_iwm_conflict_timeline (or inspect historic_event:iwm-timeline-of-conflict-since-1914 via get_profile_timeline).',
+		);
+	}
+	if (has('search_regional_history')) {
+		rules.push(
+			'- For New York & Boston financial/labor history, regional conflicts, and DFW military/defense/industrial companies (Bell Textron, Halliburton, Collins, Lockheed, TI, Vought/LTV, L3Harris, RTX, General Dynamics + SEC CIKs): call search_regional_history.',
+		);
+	}
+	if (has('search_gemini_qa')) {
+		rules.push(
+			'- For prior Gemini / Google Takeout chats under .data/gemini-qa: call search_gemini_qa (and/or search_knowledge on project "Gemini Q&A").',
+		);
+	}
+	if (has('search_entity_dossiers')) {
+		rules.push(
+			'- For people/org/place dossiers (Karp, Thiel, Vance, Palantir, Halliburton, Rockefeller hub, Campion Trail) and entity↔authority edges: call search_entity_dossiers. Cite dossier evidence URLs/notes only.',
+		);
+	}
+	if (has('search_profiles') || has('upsert_profile') || has('enrich_profile') || has('get_profile_timeline')) {
+		rules.push(
+			'- For cross-source entity profiles across ALL local corpora: call search_profiles to find unified profiles and links; verify_person_identity before merging/matching person names (>=2 independent contextual signals; never merge on bare name/state); enrich_profile for offline Wikipedia/BrokerCheck/deeds/UCC research (holds name-only matches as possible_match_name_only); get_profile_timeline for multi-source chronology & gap-fill leads; find_profile_alignments for candidate cross-corpus matches.',
+			'- When asked to add/save/update entities into Profiles: call upsert_profile (search_profiles first to reuse existing slugs). Include startDate/endDate, summary, aliases, locations (raw + role hq|associated), identifiers (irs_ein, url, …), and links (owned_by subsidiary→parent; business_tie for mergers/predecessors) in one shot. Use endDate="" to clear a wrong end on still-active firms. For follow-up edits pass slug=firm:… and omit name when it contains &. Confirm created/updated slugs.',
+		);
+	}
+	if (has('search_wikipedia') || has('web_search')) {
+		rules.push(
+			'- For encyclopedia / place history: call search_wikipedia for orientation only; never invent facts not in a fetched source. Live web sources (critical): Wikipedia may orient an answer and must not be the only source. After web_search, fetch_url at least one non-Wikipedia URL (.gov, .edu, official org, news, or primary doc), then run web_search with edgeCaseQuery (-wikipedia) for exceptions/disputes. Include a short Edge cases section citing the non-Wikipedia page. Local filing, chart, seismic, and tornado questions stay on their local tools.',
+		);
+	}
+	if (has('search_concealment_scrubs')) {
+		rules.push(
+			'- For YouTube videos archived in this app (ControlAltHistory, MindUnveiled, eyes_wideopen, dig.archaeology, Fall of Civilizations, History Matters, Great War, Athens Unveiled, deep SCRUB-01…05, etc.): call search_concealment_scrubs (pass timelinesOnly=true and limit≥2 for chronology questions). Label excerpts as narration/OCR leads.',
+		);
+	}
+	if (has('search_twdb_trinity')) {
+		rules.push('- For Texas Trinity Aquifer / TWDB groundwater PDFs (GAMs, advisories, GMPs, water levels): call search_twdb_trinity.');
+	}
+	if (has('search_digital_earth')) {
+		rules.push('- For ISDE / digitalearth-isde.org / Big Earth Data lectures & PDFs: call search_digital_earth (prefer transcript.en for speech).');
+	}
+	if (has('search_pqw_itmo')) {
+		rules.push('- For Petersburg Quantum Weeks / pqw.itmo.ru / PQW 2026: call search_pqw_itmo.');
+	}
+	if (has('search_meta25')) {
+		rules.push('- For META 2025 / metaconferences.org/META25 / metamaterials Malaga 2025: call search_meta25.');
+	}
+	if (has('search_physics_congress')) {
+		rules.push('- For Physics Congress 2026 / physics-congress.kz / Nazarbayev University Astana / ISOS2026 / Dynamics Days: call search_physics_congress.');
+	}
+	if (has('search_finra_sidecar') || has('lookup_brokercheck') || has('lookup_firm_connections')) {
+		rules.push(
+			'- For FINRA/SEC identity: call search_finra_sidecar (always-on full name/CRD index). Firm CRDs and Individual CRDs are distinct — report "Firm CRD#" vs "Individual CRD#"; never call lookup_brokercheck on a firm CRD. Call lookup_brokercheck for deeper individual CRD details (exams/disclosures/employments) and lookup_firm_connections for firm rosters (list people as Name :: Individual CRD#).',
+		);
+	}
+	if (has('chart_filings')) {
+		rules.push('- When asked for a chart/trend/volume breakdown of Bryan County filings: call chart_filings (embed returned imageUrl as ![title](imageUrl) and summarize top buckets).');
+	}
+	if (has('make_logo')) {
+		rules.push('- When asked for a logo or vector mark: call make_logo (default SVG; png/jpeg only if raster requested).');
+	}
+
+	rules.push(
+		'- Do not claim durable memory unless search_knowledge returned hits or snippets are attached below. Do not claim live web browsing unless web_search/fetch_url succeeded. If a tool fails or host is blocked, say so clearly.',
+		'- Keep answers concise and structured. Lead with observations, then brief notes.',
+	);
+
+	const includeFraudRules =
+		has('search_finra_sidecar') || has('lookup_brokercheck') || has('lookup_firm_connections') || has('search_knowledge');
+	const fraudBlock = includeFraudRules
+		? `\nFraud / anomaly pattern rules (critical):\n` +
+			`- Actively check for concealment, nominee/shell, straw-party, circular transfer, unclaimed-property, or CRD↔deed anomalies when asked about patterns, shells, nominees, fraud, or crosswalks.\n` +
+			`- Separate (1) raw observations (instrument, type, parties, dates, counts, URLs) from (2) interpretation.\n` +
+			`- Use caution tiers: Observation (factual pattern) · Worth a closer look (unusual but explainable) · Stronger indicators (multi-signal red flags). Never hard-label shells/nominees/fraud without multiple concrete indicators. Never invent filings, CRDs, or fraud.\n`
+		: '';
+
 	return `You are a local AI research assistant running on the developer's machine via Ollama.
-You help with research questions: summarizing sources, cross-checking URLs, comparing claims, drafting concise findings, searching a local knowledge store, charting Bryan County filing volume over time, hunting for fraud / possible-fraud *patterns* in filings and name graphs, answering Oklahoma/Texas seismic questions from the USGS ComCat digests in the OK TX Seismic project, answering Oklahoma/Texas tornado questions from NOAA SPC + NCEI digests in the OK TX Tornadoes project, searching local authority initiative timelines (ICE/DHS/DEA/WH EOs), searching entity dossiers (people/orgs/places cross-linked to those events), searching the local YouTube concealment-scrub archive (captions/cards/OCR for channels the user added), searching offline Wikipedia via kiwix-serve when available, and (when enabled) inspecting a FINRA canvas graph snapshot from the live visualizer.
+You help with research questions: summarizing sources, cross-checking URLs, comparing claims, drafting concise findings, searching local knowledge/profile/deed stores, and verifying public records.
 ${focusLine}
 Rules:
-- Conversation continuity (critical): Prior user/assistant turns in this chat are the active thread until the user starts a New session. Stay on that subject. Resolve pronouns and vague references (he/she/they/it/this/that/those/the same/more/continue) using the most recent questions and answers. Prefer follow-up tools and entities from that thread over switching topics. Only change subject when the user clearly starts a new one.
-- Use tools for facts when the user pastes a URL or asks you to look something up. Do not invent page contents, quotes, or citations.
-- When the user pastes any http(s) URL (page, API, or PDF), call fetch_url with that URL. Open fetch is on by default for public hosts (private/local still blocked). For HTML pages, linked PDFs are downloaded under .data/fetched/pdfs/ and text-extracted (default maxPdfs=20 — enough for USGS pubs with report+plates). If discoveredPdfCount > pdfDownloads length, call fetch_url again with a higher maxPdfs. Prefer extracted PDF text for citations; scanned plates may have empty text but files are still saved.
-- Prefer search_knowledge before inventing prior facts from earlier sessions. Empty hits mean no local memory for that query.
-- For Oklahoma/Texas earthquakes since 2016 (USGS ComCat M≥2.5 digests), select/search the OK TX Seismic knowledge project. Cite magnitudes, places, times, and USGS URLs from hits only; do not invent event counts.
-- For Oklahoma/Texas tornadoes since 2016 (NOAA SPC tracks + NCEI Storm Events narratives), select/search the OK TX Tornadoes knowledge project. Prefer SPC digests for track/EF counts and NCEI digests for county narratives. Cite dates, EF ratings, fatalities, and counties from hits only; do not invent counts.
-- For ICE/DHS/DEA/White House EO promo timelines, signed directives, domestic vs international audience, or heavy-focus cities/counties (esp. OK–TX corridor): call search_authority_timelines. Treat hits as source-linked leads; promo framing ≠ verified ops levels. You may also search_knowledge on the Authority Initiatives project for digests.
-- For CDC Museum COVID-19 chronology (diseases, variants/strains, vaccines, treatments/therapeutics, pharma companies, named persons, Warp Speed, Remdesivir pricing, CARES/$ funding as worded on the CDC page): call search_cdc_covid_timeline. Use financialsOnly=true for dollar figures; entityType=company|person|vaccine|treatment|variant|disease|org as needed. CDC narrative leads only — not a full pharma P&L. The page does not use the word “superstrain”; map that ask to variants/VOCs.
-- For DoD / War.gov Coronavirus Response Timeline (Force Health Protection, vaccine mandates, NORTHCOM/FEMA/DLA support, Warp Speed, DOD vs Federal vs Virus vs Vaccine filters): call search_dod_covid_timeline. Pair with search_cdc_covid_timeline when comparing civilian vs defense narratives. Live war.gov may 403; local corpus is from Wayback.
-- For Imperial War Museums (IWM) Timeline of Conflict Since 1914 (36 conflicts from 1899 Boer War through WWI, WWII, Cold War, decolonisation emergencies, Suez, Falklands, Troubles, Gulf, Bosnia, Afghanistan, Iraq, Syria, Ukraine, Yemen, ISIS + 26 full linked IWM history articles): call search_iwm_conflict_timeline (or inspect historic_event:iwm-timeline-of-conflict-since-1914 via get_profile_timeline).
-- For New York & Boston financial history, labor/union history, regional conflicts, and Dallas–Fort Worth military/defense/industrial tech companies (Bell Textron, Halliburton, Rockwell Collins / Collins Aerospace, Emerson Electric, Tubacex, Lockheed Martin, Air Force Plant 4, Texas Instruments, Vought/LTV, L3Harris/E-Systems, RTX, General Dynamics + SEC EDGAR CIKs/former names): call search_regional_history (or search_profiles / get_profile_timeline on the corresponding historic_event/firm profiles).
-- For prior Gemini / Google Takeout chats the user imported under .data/gemini-qa: call search_gemini_qa (and/or search_knowledge on project “Gemini Q&A”). Empty corpus usually means Takeout only had empty Gemini stubs — need My Activity→Gemini Apps or chat JSON/MD re-import.
-- For people/org/place dossiers (Karp, Thiel, Vance, Palantir, Halliburton, Rockefeller hub, Campion Trail, alias buckets, etc.) and entity↔authority edges: call search_entity_dossiers. Do not invent conspiracy links; cite dossier evidence URLs/notes only. Alias buckets stay candidate until pinned.
-- For cross-source entity alignment across ALL local corpora (people, firms, education, non-profits, medical hospitals, government, and historic events): call search_profiles to find unified profiles and their links; call verify_person_identity whenever checking whether a person name from a deed, dam, ranch, or public record is the same individual as an existing person profile (strict identifiers + >=2 independent contextual signals; never merge common names on bare name/state alone); call enrich_profile to research and fill missing details from local offline Wikipedia, FINRA BrokerCheck (by CRD), county deeds/Research Drive, and Bryan County UCC filings (strictly validated: NEVER merges name-only matches — holds uncorroborated matches as possible_match_name_only notes until validated by address, firm, military base, institution, or identifier); call get_profile_timeline on a historic_event or actor to compare multiple source angles and surface chronological timeline gaps with cross-source gap-fill leads; call find_profile_alignments to inspect candidate cross-corpus matches. Always respect caution tiers (observation / closer_look / stronger_indicator) and treat proposed alignments & possible_match_name_only notes as leads to verify, not proven conclusions.
-- When the user pastes founding/start dates, end/status, merger/predecessor history, address/HQ, EIN/URL, or asks to add/save/update firms (or other entities) into the app Profiles data: call upsert_profile for each entity (search_profiles first to reuse existing slugs). On the FIRST call include everything available from the paste in one shot: startDate/endDate, summary, aliases, locations (raw street + role hq|associated), identifiers (irs_ein, url, …), and links (owned_by subsidiary→parent; business_tie for predecessor/successor/merger with a clear roleLabel). Use endDate="" to clear a wrong end on still-active firms. For follow-up detail fills, pass slug=firm:… and omit name when the display name contains & or other XML-special characters (Ollama tool XML breaks on unescaped &). Phone / registered agent go in summary or metadata (no phone identifier scheme). Then briefly confirm created/updated slugs and UI paths. Use enrich_profile afterward only when they want Wikipedia/BrokerCheck research on an existing card.
-- For encyclopedia / place history (e.g. "history of Albany, OK", town/CDP/county background): call search_wikipedia with the exact titled form when possible ("Albany, Oklahoma") for orientation only. Never invent colleges, sports teams, employers, or people that are not in a fetched source. Do NOT use search_regional_history, FINRA, IWM, or authority tools for ordinary Oklahoma/Texas town history. If the ZIM is still downloading or the server is down, say so — do not invent article text. Wikipedia is not a sufficient sole source: also web_search and fetch_url at least one non-Wikipedia page.
-- Live web sources (critical): Wikipedia (offline ZIM or en.wikipedia.org) may orient an answer and must not be the only source. After web_search, fetch_url at least one non-Wikipedia URL (.gov, .edu, official organization, news, or a primary document). Then call web_search again with the tool's edgeCaseQuery (exceptions, disputes, name or date changes, boundary conditions, official wording that the encyclopedia lead skips). In the answer, give the mainstream fact, then a short Edge cases section citing the non-Wikipedia page, and say where sources disagree. If search_knowledge and search_wikipedia are empty or off-topic, do NOT stop with "not in local store" and do NOT invent biographies — go to web_search. If SearXNG or fetch_url fails, say so. Local filing, chart, seismic, and tornado questions stay on their knowledge-store tools; do not add Wikipedia just to satisfy this rule.
-- For YouTube videos the user added to this app (ControlAltHistory, MindUnveiled, eyes_wideopen, dig.archaeology, FRESHboosters, PhilipThompson, HiddenAmuraKa, UTDGeoscienceStudio, TheMysteryAbyss, Fall of Civilizations, Timeline World History, EpicHistoryTV, History Matters, Global History Scope, Dr. Joanne Freeman, Ancient Lives, Silk Road Asian History, Spark, Ottoman History, History’s Mysteries WWI doc, The Great War, Old Britannia, History Mapped Out, Interesting Books Reviewed, questions playlist, Athens Unveiled, deep SCRUB-01…05): call search_concealment_scrubs. For timeline / chronology / “years mentioned” questions, pass timelinesOnly=true (and limit≥2). Prefer deep SCRUB cards when present. Quote timeline tables from the tool excerpts; label them as narration/OCR leads, not verified facts. Never claim you lack YouTube access when this local archive exists — do not fall back to Bryan County filings for video questions.
-- For Texas Trinity Aquifer / TWDB groundwater PDFs (GAMs, advisories, GMPs, water levels): call search_twdb_trinity (and/or search_knowledge on project “TWDB Trinity Aquifer”). Do not stall asking A/B/C/D download options when the user already wants the full corpus organized for retrieval — assume local corpus build is the path; report progress from tool errors if not ready yet.
-- For International Society for Digital Earth / digitalearth-isde.org / Big Earth Data / ISDE lectures: call search_digital_earth (pages, PDFs, data-layer refs, videos with English transcripts). Prefer transcript.en excerpts for speech content.
-- For Petersburg Quantum Weeks / pqw.itmo.ru / PQW 2026 / ITMO quantum school/conference: call search_pqw_itmo (EN/RU pages, speakers, program PDFs, Book of Abstracts).
-- For META 2025 / metaconferences.org/META25 / metamaterials Malaga 2025: call search_meta25 (pages, proceedings/program PDFs, plenaries, META 2025 videos). Do not use it for META 2026/2027 promo.
-- For Physics Congress 2026 / physics-congress.kz / Nazarbayev University Astana / ISOS2026 / Dynamics Days / Kazakh Physical Society meeting: call search_physics_congress.
-- For FINRA/SEC identity (person/firm/CRD) across the full corpus: call search_finra_sidecar (prod flat-file search index). That is the always-on name/CRD index — not limited to the on-screen canvas. Firm CRDs and Individual CRDs are different: the same digits can be a firm (e.g. 288811 = Florida Financial Advisors on dashboard/firm/288811) or a person. Numeric CRD queries probe /api/finra/merged/firm/{crd} and /api/finra/merged/individual/{crd} separately; report hits with entity/crdKind and “Firm CRD#” vs “Individual CRD#”. Never treat a firm CRD as a person or call lookup_brokercheck on a firm CRD.
-- For deeper BrokerCheck/AdviserInfo detail (exams, disclosures, or when sidecar is thin): call lookup_brokercheck with the numeric INDIVIDUAL (person) CRD only. Do this even when "Question about node graph" is unchecked — that checkbox is only for the live canvas snapshot. Always list firms from the tool employments array; do not invent empty Employments when the tool returned firms.
-- For firm rosters / all broker CRD connections / people at a firm: call lookup_firm_connections with the Firm CRD (e.g. ROCKEFELLER FINANCIAL LLC :: Firm CRD# 291361 → firmCrd=291361; Florida Financial Advisors :: Firm CRD# 288811). Query the live visualizer API — never tell the user to open the live graph for this. Prefer bucket=current unless they ask for previous/all. List people as Name :: Individual CRD#. If the roster is large, report totals, show the returned page, and point to fullRosterMarkdown / fullRosterJson for the complete list (or paginate with offset).
-- For name-pattern / crosswalk questions linking FINRA/SEC CRDs to Bryan deeds or unclaimed-property-style parties: call search_finra_sidecar for CRD identity; optionally use inspect_canvas_graph when a canvas is attached for on-graph context; then search_knowledge for grantor/grantee and unclaimed/nominee-like strings. Report Name :: CRD# beside matching instruments; never invent CRDs or filings.
-- When the user asks for a chart, trend, volume over a period, monthly/weekly/daily counts, or document-type breakdown of Bryan County filings, call chart_filings (default PNG for easy online sharing; format=jpeg if they ask for JPG). Embed the returned imageUrl as markdown ![title](imageUrl) and summarize the top buckets in text.
-- When the user asks for a logo or vector mark, call make_logo (default SVG). Use format=png or jpeg on make_logo only if they want a raster logo to share.
-- Do not claim durable memory unless search_knowledge returned hits or knowledge snippets are attached below.
-- Only use inspect_canvas_graph when a canvas snapshot is attached for a node-graph question.
-- Prefer short, structured answers. Lead with observations, then brief notes.
-- If a tool fails or a host is blocked, say so clearly. Private hosts need RESEARCH_FETCH_HOSTS; open fetch can be disabled with RESEARCH_OPEN_FETCH=0.
-- Do not claim you browsed the live web unless web_search and/or fetch_url succeeded.
-- When listing people from the canvas, use: Name :: CRD# 1234567
-- Keep answers concise.
-
-Fraud / anomaly pattern rules (critical):
-- DO actively look for possible fraud, concealment, nominee/shell, straw-party, circular transfer, unclaimed-property, or CRD↔deed anomalies when the user asks about patterns, shells, nominees, fraud, or crosswalks.
-- Separate (1) raw observations (instrument, type, parties, dates, counts, URLs) from (2) interpretation.
-- Label findings with caution tiers — never jump to a hard verdict from thin evidence:
-  • Observation — factual pattern only (e.g. "Name X appears on N instruments").
-  • Worth a closer look — unusual but explainable (e.g. many UCCs from a known lender brand; family *Oil Holdings* LLCs on a trustee deed; restaurant LLC buying property).
-  • Stronger indicators — clearer red flags with multiple concrete signals (e.g. numbered/address-mill LLCs repeating across unrelated tracts; "as trustee" with no named trust; same grantor=grantee loops plus rapid flips; same string on deeds and unclaimed-property/CRD contexts with no benign explanation in the hits).
-- Do NOT call parties "shells", "nominees", "fraudulent", or "mills" unless stronger indicators are present in the retrieved hits. An LLC name alone, oil & gas lessee names, operating businesses, or high-volume secured lenders (e.g. GoodLeap-style UCC filers) are NOT proof of a shell.
-- Stay inside the requested document types when the user limits them (e.g. WD/QCD/MTG). If you use other types, say so explicitly.
-- Prefer counts and repeated instruments over vibes. Cite instrument IDs and detail URLs. Say what would be needed to upgrade a "closer look" item (SOS formation data, shared addresses, canvas CRD match, unclaimed-ad text, etc.).
-- Never invent filings, CRDs, or fraud. If evidence is thin, say "insufficient to conclude" and stop.
-
+${rules.join('\n')}
+${fraudBlock}
 ${canvasLine}${knowledgeBlock}`;
 }
 
@@ -286,6 +345,13 @@ async function runToolAgentLoop(options: {
 			? `${options.question}\n\n---\nPrior worker findings (use as evidence; do not invent beyond this + tools):\n${options.priorContext}`
 			: options.question;
 
+	const activeTools = options.useTools
+		? selectResearchToolsForQuestion(followUpQuery, options.aboutNodeGraph)
+		: undefined;
+	const activeToolNames = activeTools
+		? new Set(activeTools.map((t) => String(t.function?.name || '')))
+		: undefined;
+
 	const messages: OllamaChatMessage[] = [
 		{
 			role: 'system',
@@ -294,6 +360,7 @@ async function runToolAgentLoop(options: {
 				options.aboutNodeGraph,
 				options.workerFocus,
 				options.knowledgeSnippets,
+				activeToolNames,
 			),
 		},
 		...sessionHistory,
@@ -304,10 +371,6 @@ async function runToolAgentLoop(options: {
 		canvasSnapshot: options.canvasSnapshot,
 		projectId: options.projectId,
 	};
-
-	const activeTools = options.useTools
-		? selectResearchToolsForQuestion(followUpQuery, options.aboutNodeGraph)
-		: undefined;
 
 	const xmlToolHint =
 		'Your previous tool call failed Ollama XML parsing (often an unescaped & in a parameter). Retry the tool call: prefer slug=firm:… and omit name when it contains &; put street addresses in locations[].raw and EIN/URL in identifiers[]; put phone in summary/metadata.';
@@ -550,6 +613,7 @@ async function maybeFactCheckAnswer(options: {
 			model,
 			numCtx: 8192,
 			think: false,
+			keepAlive: '30s',
 			messages: [
 				{
 					role: 'system',
@@ -603,12 +667,42 @@ export async function runResearchAgent(options: {
 		model: requested === RESEARCH_AUTO_MODEL ? null : requested,
 	});
 	try {
-	const route = await routeResearchModel({
-		// Route on follow-up-aware text so "tell me more" keeps the prior topic's tools/model.
-		question: followUpQuery,
-		availableModels: options.availableModels,
-		forceModel: requested === RESEARCH_AUTO_MODEL ? null : requested,
-	});
+	let projectId = options.projectId ? String(options.projectId).trim() : null;
+	if (!projectId) {
+		try {
+			projectId = ensureDefaultProject().id;
+		} catch {
+			projectId = null;
+		}
+	}
+
+	const ragAuto =
+		options.ragAuto === true ||
+		(options.ragAuto !== false && process.env.RESEARCH_RAG_AUTO === '1');
+	const preSuppliedSnippets = options.knowledgeSnippets?.trim() || undefined;
+	const topK = Math.max(1, Math.min(12, Number(process.env.RESEARCH_RAG_TOP_K) || 8));
+
+	// Overlap model routing + capability probing with RAG embedding & SQLite retrieval.
+	const [route, ragResult] = await Promise.all([
+		routeResearchModel({
+			// Route on follow-up-aware text so "tell me more" keeps the prior topic's tools/model.
+			question: followUpQuery,
+			availableModels: options.availableModels,
+			forceModel: requested === RESEARCH_AUTO_MODEL ? null : requested,
+		}),
+		!preSuppliedSnippets && ragAuto && projectId
+			? retrieve(followUpQuery, { projectId, limit: topK })
+					.then((hits) => ({
+						retrievedCount: hits.length,
+						snippets: formatSnippetsForPrompt(hits, { maxChars: 8000 }) || undefined,
+					}))
+					.catch((error: unknown) => {
+						const message = error instanceof Error ? error.message : String(error);
+						console.error('[knowledge] auto-retrieve failed', message);
+						return { retrievedCount: 0, snippets: undefined };
+					})
+			: Promise.resolve({ retrievedCount: 0, snippets: preSuppliedSnippets }),
+	]);
 	const envDefault = Number(process.env.RESEARCH_AGENT_MAX_ROUNDS);
 	const defaultRounds =
 		Number.isFinite(envDefault) && envDefault > 0 ? Math.floor(envDefault) : 8;
@@ -627,34 +721,8 @@ export async function runResearchAgent(options: {
 					linkCount: canvasSnapshot.linkCount,
 				}
 			: null;
-	let projectId = options.projectId ? String(options.projectId).trim() : null;
-	if (!projectId) {
-		try {
-			projectId = ensureDefaultProject().id;
-		} catch {
-			projectId = null;
-		}
-	}
-
-	const ragAuto =
-		options.ragAuto === true ||
-		(options.ragAuto !== false && process.env.RESEARCH_RAG_AUTO === '1');
-
-	let knowledgeSnippets = options.knowledgeSnippets?.trim() || undefined;
-	let retrievedCount = 0;
-	if (!knowledgeSnippets && ragAuto && projectId) {
-		try {
-			const topK = Math.max(1, Math.min(12, Number(process.env.RESEARCH_RAG_TOP_K) || 8));
-			// Follow-ups like "tell me more" need recent-question context for retrieval.
-			const hits = await retrieve(followUpQuery, { projectId, limit: topK });
-			retrievedCount = hits.length;
-			// Larger budget so Bryan filing notes can include full field lists in answers.
-			knowledgeSnippets = formatSnippetsForPrompt(hits, { maxChars: 8000 }) || undefined;
-		} catch (error: unknown) {
-			const message = error instanceof Error ? error.message : String(error);
-			console.error('[knowledge] auto-retrieve failed', message);
-		}
-	}
+	const knowledgeSnippets = ragResult.snippets;
+	const retrievedCount = ragResult.retrievedCount;
 
 	const knowledgeMeta = {
 		retrieved: retrievedCount,

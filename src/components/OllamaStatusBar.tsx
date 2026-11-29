@@ -21,6 +21,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		let timer: ReturnType<typeof setTimeout> | null = null;
 
 		const poll = async () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				return;
+			}
 			let nextMs = 5000;
 			try {
 				const res = await fetch('/api/ollama/activity', { cache: 'no-store' });
@@ -41,10 +44,23 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 			}
 		};
 
+		const onVisibilityChange = () => {
+			if (cancelled) return;
+			if (document.visibilityState === 'visible') {
+				if (timer) clearTimeout(timer);
+				void poll();
+			} else if (timer) {
+				clearTimeout(timer);
+				timer = null;
+			}
+		};
+
+		document.addEventListener('visibilitychange', onVisibilityChange);
 		void poll();
 		return () => {
 			cancelled = true;
 			if (timer) clearTimeout(timer);
+			document.removeEventListener('visibilitychange', onVisibilityChange);
 		};
 	}, []);
 

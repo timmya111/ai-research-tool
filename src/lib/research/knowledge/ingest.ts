@@ -166,6 +166,159 @@ export async function ingestNote(options: {
 	return { id, projectId: options.projectId, title };
 }
 
+/**
+ * High-throughput batch note ingest (used by county deed backfills & bulk pipelines):
+ * 1) Deduplicates all notes by `(project_id, url, content_hash)` in a single pass.
+ * 2) Embeds all new chunks in one batched `embedMany()` GPU pass.
+ * 3) Commits all new documents + chunks inside a single SQLite write transaction.
+ */
+export async function ingestNotesBatch(
+	projectId: string,
+	notes: Array<{
+		refId?: string;
+		title?: string;
+		text: string;
+		url?: string | null;
+		metadata?: Record<string, unknown>;
+		sourceType?: Extract<KnowledgeSourceType, 'note' | 'file' | 'image'>;
+	}>,
+): Promise<{
+	saved: string[];
+	skipped: string[];
+	errors: Array<{ id?: string; error: string }>;
+}> {
+	requireProject(projectId);
+	const saved: string[] = [];
+	const skipped: string[] = [];
+	const errors: Array<{ id?: string; error: string }> = [];
+	if (!notes.length) return { saved, skipped, errors };
+
+	const db = getKnowledgeDb();
+	const checkStmt = db.prepare(
+		`SELECT id FROM documents WHERE project_id = ? AND url = ? AND content_hash = ? LIMIT 1`,
+	);
+
+	type PreparedItem = {
+		docId: string;
+		sourceType: Extract<KnowledgeSourceType, 'note' | 'file' | 'image'>;
+		title: string;
+		url: string | null;
+		rawText: string;
+		contentHash: string;
+		metadata: Record<string, unknown>;
+		chunks: ReturnType<typeof planChunks>['chunks'];
+		chunkOffset: number;
+	};
+
+	const prepared: PreparedItem[] = [];
+	const allChunkTexts: string[] = [];
+	const seenInBatch = new Set<string>();
+
+	for (const item of notes) {
+		try {
+			const text = String(item.text || '');
+			if (!text.trim()) throw new Error('text required');
+			if (text.length > MAX_DOCUMENT_CHARS) {
+				throw new Error(`text exceeds ${MAX_DOCUMENT_CHARS} characters`);
+			}
+			const sourceType = item.sourceType || 'note';
+			const title =
+				String(item.title || '')
+					.replace(/\s+/g, ' ')
+					.trim()
+					.slice(0, 120) || text.trim().slice(0, 80) || sourceType;
+			const url = item.url != null ? String(item.url).trim() || null : null;
+			const plan = planChunks({ sourceText: text, header: `[${sourceType}] ${title}` });
+			const contentHash = sha256Hex(plan.rawText);
+
+			if (url) {
+				const batchKey = `${url}::${contentHash}`;
+				if (seenInBatch.has(batchKey)) {
+					skipped.push(String(item.refId || url));
+					continue;
+				}
+				const existing = checkStmt.get(projectId, url, contentHash) as { id?: string } | undefined;
+				if (existing?.id) {
+					skipped.push(String(item.refId || url));
+					continue;
+				}
+				seenInBatch.add(batchKey);
+			}
+
+			const chunkOffset = allChunkTexts.length;
+			for (const ch of plan.chunks) allChunkTexts.push(ch.text);
+
+			prepared.push({
+				docId: crypto.randomUUID(),
+				sourceType,
+				title,
+				url,
+				rawText: plan.rawText,
+				contentHash,
+				metadata: {
+					kind: sourceType,
+					...(item.metadata || {}),
+					...(plan.truncated ? { truncated: true } : {}),
+				},
+				chunks: plan.chunks,
+				chunkOffset,
+			});
+		} catch (error: unknown) {
+			errors.push({
+				id: item.refId,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+
+	if (!prepared.length) return { saved, skipped, errors };
+
+	// Single batched GPU embed pass outside the write transaction.
+	const embeddings = allChunkTexts.length > 0 ? await embedMany(allChunkTexts) : [];
+	const now = new Date().toISOString();
+
+	withKnowledgeTransaction((tx) => {
+		const insertDoc = tx.prepare(
+			`INSERT INTO documents(id, project_id, source_type, title, url, content_hash, raw_text, metadata_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		);
+		const insertChunk = tx.prepare(
+			`INSERT INTO chunks(id, document_id, chunk_index, text, embedding, token_estimate)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+		);
+		for (const item of prepared) {
+			insertDoc.run(
+				item.docId,
+				projectId,
+				item.sourceType,
+				item.title,
+				item.url,
+				item.contentHash,
+				item.rawText,
+				JSON.stringify(item.metadata),
+				now,
+				now,
+			);
+			for (let i = 0; i < item.chunks.length; i++) {
+				const ch = item.chunks[i]!;
+				const emb = embeddings[item.chunkOffset + i];
+				insertChunk.run(
+					crypto.randomUUID(),
+					item.docId,
+					ch.index,
+					ch.text,
+					emb ? packEmbedding(emb) : null,
+					ch.tokenEstimate,
+				);
+			}
+			saved.push(item.docId);
+		}
+	});
+
+	invalidateProjectChunkCountCache(projectId);
+	return { saved, skipped, errors };
+}
+
 export async function ingestChatPair(options: {
 	projectId: string;
 	question: string;

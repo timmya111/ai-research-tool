@@ -2343,41 +2343,65 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		}
 	}
 
+	const q = String(filter.query || '').trim();
+	const isBroadCountryUs =
+		Boolean(filter.countryCode) && filter.countryCode!.toLowerCase() === 'us' && !q;
 	if (filter.countryCode) {
 		const hints = getCountryFilterHints(filter.countryCode);
 		if (hints) {
-			const unionSqls: string[] = [];
-			const unionParams: string[] = [];
-			for (const c of hints.locationCountries) {
-				unionSqls.push(
-					`SELECT p2.rowid FROM profile_locations pl JOIN profiles p2 ON p2.id = pl.profile_id WHERE lower(pl.country) = ?`,
-				);
-				unionParams.push(c.toLowerCase());
-			}
-			for (const prefix of hints.geoPrefixes) {
-				const pfx = prefix.toLowerCase();
-				unionSqls.push(
-					`SELECT p2.rowid FROM profile_locations pl JOIN profiles p2 ON p2.id = pl.profile_id WHERE pl.geo_key >= ? AND pl.geo_key < ?`,
-				);
-				unionParams.push(pfx, prefixUpperBound(pfx));
-			}
-			const ftsTerms = hints.textTerms
-				.map((t) => t.trim())
-				.filter((t) => t.length >= 4)
-				.slice(0, 10)
-				.map((t) => `"${t.replace(/"/g, '')}"`);
-			if (ftsTerms.length > 0) {
-				unionSqls.push(`SELECT rowid FROM profiles_fts WHERE profiles_fts MATCH ?`);
-				unionParams.push(ftsTerms.join(' OR '));
-			}
-			if (unionSqls.length > 0) {
-				where.push(`p.rowid IN (${unionSqls.join(' UNION ')})`);
-				params.push(...unionParams);
+			if (isBroadCountryUs) {
+				// US accounts for ~90%+ of profiles; EXISTS lets SQLite walk idx_profiles_updated_name
+				// in already-sorted order and stop at LIMIT 60 in ~2ms instead of sorting 950K rows.
+				const locClauses: string[] = [];
+				const locParams: string[] = [];
+				for (const c of hints.locationCountries) {
+					locClauses.push(`lower(pl.country) = ?`);
+					locParams.push(c.toLowerCase());
+				}
+				for (const prefix of hints.geoPrefixes) {
+					const pfx = prefix.toLowerCase();
+					locClauses.push(`(pl.geo_key >= ? AND pl.geo_key < ?)`);
+					locParams.push(pfx, prefixUpperBound(pfx));
+				}
+				if (locClauses.length > 0) {
+					where.push(
+						`EXISTS (SELECT 1 FROM profile_locations pl WHERE pl.profile_id = p.id AND (${locClauses.join(' OR ')}))`,
+					);
+					params.push(...locParams);
+				}
+			} else {
+				const unionSqls: string[] = [];
+				const unionParams: string[] = [];
+				for (const c of hints.locationCountries) {
+					unionSqls.push(
+						`SELECT p2.rowid FROM profile_locations pl JOIN profiles p2 ON p2.id = pl.profile_id WHERE lower(pl.country) = ?`,
+					);
+					unionParams.push(c.toLowerCase());
+				}
+				for (const prefix of hints.geoPrefixes) {
+					const pfx = prefix.toLowerCase();
+					unionSqls.push(
+						`SELECT p2.rowid FROM profile_locations pl JOIN profiles p2 ON p2.id = pl.profile_id WHERE pl.geo_key >= ? AND pl.geo_key < ?`,
+					);
+					unionParams.push(pfx, prefixUpperBound(pfx));
+				}
+				const ftsTerms = hints.textTerms
+					.map((t) => t.trim())
+					.filter((t) => t.length >= 4)
+					.slice(0, 10)
+					.map((t) => `"${t.replace(/"/g, '')}"`);
+				if (ftsTerms.length > 0) {
+					unionSqls.push(`SELECT rowid FROM profiles_fts WHERE profiles_fts MATCH ?`);
+					unionParams.push(ftsTerms.join(' OR '));
+				}
+				if (unionSqls.length > 0) {
+					where.push(`p.rowid IN (${unionSqls.join(' UNION ')})`);
+					params.push(...unionParams);
+				}
 			}
 		}
 	}
 
-	const q = String(filter.query || '').trim();
 	if (q) {
 		const fts = buildSafeFtsQuery(q);
 		const normQ = normalizeText(q);
@@ -2431,6 +2455,22 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			total = st.byType[pt as ProfileType];
 		} else {
 			total = Math.max(0, st.totalProfiles - sj);
+		}
+	} else if (filter.countryCode && !q && !filter.tag && !filter.corpus && !filter.geo && !filter.status) {
+		const cKey = `${filter.profileType || 'all'}::${filter.countryCode.toLowerCase()}`;
+		const gCc = globalThis as typeof globalThis & {
+			__researchCountryCountCache?: Map<string, { total: number; expiresAt: number }>;
+		};
+		const cMap = gCc.__researchCountryCountCache ?? (gCc.__researchCountryCountCache = new Map());
+		const hit = cMap.get(cKey);
+		if (hit && hit.expiresAt > Date.now()) {
+			total = hit.total;
+		} else {
+			const totalRow = db
+				.prepare(`SELECT COUNT(*) AS c FROM profiles p ${whereSql}`)
+				.get(...params) as { c?: number } | undefined;
+			total = Number(totalRow?.c || 0);
+			cMap.set(cKey, { total, expiresAt: Date.now() + 60_000 });
 		}
 	} else {
 		const totalRow = db

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
-import { ingestNote } from '@/lib/research/knowledge/ingest';
-import { createProject, ensureDefaultProject, listProjects } from '@/lib/research/knowledge/projects';
+import { ingestNotesBatch } from '@/lib/research/knowledge/ingest';
+import { createProject, ensureDefaultProject, listProjectsLite } from '@/lib/research/knowledge/projects';
 import {
 	BRYAN_PROJECT_NAME,
 	formatBryanFilingNote,
@@ -16,7 +16,7 @@ function resolveProjectId(opts: { projectId?: string | null; projectName?: strin
 	if (opts.projectId && String(opts.projectId).trim()) return String(opts.projectId).trim();
 	ensureDefaultProject();
 	const wanted = (opts.projectName && String(opts.projectName).trim()) || BRYAN_PROJECT_NAME;
-	const existing = listProjects().find((p) => p.name.toLowerCase() === wanted.toLowerCase());
+	const existing = listProjectsLite().find((p) => p.name.toLowerCase() === wanted.toLowerCase());
 	if (existing) return existing.id;
 	return createProject(wanted).id;
 }
@@ -42,49 +42,48 @@ export async function POST(request: Request) {
 			projectId: body?.projectId != null ? String(body.projectId) : null,
 			projectName: body?.projectName != null ? String(body.projectName) : null,
 		});
-		const saved: string[] = [];
-		const skipped: string[] = [];
-		const errors: Array<{ id?: string; error: string }> = [];
+		const preErrors: Array<{ id?: string; error: string }> = [];
+		const batchNotes: Array<{
+			refId?: string;
+			title: string;
+			text: string;
+			url: string | null;
+			metadata: Record<string, unknown>;
+		}> = [];
 
 		for (const filing of filings) {
 			if (!filing || typeof filing !== 'object' || !filing.href) {
-				errors.push({ error: 'invalid filing' });
+				preErrors.push({ error: 'invalid filing' });
 				continue;
 			}
-			try {
-				const note = formatBryanFilingNote(filing);
-				const result = await ingestNote({
-					projectId,
-					title: note.title,
-					text: note.text,
-					url: note.url,
-					metadata: {
-						kind: 'okcr-filing',
-						site: filing.site || null,
-						recordId: filing.id,
-						docType: filing.docType,
-						instrument: filing.instrument,
-						county: filing.county || null,
-					},
-				});
-				if (result.skipped) skipped.push(String(filing.id || note.url));
-				else saved.push(result.id);
-			} catch (error: unknown) {
-				errors.push({
-					id: filing.id,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			}
+			const note = formatBryanFilingNote(filing);
+			batchNotes.push({
+				refId: filing.id != null ? String(filing.id) : note.url || undefined,
+				title: note.title,
+				text: note.text,
+				url: note.url,
+				metadata: {
+					kind: 'okcr-filing',
+					site: filing.site || null,
+					recordId: filing.id,
+					docType: filing.docType,
+					instrument: filing.instrument,
+					county: filing.county || null,
+				},
+			});
 		}
+
+		const batchRes = await ingestNotesBatch(projectId, batchNotes);
+		const errors = [...preErrors, ...batchRes.errors];
 
 		return NextResponse.json(
 			{
 				ok: true,
 				projectId,
-				saved: saved.length,
-				skipped: skipped.length,
+				saved: batchRes.saved.length,
+				skipped: batchRes.skipped.length,
 				errors,
-				ids: saved,
+				ids: batchRes.saved,
 			},
 			{ headers: { 'Cache-Control': 'no-store' } },
 		);

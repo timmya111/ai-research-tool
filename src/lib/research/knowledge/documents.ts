@@ -105,10 +105,25 @@ export function deleteDocument(id: string): boolean {
 	});
 }
 
+const KNOWLEDGE_COUNTS_TTL_MS = 15_000;
+const gKnowCounts = globalThis as typeof globalThis & {
+	__researchKnowledgeCountsCache?: {
+		counts: { documentCount: number; chunkCount: number; projectCount: number };
+		expiresAt: number;
+	};
+};
+
 export function knowledgeCounts(): { documentCount: number; chunkCount: number; projectCount: number } {
+	const now = Date.now();
+	const cached = gKnowCounts.__researchKnowledgeCountsCache;
+	if (cached && cached.expiresAt > now) {
+		return cached.counts;
+	}
 	const db = getKnowledgeDb();
 	const documentCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM documents`).get() as { c?: number })?.c || 0);
 	const chunkCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM chunks`).get() as { c?: number })?.c || 0);
 	const projectCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM projects`).get() as { c?: number })?.c || 0);
-	return { documentCount, chunkCount, projectCount };
+	const counts = { documentCount, chunkCount, projectCount };
+	gKnowCounts.__researchKnowledgeCountsCache = { counts, expiresAt: now + KNOWLEDGE_COUNTS_TTL_MS };
+	return counts;
 }

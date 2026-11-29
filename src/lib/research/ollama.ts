@@ -113,8 +113,12 @@ export type OllamaChatMessage = {
 	tool_name?: string;
 };
 
-/** Default context window for chat+tools (granite-class models often ship at 4k). */
-export const DEFAULT_OLLAMA_NUM_CTX = 32768;
+/**
+ * Default context window for chat+tools.
+ * 16384 fits 7B–9B models + KV cache inside 8GB VRAM (RTX 5060) without CPU layer spill;
+ * override via RESEARCH_OLLAMA_NUM_CTX=32768 when OLLAMA_KV_CACHE_TYPE=q8_0 is enabled.
+ */
+export const DEFAULT_OLLAMA_NUM_CTX = 16384;
 
 export function getOllamaNumCtx(): number {
 	const n = Number(process.env.RESEARCH_OLLAMA_NUM_CTX || DEFAULT_OLLAMA_NUM_CTX);
@@ -154,19 +158,37 @@ export function filterFreeLocalOllamaModels(models: string[]): string[] {
 	return (Array.isArray(models) ? models : []).filter(isFreeLocalOllamaModel);
 }
 
-export async function ollamaTags(baseUrl = getOllamaBaseUrl()): Promise<{
+const OLLAMA_TAGS_CACHE = new Map<
+	string,
+	{ fetchedAt: number; result: { ok: boolean; models: string[]; error?: string } }
+>();
+const OLLAMA_TAGS_TTL_MS = 15_000;
+
+export async function ollamaTags(
+	baseUrl = getOllamaBaseUrl(),
+	options?: { fresh?: boolean },
+): Promise<{
 	ok: boolean;
 	models: string[];
 	error?: string;
 }> {
+	const cached = OLLAMA_TAGS_CACHE.get(baseUrl);
+	if (!options?.fresh && cached && Date.now() - cached.fetchedAt < OLLAMA_TAGS_TTL_MS) {
+		return cached.result;
+	}
 	try {
-		const res = await fetch(`${baseUrl}/api/tags`, { cache: 'no-store' });
+		const res = await fetch(`${baseUrl}/api/tags`, {
+			cache: 'no-store',
+			signal: AbortSignal.timeout(4000),
+		});
 		if (!res.ok) return { ok: false, models: [], error: `ollama tags HTTP ${res.status}` };
 		const data = await res.json();
 		const models = Array.isArray(data?.models)
 			? filterFreeLocalOllamaModels(data.models.map((m: { name?: string }) => String(m?.name || '')).filter(Boolean))
 			: [];
-		return { ok: true, models };
+		const result = { ok: true, models };
+		OLLAMA_TAGS_CACHE.set(baseUrl, { fetchedAt: Date.now(), result });
+		return result;
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
 		return { ok: false, models: [], error: message };
@@ -281,8 +303,10 @@ export async function ollamaChat(options: {
 	/** Optional Ollama runner options merged with `{ num_ctx }`. */
 	ollamaOptions?: Record<string, unknown>;
 	baseUrl?: string;
-	/** Override RESEARCH_OLLAMA_NUM_CTX / default 32768 for this call. */
+	/** Override RESEARCH_OLLAMA_NUM_CTX / default 16384 for this call. */
 	numCtx?: number;
+	/** Override Ollama keep_alive (e.g. '30s' or '0' for one-off secondary models). */
+	keepAlive?: string | number;
 	/** Optional live UI label describing the current step for OllamaStatusBar. */
 	activityLabel?: string;
 }): Promise<{
@@ -296,7 +320,10 @@ export async function ollamaChat(options: {
 		options.numCtx != null && Number.isFinite(Number(options.numCtx))
 			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))
 			: getOllamaNumCtx();
-	const keepAlive = String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '30m').trim() || '30m';
+	const keepAlive =
+		options.keepAlive !== undefined
+			? options.keepAlive
+			: String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '30m').trim() || '30m';
 	const payload: Record<string, unknown> = {
 		model,
 		messages: options.messages,

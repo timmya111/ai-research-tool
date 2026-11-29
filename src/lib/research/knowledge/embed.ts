@@ -53,6 +53,19 @@ async function ollamaLegacyEmbedSingle(prompt: string, model: string, baseUrl: s
 	return normalizeEmbedVector(data?.embedding);
 }
 
+const QUERY_EMBED_CACHE_MAX = 256;
+const gEmbed = globalThis as typeof globalThis & {
+	__researchEmbedCache?: Map<string, Float32Array>;
+};
+function getEmbedCache(): Map<string, Float32Array> {
+	if (!gEmbed.__researchEmbedCache) gEmbed.__researchEmbedCache = new Map();
+	return gEmbed.__researchEmbedCache;
+}
+
+function getEmbedKeepAlive(): string {
+	return String(process.env.RESEARCH_EMBED_KEEP_ALIVE || '30m').trim() || '30m';
+}
+
 /**
  * Batch embed inputs via Ollama's modern `POST /api/embed` endpoint (`input: string[]`),
  * falling back to legacy `POST /api/embeddings` if an older Ollama server returns 404.
@@ -66,7 +79,11 @@ async function ollamaEmbedBatch(
 	const res = await fetch(`${baseUrl}/api/embed`, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ model, input: inputs.length === 1 ? inputs[0] : inputs }),
+		body: JSON.stringify({
+			model,
+			input: inputs.length === 1 ? inputs[0] : inputs,
+			keep_alive: getEmbedKeepAlive(),
+		}),
 		cache: 'no-store',
 	});
 	if (res.status === 404) {
@@ -88,8 +105,22 @@ export async function ollamaEmbed(
 	prompt: string,
 	model = process.env.RESEARCH_EMBED_MODEL || DEFAULT_EMBED_MODEL,
 ): Promise<Float32Array> {
+	const cacheKey = `${model}::${prompt}`;
+	const cache = getEmbedCache();
+	const hit = cache.get(cacheKey);
+	if (hit) {
+		// Refresh LRU position
+		cache.delete(cacheKey);
+		cache.set(cacheKey, hit);
+		return hit;
+	}
 	const [vec] = await ollamaEmbedBatch([prompt], model);
 	if (!vec) throw new Error('ollama embed returned empty result');
+	if (cache.size >= QUERY_EMBED_CACHE_MAX) {
+		const oldest = cache.keys().next().value;
+		if (oldest !== undefined) cache.delete(oldest);
+	}
+	cache.set(cacheKey, vec);
 	return vec;
 }
 
@@ -101,7 +132,7 @@ export async function embedMany(
 	const envBatch = Number(process.env.RESEARCH_EMBED_BATCH_SIZE);
 	const batchSize = Math.max(
 		1,
-		Math.min(64, options.batchSize ?? (Number.isFinite(envBatch) && envBatch > 0 ? Math.floor(envBatch) : 16)),
+		Math.min(64, options.batchSize ?? (Number.isFinite(envBatch) && envBatch > 0 ? Math.floor(envBatch) : 32)),
 	);
 	const fromEnv = Number(process.env.RESEARCH_EMBED_CONCURRENCY);
 	const concurrency = Math.max(
