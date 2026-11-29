@@ -4,10 +4,17 @@ import { useEffect, useRef, useState } from 'react';
 
 type AttachMode = 'menu' | 'note' | 'paste' | null;
 
+const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+const MAX_UPLOAD_FILES = 8;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 type Props = {
 	projectId: string | null;
 	disabled?: boolean;
-	onAttached?: (info: { title?: string; count?: number }) => void;
+	onAttached?: (info: { title?: string; titles?: string[]; count?: number }) => void;
 	onError?: (message: string) => void;
 };
 
@@ -45,6 +52,18 @@ export function ComposerAttach({ projectId, disabled, onAttached, onError }: Pro
 		return false;
 	};
 
+	const readResponse = async (res: Response): Promise<Record<string, unknown>> => {
+		const body = await res.text();
+		try {
+			const data: unknown = JSON.parse(body);
+			if (isRecord(data)) return data;
+			throw new Error('Invalid response');
+		} catch {
+			const detail = body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+			throw new Error(detail || `Request failed (${res.status})`);
+		}
+	};
+
 	const saveJson = async (body: Record<string, unknown>) => {
 		if (!requireProject()) return;
 		setBusy(true);
@@ -54,13 +73,18 @@ export function ComposerAttach({ projectId, disabled, onAttached, onError }: Pro
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ projectId, ...body }),
 			});
-			const data = await res.json();
-			if (!res.ok || !data?.ok) throw new Error(data?.error || `attach failed (${res.status})`);
+			const data = await readResponse(res);
+			if (!res.ok || data.ok !== true) {
+				throw new Error(
+					(typeof data.error === 'string' && data.error) || `attach failed (${res.status})`,
+				);
+			}
 			setTitle('');
 			setText('');
 			setUrl('');
 			setOpen(null);
-			onAttached?.({ title: data.title, count: 1 });
+			const savedTitle = typeof data.title === 'string' ? data.title : undefined;
+			onAttached?.({ title: savedTitle, titles: savedTitle ? [savedTitle] : [], count: 1 });
 		} catch (e: unknown) {
 			onError?.(e instanceof Error ? e.message : String(e));
 		} finally {
@@ -69,41 +93,83 @@ export function ComposerAttach({ projectId, disabled, onAttached, onError }: Pro
 	};
 
 	const uploadFiles = async (files: FileList | File[] | null, kind: 'file' | 'image') => {
-		if (!requireProject() || !files || files.length === 0) return;
+		const input = kind === 'file' ? fileRef.current : imageRef.current;
+		if (!files || files.length === 0) {
+			if (input) input.value = '';
+			return;
+		}
+		if (!projectId) {
+			requireProject();
+			if (input) input.value = '';
+			return;
+		}
+		if (files.length > MAX_UPLOAD_FILES) {
+			onError?.(`Choose no more than ${MAX_UPLOAD_FILES} files at a time.`);
+			if (input) input.value = '';
+			return;
+		}
+		const oversized = Array.from(files).find((file) => file.size > MAX_UPLOAD_BYTES);
+		if (oversized) {
+			onError?.(`${oversized.name} exceeds the 12 MiB per-file upload limit.`);
+			if (input) input.value = '';
+			return;
+		}
 		setBusy(true);
 		try {
 			const form = new FormData();
-			form.set('projectId', projectId!);
+			form.set('projectId', projectId);
 			if (title.trim()) form.set('title', title.trim());
-			for (const file of Array.from(files).slice(0, 8)) {
+			for (const file of Array.from(files)) {
 				form.append('files', file);
 			}
 			const res = await fetch('/api/knowledge/attachments', {
 				method: 'POST',
 				body: form,
 			});
-			const data = await res.json();
-			if (!res.ok || !data?.ok) {
-				const firstErr = Array.isArray(data?.results)
-					? data.results.find((r: { ok?: boolean; error?: string }) => !r.ok)?.error
-					: null;
-				throw new Error(firstErr || data?.error || `upload failed (${res.status})`);
+			const data = await readResponse(res);
+			const results = Array.isArray(data.results) ? data.results : [];
+			if (!res.ok || data.ok !== true) {
+				const firstErr = results.find(
+					(r) => isRecord(r) && r.ok !== true && typeof r.error === 'string',
+				)?.error;
+				throw new Error(
+					(typeof firstErr === 'string' && firstErr) ||
+						(typeof data.error === 'string' && data.error) ||
+						`upload failed (${res.status})`,
+				);
 			}
-			const okCount = Array.isArray(data.results)
-				? data.results.filter((r: { ok?: boolean }) => r.ok).length
-				: 1;
-			const firstTitle = Array.isArray(data.results)
-				? data.results.find((r: { ok?: boolean; title?: string }) => r.ok)?.title
-				: undefined;
+			const successful = results.filter((r) => isRecord(r) && r.ok === true);
+			const okCount = successful.length;
+			const titles = successful
+				.map((result) => (typeof result.title === 'string' ? result.title : ''))
+				.filter(Boolean);
+			const firstTitle =
+				titles[0];
+			const failures = results.filter(
+				(r) => isRecord(r) && r.ok !== true,
+			);
 			setTitle('');
 			setOpen(null);
-			onAttached?.({ title: firstTitle, count: okCount });
+			onAttached?.({ title: firstTitle, titles, count: okCount });
+			if (failures.length) {
+				onError?.(
+					`Uploaded ${okCount} file${okCount === 1 ? '' : 's'}; ${failures
+						.map((failure) => {
+							if (!isRecord(failure)) return 'File: upload failed';
+							const fileName =
+								typeof failure.fileName === 'string' ? failure.fileName : 'File';
+							const error =
+								typeof failure.error === 'string' ? failure.error : 'upload failed';
+							return `${fileName}: ${error}`;
+						})
+						.join('; ')}`,
+				);
+			}
 		} catch (e: unknown) {
 			onError?.(e instanceof Error ? e.message : String(e));
 		} finally {
 			setBusy(false);
-			if (kind === 'file' && fileRef.current) fileRef.current.value = '';
-			if (kind === 'image' && imageRef.current) imageRef.current.value = '';
+			if (input) input.value = '';
 		}
 	};
 

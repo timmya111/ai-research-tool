@@ -175,6 +175,7 @@ function buildSystemPrompt(
 	const rules: string[] = [
 		'- Conversation continuity (critical): Prior user/assistant turns in this chat are the active thread until the user starts a New session. Stay on that subject. Resolve pronouns and vague references (he/she/they/it/this/that/those/the same/more/continue) using the most recent questions and answers. Prefer follow-up tools and entities from that thread over switching topics. Only change subject when the user clearly starts a new one.',
 		'- Use tools for facts when the user pastes a URL or asks you to look something up. Do not invent page contents, quotes, or citations.',
+		'- Uploaded PDFs and images are saved in the selected local knowledge project as extracted text, not attached as raw chat files. When local knowledge snippets are present, use them rather than claiming there is no upload mechanism. If no relevant text was retrieved, say that clearly and suggest a narrower question or checking the document preview.',
 		'- When the user pastes any http(s) URL (page, API, or PDF), call fetch_url with that URL. Open fetch is on by default for public hosts (private/local still blocked). For HTML pages, linked PDFs are downloaded under .data/fetched/pdfs/ and text-extracted (default maxPdfs=20). If discoveredPdfCount > pdfDownloads length, call fetch_url again with a higher maxPdfs. Prefer extracted PDF text for citations; scanned plates may have empty text but files are still saved.',
 		'- Prefer search_knowledge before inventing prior facts from earlier sessions. Empty hits mean no local memory for that query.',
 	];
@@ -652,12 +653,17 @@ export async function runResearchAgent(options: {
 	projectId?: string | null;
 	ragAuto?: boolean;
 	knowledgeSnippets?: string;
+	knowledgeFocus?: string[];
 	stream?: boolean;
 	onEvent?: (event: ResearchAgentStreamEvent) => void;
 }): Promise<ResearchAgentResult> {
 	const requested = String(options.model || RESEARCH_AUTO_MODEL).trim() || RESEARCH_AUTO_MODEL;
 	const history = compactSessionHistory(Array.isArray(options.history) ? options.history : []);
 	const followUpQuery = buildFollowUpAwareQuery(options.question, history);
+	const knowledgeFocus = (options.knowledgeFocus || [])
+		.map((title) => String(title || '').trim().slice(0, 120))
+		.filter(Boolean)
+		.slice(0, 8);
 	const chatActivityId = startOllamaActivity({
 		kind: 'chat',
 		title: `Research Chat: ${String(options.question || '').trim().slice(0, 64) || 'Query'}`,
@@ -681,6 +687,9 @@ export async function runResearchAgent(options: {
 		(options.ragAuto !== false && process.env.RESEARCH_RAG_AUTO === '1');
 	const preSuppliedSnippets = options.knowledgeSnippets?.trim() || undefined;
 	const topK = Math.max(1, Math.min(12, Number(process.env.RESEARCH_RAG_TOP_K) || 8));
+	const ragQuery = knowledgeFocus.length
+		? `${followUpQuery}\n\nRecently uploaded documents: ${knowledgeFocus.join('; ')}`
+		: followUpQuery;
 
 	// Overlap model routing + capability probing with RAG embedding & SQLite retrieval.
 	const [route, ragResult] = await Promise.all([
@@ -691,7 +700,7 @@ export async function runResearchAgent(options: {
 			forceModel: requested === RESEARCH_AUTO_MODEL ? null : requested,
 		}),
 		!preSuppliedSnippets && ragAuto && projectId
-			? retrieve(followUpQuery, { projectId, limit: topK })
+			? retrieve(ragQuery, { projectId, limit: topK })
 					.then((hits) => ({
 						retrievedCount: hits.length,
 						snippets: formatSnippetsForPrompt(hits, { maxChars: 8000 }) || undefined,

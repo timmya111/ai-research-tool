@@ -245,6 +245,16 @@ export function normTimelineTitle(s: string): string {
 		.trim();
 }
 
+function prefixRangeEnd(prefix: string): string {
+	for (let i = prefix.length - 1; i >= 0; i--) {
+		const code = prefix.charCodeAt(i);
+		if (code < 0xffff) {
+			return prefix.slice(0, i) + String.fromCharCode(code + 1);
+		}
+	}
+	return '\uffff';
+}
+
 function normalizeSourceUrl(raw?: string | null): string | null {
 	const s = String(raw || '')
 		.trim()
@@ -702,10 +712,17 @@ function lookupAnyProfileByTitle(
 		// 1. Exact name / normalized_name / alias match (check up to 12 rows so corroborated person or non-person wins)
 		const exactRows = db
 			.prepare(
-				`SELECT id, slug, name, profile_type FROM profiles
-         WHERE status IN ('active', 'pinned')
-           AND (? IS NULL OR id != ?)
-           AND (lower(name) = lower(?) OR normalized_name = ?)
+				`SELECT id, slug, name, profile_type FROM (
+           SELECT id, slug, name, profile_type, status FROM profiles INDEXED BY idx_profiles_lower_name
+           WHERE status IN ('active', 'pinned')
+             AND (? IS NULL OR id != ?)
+             AND lower(name) = lower(?)
+           UNION
+           SELECT id, slug, name, profile_type, status FROM profiles INDEXED BY idx_profiles_norm_name
+           WHERE status IN ('active', 'pinned')
+             AND (? IS NULL OR id != ?)
+             AND normalized_name = ?
+         )
          ORDER BY
            CASE WHEN status = 'pinned' THEN 0 ELSE 1 END ASC,
            CASE profile_type
@@ -716,7 +733,14 @@ function lookupAnyProfileByTitle(
            END ASC
          LIMIT 12`,
 			)
-			.all(excludeProfileId || null, excludeProfileId || null, candidate, norm) as Array<Record<string, unknown>>;
+			.all(
+				excludeProfileId || null,
+				excludeProfileId || null,
+				candidate,
+				excludeProfileId || null,
+				excludeProfileId || null,
+				norm,
+			) as Array<Record<string, unknown>>;
 		for (const r of exactRows) {
 			const hit = acceptRow(r);
 			if (hit) return hit;
@@ -751,20 +775,29 @@ function lookupAnyProfileByTitle(
 		// so dams like "Kadoka (Nid)" or state-tagged regions never hijack technical acronyms.
 		if (isUpperAcronym && candidate.length >= 3) {
 			const exactParenToken = `(${candidate})`;
-			const parenLike = `%${exactParenToken}%`;
+			const acronymTerms = candidate.match(/[A-Z0-9]+/g) || [];
+			const acronymFtsQuery = acronymTerms.map((term) => `name:"${term}"`).join(' AND ');
+			const acronymAliasFtsQuery = acronymTerms.map((term) => `alias:"${term}"`).join(' AND ');
 			const acroRows = db
 				.prepare(
-					`SELECT id, slug, name, profile_type FROM profiles
-           WHERE status IN ('active', 'pinned')
-             AND (? IS NULL OR id != ?)
-             AND profile_type NOT IN ('person', 'region')
-             AND name LIKE ?
+					`SELECT p.id, p.slug, p.name, p.profile_type FROM profiles_fts
+           JOIN profiles p ON p.rowid = profiles_fts.rowid
+           WHERE profiles_fts MATCH ?
+             AND p.status IN ('active', 'pinned')
+             AND (? IS NULL OR p.id != ?)
+             AND p.profile_type NOT IN ('person', 'region')
+             AND instr(p.name, ?) > 0
            ORDER BY
-             CASE WHEN status = 'pinned' THEN 0 ELSE 1 END ASC,
-             length(name) ASC
+             CASE WHEN p.status = 'pinned' THEN 0 ELSE 1 END ASC,
+             length(p.name) ASC
            LIMIT 10`,
 				)
-				.all(excludeProfileId || null, excludeProfileId || null, parenLike) as Array<Record<string, unknown>>;
+				.all(
+					acronymFtsQuery,
+					excludeProfileId || null,
+					excludeProfileId || null,
+					exactParenToken,
+				) as Array<Record<string, unknown>>;
 			for (const r of acroRows) {
 				if (!String(r.name || '').includes(exactParenToken)) continue;
 				const hit = acceptRow(r);
@@ -773,18 +806,25 @@ function lookupAnyProfileByTitle(
 			const acroAliasRows = db
 				.prepare(
 					`SELECT p.id, p.slug, p.name, p.profile_type, pa.alias
-           FROM profile_aliases pa
+           FROM profile_aliases_fts
+           JOIN profile_aliases pa ON pa.rowid = profile_aliases_fts.rowid
            JOIN profiles p ON p.id = pa.profile_id
-           WHERE p.status IN ('active', 'pinned')
+           WHERE profile_aliases_fts MATCH ?
+             AND p.status IN ('active', 'pinned')
              AND (? IS NULL OR p.id != ?)
              AND p.profile_type NOT IN ('person', 'region')
-             AND pa.alias LIKE ?
+             AND instr(pa.alias, ?) > 0
            ORDER BY
              CASE WHEN p.status = 'pinned' THEN 0 ELSE 1 END ASC,
              length(p.name) ASC
            LIMIT 10`,
 				)
-				.all(excludeProfileId || null, excludeProfileId || null, parenLike) as Array<Record<string, unknown>>;
+				.all(
+           acronymAliasFtsQuery,
+           excludeProfileId || null,
+           excludeProfileId || null,
+           exactParenToken,
+				) as Array<Record<string, unknown>>;
 			for (const r of acroAliasRows) {
 				if (!String(r.alias || '').includes(exactParenToken)) continue;
 				const hit = acceptRow(r);
@@ -794,16 +834,22 @@ function lookupAnyProfileByTitle(
 
 		// 2. Strong prefix match ONLY for non-person entities when DB title extends query
 		if (norm.length >= 8 && !/\b(?:opinion|ruling|decision|order|judgment|by|versus|vs|against)\b/i.test(candidate)) {
+			const namePrefix = candidate.slice(0, 64);
 			const prefixRows = db
 				.prepare(
-					`SELECT id, slug, name, normalized_name, profile_type FROM profiles
-           WHERE status IN ('active', 'pinned')
-             AND (? IS NULL OR id != ?)
-             AND profile_type != 'person'
-             AND (
-               normalized_name LIKE ?
-               OR name LIKE ?
-             )
+					`SELECT id, slug, name, normalized_name, profile_type FROM (
+             SELECT id, slug, name, normalized_name, profile_type, status FROM profiles INDEXED BY idx_profiles_norm_name
+             WHERE status IN ('active', 'pinned')
+               AND (? IS NULL OR id != ?)
+               AND profile_type != 'person'
+               AND normalized_name >= ? AND normalized_name < ?
+             UNION
+             SELECT id, slug, name, normalized_name, profile_type, status FROM profiles INDEXED BY idx_profiles_lower_name
+             WHERE status IN ('active', 'pinned')
+               AND (? IS NULL OR id != ?)
+               AND profile_type != 'person'
+               AND lower(name) >= lower(?) AND lower(name) < (lower(?) || char(65535))
+           )
            ORDER BY
              CASE WHEN status = 'pinned' THEN 0 ELSE 1 END ASC,
              CASE profile_type
@@ -817,8 +863,12 @@ function lookupAnyProfileByTitle(
 				.all(
 					excludeProfileId || null,
 					excludeProfileId || null,
-					`${norm}%`,
-					`${candidate.slice(0, 64)}%`,
+					norm,
+					prefixRangeEnd(norm),
+					excludeProfileId || null,
+					excludeProfileId || null,
+					namePrefix,
+					namePrefix,
 				) as Array<Record<string, unknown>>;
 
 			for (const r of prefixRows) {

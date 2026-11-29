@@ -564,4 +564,4 @@ export type ProfileStats = {
 	path: string;
 };
 
-export const PROFILES_SCHEMA_VERSION = '2';
+export const PROFILES_SCHEMA_VERSION = '4';

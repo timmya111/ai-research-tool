@@ -7198,12 +7198,10 @@ export default function ProfilesClient({
 				});
 			}
 			const nextSlug = latest.profile.slug;
-			const autoResearchNote =
-				' Background auto-validation, API/RSS check, web/PDF/data-layer crawl & entity discovery scheduled.';
 			if (nextSlug && nextSlug !== prevSlug) {
 				setSelectedId(nextSlug);
 				syncUrl({ profile: nextSlug, view: 'profile' }, 'replace');
-				setBanner(`Applied changes — URL is now /profiles/${nextSlug.replace(':', '/')}.${autoResearchNote}`);
+				setBanner(`Applied changes — URL is now /profiles/${nextSlug.replace(':', '/')}.`);
 			} else if (summaryChanged && timelineSync && Number(timelineSync.parsed || 0) > 0) {
 				const mirrored = Number(timelineSync.mirroredRelated || 0);
 				const reordered =
@@ -7215,16 +7213,16 @@ export default function ProfilesClient({
 				setBanner(
 					`Applied profile edits. Timeline tab synced ${timelineSync.upsertedOwn || 0} overview milestones${
 						mirrored > 0 ? ` · mirrored ${mirrored} onto linked events` : ''
-					}${reordered}.${autoResearchNote}`,
+					}${reordered}.`,
 				);
 			} else if (summaryChanged && timelineSync?.reorder?.changed) {
 				setBanner(
 					`Applied profile edits. Overview Timeline reordered newest-first${
 						timelineSync.reorder.method === 'ollama' ? ' (Ollama)' : ''
-					}.${autoResearchNote}`,
+					}.`,
 				);
 			} else {
-				setBanner(`Applied profile edits.${autoResearchNote}`);
+				setBanner('Applied profile edits.');
 			}
 			// Float edited profile to the top of the left cards (userTouchedAt sort).
 			if (typeChanged) {

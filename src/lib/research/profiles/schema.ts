@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS alignment_candidates (
 
 CREATE INDEX IF NOT EXISTS idx_profiles_type ON profiles(profile_type);
 CREATE INDEX IF NOT EXISTS idx_profiles_norm_name ON profiles(normalized_name);
+CREATE INDEX IF NOT EXISTS idx_profiles_lower_name ON profiles(lower(name));
 CREATE INDEX IF NOT EXISTS idx_profiles_status ON profiles(status);
 CREATE INDEX IF NOT EXISTS idx_profiles_updated_name ON profiles(updated_at DESC, name ASC);
 CREATE INDEX IF NOT EXISTS idx_profiles_type_updated_name ON profiles(profile_type, updated_at DESC, name ASC);
@@ -166,6 +167,25 @@ CREATE VIRTUAL TABLE IF NOT EXISTS profiles_fts USING fts5(
   content='profiles',
   content_rowid='rowid'
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS profile_aliases_fts USING fts5(
+  alias,
+  content='profile_aliases',
+  content_rowid='rowid'
+);
+
+CREATE TRIGGER IF NOT EXISTS profile_aliases_ai AFTER INSERT ON profile_aliases BEGIN
+  INSERT INTO profile_aliases_fts(rowid, alias) VALUES (new.rowid, new.alias);
+END;
+
+CREATE TRIGGER IF NOT EXISTS profile_aliases_ad AFTER DELETE ON profile_aliases BEGIN
+  INSERT INTO profile_aliases_fts(profile_aliases_fts, rowid, alias) VALUES ('delete', old.rowid, old.alias);
+END;
+
+CREATE TRIGGER IF NOT EXISTS profile_aliases_au AFTER UPDATE OF alias ON profile_aliases BEGIN
+  INSERT INTO profile_aliases_fts(profile_aliases_fts, rowid, alias) VALUES ('delete', old.rowid, old.alias);
+  INSERT INTO profile_aliases_fts(rowid, alias) VALUES (new.rowid, new.alias);
+END;
 
 CREATE TRIGGER IF NOT EXISTS profiles_ai AFTER INSERT ON profiles BEGIN
   INSERT INTO profiles_fts(rowid, name, summary, slug) VALUES (new.rowid, new.name, new.summary, new.slug);
@@ -226,9 +246,11 @@ export function migrateProfilesDb(db: DatabaseSync): void {
 	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
 		| { value?: string }
 		| undefined;
+	if (row?.value !== PROFILES_SCHEMA_VERSION) {
+		db.exec(`INSERT INTO profile_aliases_fts(profile_aliases_fts) VALUES ('rebuild')`);
+	}
 	db.prepare(
 		`INSERT INTO schema_meta(key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 	).run('version', PROFILES_SCHEMA_VERSION);
-	void row;
 }

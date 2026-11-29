@@ -408,11 +408,11 @@ export async function PATCH(request: Request, context: Ctx) {
 		const syncForced =
 			syncFlag === true || syncFlag === 1 || syncFlag === '1' || syncFlag === 'true';
 		const ollamaReorderFlag = body.ollamaReorderTimeline;
-		const ollamaReorderDisabled =
-			ollamaReorderFlag === false ||
-			ollamaReorderFlag === 0 ||
-			ollamaReorderFlag === '0' ||
-			ollamaReorderFlag === 'false';
+		const ollamaReorderEnabled =
+			ollamaReorderFlag === true ||
+			ollamaReorderFlag === 1 ||
+			ollamaReorderFlag === '1' ||
+			ollamaReorderFlag === 'true';
 		let timelineSync: (ReturnType<typeof syncSummaryTimelineToEntries> & {
 			reorder?: {
 				changed: boolean;
@@ -468,7 +468,7 @@ export async function PATCH(request: Request, context: Ctx) {
 				}
 			}
 			const reorder = await ensureSummaryTimelineNewestFirst(summaryForSync, {
-				useOllama: !ollamaReorderDisabled,
+				useOllama: ollamaReorderEnabled,
 			});
 			if (reorder.changed && reorder.summary !== summaryForSync) {
 				const rewritten = updateProfileFields(updated.id, { summary: reorder.summary });

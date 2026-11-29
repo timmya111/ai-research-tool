@@ -56,6 +56,9 @@ export async function POST(request: Request) {
 	const persistFetches = truthyFlag(body?.persistFetches);
 	const ragAuto =
 		body?.ragAuto === undefined ? undefined : truthyFlag(body.ragAuto);
+	const knowledgeFocus = Array.isArray(body?.knowledgeFocus)
+		? body.knowledgeFocus.map((title: unknown) => String(title || '').trim()).filter(Boolean).slice(0, 8)
+		: undefined;
 	const wantStream = truthyFlag(body?.stream);
 
 	if (wantStream) {
@@ -75,6 +78,7 @@ export async function POST(request: Request) {
 						canvasSnapshot,
 						projectId: projectId || null,
 						ragAuto,
+						knowledgeFocus,
 						stream: true,
 						onEvent: (ev) => send(ev.type, ev),
 					});
@@ -114,6 +118,7 @@ export async function POST(request: Request) {
 		canvasSnapshot,
 		projectId: projectId || null,
 		ragAuto,
+		knowledgeFocus,
 	});
 
 	const persistScheduled = Boolean(result.ok && projectId && (persistChat || persistFetches));
