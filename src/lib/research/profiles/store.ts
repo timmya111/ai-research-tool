@@ -11,9 +11,12 @@ import {
 	defaultConfidenceForRelation,
 	relationPriority,
 } from '@/lib/research/profiles/edgeWeights';
+import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import {
 	detectFirmActiveFinraScope,
+	detectFirmActiveTicker,
 	detectFirmLiveSourceUrl,
+	detectFirmRecentActivity,
 	pickPreferredWebsiteUrl,
 	sortIdentifiersByUrlPreference,
 } from '@/lib/research/profiles/liveListing';
@@ -1076,6 +1079,8 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 			string,
 			unknown
 		>;
+		// Ownership linking runs on create (and after identifier attach / chat upsert),
+		// not on every firm update — FINRA sync would otherwise re-scan on each touch.
 		return rowToProfile(updated);
 	}
 
@@ -1129,7 +1134,15 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 	indexParenthesizedAcronymAliases(id, input.profileType, cleanName, input.sourceCorpus || null, db);
 
 	const inserted = db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as Record<string, unknown>;
-	return rowToProfile(inserted);
+	const createdProfile = rowToProfile(inserted);
+	if (createdProfile.profileType === 'firm') {
+		try {
+			linkFirmOwnershipForProfile(createdProfile.id, db);
+		} catch {
+			/* ownership linking is best-effort */
+		}
+	}
+	return createdProfile;
 }
 
 /** Allocate `type:slug` unique against profiles.slug, allowing the current row to keep its slug. */
@@ -1393,6 +1406,15 @@ export function addIdentifier(
 					db,
 				);
 			}
+		}
+	}
+
+	const schemeLower = String(input.scheme || '').toLowerCase();
+	if (schemeLower === 'parent_sec_cik' || schemeLower === 'sec_cik') {
+		try {
+			linkFirmOwnershipForProfile(input.profileId, db);
+		} catch {
+			/* ownership linking is best-effort */
 		}
 	}
 }
@@ -2714,6 +2736,8 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			if (prof.profileType === 'firm') {
 				prof.hasLiveSourceUrl = detectFirmLiveSourceUrl(prof.metadata, idents);
 				prof.hasActiveFinraScope = detectFirmActiveFinraScope(prof.metadata);
+				prof.hasActiveTicker = detectFirmActiveTicker(prof.metadata, idents);
+				prof.hasRecentActivity = detectFirmRecentActivity(prof.metadata, prof.summary);
 			}
 			const canonNorm = normalizeText(prof.name);
 			const seen = new Set<string>([canonNorm]);
@@ -2774,6 +2798,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 	if (profile.profileType === 'firm') {
 		profile.hasLiveSourceUrl = detectFirmLiveSourceUrl(profile.metadata, identifiers);
 		profile.hasActiveFinraScope = detectFirmActiveFinraScope(profile.metadata);
+		profile.hasActiveTicker = detectFirmActiveTicker(profile.metadata, identifiers);
+		profile.hasRecentActivity = detectFirmRecentActivity(profile.metadata, profile.summary);
 	}
 	// Surface preferred website in metadata for UI "Website ↗" when missing.
 	// Skip news RSS historic events — their url identifiers are article citations.
@@ -3360,8 +3386,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		.sort((a, b) => b.length - a.length)
 		.slice(0, 2);
 
-	const ownershipGroup =
-		profile.profileType === 'firm' ? buildFirmOwnershipGroup(profile, dedupedLinks, db) : null;
+	const ownershipGroup = buildOwnershipGroup(profile, dedupedLinks, db);
 
 	return {
 		profile,
@@ -3387,23 +3412,20 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 }
 
 /**
- * Expand owned_by into a full Ownership / Group tree.
+ * Expand owned_by into a full Ownership / Group tree for any profile type.
  * Subsidiary cards get the holding parent as root plus every sibling under that parent
  * (same tree the parent card shows). Parent cards get self as root plus inbound children.
+ * When no owned_by links exist, returns a solo-root shell so Overview can always show
+ * Ownership / Group.
+ *
+ * Always queries `owned_by` from SQLite (does not rely on the capped detail `links`
+ * array) so mega-graphs like Morgan Stanley registered_at rows cannot hide the tree.
  */
-function buildFirmOwnershipGroup(
+function buildOwnershipGroup(
 	profile: Profile,
-	links: ProfileLink[],
+	_links: ProfileLink[],
 	db: DatabaseSync,
-): FirmOwnershipGroup | null {
-	const outboundParents = links.filter(
-		(l) => l.relationType === 'owned_by' && l.fromProfileId === profile.id && l.toProfileId && l.toName,
-	);
-	const inboundSubs = links.filter(
-		(l) => l.relationType === 'owned_by' && l.toProfileId === profile.id && l.fromProfileId && l.fromName,
-	);
-	if (!outboundParents.length && !inboundSubs.length) return null;
-
+): FirmOwnershipGroup {
 	const toSubNode = (
 		id: string,
 		name: string,
@@ -3412,27 +3434,53 @@ function buildFirmOwnershipGroup(
 		endDate: string | null,
 	): FirmOwnershipGroupNode => ({ id, name, role, startDate, endDate });
 
-	if (outboundParents.length) {
+	const soloShell = (): FirmOwnershipGroup => ({
+		currentProfileId: profile.id,
+		root: {
+			id: profile.id,
+			name: profile.name,
+			role: null,
+			startDate: profile.startDate,
+			endDate: profile.endDate,
+		},
+		subsidiaries: [],
+	});
+
+	const parentRows = db
+		.prepare(
+			`SELECT tp.id AS id, tp.name AS name, tp.start_date AS start_date, tp.end_date AS end_date,
+              pl.role_label AS role_label
+       FROM profile_links pl
+       JOIN profiles tp ON tp.id = pl.to_profile_id
+       WHERE pl.relation_type = 'owned_by' AND pl.from_profile_id = ?
+       ORDER BY pl.confidence DESC, tp.name ASC`,
+		)
+		.all(profile.id) as Array<Record<string, unknown>>;
+
+	const childRows = db
+		.prepare(
+			`SELECT fp.id AS id, fp.name AS name, fp.start_date AS start_date, fp.end_date AS end_date,
+              pl.role_label AS role_label
+       FROM profile_links pl
+       JOIN profiles fp ON fp.id = pl.from_profile_id
+       WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
+       ORDER BY fp.name ASC`,
+		)
+		.all(profile.id) as Array<Record<string, unknown>>;
+
+	if (!parentRows.length && !childRows.length) return soloShell();
+
+	if (parentRows.length) {
 		// Prefer the first parent; load all owned_by children of that parent (siblings + self).
-		const parentLink = outboundParents[0]!;
-		const parentId = parentLink.toProfileId;
+		const parentLink = parentRows[0]!;
+		const parentId = String(parentLink.id);
 		const root: FirmOwnershipGroupNode = {
 			id: parentId,
-			name: String(parentLink.toName),
+			name: String(parentLink.name),
 			role: null,
-			startDate: parentLink.peerStartDate ?? parentLink.startDate ?? null,
-			endDate: parentLink.peerEndDate ?? parentLink.endDate ?? null,
+			startDate: parentLink.start_date != null ? String(parentLink.start_date) : null,
+			endDate: parentLink.end_date != null ? String(parentLink.end_date) : null,
 		};
-		// If peer dates missing (enrichment skipped), fall back to parent profile row.
-		if (!root.startDate && !root.endDate) {
-			const prow = db
-				.prepare('SELECT start_date, end_date FROM profiles WHERE id = ?')
-				.get(parentId) as { start_date?: string | null; end_date?: string | null } | undefined;
-			if (prow) {
-				root.startDate = prow.start_date != null ? String(prow.start_date) : null;
-				root.endDate = prow.end_date != null ? String(prow.end_date) : null;
-			}
-		}
 		const siblingRows = db
 			.prepare(
 				`SELECT fp.id AS id, fp.name AS name, fp.start_date AS start_date, fp.end_date AS end_date,
@@ -3464,7 +3512,7 @@ function buildFirmOwnershipGroup(
 				toSubNode(
 					profile.id,
 					profile.name,
-					parentLink.roleLabel,
+					parentLink.role_label != null ? String(parentLink.role_label) : null,
 					profile.startDate,
 					profile.endDate,
 				),
@@ -3473,7 +3521,7 @@ function buildFirmOwnershipGroup(
 		return { currentProfileId: profile.id, root, subsidiaries: [...byId.values()] };
 	}
 
-	// Current firm is the ownership root.
+	// Current profile is the ownership root.
 	const root: FirmOwnershipGroupNode = {
 		id: profile.id,
 		name: profile.name,
@@ -3481,13 +3529,13 @@ function buildFirmOwnershipGroup(
 		startDate: profile.startDate,
 		endDate: profile.endDate,
 	};
-	const subsidiaries = inboundSubs.map((l) =>
+	const subsidiaries = childRows.map((r) =>
 		toSubNode(
-			l.fromProfileId,
-			String(l.fromName),
-			l.roleLabel,
-			l.peerStartDate ?? l.startDate ?? null,
-			l.peerEndDate ?? l.endDate ?? null,
+			String(r.id),
+			String(r.name),
+			r.role_label != null ? String(r.role_label) : null,
+			r.start_date != null ? String(r.start_date) : null,
+			r.end_date != null ? String(r.end_date) : null,
 		),
 	);
 	return { currentProfileId: profile.id, root, subsidiaries };

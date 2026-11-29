@@ -927,6 +927,31 @@ function isCorporateOwnerName(name: string, position: string): boolean {
 	return false;
 }
 
+/** Strong control roles that should surface in Ownership / Group trees (not LP / investor stakes). */
+function isStrongCorporateOwnershipRole(position: string): boolean {
+	const r = String(position || '')
+		.trim()
+		.toLowerCase();
+	if (!r) return false;
+	if (/\b(?:limited partner|investor|class [a-z0-9]+|non[- ]?managing|non[- ]?voting)\b/.test(r)) return false;
+	if (
+		/\b(?:parent(?:\s+compan(?:y|ies)|\s+corporation|\s+co\.?)?|holding compan(?:y|ies)|holding co\.?|direct parent|wholly owned)\b/.test(
+			r,
+		)
+	) {
+		return true;
+	}
+	if (/\b(?:100%\s*(?:owner|shareholder|member)|sole\s+(?:owner|shareholder|member))\b/.test(r)) return true;
+	return /^(?:owner|direct owner|sole member|sole shareholder|managing member|member\/owner|owner\/member)$/.test(r);
+}
+
+function ownedByRoleLabelFromFinraPosition(position: string): string {
+	const r = String(position || '').trim();
+	if (/\b100%\b/i.test(r) || /\bwholly\b/i.test(r) || /\bsole\b/i.test(r)) return 'Wholly owned subsidiary';
+	if (/\bparent\b/i.test(r) || /\bholding\b/i.test(r)) return 'Subsidiary of parent company';
+	return 'Subsidiary (ownership reported in FINRA filing)';
+}
+
 function normalizeOwnerPersonName(raw: string): string {
 	const cleaned = raw.replace(/\s+/g, ' ').trim();
 	// Convert "AXELROD, SUSAN F" -> "Susan F Axelrod"
@@ -1277,6 +1302,24 @@ export function ingestFirmDetailPayloadIntoDb(
 				},
 				tx,
 			);
+			// Strong corporate owners also get owned_by (subsidiary → parent) for Ownership / Group trees.
+			if (isCorp && isStrongCorporateOwnershipRole(position)) {
+				upsertProfileLink(
+					{
+						fromProfileId: profileId,
+						toProfileId: ownerProfileId,
+						relationType: 'owned_by',
+						roleLabel: ownedByRoleLabelFromFinraPosition(position),
+						status: 'verified',
+						confidence: 0.95,
+						angle: 'corporate',
+						sourceCorpus: CORPUS,
+						sourceRecordId: srId,
+						evidenceNote: `FINRA direct owner ${position}${ownerCrd ? `; CRD# ${ownerCrd}` : ''} → owned_by parent ${rawName}`,
+					},
+					tx,
+				);
+			}
 			ownersLinked += 1;
 		}
 

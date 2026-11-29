@@ -76,6 +76,8 @@
 		"questions:monitor:once": "QUESTIONS_PLAYLIST_ONCE=1 node scripts/questions-playlist-daily.mjs",
 		"questions:monitor:seed": "QUESTIONS_PLAYLIST_SEED_ONLY=1 QUESTIONS_PLAYLIST_ONCE=1 node scripts/questions-playlist-daily.mjs",
 		"firm:id-filter": "node scripts/firm-name-id-filter.mjs",
+		"profiles:link-ownership": "node scripts/link-firm-ownership-trees.mjs",
+		"profiles:link-ownership:apply": "node scripts/link-firm-ownership-trees.mjs --apply",
 		"news:rss": "node scripts/news-rss-ingest.mjs",
 		"news:rss:loop": "NEWS_RSS_LOOP=1 node scripts/news-rss-ingest.mjs",
 		"news:rss:backfill-full": "NEWS_RSS_BACKFILL_FULL=1 node scripts/news-rss-ingest.mjs",

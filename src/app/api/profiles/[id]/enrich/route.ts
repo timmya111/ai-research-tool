@@ -130,6 +130,9 @@ export async function POST(request: Request, context: Ctx) {
 		let autoResearch: AutoResearchStatus | null = null;
 		if (body.includeFullFlow !== false) {
 			try {
+				const beforePipeline = getProfileDetail(profileId);
+				const beforeStart = beforePipeline?.profile.startDate || null;
+				const beforeEnd = beforePipeline?.profile.endDate || null;
 				autoResearch = await runAutoProfileResearchPipeline(profileId, {
 					trigger: 'manual',
 					force: true,
@@ -194,6 +197,38 @@ export async function POST(request: Request, context: Ctx) {
 				if (entFields.length > 0) {
 					report.validatedSources += 1;
 					report.totalsAdded.links += ed.created + ed.matchedUpdated;
+				}
+
+				// Surface start/end dates newly filled during Ollama hydrate (timeline/milestones)
+				const afterHydrate = getProfileDetail(profileId);
+				if (afterHydrate) {
+					const hydrateDateFields: string[] = [];
+					if (afterHydrate.profile.startDate && afterHydrate.profile.startDate !== beforeStart) {
+						hydrateDateFields.push('start_date');
+						fieldsSet.add('start_date');
+					}
+					if (afterHydrate.profile.endDate && afterHydrate.profile.endDate !== beforeEnd) {
+						hydrateDateFields.push('end_date');
+						fieldsSet.add('end_date');
+					}
+					if (hydrateDateFields.length > 0) {
+						report.outcomes.push({
+							source: 'hydrate_dates',
+							status: 'merged',
+							fieldsUpdated: hydrateDateFields,
+							countsAdded: emptyOutcomeCounts(),
+							note: `Post-hydrate dates: ${[
+								afterHydrate.profile.startDate ? `start=${afterHydrate.profile.startDate}` : '',
+								afterHydrate.profile.endDate ? `end=${afterHydrate.profile.endDate}` : '',
+								afterHydrate.profile.metadata?.recentActivityAt
+									? `recentActivity=${String(afterHydrate.profile.metadata.recentActivityAt)}`
+									: '',
+							]
+								.filter(Boolean)
+								.join(', ')}`,
+						});
+						report.validatedSources += 1;
+					}
 				}
 				}
 			} catch (e: unknown) {

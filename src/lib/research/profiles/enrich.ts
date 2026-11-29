@@ -1871,13 +1871,18 @@ async function enrichFirmFromFinraConnections(ctx: ProfileIdentityContext): Prom
 		: [];
 
 	if (payload?.found === false || (curRaw.length === 0 && prevRaw.length === 0)) {
+		// IA/ERA-only firms (e.g. Oceanic Partners CRD 174179) often have merged/firm SEC data
+		// but an empty /connections roster. Still treat dossier sync as success.
+		const dossierSynced = Boolean(firmDetailNote);
 		return {
 			source: 'brokercheck',
-			status: 'not_found',
+			status: dossierSynced ? 'merged' : 'not_found',
 			candidateUrl: url,
-			fieldsUpdated: [],
+			fieldsUpdated: dossierSynced ? ['metadata', 'locations', 'aliases'] : [],
 			countsAdded: counts,
-			note: `No FINRA firm connections found for CRD# ${firmCrd}.`,
+			note: dossierSynced
+				? `Firm FINRA/SEC dossier synced from merged/firm API; /connections roster empty for CRD# ${firmCrd} (common for IA/ERA-only firms).${firmDetailNote}`
+				: `No FINRA firm connections found for CRD# ${firmCrd}.`,
 		};
 	}
 

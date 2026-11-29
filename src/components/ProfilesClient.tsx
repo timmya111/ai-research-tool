@@ -9,7 +9,12 @@ import ThemeToggle from '@/components/ThemeToggle';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
-import { detectFirmActiveFinraScope, detectFirmLiveSourceUrl } from '@/lib/research/profiles/liveListing';
+import {
+	detectFirmActiveFinraScope,
+	detectFirmActiveTicker,
+	detectFirmLiveSourceUrl,
+	detectFirmRecentActivity,
+} from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate } from '@/lib/research/profiles/normalize';
 import { formatTickerListing } from '@/lib/research/profiles/tickerListing';
 import { summaryMarkdownToHtml } from '@/lib/research/profiles/summaryMarkdown';
@@ -193,6 +198,21 @@ function firmHasActiveFinraScope(p: Pick<Profile, 'metadata' | 'hasActiveFinraSc
 	return detectFirmActiveFinraScope(p.metadata);
 }
 
+/** Stock ticker on the firm (identifier or metadata) counts as currently listed. */
+function firmHasActiveTicker(
+	p: Pick<Profile, 'metadata' | 'hasActiveTicker'>,
+	identifiers?: Array<{ scheme: string; value: string }> | null,
+): boolean {
+	if (p.hasActiveTicker === true) return true;
+	return detectFirmActiveTicker(p.metadata, identifiers);
+}
+
+/** Recent contract / Overview timeline activity within the recent-activity window. */
+function firmHasRecentActivity(p: Pick<Profile, 'metadata' | 'summary' | 'hasRecentActivity'>): boolean {
+	if (p.hasRecentActivity === true) return true;
+	return detectFirmRecentActivity(p.metadata, p.summary);
+}
+
 const ORG_TYPES_DEFAULT_CURRENT = new Set<ProfileType>(['education', 'nonprofit', 'medical_hospital', 'government']);
 
 /** Closed / defunct clues beyond a hard endDate (enrich + FINRA mistypes + summary language). */
@@ -259,22 +279,40 @@ function personHasInactiveFinraSecScopes(
 /**
  * Soft green / electric-blue “current” tint:
  * - people: living (no endDate) AND not inactive across both FINRA & SEC scopes
- * - firms: not ended, and either a confirmed startDate, live external listing URL,
- *   or ACTIVE FINRA BrokerCheck / SEC IA scope from the visualizer API
+ * - firms: not ended, and any of: startDate, live listing URL, ACTIVE FINRA/SEC,
+ *   stock ticker, or recent contract/timeline activity
  * - education / nonprofit / hospital / government: green by default; gray when
  *   endDate or closed/archived/dissolved clues appear
  * - region / historic_event: always current — corridors and events have no
  *   operating status (left-rail stays blue active)
  */
 function isCurrentPersonOrFirm(
-	p: Pick<Profile, 'profileType' | 'status' | 'startDate' | 'endDate' | 'summary' | 'metadata' | 'hasLiveSourceUrl' | 'hasActiveFinraScope'>,
+	p: Pick<
+		Profile,
+		| 'profileType'
+		| 'status'
+		| 'startDate'
+		| 'endDate'
+		| 'summary'
+		| 'metadata'
+		| 'hasLiveSourceUrl'
+		| 'hasActiveFinraScope'
+		| 'hasActiveTicker'
+		| 'hasRecentActivity'
+	>,
 	identifiers?: Array<{ scheme: string; value: string }> | null,
 ): boolean {
 	if (p.profileType === 'region' || p.profileType === 'historic_event') return true;
 	if (profileHasEnded(p)) return false;
 	if (p.profileType === 'person') return !personHasInactiveFinraSecScopes(p);
 	if (p.profileType === 'firm') {
-		return profileHasStartDate(p) || firmHasLiveSourceUrl(p, identifiers) || firmHasActiveFinraScope(p);
+		return (
+			profileHasStartDate(p) ||
+			firmHasLiveSourceUrl(p, identifiers) ||
+			firmHasActiveFinraScope(p) ||
+			firmHasActiveTicker(p, identifiers) ||
+			firmHasRecentActivity(p)
+		);
 	}
 	if (ORG_TYPES_DEFAULT_CURRENT.has(p.profileType)) {
 		return !orgHasClosedClues(p);
@@ -283,7 +321,19 @@ function isCurrentPersonOrFirm(
 }
 
 function firmTypeBadgeLabel(
-	p: Pick<Profile, 'profileType' | 'status' | 'startDate' | 'endDate' | 'summary' | 'metadata' | 'hasLiveSourceUrl' | 'hasActiveFinraScope'>,
+	p: Pick<
+		Profile,
+		| 'profileType'
+		| 'status'
+		| 'startDate'
+		| 'endDate'
+		| 'summary'
+		| 'metadata'
+		| 'hasLiveSourceUrl'
+		| 'hasActiveFinraScope'
+		| 'hasActiveTicker'
+		| 'hasRecentActivity'
+	>,
 	_identifiers?: Array<{ scheme: string; value: string }> | null,
 ): string {
 	if (p.profileType === 'firm') return 'Firm';
@@ -292,7 +342,19 @@ function firmTypeBadgeLabel(
 
 /** Mint for current/active firms; gray for ended / inactive firms. */
 function firmTypeBadgeClass(
-	p: Pick<Profile, 'profileType' | 'status' | 'startDate' | 'endDate' | 'summary' | 'metadata' | 'hasLiveSourceUrl' | 'hasActiveFinraScope'>,
+	p: Pick<
+		Profile,
+		| 'profileType'
+		| 'status'
+		| 'startDate'
+		| 'endDate'
+		| 'summary'
+		| 'metadata'
+		| 'hasLiveSourceUrl'
+		| 'hasActiveFinraScope'
+		| 'hasActiveTicker'
+		| 'hasRecentActivity'
+	>,
 	identifiers?: Array<{ scheme: string; value: string }> | null,
 ): string {
 	if (p.profileType !== 'firm') {
@@ -1711,7 +1773,6 @@ function FirmOwnershipTree({
 	onJump: (id: string) => void;
 }): ReactNode {
 	const subsidiaries = [...group.subsidiaries].sort(compareTreePeersByRecentYear);
-	if (!subsidiaries.length && group.root.id === group.currentProfileId) return null;
 
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
 	const rootInactive = peerIsInactive(group.root);
@@ -5086,6 +5147,8 @@ export default function ProfilesClient({
 	const [newEmployerRole, setNewEmployerRole] = useState('');
 	const [creating, setCreating] = useState(false);
 	const [profileEditing, setProfileEditing] = useState(false);
+	const profileEditingRef = useRef(false);
+	profileEditingRef.current = profileEditing;
 	const [typeDraft, setTypeDraft] = useState<ProfileType>('firm');
 	const [savingCategory, setSavingCategory] = useState(false);
 	const [lifeStartDraft, setLifeStartDraft] = useState('');
@@ -5095,6 +5158,8 @@ export default function ProfilesClient({
 	const [altNamesDraft, setAltNamesDraft] = useState('');
 	const [summaryDraft, setSummaryDraft] = useState('');
 	const [savingCore, setSavingCore] = useState(false);
+	const savingCoreRef = useRef(false);
+	savingCoreRef.current = savingCore;
 	const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 	const [deleteConfirmName, setDeleteConfirmName] = useState('');
 	const [deletingProfile, setDeletingProfile] = useState(false);
@@ -5435,12 +5500,16 @@ export default function ProfilesClient({
 				}
 				const loaded = data as ProfileDetail;
 				setDetail(loaded);
-				setProfileEditing(false);
-				setEditingLocationId(null);
-				setEditingAliasId(null);
-				setPendingDeleteIdentIds([]);
-				setConnLinkDrafts([]);
-				setPendingNewIdents([]);
+				// Do not clobber an in-progress Edit/Apply — background reloads (disclosures,
+				// auto-research) used to flip editing off mid-session and strand the UI.
+				if (!profileEditingRef.current && !savingCoreRef.current) {
+					setProfileEditing(false);
+					setEditingLocationId(null);
+					setEditingAliasId(null);
+					setPendingDeleteIdentIds([]);
+					setConnLinkDrafts([]);
+					setPendingNewIdents([]);
+				}
 				// Keep URL canonicalized to the readable slug (e.g. /profiles?profile=person:alex-karp)
 				const mode = skipNextPushRef.current ? 'replace' : 'push';
 				skipNextPushRef.current = false;
@@ -6341,7 +6410,10 @@ export default function ProfilesClient({
 				);
 				if (added > 0 || cleared > 0) {
 					// New disclosure rows (or stub cleanup) — refresh Timeline tab counts/entries.
-					void loadDetail(profileKey);
+					// Skip detail reload while Edit/Apply is open so we do not reset drafts or hang the UI.
+					if (!profileEditingRef.current && !savingCoreRef.current) {
+						void loadDetail(profileKey);
+					}
 					if (profileTab === 'timeline') void loadTimeline(profileKey);
 				}
 			} catch (err) {
@@ -7333,11 +7405,9 @@ export default function ProfilesClient({
 			setPendingDeleteIdentIds([]);
 			setConnLinkDrafts([]);
 			setPendingNewIdents([]);
-			if (summaryChanged) {
-				await loadTimeline(profileKey, {
-					includeLinkedEvents: latest.profile.profileType === 'historic_event' ? false : undefined,
-				});
-			}
+			// Unlock Edit immediately — list/timeline refresh can stall behind DB-heavy
+			// disclosures and must not leave the UI stuck on "Applying…".
+			setSavingCore(false);
 			const nextSlug = latest.profile.slug;
 			if (nextSlug && nextSlug !== prevSlug) {
 				setSelectedId(nextSlug);
@@ -7365,35 +7435,50 @@ export default function ProfilesClient({
 			} else {
 				setBanner('Applied profile edits.');
 			}
-			// Float edited profile to the top of the left cards (userTouchedAt sort).
-			if (typeChanged) {
-				await refreshLeftListForProfile({
-					profileKey: latest.profile.slug || latest.profile.id,
-					profileType: latest.profile.profileType,
-					keepTab: true,
-				});
-			} else {
-				setOffset(0);
-				const listParams = new URLSearchParams();
-				if (typeFilter === HISTORY_FILTER) listParams.set('type', 'historic_event');
-				else if (typeFilter && typeFilter !== 'all') listParams.set('type', typeFilter);
-				if (query.trim()) listParams.set('q', query.trim());
-				if (countryCode) listParams.set('country', countryCode);
-				listParams.set('limit', '60');
-				listParams.set('offset', '0');
-				listParams.set('stats', '1');
-				const listRes = await fetch(`/api/profiles?${listParams.toString()}`, {
-					cache: 'no-store',
-				});
-				const listData = await listRes.json();
-				if (listRes.ok && listData?.ok) {
-					setProfiles(Array.isArray(listData.profiles) ? listData.profiles : []);
-					setTotalProfiles(Number(listData.total || 0));
-					if (listData.stats) setStats(listData.stats as ProfileStats);
-				} else {
-					await loadList();
+			const refreshKey = latest.profile.slug || latest.profile.id;
+			const refreshType = latest.profile.profileType;
+			const shouldReloadTimeline = summaryChanged;
+			const shouldRefreshTypeTab = typeChanged;
+			void (async () => {
+				try {
+					if (shouldReloadTimeline) {
+						await loadTimeline(refreshKey, {
+							includeLinkedEvents: refreshType === 'historic_event' ? false : undefined,
+						});
+					}
+					// Float edited profile to the top of the left cards (userTouchedAt sort).
+					if (shouldRefreshTypeTab) {
+						await refreshLeftListForProfile({
+							profileKey: refreshKey,
+							profileType: refreshType,
+							keepTab: true,
+						});
+						return;
+					}
+					setOffset(0);
+					const listParams = new URLSearchParams();
+					if (typeFilter === HISTORY_FILTER) listParams.set('type', 'historic_event');
+					else if (typeFilter && typeFilter !== 'all') listParams.set('type', typeFilter);
+					if (query.trim()) listParams.set('q', query.trim());
+					if (countryCode) listParams.set('country', countryCode);
+					listParams.set('limit', '60');
+					listParams.set('offset', '0');
+					listParams.set('stats', '1');
+					const listRes = await fetch(`/api/profiles?${listParams.toString()}`, {
+						cache: 'no-store',
+					});
+					const listData = await listRes.json();
+					if (listRes.ok && listData?.ok) {
+						setProfiles(Array.isArray(listData.profiles) ? listData.profiles : []);
+						setTotalProfiles(Number(listData.total || 0));
+						if (listData.stats) setStats(listData.stats as ProfileStats);
+					} else {
+						await loadList();
+					}
+				} catch {
+					/* non-fatal background refresh */
 				}
-			}
+			})();
 		} catch (e: unknown) {
 			const dupErr = e as Error & {
 				duplicate?: boolean;
@@ -9252,6 +9337,10 @@ export default function ProfilesClient({
 																	isCurrentPersonOrFirm(detail.profile, detail.identifiers) ?
 																		firmHasActiveFinraScope(detail.profile) ?
 																			'Active firm — FINRA BrokerCheck / SEC IA ACTIVE (visualizer API); no start/end dates set'
+																		: firmHasActiveTicker(detail.profile, detail.identifiers) ?
+																			'Active firm — stock ticker listing; no start/end dates set'
+																		: firmHasRecentActivity(detail.profile) ?
+																			'Active firm — recent contract / timeline activity; no start/end dates set'
 																		:	'Active firm — listed on a live external source with no start/end dates set'
 																	:	'Inactive / ended firm — no start/end dates set'
 																}>
@@ -9744,10 +9833,11 @@ export default function ProfilesClient({
 											:	<>
 													<button
 														type='button'
+														disabled={savingCore || deletingProfile}
 														onClick={beginProfileEdit}
-														className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)]'
+														className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'
 														title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
-														Edit
+														{savingCore ? 'Applying…' : 'Edit'}
 													</button>
 													<button
 														type='button'
@@ -10137,9 +10227,8 @@ export default function ProfilesClient({
 													})
 													.filter((x): x is FamilyRelativePeer => x !== null)
 													.filter((peer, i, arr) => arr.findIndex((p) => p.id === peer.id) === i);
-												// Firm ownership ASCII: expanded group (parent root + all subsidiaries).
-												const ownershipGroup =
-													detail.profile.profileType === 'firm' ? detail.ownershipGroup : null;
+												// Ownership / Group ASCII: expanded group (parent root + subsidiaries), or solo-root shell.
+												const ownershipGroup = detail.ownershipGroup ?? null;
 												const occupationOrgPeers = detail.links
 													.map((l) => {
 														if (!OCCUPATION_LINK_RELATIONS.has(l.relationType)) return null;
@@ -10324,7 +10413,35 @@ export default function ProfilesClient({
 																String(idItem.value || '').trim() === finraCrd,
 														),
 												);
-												const totalPublicIdCount = publicIds.length + (hasMetaOnlyCrd ? 1 : 0);
+												const formatSecFileDisplay = (raw: string, kind: 'bd' | 'ia'): string => {
+													const t = String(raw || '').trim();
+													if (!t) return '';
+													if (/^(?:8|80[12])-/i.test(t)) return t;
+													if (kind === 'ia') return t;
+													return /^\d{4,8}$/.test(t) ? `8-${t}` : t;
+												};
+												const metaBdSecRaw =
+													meta.bdSecNumber != null && String(meta.bdSecNumber).trim()
+														? String(meta.bdSecNumber).trim()
+														: '';
+												const metaIaSecRaw =
+													meta.iaSecNumber != null && String(meta.iaSecNumber).trim()
+														? String(meta.iaSecNumber).trim()
+														: '';
+												const secFileFromSourceId = detail.identifiers
+													.filter((idItem) => String(idItem.scheme || '').toLowerCase() === 'source_id')
+													.map((idItem) => String(idItem.value || '').trim())
+													.filter((v) => /^sec:(?:8|80[12])-\d{3,8}$/i.test(v))
+													.map((v) => v.replace(/^sec:/i, ''));
+												const displayBdSec =
+													metaBdSecRaw ? formatSecFileDisplay(metaBdSecRaw, 'bd')
+													: secFileFromSourceId.find((v) => /^8-/i.test(v)) || '';
+												const displayIaSec =
+													metaIaSecRaw ? formatSecFileDisplay(metaIaSecRaw, 'ia')
+													: secFileFromSourceId.find((v) => /^80[12]-/i.test(v)) || '';
+												const hasMetaSecFile = Boolean(displayBdSec || displayIaSec);
+												const totalPublicIdCount =
+													publicIds.length + (hasMetaOnlyCrd ? 1 : 0) + (displayBdSec ? 1 : 0) + (displayIaSec ? 1 : 0);
 												const isNewsRssHistoric =
 													detail.profile.profileType === 'historic_event' && isNewsRssHistoricMetadata(meta);
 												const sourceLabels = collectProfileSourceLabels(detail.identifiers);
@@ -10583,6 +10700,7 @@ export default function ProfilesClient({
 																{(
 																	publicIds.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id)).length > 0 ||
 																	hasMetaOnlyCrd ||
+																	hasMetaSecFile ||
 																	pendingNewIdents.length > 0 ||
 																	meta.sic != null ||
 																	meta.sicDescription != null
@@ -10591,6 +10709,16 @@ export default function ProfilesClient({
 																		{hasMetaOnlyCrd && finraCrd ?
 																			<li key='meta-finra-crd'>
 																				<span className='opacity-70'>CRD:</span> <strong>{finraCrd}</strong>
+																			</li>
+																		:	null}
+																		{displayBdSec ?
+																			<li key='meta-bd-sec-file'>
+																				<span className='opacity-70'>SEC File:</span> <strong>{displayBdSec}</strong>
+																			</li>
+																		:	null}
+																		{displayIaSec ?
+																			<li key='meta-ia-sec-file'>
+																				<span className='opacity-70'>IA SEC File:</span> <strong>{displayIaSec}</strong>
 																			</li>
 																		:	null}
 																		{publicIds

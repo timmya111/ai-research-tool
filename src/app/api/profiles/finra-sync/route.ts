@@ -7,6 +7,8 @@ import {
 	runDailyFinraChangeCheck,
 } from '@/lib/research/finraVisualizerMirror';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
+import { enrichProfile } from '@/lib/research/profiles/enrich';
+import { getProfile } from '@/lib/research/profiles/store';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -52,10 +54,17 @@ export async function POST(request: Request) {
 		}
 
 		const force = body.force === true;
+		const includeConnections =
+			body.includeConnections === true ||
+			body.includeConnections === 1 ||
+			body.includeConnections === '1' ||
+			body.includeConnections === 'true';
 		const firmCrd = normalizeCrd(body.firmCrd);
 		const individualCrd = normalizeCrd(body.individualCrd);
 
 		// Firm CRD sync (dashboard/firm/{crd}) — keep separate from individual person CRDs.
+		// Always pulls FINRA+SEC from /api/finra/merged/firm/{crd}. With includeConnections,
+		// also mirrors /api/finra/firm/{crd}/connections into registered_at person links.
 		if (firmCrd) {
 			if (individualCrd && individualCrd === firmCrd) {
 				return NextResponse.json(
@@ -68,8 +77,43 @@ export async function POST(request: Request) {
 				);
 			}
 			const res = await ingestFirmDetailsFromVisualizer(firmCrd, { forceRefresh: force });
+			let connections: Awaited<ReturnType<typeof enrichProfile>> | null = null;
+			if (includeConnections && res.found && res.profileId) {
+				const profile = getProfile(res.profileId);
+				if (profile) {
+					connections = await enrichProfile(profile.id, {
+						includeBrokercheck: true,
+						includeWikipedia: false,
+						includeKnowledge: false,
+						includeFreeOrgEnrich: false,
+					});
+				}
+			}
 			return NextResponse.json(
-				{ ok: true, crdKind: 'firm', firm: res },
+				{
+					ok: true,
+					crdKind: 'firm',
+					firm: res,
+					connections: connections
+						? {
+								profileId: connections.profileId,
+								profileSlug: connections.profileSlug,
+								validatedSources: connections.validatedSources,
+								fieldsUpdated: connections.fieldsUpdated,
+								totalsAdded: connections.totalsAdded,
+								outcomes: connections.outcomes?.map((o) => ({
+									source: o.source,
+									status: o.status,
+									note: o.note,
+									candidateUrl: o.candidateUrl,
+									countsAdded: o.countsAdded,
+								})),
+							}
+						: null,
+					hint: includeConnections
+						? undefined
+						: 'Pass includeConnections:true to also sync /api/finra/firm/{crd}/connections (person roster → registered_at links).',
+				},
 				{ headers: { 'Cache-Control': 'no-store' } },
 			);
 		}

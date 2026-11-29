@@ -157,3 +157,72 @@ export function detectFirmActiveFinraScope(
 	const ia = String(meta.finraIaScope || '').trim().toUpperCase();
 	return bc === 'ACTIVE' || ia === 'ACTIVE';
 }
+
+/** True when the firm has a stock ticker (identifier or metadata) — treated as live/listed. */
+export function detectFirmActiveTicker(
+	meta: Record<string, unknown> | null | undefined,
+	identifiers?: Array<{ scheme: string; value: string }> | null,
+): boolean {
+	const metaTicker = String(meta?.ticker || '')
+		.trim()
+		.toUpperCase();
+	if (/^[A-Z][A-Z0-9.]{0,9}$/.test(metaTicker)) return true;
+	for (const id of identifiers || []) {
+		if (String(id.scheme || '').toLowerCase() !== 'ticker') continue;
+		const v = String(id.value || '')
+			.trim()
+			.toUpperCase();
+		if (/^[A-Z][A-Z0-9.]{0,9}$/.test(v)) return true;
+	}
+	return false;
+}
+
+/** How far back contract / timeline activity still counts as "current" for undated firms. */
+export const FIRM_RECENT_ACTIVITY_YEARS = 7;
+
+function yearsAgoIsoDate(years: number, from = new Date()): string {
+	const d = new Date(from);
+	d.setUTCFullYear(d.getUTCFullYear() - years);
+	return d.toISOString().slice(0, 10);
+}
+
+/** Newest ISO date (YYYY / YYYY-MM / YYYY-MM-DD) found in an Overview ## Timeline block. */
+export function newestTimelineDateFromSummary(summary?: string | null): string | null {
+	const text = String(summary || '');
+	if (!text) return null;
+	const tlMatch = text.match(/##\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b([\s\S]*?)(?=\n##\s+|$)/i);
+	const section = tlMatch ? tlMatch[1]! : text.slice(0, 4000);
+	let newest: string | null = null;
+	for (const m of section.matchAll(/\*\*((?:1[89]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?)\*\*/g)) {
+		const raw = m[1]!;
+		if (!newest || raw > newest) newest = raw;
+	}
+	if (!newest) {
+		for (const m of section.matchAll(/\b((?:1[89]|20)\d{2}-\d{2}-\d{2})\b/g)) {
+			const raw = m[1]!;
+			if (!newest || raw > newest) newest = raw;
+		}
+	}
+	return newest;
+}
+
+/**
+ * True when hydrate/enrich recorded recentActivityAt, or the Overview timeline still
+ * shows activity within FIRM_RECENT_ACTIVITY_YEARS (small contractors without wiki dates).
+ */
+export function detectFirmRecentActivity(
+	meta: Record<string, unknown> | null | undefined,
+	summary?: string | null,
+	now = new Date(),
+): boolean {
+	const cutoff = yearsAgoIsoDate(FIRM_RECENT_ACTIVITY_YEARS, now);
+	const metaAt = String(meta?.recentActivityAt || '').trim();
+	if (/^\d{4}(-\d{2}(-\d{2})?)?$/.test(metaAt) && metaAt >= cutoff.slice(0, metaAt.length)) {
+		return true;
+	}
+	const fromSummary = newestTimelineDateFromSummary(summary);
+	if (fromSummary && fromSummary >= cutoff.slice(0, fromSummary.length)) {
+		return true;
+	}
+	return false;
+}

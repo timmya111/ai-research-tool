@@ -28,6 +28,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import {
+	inferMissingProfileDatesFromEvidence,
 	lookupProPublicaByNameOrEin,
 	lookupTexasComptrollerEntity,
 	resolveEntityStartEndDates,
@@ -2929,6 +2930,43 @@ export async function runAutoProfileResearchPipeline(
 			const refreshedForAddr = getProfileDetail(profileId);
 			if (refreshedForAddr) extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
 			status.stages.summaryUpgraded = true;
+		}
+
+		// 5b. Fill missing start/end from upgraded summary + milestones; record recent activity
+		// so listed firms / small contractors tint active without a wiki founding date.
+		{
+			const afterHydrate = getProfileDetail(profileId) || detail;
+			const inferred = inferMissingProfileDatesFromEvidence({
+				profileType: afterHydrate.profile.profileType,
+				name: afterHydrate.profile.name,
+				summary: afterHydrate.profile.summary,
+				milestones: extracted.milestones,
+				existingStartDate: afterHydrate.profile.startDate,
+				existingEndDate: afterHydrate.profile.endDate,
+			});
+			const datePatch: {
+				startDate?: string;
+				endDate?: string;
+				metadata?: Record<string, unknown>;
+			} = {};
+			const metaPatch: Record<string, unknown> = {};
+			if (!afterHydrate.profile.startDate && inferred.startDate) {
+				datePatch.startDate = inferred.startDate;
+				if (inferred.startDateSource) metaPatch.startDateSource = inferred.startDateSource;
+			}
+			if (!afterHydrate.profile.endDate && inferred.endDate) {
+				datePatch.endDate = inferred.endDate;
+				if (inferred.endDateSource) metaPatch.endDateSource = inferred.endDateSource;
+			}
+			if (inferred.recentActivityAt) {
+				metaPatch.recentActivityAt = inferred.recentActivityAt;
+			}
+			if (Object.keys(metaPatch).length) {
+				datePatch.metadata = metaPatch;
+			}
+			if (datePatch.startDate || datePatch.endDate || datePatch.metadata) {
+				updateProfileFields(profileId, datePatch);
+			}
 		}
 
 		// 6. Stage 5 — Strong ID + Fuzzy Name Matching → update or create profiles for discovered names

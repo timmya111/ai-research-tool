@@ -278,6 +278,15 @@ export type Profile = {
 	 * Also used for green “Firm” treatment when start/end dates are missing.
 	 */
 	hasActiveFinraScope?: boolean;
+	/**
+	 * Firm has a stock ticker identifier / metadata.ticker — treated as currently listed.
+	 */
+	hasActiveTicker?: boolean;
+	/**
+	 * Firm has recent contract/timeline activity (metadata.recentActivityAt or Overview
+	 * ## Timeline within FIRM_RECENT_ACTIVITY_YEARS). Used for small contractors without wiki dates.
+	 */
+	hasRecentActivity?: boolean;
 };
 
 export type PersonEmploymentEntry = {
@@ -535,8 +544,11 @@ export type ProfileDetail = {
 	employmentHistory: PersonEmploymentEntry[];
 	/** Main category labels derived from linked orgs/events + manual tags */
 	categoryTags: ProfileType[];
-	/** Firm Ownership / Group tree (parent + all subsidiaries); null when no owned_by links */
-	ownershipGroup: FirmOwnershipGroup | null;
+	/**
+	 * Ownership / Group tree (parent + subsidiaries). Always present: solo-root shell when
+	 * there are no owned_by links; firms also auto-link on create/upsert.
+	 */
+	ownershipGroup: FirmOwnershipGroup;
 	counts: {
 		aliases: number;
 		identifiers: number;

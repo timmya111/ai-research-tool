@@ -2,9 +2,11 @@
  * Agent tool handlers for the unified Entity Profile & Cross-Source Alignment store
  * (.data/profiles/profiles.sqlite).
  */
+import { ingestFirmDetailsFromVisualizer } from '@/lib/research/finraVisualizerMirror';
 import { listAlignments } from '@/lib/research/profiles/align';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import { makeProfileSlug, normalizeLocationRecord } from '@/lib/research/profiles/normalize';
+import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import {
 	addAlias,
 	addIdentifier,
@@ -820,6 +822,7 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 			locationsAdded += 1;
 		}
 
+		const firmCrdsToSync: string[] = [];
 		for (const id of args.identifiers || []) {
 			const scheme = String(id?.scheme || '').trim().toLowerCase() as IdentifierScheme;
 			const value = String(id?.value || '').trim();
@@ -831,6 +834,10 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 				sourceCorpus: corpus,
 			});
 			identifiersAdded += 1;
+			if (profile.profileType === 'firm' && scheme === 'finra_crd') {
+				const crd = value.replace(/\D/g, '');
+				if (crd) firmCrdsToSync.push(crd);
+			}
 		}
 
 		for (const link of args.links || []) {
@@ -896,6 +903,57 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 			});
 		}
 
+		// Re-run ownership linking after identifiers/links so parent_sec_cik and
+		// createPeerIfMissing subsidiaries populate Ownership / Group on create.
+		if (profile.profileType === 'firm') {
+			try {
+				linkFirmOwnershipForProfile(profile.id);
+			} catch {
+				/* best-effort */
+			}
+			for (const peer of createdPeers) {
+				try {
+					linkFirmOwnershipForProfile(peer.slug);
+				} catch {
+					/* best-effort */
+				}
+			}
+		}
+
+		// Firm CRDs: pull FINRA+SEC scopes/aliases/HQ from visualizer merged/firm API
+		// (same source as dashboard/firm/{crd}). Person roster via /connections is available
+		// through enrich / POST finra-sync { firmCrd, includeConnections:true }.
+		let finraFirmSync: Array<Record<string, unknown>> = [];
+		if (profile.profileType === 'firm' && firmCrdsToSync.length > 0) {
+			const seen = new Set<string>();
+			for (const crd of firmCrdsToSync) {
+				if (seen.has(crd)) continue;
+				seen.add(crd);
+				try {
+					const synced = await ingestFirmDetailsFromVisualizer(crd, {
+						profileIdOverride: profile.id,
+						forceRefresh: false,
+					});
+					finraFirmSync.push({
+						firmCrd: synced.firmCrd,
+						found: synced.found,
+						fromCache: synced.fromCache,
+						firmName: synced.firmName,
+						locationsAdded: synced.locationsAdded,
+						ownersLinked: synced.ownersLinked,
+						aliasesAdded: synced.aliasesAdded,
+						sourceUrl: synced.sourceUrl,
+					});
+				} catch (err) {
+					finraFirmSync.push({
+						firmCrd: crd,
+						found: false,
+						error: err instanceof Error ? err.message : String(err),
+					});
+				}
+			}
+		}
+
 		const detail = getProfileDetail(profile.id);
 		return {
 			ok: true,
@@ -915,6 +973,7 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 				identifiersAdded,
 				linksWritten,
 				createdPeers,
+				finraFirmSync,
 				hasLiveSourceUrl: detail?.profile.hasLiveSourceUrl ?? null,
 				uiPath: `/profiles/${profile.slug.replace(':', '/')}`,
 			},

@@ -318,7 +318,10 @@ export function matchSummaryDateRangeBullet(
 	raw: string,
 ): { dateLabel: string; text: string } | null {
 	const source = String(raw || '').trim();
-	for (const separator of source.matchAll(/[:—–-]/g)) {
+	// Prefer em/en dash / colon, or a spaced ASCII hyphen. Never split on the
+	// hyphens inside ISO dates (2026-01-04) — that used to turn
+	// `2026-01 – 2026-04 — prose` into date=`2026-01 – 2026` + text=`04 — …`.
+	for (const separator of source.matchAll(/(?:[—–:]|\s-\s)/g)) {
 		const index = separator.index;
 		if (index == null) continue;
 		let dateLabel = source.slice(0, index).replace(/\*\*/g, '').trim();

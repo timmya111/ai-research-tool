@@ -6,6 +6,10 @@ import {
 } from '@/lib/research/profiles/autoResearchPipeline';
 import { extractDatesFromProse } from '@/lib/research/profiles/dateResolver';
 import {
+	bdSecNumberForMetadata,
+	extractRegulatoryIdsFromText,
+} from '@/lib/research/profiles/extractRegulatoryIds';
+import {
 	addAlias,
 	addIdentifier,
 	addLocation,
@@ -76,7 +80,6 @@ export async function PATCH(request: Request, context: Ctx) {
 				.map((t) => String(t) as ProfileType)
 				.filter((t) => PROFILE_TYPES.includes(t) && t !== 'person');
 		}
-		const hasMetadataPatch = Object.keys(metadataPatch).length > 0;
 
 		const nextProfileType =
 			body.profileType != null ? (String(body.profileType).trim() as ProfileType) : undefined;
@@ -148,6 +151,11 @@ export async function PATCH(request: Request, context: Ctx) {
 			body.startDate !== undefined ? (body.startDate ? String(body.startDate) : null) : undefined;
 		let patchEndDate =
 			body.endDate !== undefined ? (body.endDate ? String(body.endDate) : null) : undefined;
+		const summaryForExtract =
+			typeof body.summary === 'string' && body.summary.trim() ? String(body.summary) : null;
+		const extractedIds = summaryForExtract
+			? extractRegulatoryIdsFromText(summaryForExtract)
+			: null;
 		if (body.summary != null) {
 			const effectiveStart =
 				patchStartDate !== undefined ? patchStartDate : existingBeforeUpdate.startDate;
@@ -164,6 +172,17 @@ export async function PATCH(request: Request, context: Ctx) {
 			}
 		}
 
+		// SEC File numbers live in metadata (bdSecNumber / iaSecNumber); merge before save.
+		if (extractedIds) {
+			if (extractedIds.bdSecFiles[0] && metadataPatch.bdSecNumber == null) {
+				metadataPatch.bdSecNumber = bdSecNumberForMetadata(extractedIds.bdSecFiles[0]);
+			}
+			if (extractedIds.iaSecFiles[0] && metadataPatch.iaSecNumber == null) {
+				metadataPatch.iaSecNumber = extractedIds.iaSecFiles[0];
+			}
+		}
+		const hasMetadataPatchFinal = Object.keys(metadataPatch).length > 0;
+
 		let updated = updateProfileFields(key, {
 			name: body.name != null ? String(body.name) : undefined,
 			profileType: nextProfileType,
@@ -171,27 +190,45 @@ export async function PATCH(request: Request, context: Ctx) {
 			summary: body.summary != null ? String(body.summary) : undefined,
 			startDate: patchStartDate,
 			endDate: patchEndDate,
-			metadata: hasMetadataPatch ? metadataPatch : undefined,
+			metadata: hasMetadataPatchFinal ? metadataPatch : undefined,
 		});
 		if (!updated) {
 			return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 		}
 
-		// Auto-extract explicit EIN / FEIN (e.g., "EIN: 73-6101744") from updated summary prose
-		if (typeof body.summary === 'string' && body.summary.trim()) {
-			const einMatches = body.summary.matchAll(/\b(?:IRS\s+)?(?:F?EIN)\s*[:#-]?\s*(\d{2}-\d{7})\b/gi);
-			const seenEins = new Set<string>();
-			for (const em of einMatches) {
-				const ein = em[1]?.trim();
-				if (ein && !seenEins.has(ein)) {
-					seenEins.add(ein);
-					addIdentifier({
-						profileId: updated.id,
-						scheme: 'irs_ein',
-						value: ein,
-						sourceCorpus: 'manual',
-					});
-				}
+		// Auto-extract labeled EIN / CIK / CRD / SEC File from updated summary prose → identifiers
+		if (extractedIds) {
+			for (const ein of extractedIds.eins) {
+				addIdentifier({
+					profileId: updated.id,
+					scheme: 'irs_ein',
+					value: ein,
+					sourceCorpus: 'manual',
+				});
+			}
+			for (const cik of extractedIds.ciks) {
+				addIdentifier({
+					profileId: updated.id,
+					scheme: 'sec_cik',
+					value: cik,
+					sourceCorpus: 'manual',
+				});
+			}
+			for (const crd of extractedIds.crds) {
+				addIdentifier({
+					profileId: updated.id,
+					scheme: 'finra_crd',
+					value: crd,
+					sourceCorpus: 'manual',
+				});
+			}
+			for (const secFile of [...extractedIds.bdSecFiles, ...extractedIds.iaSecFiles]) {
+				addIdentifier({
+					profileId: updated.id,
+					scheme: 'source_id',
+					value: `sec:${secFile}`,
+					sourceCorpus: 'manual',
+				});
 			}
 		}
 

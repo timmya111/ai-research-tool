@@ -535,6 +535,103 @@ export function extractDatesFromProse(
 	return { startDate, endDate };
 }
 
+const FOUNDING_MILESTONE_RE =
+	/\b(?:founded|established|incorporated|formed|chartered|created|organized|opened|launched|started|constituted|began\s+operations|inception)\b/i;
+
+export type HydrationDateInference = {
+	startDate: string | null;
+	endDate: string | null;
+	recentActivityAt: string | null;
+	startDateSource: string | null;
+	endDateSource: string | null;
+};
+
+/**
+ * After Ollama hydrate builds milestones / ## Timeline, fill missing profile start/end
+ * dates from prose + founding milestones, and surface the newest activity date for
+ * "active firm" heuristics on small contractors without wiki founding dates.
+ */
+export function inferMissingProfileDatesFromEvidence(input: {
+	profileType: ProfileType;
+	name: string;
+	summary?: string | null;
+	milestones?: Array<{ date: string; title: string; summary?: string | null }>;
+	existingStartDate?: string | null;
+	existingEndDate?: string | null;
+}): HydrationDateInference {
+	const existingStart = String(input.existingStartDate || '').trim() || null;
+	const existingEnd = String(input.existingEndDate || '').trim() || null;
+	const prose = extractDatesFromProse(
+		`${input.summary || ''}`,
+		input.profileType,
+		input.name,
+	);
+
+	let startDate = existingStart || prose.startDate || null;
+	let endDate = existingEnd || prose.endDate || null;
+	let startDateSource: string | null = existingStart ? 'existing' : prose.startDate ? 'prose' : null;
+	let endDateSource: string | null = existingEnd ? 'existing' : prose.endDate ? 'prose' : null;
+
+	const milestoneDates: string[] = [];
+	for (const m of input.milestones || []) {
+		const d = parseDateToken(m.date) || normalizeIsoDate(m.date).date;
+		if (!d) continue;
+		milestoneDates.push(d);
+		if (!startDate && FOUNDING_MILESTONE_RE.test(`${m.title} ${m.summary || ''}`)) {
+			startDate = d;
+			startDateSource = 'milestone_founding';
+		}
+	}
+
+	// Timeline bullets in the upgraded summary (when milestones array is thin)
+	const tlMatch = String(input.summary || '').match(
+		/##\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b([\s\S]*?)(?=\n##\s+|$)/i,
+	);
+	if (tlMatch) {
+		for (const line of tlMatch[1]!.split('\n')) {
+			const dm = line.match(/\*\*((?:1[89]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?)\*\*/);
+			if (!dm) continue;
+			const d = parseDateToken(dm[1]!);
+			if (!d) continue;
+			milestoneDates.push(d);
+			if (!startDate && FOUNDING_MILESTONE_RE.test(line)) {
+				startDate = d;
+				startDateSource = 'timeline_founding';
+			}
+		}
+	}
+
+	milestoneDates.sort();
+	const earliest = milestoneDates[0] || null;
+	const newest = milestoneDates.length ? milestoneDates[milestoneDates.length - 1]! : null;
+
+	// Firms / orgs with no founding source but still-recent contract/timeline activity:
+	// use the earliest observed date as a soft start (tagged timeline_earliest). Skip when
+	// all activity is stale so dormant contractors stay undated/inactive.
+	const recentCutoffYear = new Date().getUTCFullYear() - 7;
+	const newestYear = newest ? Number(String(newest).slice(0, 4)) : NaN;
+	if (
+		!startDate &&
+		earliest &&
+		Number.isFinite(newestYear) &&
+		newestYear >= recentCutoffYear &&
+		input.profileType !== 'person' &&
+		input.profileType !== 'historic_event' &&
+		input.profileType !== 'region'
+	) {
+		startDate = earliest;
+		startDateSource = 'timeline_earliest';
+	}
+
+	return {
+		startDate: existingStart ? existingStart : startDate,
+		endDate: existingEnd ? existingEnd : endDate,
+		recentActivityAt: newest,
+		startDateSource: existingStart ? 'existing' : startDateSource,
+		endDateSource: existingEnd ? 'existing' : endDateSource,
+	};
+}
+
 export function extractWikidataTime(
 	claims: Record<string, Array<{ mainsnak?: { datavalue?: { value?: { time?: string } } } }>> | undefined,
 	prop: string,

@@ -947,11 +947,9 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 
 	const bulletLines: string[] = [];
 	for (const c of best.claims) {
-		bulletLines.push(`* ${c.date}: ${c.title}`);
-		if (c.detail) bulletLines.push(c.detail);
-		bulletLines.push('');
+		const claimText = c.detail ? `${c.title} ${c.detail}`.replace(/\s+/g, ' ').trim() : c.title;
+		bulletLines.push(`- **${c.date}** — ${claimText}`);
 	}
-	while (bulletLines.length && bulletLines[bulletLines.length - 1] === '') bulletLines.pop();
 
 	const before = src.slice(0, best.start).replace(/\s+$/, '');
 	const after = src.slice(best.end).replace(/^\s+/, '');
@@ -1014,24 +1012,335 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 }
 
 /**
+ * True when a Timeline / Chronology section looks like a paste that still needs
+ * rewriting into `- **DATE** — text` bullets (e.g. `* 2025-10-06: Title` plus a
+ * following `**2025-10-06:** prose` line).
+ */
+export function timelineNeedsPasteNormalize(summary: string): boolean {
+	const lines = String(summary || '').split(/\n/);
+	let spans = findTimelineSectionSpans(lines);
+	if (!spans.length) {
+		const implicit = findImplicitChronologySpan(lines);
+		if (implicit) spans = [implicit];
+	}
+	if (!spans.length) return false;
+
+	for (const span of spans) {
+		const heading =
+			span.headingLineIndex >= 0 ? lines[span.headingLineIndex]!.trim() : '';
+		if (heading && /^#\s+/.test(heading) && !/^##\s+/.test(heading)) {
+			// `# Foo Timeline` instead of `## Timeline`
+			return true;
+		}
+		const body = lines.slice(span.bodyStart, span.bodyEnd);
+		for (let i = 0; i < body.length; i++) {
+			const trimmed = body[i]!.trim();
+			const bullet = trimmed.match(BULLET_RE);
+			if (!bullet) continue;
+			const content = bullet[1]!.trim();
+			const canonical = /^\*\*[^*]+\*\*\s*[—–]\s*\S/.test(content);
+			const looseDated = /^(?:\*\*)?(?:(?:1[6-9]|20)\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))/i.test(
+				content,
+			);
+			if (looseDated && !canonical) return true;
+			// Title bullet + bold date prose follow-up (FIN2 paste shape).
+			for (let j = i + 1; j < body.length; j++) {
+				const follow = body[j]!.trim();
+				if (!follow) continue;
+				if (BULLET_RE.test(follow) || HEADING_RE.test(follow) || /^[-*_]{3,}$/.test(follow)) break;
+				if (/^\*\*[^*]{2,40}\*\*\s*[:—–]/.test(follow)) return true;
+				break;
+			}
+		}
+	}
+	return false;
+}
+
+/** Flexible date label (no markdown wrappers) at the start of a pasted chronology line. */
+const PASTE_DATE_LABEL_SRC =
+	'(' +
+	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?' +
+	'\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}' +
+	'|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?' +
+	'\\s+(?:1[6-9]|20)\\d{2}' +
+	'|(?:Spring|Summer|Fall|Autumn|Winter)\\s+(?:1[6-9]|20)\\d{2}' +
+	'|(?:1[6-9]|20)\\d{2}-\\d{2}-\\d{2}' +
+	'|(?:1[6-9]|20)\\d{2}-\\d{2}(?:-\\d{2})?\\s*[–—-]\\s*(?:(?:1[6-9]|20)\\d{2}-\\d{2}(?:-\\d{2})?|present|Present)' +
+	'|(?:1[6-9]|20)\\d{2}\\s*[–—-]\\s*(?:(?:1[6-9]|20)\\d{2}|present|Present)' +
+	'|(?:1[6-9]|20)\\d{2}-\\d{2}' +
+	'|(?:(?:Late|Early|Mid)(?:-|\\s+))?(?:1[6-9]|20)\\d{2}s?' +
+	'|(?:1[6-9]|20)\\d{2}' +
+	')';
+
+function extractExplicitDayLabels(text: string): string[] {
+	const out: string[] = [];
+	const iso = /\b((?:1[6-9]|20)\d{2})-(\d{2})-(\d{2})\b/g;
+	for (const m of String(text || '').matchAll(iso)) {
+		out.push(`${m[1]}-${m[2]}-${m[3]}`);
+	}
+	const named =
+		/\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2}),?\s+((?:1[6-9]|20)\d{2})\b/gi;
+	for (const m of String(text || '').matchAll(named)) {
+		const mm = MONTH_INDEX[m[1]!.toLowerCase().replace(/\.$/, '')];
+		if (!mm) continue;
+		out.push(`${m[3]}-${mm}-${String(Number(m[2])).padStart(2, '0')}`);
+	}
+	return out;
+}
+
+function preferConcreteDateLabel(dateLabel: string, prose: string): string {
+	const label = stripMd(dateLabel).replace(/\s+/g, ' ').trim();
+	const days = extractExplicitDayLabels(prose);
+	if (!days.length) return label;
+	// Month/year ranges without a day — promote a day mentioned in the prose.
+	if (
+		/^\d{4}-\d{2}(?:\s*[–—-]\s*\d{4}-\d{2})?$/.test(label) ||
+		/^\d{4}\s*[–—-]\s*\d{4}$/.test(label)
+	) {
+		const { eventDate, endDate } = parseTimelineDateLabel(label);
+		if (!eventDate) return days[days.length - 1]!;
+		const start = eventDate.slice(0, 7);
+		const end = (endDate || eventDate).slice(0, 7);
+		const inRange = days.filter((d) => d.slice(0, 7) >= start && d.slice(0, 7) <= end);
+		if (inRange.length) return inRange[inRange.length - 1]!;
+		return days[days.length - 1]!;
+	}
+	if (/^\d{4}-\d{2}$/.test(label)) {
+		const hit = days.find((d) => d.startsWith(`${label}-`));
+		if (hit) return hit;
+	}
+	return label;
+}
+
+function stripLeadingDatePrefix(text: string): string {
+	return String(text || '')
+		// Colon / em/en dash only — never ASCII `-` (that eats the hyphen in YYYY-MM-DD).
+		.replace(new RegExp(`^${PASTE_DATE_LABEL_SRC}\\s*[:—–]\\s*`, 'i'), '')
+		.replace(/^\d{4}-\d{2}-\d{2}\s*&\s*\d{4}-\d{2}-\d{2}\s*[:—–]?\s*/i, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+type PastedMilestone = { dateLabel: string; text: string; sortKey: number };
+
+function parsePastedTimelineMilestone(blockLines: string[]): PastedMilestone[] {
+	const first = blockLines[0]?.trim() || '';
+	const bullet = first.match(BULLET_RE);
+	if (!bullet) return [];
+	const content = bullet[1]!.trim();
+
+	let dateLabel = '';
+	let titleOrText = '';
+	let ampersandDates: string[] | null = null;
+
+	const already = matchDatedBullet(content);
+	if (already) {
+		dateLabel = stripMd(already[1] || '');
+		titleOrText = stripMd(already[2] || '');
+	} else {
+		const amp = content.match(
+			/^((?:1[6-9]|20)\d{2}-\d{2}-\d{2})\s*&\s*((?:1[6-9]|20)\d{2}-\d{2}-\d{2})\s*[:—–-]?\s*(.*)$/i,
+		);
+		if (amp) {
+			ampersandDates = [amp[1]!, amp[2]!];
+			dateLabel = amp[1]!;
+			titleOrText = stripMd(amp[3] || '');
+		} else {
+			const loose = content.match(
+				new RegExp(`^${PASTE_DATE_LABEL_SRC}\\s*[:—–-]\\s*(.+)$`, 'i'),
+			);
+			if (!loose) return [];
+			dateLabel = stripMd(loose[1] || '');
+			titleOrText = stripMd(loose[2] || '');
+		}
+	}
+	if (!dateLabel) return [];
+
+	const followParts: string[] = [];
+	for (let i = 1; i < blockLines.length; i++) {
+		const raw = blockLines[i]!.trim();
+		if (!raw || /^[-*_]{3,}$/.test(raw)) continue;
+		// Common paste: **2024-06-28 & 2025-06-27:** prose  (colon inside bold markers)
+		const boldAmp = raw.match(
+			/^\*\*((?:1[6-9]|20)\d{2}-\d{2}-\d{2})\s*&\s*((?:1[6-9]|20)\d{2}-\d{2}-\d{2}):?\*\*\s*[:—–]?\s*(.+)$/i,
+		);
+		if (boldAmp) {
+			ampersandDates = [boldAmp[1]!, boldAmp[2]!];
+			followParts.push(stripMd(boldAmp[3] || ''));
+			continue;
+		}
+		// Common paste: **2025-10-06:** prose  OR  **2025-10-06** — prose
+		const boldDate = raw.match(
+			new RegExp(`^\\*\\*${PASTE_DATE_LABEL_SRC}:?\\*\\*\\s*[:—–]?\\s*(.+)$`, 'i'),
+		);
+		if (boldDate) {
+			followParts.push(stripMd(boldDate[2] || ''));
+			continue;
+		}
+		followParts.push(stripLeadingDatePrefix(stripMd(raw)));
+	}
+
+	const followText = stripLeadingDatePrefix(followParts.join(' '));
+	titleOrText = stripLeadingDatePrefix(titleOrText);
+	// Prefer the longer prose body when the bullet was only a short title line.
+	let text = titleOrText;
+	if (followText) {
+		const followIsProseBody =
+			!text ||
+			followText.length >= text.length + 8 ||
+			/\*\*\d{4}/.test(blockLines[1] || '') ||
+			/^\*\*/.test((blockLines[1] || '').trim());
+		if (followIsProseBody) {
+			text = followText;
+		} else if (!followText.toLowerCase().startsWith(text.toLowerCase().slice(0, 24))) {
+			text = `${text.replace(/[.]+$/, '')}. ${followText}`.replace(/\s+/g, ' ').trim();
+		}
+	}
+	text = text.replace(/\s+/g, ' ').trim();
+	if (!text) return [];
+
+	if (ampersandDates && ampersandDates.length === 2) {
+		const shared = text;
+		return ampersandDates
+			.slice()
+			.sort((a, b) => b.localeCompare(a))
+			.map((d) => {
+				const { eventDate, endDate } = parseTimelineDateLabel(d);
+				return {
+					dateLabel: d,
+					text: shared,
+					sortKey: timelineDateSortKey(eventDate, endDate, d),
+				};
+			});
+	}
+
+	dateLabel = preferConcreteDateLabel(dateLabel, `${titleOrText} ${followText}`);
+	const { eventDate, endDate } = parseTimelineDateLabel(dateLabel);
+	return [
+		{
+			dateLabel,
+			text,
+			sortKey: timelineDateSortKey(eventDate, endDate, dateLabel),
+		},
+	];
+}
+
+/**
+ * Rewrite pasted Timeline / Chronology sections into canonical
+ * `- **DATE** — claim` bullets under `## Timeline` (newest first).
+ * Handles shapes like:
+ *   * 2025-10-06: Short title
+ *   **2025-10-06:** Longer prose body…
+ */
+export function normalizePastedTimelineBullets(summary: string): ReorderSummaryTimelineResult {
+	const src = String(summary || '');
+	if (!src.trim() || !timelineNeedsPasteNormalize(src)) {
+		return {
+			summary: src,
+			changed: false,
+			method: 'none',
+			datedCount: parseSummaryTimelineItems(src).length,
+			alreadySorted: true,
+		};
+	}
+
+	const lines = src.split(/\n/);
+	let spans = findTimelineSectionSpans(lines);
+	if (!spans.length) {
+		const implicit = findImplicitChronologySpan(lines);
+		if (implicit) spans = [implicit];
+	}
+	if (!spans.length) {
+		return {
+			summary: src,
+			changed: false,
+			method: 'none',
+			datedCount: 0,
+			alreadySorted: true,
+		};
+	}
+
+	let anyChanged = false;
+	let totalDated = 0;
+	const out = [...lines];
+
+	for (let si = spans.length - 1; si >= 0; si--) {
+		const span = spans[si]!;
+		const body = lines.slice(span.bodyStart, span.bodyEnd);
+		const blocks = splitTimelineBlocks(body);
+		const milestones: PastedMilestone[] = [];
+		for (const block of blocks) {
+			milestones.push(...parsePastedTimelineMilestone(block.lines));
+		}
+		if (milestones.length < 1) continue;
+		totalDated += milestones.length;
+
+		milestones.sort((a, b) => {
+			if (b.sortKey !== a.sortKey) return b.sortKey - a.sortKey;
+			return a.dateLabel.localeCompare(b.dateLabel);
+		});
+
+		const bulletLines = milestones.map((m) => `- **${m.dateLabel}** — ${m.text}`);
+		const replacement: string[] = [];
+		if (span.headingLineIndex >= 0) {
+			replacement.push('## Timeline', '', ...bulletLines, '');
+			out.splice(
+				span.headingLineIndex,
+				span.bodyEnd - span.headingLineIndex,
+				...replacement,
+			);
+		} else {
+			replacement.push(...bulletLines, '');
+			out.splice(span.bodyStart, span.bodyEnd - span.bodyStart, ...replacement);
+		}
+		anyChanged = true;
+	}
+
+	if (!anyChanged) {
+		return {
+			summary: src,
+			changed: false,
+			method: 'none',
+			datedCount: totalDated,
+			alreadySorted: true,
+		};
+	}
+
+	const next = `${out.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
+	return {
+		summary: next,
+		changed: next.trim() !== src.trim(),
+		method: 'deterministic',
+		datedCount: totalDated,
+		alreadySorted: true,
+	};
+}
+
+/**
  * Ensure Overview Timeline content is newest-first:
- * 0) Promote pasted “Month Day, Year — claim” prose runs into ## Timeline bullets.
- * 1) Deterministic bullet sort when ≥2 dated bullets parse.
- * 2) Ollama rewrite when the section is prose-only / ambiguous (optional).
+ * 0) Normalize pasted `* DATE: title` + bold-date prose into `- **DATE** — text`.
+ * 1) Promote pasted “Month Day, Year — claim” prose runs into ## Timeline bullets.
+ * 2) Deterministic bullet sort when ≥2 dated bullets parse.
+ * 3) Ollama rewrite when the section is prose-only / ambiguous (optional).
  */
 export async function ensureSummaryTimelineNewestFirst(
 	summary: string,
 	options: { useOllama?: boolean; model?: string } = {},
 ): Promise<ReorderSummaryTimelineResult> {
-	const promoted = promoteInlineDatedClaimsToTimeline(summary);
+	const normalized = normalizePastedTimelineBullets(summary);
+	const promoted = promoteInlineDatedClaimsToTimeline(normalized.summary);
 	const deterministic = reorderSummaryTimelineNewestFirst(promoted.summary);
-	if (promoted.changed || deterministic.changed) {
+	if (normalized.changed || promoted.changed || deterministic.changed) {
 		return {
 			summary: deterministic.summary,
 			changed: true,
 			method: 'deterministic',
-			datedCount: Math.max(deterministic.datedCount, promoted.datedCount),
-			alreadySorted: deterministic.alreadySorted && !promoted.changed,
+			datedCount: Math.max(
+				deterministic.datedCount,
+				promoted.datedCount,
+				normalized.datedCount,
+			),
+			alreadySorted: deterministic.alreadySorted && !promoted.changed && !normalized.changed,
 		};
 	}
 
