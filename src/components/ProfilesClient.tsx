@@ -491,7 +491,6 @@ const ENRICHED_DETAIL_FIELDS: Array<{ key: string; label: string }> = [
 	{ key: 'finraDistrict', label: 'FINRA District' },
 	{ key: 'finraApprovedDate', label: 'FINRA Approved' },
 	{ key: 'finraPhone', label: 'Business Phone' },
-	{ key: 'bdSecNumber', label: 'BD SEC#' },
 	{ key: 'iaSecNumber', label: 'IA SEC#' },
 	{ key: 'finraDaysInIndustrySince', label: 'In Industry Since' },
 	{ key: 'finraDaysInIndustry', label: 'Days in Industry' },
