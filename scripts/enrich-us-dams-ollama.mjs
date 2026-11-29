@@ -375,6 +375,33 @@ async function main() {
 	`);
 
 	const startedAt = Date.now();
+	const recentCompletions = [];
+	const RATE_WINDOW_MS = 5 * 60_000;
+	const PAUSE_GAP_MS = 2 * 60_000;
+	const recordCompletion = () => {
+		const now = Date.now();
+		if (recentCompletions.length && now - recentCompletions[recentCompletions.length - 1] > PAUSE_GAP_MS) {
+			recentCompletions.length = 0;
+		}
+		recentCompletions.push(now);
+		while (recentCompletions.length > 30 || (recentCompletions.length > 2 && now - recentCompletions[0] > RATE_WINDOW_MS)) {
+			recentCompletions.shift();
+		}
+	};
+	const computeRatePerMin = () => {
+		const now = Date.now();
+		while (recentCompletions.length > 0 && now - recentCompletions[0] > RATE_WINDOW_MS) {
+			recentCompletions.shift();
+		}
+		if (recentCompletions.length >= 2) {
+			const spanMs = recentCompletions[recentCompletions.length - 1] - recentCompletions[0];
+			if (spanMs >= 3_000) {
+				return Number((((recentCompletions.length - 1) / spanMs) * 60_000).toFixed(1));
+			}
+		}
+		const elapsedMin = Math.max(0.01, (now - startedAt) / 60_000);
+		return Number((processed / elapsedMin).toFixed(1));
+	};
 	let processed = 0;
 	let wikiHits = 0;
 	let errors = 0;
@@ -383,8 +410,7 @@ async function main() {
 	let currentModel = primaryModel;
 
 	const writeMonitor = (state = 'running', persistArchive = false) => {
-		const elapsedMin = Math.max(0.01, (Date.now() - startedAt) / 60_000);
-		const ratePerMin = Number((processed / elapsedMin).toFixed(1));
+		const ratePerMin = computeRatePerMin();
 		const enrichedTotal = alreadyEnriched + processed;
 		const remaining = Math.max(0, totalDams - enrichedTotal);
 		const payload = JSON.stringify(
@@ -506,6 +532,7 @@ async function main() {
 				}
 
 				processed += 1;
+				recordCompletion();
 				if (processed % 10 === 0 || (LIMIT > 0 && processed === LIMIT)) {
 					writeMonitor('running');
 					console.log(`[${processed}] enriched ${row.slug} (p${prio}, model=${modelToUse}, wiki=${wiki ? 'yes' : 'no'}, milestones=${milestones.length})`);

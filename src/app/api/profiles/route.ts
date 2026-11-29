@@ -57,6 +57,34 @@ export async function GET(request: Request) {
 	const limit = Number(url.searchParams.get('limit') || 50);
 	const offset = Number(url.searchParams.get('offset') || 0);
 	const includeStats = url.searchParams.get('stats') !== '0';
+	const isLegacyStatsPoll =
+		url.searchParams.get('stats') === '1' &&
+		limit === 1 &&
+		offset === 0 &&
+		!q &&
+		typeRaw === 'all' &&
+		!tagRaw &&
+		!statusRaw &&
+		!corpus &&
+		!geo &&
+		!countryCode;
+	const statsOnly =
+		url.searchParams.get('statsOnly') === '1' ||
+		url.searchParams.get('statsOnly') === 'true' ||
+		isLegacyStatsPoll;
+
+	if (statsOnly) {
+		try {
+			const stats = getProfileStats();
+			return NextResponse.json(
+				{ ok: true, profiles: [], total: stats.totalProfiles, stats },
+				{ headers: { 'Cache-Control': 'no-store' } },
+			);
+		} catch (error: unknown) {
+			const message = error instanceof Error ? error.message : String(error);
+			return NextResponse.json({ ok: false, error: message }, { status: 500 });
+		}
+	}
 
 	const profileType =
 		typeRaw === 'all' || typeRaw === 'actors' || typeRaw === 'narratives'

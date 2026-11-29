@@ -1021,12 +1021,17 @@ async function main() {
 
 					// Location
 					const geoLabel = [rec.county, rec.stateAbbrev].filter(Boolean).join(', ');
+					const fullLocationRaw =
+						[rec.locationDesc, rec.county, rec.stateName].filter(Boolean).join(', ') ||
+						geoLabel ||
+						rec.stateName ||
+						'United States';
 					const geoKey = normalizeText(`${rec.county || ''} ${rec.stateAbbrev || ''} us`);
 					if (geoLabel || rec.lat != null) {
 						insertLoc.run(
 							crypto.randomUUID(),
 							profileId,
-							geoLabel || rec.stateName || 'United States',
+							fullLocationRaw,
 							null,
 							rec.county || null,
 							rec.stateAbbrev || null,

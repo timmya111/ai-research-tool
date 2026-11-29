@@ -149,8 +149,8 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
 	return null;
 }
 
-function googleMapsCoordUrl(lat: number, lon: number): string {
-	return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lon}`)}`;
+function googleMapsCoordUrl(lat: number, lon: number, zoom = 7.5): string {
+	return `https://www.google.com/maps/place/${lat},${lon}/@${lat},${lon},${zoom}z/data=!4m4!3m3!8m2!3d${lat}!4d${lon}`;
 }
 
 function getProfilePrimaryCoords(detail: ProfileDetail): { lat: number; lon: number } | null {
@@ -5216,7 +5216,7 @@ export default function ProfilesClient({
 				setTotalProfiles(entries.length);
 				// Keep global stats fresh without changing the history list source
 				try {
-					const statsRes = await fetch('/api/profiles?limit=1&stats=1', { cache: 'no-store' });
+					const statsRes = await fetch('/api/profiles?statsOnly=1', { cache: 'no-store' });
 					const statsData = await statsRes.json();
 					if (statsRes.ok && statsData?.ok && statsData.stats) {
 						setStats(statsData.stats as ProfileStats);
@@ -6012,7 +6012,7 @@ export default function ProfilesClient({
 		const refreshStats = async () => {
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 			try {
-				const res = await fetch('/api/profiles?limit=1&stats=1', { cache: 'no-store' });
+				const res = await fetch('/api/profiles?statsOnly=1', { cache: 'no-store' });
 				const data = await res.json();
 				if (!cancelled && res.ok && data?.ok && data.stats) {
 					setStats(data.stats as ProfileStats);
