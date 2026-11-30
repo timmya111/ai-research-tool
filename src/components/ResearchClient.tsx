@@ -99,8 +99,7 @@ const ChatMarkdown = dynamic(() => import('@/components/ChatMarkdown'), {
 const LS_REMEMBER = 'research.persistChat';
 const LS_FETCHES = 'research.persistFetches';
 const LS_RAG = 'research.ragAuto';
-/** Collapsible block under KnowledgePanel (toggles, model, canvas, suggested questions). */
-const LS_BELOW_KNOWLEDGE = 'research.belowKnowledgeOpen.v2';
+
 
 function extractChartUrls(toolTrace: unknown, answer?: string): string[] {
 	const urls: string[] = [];
@@ -174,7 +173,13 @@ function writeFlag(key: string, projectId: string | null, value: boolean) {
 	}
 }
 
-export default function ResearchClient() {
+type ResearchClientProps = {
+	/** `popup` strips site header/nav for a chrome-less window.open chat. */
+	variant?: 'page' | 'popup';
+};
+
+export default function ResearchClient({ variant = 'page' }: ResearchClientProps) {
+	const isPopup = variant === 'popup';
 	const [status, setStatus] = useState<StatusPayload | null>(null);
 	const [autoMode, setAutoMode] = useState(true);
 	const [model, setModel] = useState(DEFAULT_RESEARCH_MODEL);
@@ -189,9 +194,10 @@ export default function ResearchClient() {
 	const [sessionMeta, setSessionMeta] = useState<{ id: string; createdAt: string } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	/** Sticky Q&A panel that fills the viewport above the ask bar. */
-	const [chatExpanded, setChatExpanded] = useState(false);
 	const chatScrollRef = useRef<HTMLDivElement | null>(null);
+	/** Knowledge + options drawer opened from the icon under Ask. */
+	/** Always starts closed; not restored from localStorage. */
+	const [controlsOpen, setControlsOpen] = useState(false);
 	const [toolTrace, setToolTrace] = useState<unknown[] | null>(null);
 	const [lastRoute, setLastRoute] = useState<{
 		mode?: string;
@@ -229,27 +235,12 @@ export default function ResearchClient() {
 		toolTrace: unknown[];
 	} | null>(null);
 	const [savingFetches, setSavingFetches] = useState(false);
-	/** Options / suggested questions under knowledge store; closed by default, remembered in localStorage. */
-	const [belowKnowledgeOpen, setBelowKnowledgeOpen] = useState(false);
 	const [suggestedExamples, setSuggestedExamples] = useState<SuggestedExampleGroups | null>(null);
 	const [suggestedExamplesError, setSuggestedExamplesError] = useState<string | null>(null);
 	const liveWindowRef = useRef<Window | null>(null);
 
 	useEffect(() => {
-		const timer = window.setTimeout(() => {
-			try {
-				const v = window.localStorage.getItem(LS_BELOW_KNOWLEDGE);
-				if (v === '0') setBelowKnowledgeOpen(false);
-				else if (v === '1') setBelowKnowledgeOpen(true);
-			} catch {
-				/* ignore */
-			}
-		}, 0);
-		return () => window.clearTimeout(timer);
-	}, []);
-
-	useEffect(() => {
-		if (!belowKnowledgeOpen || suggestedExamples) return;
+		if (!controlsOpen || suggestedExamples) return;
 		let cancelled = false;
 		void import('@/lib/research/suggestedExamples')
 			.then((module) => {
@@ -265,18 +256,10 @@ export default function ResearchClient() {
 		return () => {
 			cancelled = true;
 		};
-	}, [belowKnowledgeOpen, suggestedExamples]);
+	}, [controlsOpen, suggestedExamples]);
 
-	const toggleBelowKnowledge = useCallback(() => {
-		setBelowKnowledgeOpen((prev) => {
-			const next = !prev;
-			try {
-				window.localStorage.setItem(LS_BELOW_KNOWLEDGE, next ? '1' : '0');
-			} catch {
-				/* ignore */
-			}
-			return next;
-		});
+	const toggleControls = useCallback(() => {
+		setControlsOpen((prev) => !prev);
 	}, []);
 
 	const preferredModels = useMemo(() => {
@@ -297,11 +280,11 @@ export default function ResearchClient() {
 
 	useEffect(() => {
 		const prev = document.title;
-		document.title = 'AI Research Tool';
+		document.title = isPopup ? 'AI Chat' : 'AI Research Tool';
 		return () => {
 			document.title = prev;
 		};
-	}, []);
+	}, [isPopup]);
 
 	/** Load durable chat session from `.data/chat-sessions/current.json`. */
 	useEffect(() => {
@@ -846,21 +829,16 @@ export default function ResearchClient() {
 		const el = chatScrollRef.current;
 		if (!el) return;
 		el.scrollTop = el.scrollHeight;
-	}, [history, busy, chatExpanded]);
+	}, [history, busy]);
 
 	useEffect(() => {
-		if (!chatExpanded) return;
+		if (!controlsOpen) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') setChatExpanded(false);
+			if (e.key === 'Escape') setControlsOpen(false);
 		};
 		window.addEventListener('keydown', onKey);
-		const prev = document.body.style.overflow;
-		document.body.style.overflow = 'hidden';
-		return () => {
-			window.removeEventListener('keydown', onKey);
-			document.body.style.overflow = prev;
-		};
-	}, [chatExpanded]);
+		return () => window.removeEventListener('keydown', onKey);
+	}, [controlsOpen]);
 
 	const askForm = (
 		<form
@@ -948,6 +926,7 @@ export default function ResearchClient() {
 						ref={attachRef}
 						projectId={projectId}
 						disabled={busy || !sessionReady}
+						hideButton
 						onAttached={onAttachedToAsk}
 						onBusyChange={setAttachBusy}
 						onError={(message) => {
@@ -966,6 +945,21 @@ export default function ResearchClient() {
 					>
 						{busy ? '…' : attachBusy ? 'OCR' : 'Ask'}
 					</button>
+					<button
+						type="button"
+						aria-label={controlsOpen ? 'Hide control panel' : 'Open control panel'}
+						aria-expanded={controlsOpen}
+						aria-controls="research-chat-controls"
+						title="Knowledge, options & suggested questions"
+						onClick={toggleControls}
+						className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border text-base leading-none ${
+							controlsOpen
+								? 'border-[#F97316]/55 bg-[#F97316]/20 text-[#FFEDD5]'
+								: 'border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'
+						}`}
+					>
+						⚙
+					</button>
 				</div>
 			</div>
 		</form>
@@ -973,23 +967,7 @@ export default function ResearchClient() {
 
 	const chatPanel = (
 		<section
-			className={
-				chatExpanded
-					? `relative z-40 flex flex-col border-b ${PANEL_DIVIDER} ${PANEL_BG}`
-					: `relative mb-3 flex min-h-[280px] flex-col ${PANEL_OUTLINE}`
-			}
-			style={
-				chatExpanded
-					? {
-							position: 'fixed',
-							top: 0,
-							left: 0,
-							right: 0,
-							bottom: 'calc(5.75rem + env(safe-area-inset-bottom, 0px))',
-							zIndex: 40,
-						}
-					: undefined
-			}
+			className={`relative flex min-h-0 flex-1 flex-col border ${PANEL_OUTLINE} ${PANEL_BG}`}
 			{...chatDropHandlers}
 		>
 			{dragOverChat ? (
@@ -1034,25 +1012,11 @@ export default function ResearchClient() {
 					>
 						New session
 					</button>
-					<button
-						type="button"
-						onClick={() => setChatExpanded((v) => !v)}
-						title={chatExpanded ? 'Exit full-height chat (Esc)' : 'Make chat sticky and full height'}
-						aria-pressed={chatExpanded}
-						className={`cursor-pointer px-2 py-1 text-[11px] font-semibold ${CONTROL_BTN}`}
-					>
-						{chatExpanded ? 'Exit full height' : 'Full height'}
-					</button>
 				</div>
 			</div>
 			<div
 				ref={chatScrollRef}
-				className="flex flex-col gap-3 overflow-y-auto px-3 py-3"
-				style={
-					chatExpanded
-						? { flex: '1 1 auto', minHeight: 0, height: '100%' }
-						: { minHeight: 240, maxHeight: 'min(60vh, 560px)' }
-				}
+				className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3"
 			>
 				{history.length === 0 ? (
 					<p className="m-0 opacity-60">
@@ -1124,42 +1088,43 @@ export default function ResearchClient() {
 	);
 
 	return (
-		<div className={`min-h-dvh ${PANEL_BG}`}>
-		<main className={`mx-auto max-w-[920px] px-4 py-5 pb-[calc(7.5rem+env(safe-area-inset-bottom))] ${PANEL_BG}`}>
-			<header className="mb-4">
-				<div className="flex flex-wrap items-center justify-between gap-3">
-					<p className="m-0 text-[13px] opacity-70">local only · Ollama</p>
-					<div className="flex items-center gap-2">
-						<Link
-							href="/profiles"
-							className={`px-2.5 py-1 text-xs font-semibold no-underline ${CONTROL_BTN}`}
-						>
-							Profiles &amp; Alignment
-							{status?.profiles?.totalProfiles != null
-								? ` (${status.profiles.totalProfiles.toLocaleString()})`
-								: ''}{' '}
-							→
-						</Link>
-						<ThemeToggle />
+		<div className={`flex h-dvh flex-col overflow-hidden ${PANEL_BG}`}>
+		<main
+			className={`mx-auto flex min-h-0 w-full max-w-[920px] flex-1 flex-col px-4 ${PANEL_BG} ${
+				isPopup ? 'pt-2' : 'pt-4'
+			}`}
+		>
+			{isPopup ? null : (
+				<header className="mb-4">
+					<div className="flex flex-wrap items-center justify-between gap-3">
+						<p className="m-0 text-[13px] opacity-70">local only · Ollama</p>
+						<div className="flex items-center gap-2">
+							<Link
+								href="/profiles"
+								className={`px-2.5 py-1 text-xs font-semibold no-underline ${CONTROL_BTN}`}
+							>
+								Profiles &amp; Alignment
+								{status?.profiles?.totalProfiles != null
+									? ` (${status.profiles.totalProfiles.toLocaleString()})`
+									: ''}{' '}
+								→
+							</Link>
+							<ThemeToggle />
+						</div>
 					</div>
-				</div>
-				<h1 className="my-1.5 text-[24px] font-semibold tracking-tight">AI Research Tool</h1>
-				<p className="m-0 max-w-4xl text-xs leading-relaxed opacity-80">
-					Query local <strong>Bryan County</strong> OKCountyRecords filings (2016→current): grantor, grantee,
-					legal, book/pages, charts, and detail URLs. Connect the <strong>FINRA/SEC canvas</strong> and use{' '}
-					<strong>CRD ↔ deed / unclaimed names</strong> to hunt shared name patterns. Select the Bryan
-					project, turn on <strong>Auto-retrieve</strong>, then pick a suggested question below.
-				</p>
-			</header>
+					<h1 className="my-1.5 text-[24px] font-semibold tracking-tight">AI Research Tool</h1>
+					<p className="m-0 max-w-4xl text-xs leading-relaxed opacity-80">
+						Query local <strong>Bryan County</strong> OKCountyRecords filings (2016→current): grantor, grantee,
+						legal, book/pages, charts, and detail URLs. Connect the <strong>FINRA/SEC canvas</strong> and use{' '}
+						<strong>CRD ↔ deed / unclaimed names</strong> to hunt shared name patterns. Select the Bryan
+						project, turn on <strong>Auto-retrieve</strong>, then pick a suggested question below.
+					</p>
+				</header>
+			)}
 
-			<OllamaStatusBar />
-
-			<KnowledgePanel
-				knowledgeStatus={status?.knowledge}
-				projectId={projectId}
-				onProjectIdChange={setProjectId}
-				refreshToken={knowledgeRefreshToken}
-			/>
+			<div className="shrink-0">
+				<OllamaStatusBar />
+			</div>
 
 			{fetchToast ? (
 				<section className={`mb-4 flex flex-wrap items-center gap-3 px-3 py-2.5 text-sm ${NOTICE_STRIP}`}>
@@ -1185,396 +1150,12 @@ export default function ResearchClient() {
 				</section>
 			) : null}
 
-			<section className={`mb-4 overflow-hidden ${PANEL_OUTLINE}`}>
-				<button
-					type="button"
-					onClick={toggleBelowKnowledge}
-					aria-expanded={belowKnowledgeOpen}
-					aria-controls="research-options-panel"
-					className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-3 py-2.5 text-left text-sm font-semibold text-[#e8eeff]"
-				>
-					<span>Options &amp; suggested questions</span>
-					<span className="text-xs font-normal opacity-70">
-						{belowKnowledgeOpen ? 'Hide' : 'Show'}
-					</span>
-				</button>
-				{belowKnowledgeOpen ? (
-					<div
-						id="research-options-panel"
-						className={`space-y-3 border-t px-3 py-3 ${PANEL_DIVIDER}`}
-					>
-						<section className={`space-y-2 px-3 py-2.5 ${NOTICE_STRIP}`}>
-							<p className="m-0 text-xs font-semibold text-[#e8eeff]">
-								Disk retention — toggles write research (including FINRA-related Q&amp;A) to local disk
-								under the active project
-								{status?.knowledge?.path ? (
-									<>
-										{' '}
-										(<code className="text-[0.95em]">{status.knowledge.path}</code>)
-									</>
-								) : null}
-								. Defaults stay off.
-							</p>
-							{!projectId ? (
-								<p className="m-0 text-xs opacity-80">
-									Select a project above to enable remember / save toggles.
-								</p>
-							) : null}
-							<div className="flex flex-wrap gap-x-4 gap-y-2">
-								<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
-									<input
-										type="checkbox"
-										checked={persistChat}
-										disabled={togglesDisabled}
-										onChange={(e) => {
-											const on = e.target.checked;
-											setPersistChat(on);
-											writeFlag(LS_REMEMBER, projectId, on);
-										}}
-										className="h-[15px] w-[15px]"
-									/>
-									<span>Remember answers</span>
-									<span className="font-normal opacity-70">save Q+A (+ tools) after each ask</span>
-								</label>
-								<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
-									<input
-										type="checkbox"
-										checked={persistFetches}
-										disabled={togglesDisabled}
-										onChange={(e) => {
-											const on = e.target.checked;
-											setPersistFetches(on);
-											writeFlag(LS_FETCHES, projectId, on);
-										}}
-										className="h-[15px] w-[15px]"
-									/>
-									<span>Save successful fetches</span>
-									<span className="font-normal opacity-70">index fetch_url bodies</span>
-								</label>
-								<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
-									<input
-										type="checkbox"
-										checked={ragAuto}
-										disabled={togglesDisabled}
-										onChange={(e) => {
-											const on = e.target.checked;
-											setRagAuto(on);
-											writeFlag(LS_RAG, projectId, on);
-										}}
-										className="h-[15px] w-[15px]"
-									/>
-									<span>Auto-retrieve</span>
-									<span className="font-normal opacity-70">inject local snippets before answering</span>
-								</label>
-							</div>
-						</section>
-
-						<label
-							className={`flex cursor-pointer select-none items-center gap-2.5 px-3 py-2.5 text-sm font-semibold ${
-								aboutNodeGraph ? 'border border-[#F97316]/45 bg-[#F97316]/15' : INNER_SURFACE
-							}`}
-						>
-							<input
-								type="checkbox"
-								checked={aboutNodeGraph}
-								onChange={(e) => setAboutNodeGraph(e.target.checked)}
-								disabled={busy}
-								className="h-4 w-4"
-							/>
-							<span>Question about node graph</span>
-							<span className="text-xs font-normal opacity-70">
-								{aboutNodeGraph
-									? 'Attaches live/pasted canvas · uses inspect_canvas_graph'
-									: 'Off · leave unchecked for CRD / firm roster / BrokerCheck'}
-							</span>
-						</label>
-
-						<section className={`flex flex-wrap items-center gap-3 p-3 ${INNER_SURFACE}`}>
-							<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
-								<input
-									type="checkbox"
-									checked={autoMode}
-									onChange={(e) => {
-										const on = e.target.checked;
-										setAutoMode(on);
-										if (on) setShowAdvancedModel(false);
-									}}
-									disabled={busy}
-									className="h-[15px] w-[15px]"
-								/>
-								<span>Auto model</span>
-								<span className="font-normal opacity-70">
-									{autoMode ? 'one GPU-resident model, no planner swap' : 'manual override'}
-								</span>
-							</label>
-							{!autoMode || showAdvancedModel ? (
-								<label className="flex items-center gap-2">
-									<span className="text-[13px] opacity-80">Model</span>
-									<select
-										value={model}
-										onChange={(e) => {
-											setModel(e.target.value);
-											setAutoMode(false);
-										}}
-										disabled={busy}
-										className={`min-w-[180px] px-2 py-1.5 ${CONTROL_INPUT}`}
-									>
-										{preferredModels.map((m) => (
-											<option key={m} value={m}>
-												{m}
-											</option>
-										))}
-									</select>
-								</label>
-							) : (
-								<button
-									type="button"
-									onClick={() => {
-										setShowAdvancedModel(true);
-										setAutoMode(false);
-									}}
-									disabled={busy}
-									className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
-								>
-									Advanced…
-								</button>
-							)}
-							<span className="text-[13px] opacity-75">
-								{status == null
-									? 'Checking Ollama…'
-									: status.ok
-										? `Ollama ok · ${status.models?.length || 0} free models`
-										: `Ollama unreachable: ${status.error || 'unknown error'}`}
-							</span>
-							<span className="text-[13px] opacity-75">{canvasInfo}</span>
-							{lastRoute?.model ? (
-								<span className="max-w-full text-xs opacity-85">
-									Last route:{' '}
-									{lastRoute.pipeline === 'multi'
-										? `Auto multi → ${(lastRoute.workers || []).map((w) => `${w.role}:${w.model}`).join(' + ')} → merge:${lastRoute.mergeModel || lastRoute.model}`
-										: lastRoute.mode === 'auto'
-											? `Auto → ${lastRoute.model}`
-											: lastRoute.model}
-									{lastRoute.reason ? ` · ${lastRoute.reason}` : ''}
-								</span>
-							) : null}
-							<button
-								type="button"
-								onClick={connectLiveGraph}
-								disabled={busy}
-								className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
-							>
-								Connect live graph
-							</button>
-							<button
-								type="button"
-								onClick={() => void refreshCanvasInfo()}
-								disabled={busy}
-								className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
-							>
-								Refresh canvas
-							</button>
-							<button
-								type="button"
-								onClick={() => setShowPaste((v) => !v)}
-								disabled={busy}
-								className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
-							>
-								{showPaste ? 'Hide paste' : 'Paste snapshot'}
-							</button>
-						</section>
-
-						{showPaste ? (
-							<section className={`p-3 ${INNER_SURFACE}`}>
-								<p className="mb-2 text-xs opacity-70">
-									Paste canvas snapshot JSON from the live app (Copy canvas for research), then Apply.
-								</p>
-								<textarea
-									value={pastedJson}
-									onChange={(e) => setPastedJson(e.target.value)}
-									rows={5}
-									placeholder='{"nodeCount":…,"nodes":[…],…}'
-									className={`mb-2 w-full resize-y p-2 font-mono text-xs ${CONTROL_INPUT}`}
-								/>
-								<button
-									type="button"
-									onClick={applyPastedJson}
-									className={`cursor-pointer px-2.5 py-1.5 text-xs font-semibold ${CONTROL_BTN}`}
-								>
-									Apply pasted snapshot
-								</button>
-							</section>
-						) : null}
-
-						{!suggestedExamples ? (
-							<p
-								role={suggestedExamplesError ? 'alert' : 'status'}
-								className="m-0 px-3 py-3 text-xs opacity-70"
-							>
-								{suggestedExamplesError
-									? `Could not load suggested questions: ${suggestedExamplesError}`
-									: 'Loading suggested questions…'}
-							</p>
-						) : null}
-						<section className={`px-3 py-3 ${INNER_SURFACE}`}>
-							<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-								<p className="m-0 text-sm font-semibold text-[#e8eeff]">
-									Suggested research questions
-								</p>
-								<p className="m-0 text-[11px] opacity-70">
-									Click to ask · Auto-retrieve on · Bryan project · CRD chip also captures canvas
-								</p>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								{suggestedExamples?.bryan.map((example) => (
-									<button
-										key={example.label}
-										type="button"
-										disabled={busy}
-										title={example.question}
-										onClick={() => void applyBryanExample(example)}
-										className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${
-											example.useCanvas ? CHIP_ACCENT : CHIP
-										}`}
-									>
-										{example.label}
-									</button>
-								))}
-							</div>
-							<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
-								<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-									<p className="m-0 text-sm font-semibold text-[#e8eeff]">
-										Oklahoma / Texas seismic (USGS)
-									</p>
-									<p className="m-0 text-[11px] opacity-70">
-										Select project <strong>OK TX Seismic</strong> · Auto-retrieve on · M≥2.5 since 2016
-									</p>
-								</div>
-								<div className="flex flex-wrap gap-2">
-									{suggestedExamples?.seismic.map((example) => (
-										<button
-											key={example.label}
-											type="button"
-											disabled={busy}
-											title={example.question}
-											onClick={() => void applyBryanExample(example)}
-											className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
-										>
-											{example.label}
-										</button>
-									))}
-								</div>
-							</div>
-							<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
-								<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-									<p className="m-0 text-sm font-semibold text-[#e8eeff]">
-										Oklahoma / Texas tornadoes (SPC + NCEI)
-									</p>
-									<p className="m-0 text-[11px] opacity-70">
-										Select project <strong>OK TX Tornadoes</strong> · Auto-retrieve on · since 2016
-									</p>
-								</div>
-								<div className="flex flex-wrap gap-2">
-									{suggestedExamples?.tornado.map((example) => (
-										<button
-											key={example.label}
-											type="button"
-											disabled={busy}
-											title={example.question}
-											onClick={() => void applyBryanExample(example)}
-											className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
-										>
-											{example.label}
-										</button>
-									))}
-								</div>
-							</div>
-							<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
-								<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-									<p className="m-0 text-sm font-semibold text-[#e8eeff]">
-										Research Drive (OCR / family records)
-									</p>
-									<p className="m-0 text-[11px] opacity-70">
-										Selects project <strong>Research Drive</strong> · Auto-retrieve on · Ella Macek /
-										Fort Bend
-									</p>
-								</div>
-								<div className="flex flex-wrap gap-2">
-									{suggestedExamples?.researchDrive.map((example) => (
-										<button
-											key={example.label}
-											type="button"
-											disabled={busy}
-											title={example.question}
-											onClick={() => void applyBryanExample(example)}
-											className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
-										>
-											{example.label}
-										</button>
-									))}
-								</div>
-							</div>
-						</section>
-					</div>
-				) : null}
-			</section>
-
-			{/* Opaque scrim so page body (header, knowledge, chips) cannot show through. */}
-			{chatExpanded ? (
-				<div
-					aria-hidden="true"
-					onClick={() => setChatExpanded(false)}
-					className={PANEL_BG}
-					style={{
-						position: 'fixed',
-						inset: 0,
-						zIndex: 35,
-						opacity: 1,
-					}}
-				/>
-			) : null}
-			{/* Spacer keeps page scroll position when chat is pulled into the overlay. */}
-			{chatExpanded ? (
-				<div
-					aria-hidden="true"
-					className={`mb-3 min-h-[280px] border border-dashed px-3 py-6 text-center text-xs opacity-60 ${PANEL_OUTLINE}`}
-				>
-					Q&amp;A is in full-height mode. Use <strong>Exit full height</strong> or Esc to restore the inline
-					panel.
-				</div>
-			) : null}
-			{chatPanel}
-
-			{workerTraces && workerTraces.length > 0 ? (
-				<details className="mt-4">
-					<summary className="cursor-pointer">Worker traces ({workerTraces.length})</summary>
-					<pre className={`overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
-						{JSON.stringify(
-							(workerTraces as Array<Record<string, unknown>>).map((w) => ({
-								id: w.id,
-								role: w.role,
-								model: w.model,
-								answer: w.answer,
-								tools: Array.isArray(w.toolTrace) ? w.toolTrace.length : 0,
-							})),
-							null,
-							2,
-						)}
-					</pre>
-				</details>
-			) : null}
-
-			{toolTrace && toolTrace.length > 0 ? (
-				<details className="mt-4">
-					<summary className="cursor-pointer">Tool trace ({toolTrace.length})</summary>
-					<pre className={`overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
-						{JSON.stringify(toolTrace, null, 2)}
-					</pre>
-				</details>
-			) : null}
+			<div className="flex min-h-0 flex-1 flex-col pt-2">
+				{chatPanel}
+			</div>
 
 			<div
-				className={`fixed inset-x-0 bottom-0 z-50 border-t px-4 pt-3 backdrop-blur ${PANEL_DIVIDER}`}
+				className={`relative z-50 shrink-0 border-t px-4 pt-3 backdrop-blur ${PANEL_DIVIDER}`}
 				style={{
 					paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))',
 					background: 'var(--app-ask-bar-bg)',
@@ -1582,6 +1163,378 @@ export default function ResearchClient() {
 				}}
 				{...askDropHandlers}
 			>
+				{controlsOpen ? (
+					<div
+						id="research-chat-controls"
+						className={`absolute inset-x-0 bottom-full z-40 mx-auto mb-2 max-h-[min(62vh,720px)] w-full max-w-[920px] overflow-y-auto rounded-lg border px-3 py-3 shadow-2xl ${PANEL_OUTLINE} ${PANEL_BG}`}
+						style={{ boxShadow: 'var(--app-ask-bar-shadow)' }}
+					>
+						<div className="mb-2 flex items-center justify-between gap-2">
+							<p className="m-0 text-sm font-semibold text-[#e8eeff]">Control panel</p>
+							<button
+								type="button"
+								onClick={() => setControlsOpen(false)}
+								className={`cursor-pointer px-2 py-1 text-[11px] font-semibold ${CONTROL_BTN}`}
+							>
+								Close
+							</button>
+						</div>
+						<KnowledgePanel
+							knowledgeStatus={status?.knowledge}
+							projectId={projectId}
+							onProjectIdChange={setProjectId}
+							refreshToken={knowledgeRefreshToken}
+							embedded
+						/>
+						<div className={`mt-3 space-y-3 border-t pt-3 ${PANEL_DIVIDER}`}>
+							<p className="m-0 text-sm font-semibold text-[#e8eeff]">Options &amp; suggested questions</p>
+
+					<section className={`space-y-2 px-3 py-2.5 ${NOTICE_STRIP}`}>
+						<p className="m-0 text-xs font-semibold text-[#e8eeff]">
+							Disk retention — toggles write research (including FINRA-related Q&amp;A) to local disk
+							under the active project
+							{status?.knowledge?.path ? (
+								<>
+									{' '}
+									(<code className="text-[0.95em]">{status.knowledge.path}</code>)
+								</>
+							) : null}
+							. Defaults stay off.
+						</p>
+						{!projectId ? (
+							<p className="m-0 text-xs opacity-80">
+								Select a project above to enable remember / save toggles.
+							</p>
+						) : null}
+						<div className="flex flex-wrap gap-x-4 gap-y-2">
+							<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
+								<input
+									type="checkbox"
+									checked={persistChat}
+									disabled={togglesDisabled}
+									onChange={(e) => {
+										const on = e.target.checked;
+										setPersistChat(on);
+										writeFlag(LS_REMEMBER, projectId, on);
+									}}
+									className="h-[15px] w-[15px]"
+								/>
+								<span>Remember answers</span>
+								<span className="font-normal opacity-70">save Q+A (+ tools) after each ask</span>
+							</label>
+							<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
+								<input
+									type="checkbox"
+									checked={persistFetches}
+									disabled={togglesDisabled}
+									onChange={(e) => {
+										const on = e.target.checked;
+										setPersistFetches(on);
+										writeFlag(LS_FETCHES, projectId, on);
+									}}
+									className="h-[15px] w-[15px]"
+								/>
+								<span>Save successful fetches</span>
+								<span className="font-normal opacity-70">index fetch_url bodies</span>
+							</label>
+							<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
+								<input
+									type="checkbox"
+									checked={ragAuto}
+									disabled={togglesDisabled}
+									onChange={(e) => {
+										const on = e.target.checked;
+										setRagAuto(on);
+										writeFlag(LS_RAG, projectId, on);
+									}}
+									className="h-[15px] w-[15px]"
+								/>
+								<span>Auto-retrieve</span>
+								<span className="font-normal opacity-70">inject local snippets before answering</span>
+							</label>
+						</div>
+					</section>
+
+					<label
+						className={`flex cursor-pointer select-none items-center gap-2.5 px-3 py-2.5 text-sm font-semibold ${
+							aboutNodeGraph ? 'border border-[#F97316]/45 bg-[#F97316]/15' : INNER_SURFACE
+						}`}
+					>
+						<input
+							type="checkbox"
+							checked={aboutNodeGraph}
+							onChange={(e) => setAboutNodeGraph(e.target.checked)}
+							disabled={busy}
+							className="h-4 w-4"
+						/>
+						<span>Question about node graph</span>
+						<span className="text-xs font-normal opacity-70">
+							{aboutNodeGraph
+								? 'Attaches live/pasted canvas · uses inspect_canvas_graph'
+								: 'Off · leave unchecked for CRD / firm roster / BrokerCheck'}
+						</span>
+					</label>
+
+					<section className={`flex flex-wrap items-center gap-3 p-3 ${INNER_SURFACE}`}>
+						<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
+							<input
+								type="checkbox"
+								checked={autoMode}
+								onChange={(e) => {
+									const on = e.target.checked;
+									setAutoMode(on);
+									if (on) setShowAdvancedModel(false);
+								}}
+								disabled={busy}
+								className="h-[15px] w-[15px]"
+							/>
+							<span>Auto model</span>
+							<span className="font-normal opacity-70">
+								{autoMode ? 'one GPU-resident model, no planner swap' : 'manual override'}
+							</span>
+						</label>
+						{!autoMode || showAdvancedModel ? (
+							<label className="flex items-center gap-2">
+								<span className="text-[13px] opacity-80">Model</span>
+								<select
+									value={model}
+									onChange={(e) => {
+										setModel(e.target.value);
+										setAutoMode(false);
+									}}
+									disabled={busy}
+									className={`min-w-[180px] px-2 py-1.5 ${CONTROL_INPUT}`}
+								>
+									{preferredModels.map((m) => (
+										<option key={m} value={m}>
+											{m}
+										</option>
+									))}
+								</select>
+							</label>
+						) : (
+							<button
+								type="button"
+								onClick={() => {
+									setShowAdvancedModel(true);
+									setAutoMode(false);
+								}}
+								disabled={busy}
+								className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
+							>
+								Advanced…
+							</button>
+						)}
+						<span className="text-[13px] opacity-75">
+							{status == null
+								? 'Checking Ollama…'
+								: status.ok
+									? `Ollama ok · ${status.models?.length || 0} free models`
+									: `Ollama unreachable: ${status.error || 'unknown error'}`}
+						</span>
+						<span className="text-[13px] opacity-75">{canvasInfo}</span>
+						{lastRoute?.model ? (
+							<span className="max-w-full text-xs opacity-85">
+								Last route:{' '}
+								{lastRoute.pipeline === 'multi'
+									? `Auto multi → ${(lastRoute.workers || []).map((w) => `${w.role}:${w.model}`).join(' + ')} → merge:${lastRoute.mergeModel || lastRoute.model}`
+									: lastRoute.mode === 'auto'
+										? `Auto → ${lastRoute.model}`
+										: lastRoute.model}
+								{lastRoute.reason ? ` · ${lastRoute.reason}` : ''}
+							</span>
+						) : null}
+						<button
+							type="button"
+							onClick={connectLiveGraph}
+							disabled={busy}
+							className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
+						>
+							Connect live graph
+						</button>
+						<button
+							type="button"
+							onClick={() => void refreshCanvasInfo()}
+							disabled={busy}
+							className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
+						>
+							Refresh canvas
+						</button>
+						<button
+							type="button"
+							onClick={() => setShowPaste((v) => !v)}
+							disabled={busy}
+							className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
+						>
+							{showPaste ? 'Hide paste' : 'Paste snapshot'}
+						</button>
+					</section>
+
+					{showPaste ? (
+						<section className={`p-3 ${INNER_SURFACE}`}>
+							<p className="mb-2 text-xs opacity-70">
+								Paste canvas snapshot JSON from the live app (Copy canvas for research), then Apply.
+							</p>
+							<textarea
+								value={pastedJson}
+								onChange={(e) => setPastedJson(e.target.value)}
+								rows={5}
+								placeholder='{"nodeCount":…,"nodes":[…],…}'
+								className={`mb-2 w-full resize-y p-2 font-mono text-xs ${CONTROL_INPUT}`}
+							/>
+							<button
+								type="button"
+								onClick={applyPastedJson}
+								className={`cursor-pointer px-2.5 py-1.5 text-xs font-semibold ${CONTROL_BTN}`}
+							>
+								Apply pasted snapshot
+							</button>
+						</section>
+					) : null}
+
+					{!suggestedExamples ? (
+						<p
+							role={suggestedExamplesError ? 'alert' : 'status'}
+							className="m-0 px-3 py-3 text-xs opacity-70"
+						>
+							{suggestedExamplesError
+								? `Could not load suggested questions: ${suggestedExamplesError}`
+								: 'Loading suggested questions…'}
+						</p>
+					) : null}
+					<section className={`px-3 py-3 ${INNER_SURFACE}`}>
+						<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+							<p className="m-0 text-sm font-semibold text-[#e8eeff]">
+								Suggested research questions
+							</p>
+							<p className="m-0 text-[11px] opacity-70">
+								Click to ask · Auto-retrieve on · Bryan project · CRD chip also captures canvas
+							</p>
+						</div>
+						<div className="flex flex-wrap gap-2">
+							{suggestedExamples?.bryan.map((example) => (
+								<button
+									key={example.label}
+									type="button"
+									disabled={busy}
+									title={example.question}
+									onClick={() => void applyBryanExample(example)}
+									className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${
+										example.useCanvas ? CHIP_ACCENT : CHIP
+									}`}
+								>
+									{example.label}
+								</button>
+							))}
+						</div>
+						<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
+							<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+								<p className="m-0 text-sm font-semibold text-[#e8eeff]">
+									Oklahoma / Texas seismic (USGS)
+								</p>
+								<p className="m-0 text-[11px] opacity-70">
+									Select project <strong>OK TX Seismic</strong> · Auto-retrieve on · M≥2.5 since 2016
+								</p>
+							</div>
+							<div className="flex flex-wrap gap-2">
+								{suggestedExamples?.seismic.map((example) => (
+									<button
+										key={example.label}
+										type="button"
+										disabled={busy}
+										title={example.question}
+										onClick={() => void applyBryanExample(example)}
+										className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
+									>
+										{example.label}
+									</button>
+								))}
+							</div>
+						</div>
+						<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
+							<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+								<p className="m-0 text-sm font-semibold text-[#e8eeff]">
+									Oklahoma / Texas tornadoes (SPC + NCEI)
+								</p>
+								<p className="m-0 text-[11px] opacity-70">
+									Select project <strong>OK TX Tornadoes</strong> · Auto-retrieve on · since 2016
+								</p>
+							</div>
+							<div className="flex flex-wrap gap-2">
+								{suggestedExamples?.tornado.map((example) => (
+									<button
+										key={example.label}
+										type="button"
+										disabled={busy}
+										title={example.question}
+										onClick={() => void applyBryanExample(example)}
+										className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
+									>
+										{example.label}
+									</button>
+								))}
+							</div>
+						</div>
+						<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
+							<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+								<p className="m-0 text-sm font-semibold text-[#e8eeff]">
+									Research Drive (OCR / family records)
+								</p>
+								<p className="m-0 text-[11px] opacity-70">
+									Selects project <strong>Research Drive</strong> · Auto-retrieve on · Ella Macek /
+									Fort Bend
+								</p>
+							</div>
+							<div className="flex flex-wrap gap-2">
+								{suggestedExamples?.researchDrive.map((example) => (
+									<button
+										key={example.label}
+										type="button"
+										disabled={busy}
+										title={example.question}
+										onClick={() => void applyBryanExample(example)}
+										className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
+									>
+										{example.label}
+									</button>
+								))}
+							</div>
+						</div>
+					</section>
+						</div>
+						<div className={`mt-3 space-y-2 border-t pt-3 ${PANEL_DIVIDER}`}>
+							{workerTraces && workerTraces.length > 0 ? (
+								<details className="mt-2">
+									<summary className="cursor-pointer">Worker traces ({workerTraces.length})</summary>
+									<pre className={`overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
+										{JSON.stringify(
+											(workerTraces as Array<Record<string, unknown>>).map((w) => ({
+												id: w.id,
+												role: w.role,
+												model: w.model,
+												answer: w.answer,
+												tools: Array.isArray(w.toolTrace) ? w.toolTrace.length : 0,
+											})),
+											null,
+											2,
+										)}
+									</pre>
+								</details>
+							) : null}
+
+							{toolTrace && toolTrace.length > 0 ? (
+								<details className="mt-4">
+									<summary className="cursor-pointer">Tool trace ({toolTrace.length})</summary>
+									<pre className={`overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
+										{JSON.stringify(toolTrace, null, 2)}
+									</pre>
+								</details>
+							) : null}
+
+
+						</div>
+					</div>
+				) : null}
 				{uploadIndicator ? (
 					<div
 						role="status"

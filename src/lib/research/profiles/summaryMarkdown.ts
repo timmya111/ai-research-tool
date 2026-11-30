@@ -9,7 +9,8 @@ const renderer = new Renderer();
 
 renderer.strong = function strong(this: Renderer, { tokens }: Tokens.Strong) {
 	const inner = tokens?.length ? this.parser.parseInline(tokens) : '';
-	return `<strong class="font-bold text-white">${inner}</strong>`;
+	// Keep semantic <strong> for structure, but render at normal weight (no bold).
+	return `<strong class="font-normal text-white">${inner}</strong>`;
 };
 
 renderer.em = function em(this: Renderer, { tokens }: Tokens.Em) {

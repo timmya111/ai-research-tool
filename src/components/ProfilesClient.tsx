@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
@@ -3115,10 +3114,11 @@ function SummaryMarkdown({
 			highlightMatcher.onJumpProfile(target);
 		}
 	};
+	const summaryClass = ['profile-summary', className].filter(Boolean).join(' ');
 	if (inline) {
 		return (
 			<span
-				className={className}
+				className={summaryClass}
 				onClick={handleClick}
 				dangerouslySetInnerHTML={{ __html: html }}
 			/>
@@ -3126,7 +3126,7 @@ function SummaryMarkdown({
 	}
 	return (
 		<div
-			className={className}
+			className={summaryClass}
 			onClick={handleClick}
 			dangerouslySetInnerHTML={{ __html: html }}
 		/>
@@ -8374,25 +8374,38 @@ export default function ProfilesClient({
 	return (
 		<div className={`min-h-dvh ${CURRENT_ACTOR_PANEL_BG}`}>
 			<main className={`mx-auto flex min-h-dvh max-w-[1380px] flex-col px-4 py-5 ${CURRENT_ACTOR_PANEL_BG}`}>
-				{/* Top Header */}
-				<header className='mb-4 flex flex-wrap items-start justify-between gap-3'>
-					<div>
-						<div className='flex items-center gap-2 text-xs opacity-75'>
-							<Link
-								href='/'
-								className='rounded border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2 py-0.5 font-semibold text-[#e8eeff] no-underline hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
-								← Research Chat
-							</Link>
-							<span>local SQLite · cross-source entity &amp; timeline alignment</span>
-						</div>
-						<h1 className='my-1.5 text-[24px] font-semibold tracking-tight'>Entity Profiles &amp; Cross-Source Alignment</h1>
-						<p className='m-0 max-w-4xl text-xs leading-relaxed opacity-80'>
-							Unified canonical profiles for <strong>People</strong>, <strong>Firms</strong>, <strong>Education</strong>, <strong>Non-Profits</strong>, <strong>Hospitals</strong>,{' '}
-							<strong>Government</strong>, and <strong>Historic Events</strong> — combining all local corpora to fill timeline gaps, compare angles, and surface possible
-							alignments.
-						</p>
-					</div>
+				{/* Top Header — action row only */}
+				<header className='mb-4'>
 					<div className='flex flex-wrap items-center gap-2'>
+						<button
+							type='button'
+							title='Open AI Chat in a resizable popup window'
+							onClick={() => {
+								const width = Math.min(960, Math.max(640, window.screen.availWidth - 80));
+								const height = Math.min(900, Math.max(560, window.screen.availHeight - 80));
+								const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
+								const top = Math.max(0, Math.round((window.screen.availHeight - height) / 2));
+								// location/toolbar/menubar=no requested for a chrome-less popup.
+								// Chromium still forces an address bar on web popups for security.
+								const features = [
+									'popup=yes',
+									`width=${width}`,
+									`height=${height}`,
+									`left=${left}`,
+									`top=${top}`,
+									'resizable=yes',
+									'scrollbars=yes',
+									'location=no',
+									'toolbar=no',
+									'menubar=no',
+									'status=no',
+								].join(',');
+								const win = window.open('/chat', 'ai-research-chat', features);
+								win?.focus();
+							}}
+							className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
+							AI Chat
+						</button>
 						<button
 							type='button'
 							onClick={() => {

@@ -43,12 +43,26 @@
 		color-scheme: dark;
 	}
 
+	/*
+	  Readable at browser 100% zoom (was tuned for ~125% zoom).
+	  `zoom` scales rem utilities and arbitrary px classes together.
+	*/
+	html {
+		zoom: 1.25;
+	}
+
 	body {
 		background-color: var(--app-bg);
 		color: var(--app-fg);
 		font-family: var(--font-spline-sans-mono), ui-monospace, monospace;
 		font-variant-numeric: tabular-nums;
 	}
+}
+
+/* Profile overview / timeline summary prose: no bold weight on **strong** / <b>. */
+.profile-summary strong,
+.profile-summary b {
+	font-weight: inherit;
 }
 
 /* Assistant markdown tables: compact mono grid */

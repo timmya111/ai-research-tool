@@ -51,6 +51,8 @@ type Props = {
 	onProjectIdChange: (id: string | null) => void;
 	/** Bump to reload document list (e.g. after chat persist). */
 	refreshToken?: number;
+	/** Always show body (no Show/Hide chrome) — for the chat control panel. */
+	embedded?: boolean;
 };
 
 function badgeClass(sourceType: string): string {
@@ -66,8 +68,9 @@ export default function KnowledgePanel({
 	projectId,
 	onProjectIdChange,
 	refreshToken = 0,
+	embedded = false,
 }: Props) {
-	const [open, setOpen] = useState(false);
+	const [open, setOpen] = useState(embedded);
 	const [projects, setProjects] = useState<KnowledgeProject[]>([]);
 	const [docs, setDocs] = useState<KnowledgeDocListItem[]>([]);
 	const [total, setTotal] = useState(0);
@@ -81,6 +84,10 @@ export default function KnowledgePanel({
 	const [reindexing, setReindexing] = useState(false);
 
 	useEffect(() => {
+		if (embedded) {
+			setOpen(true);
+			return;
+		}
 		const timer = window.setTimeout(() => {
 			try {
 				const v = window.localStorage.getItem(LS_PANEL_OPEN_KEY);
@@ -91,9 +98,10 @@ export default function KnowledgePanel({
 			}
 		}, 0);
 		return () => window.clearTimeout(timer);
-	}, []);
+	}, [embedded]);
 
 	const toggleOpen = useCallback(() => {
+		if (embedded) return;
 		setOpen((prev) => {
 			const next = !prev;
 			try {
@@ -103,7 +111,7 @@ export default function KnowledgePanel({
 			}
 			return next;
 		});
-	}, []);
+	}, [embedded]);
 
 	const loadProjects = useCallback(async () => {
 		const res = await fetch('/api/knowledge/projects', { cache: 'no-store' });
@@ -356,20 +364,30 @@ export default function KnowledgePanel({
 
 	const embedMissing = knowledgeStatus && knowledgeStatus.embedModelInstalled === false;
 
-	return (
-		<section className={`mb-4 overflow-hidden ${PANEL_OUTLINE}`}>
-			<button
-				type="button"
-				className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-3 py-2.5 text-left text-sm font-semibold text-[#e8eeff]"
-				onClick={toggleOpen}
-				aria-expanded={open}
-			>
-				<span>Knowledge store {projectId ? `(${total} docs)` : ''}</span>
-				<span className="text-xs font-normal opacity-70">{open ? 'Hide' : 'Show'}</span>
-			</button>
+	const showBody = embedded || open;
 
-			{open ? (
-				<div className={`space-y-3 border-t px-3 py-3 ${PANEL_DIVIDER}`}>
+	return (
+		<section className={`overflow-hidden ${embedded ? '' : `mb-4 ${PANEL_OUTLINE}`}`}>
+			{embedded ? (
+				<p className="m-0 px-0 pb-2 text-sm font-semibold text-[#e8eeff]">
+					Knowledge store {projectId ? `(${total} docs)` : ''}
+				</p>
+			) : (
+				<button
+					type="button"
+					className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-3 py-2.5 text-left text-sm font-semibold text-[#e8eeff]"
+					onClick={toggleOpen}
+					aria-expanded={open}
+				>
+					<span>Knowledge store {projectId ? `(${total} docs)` : ''}</span>
+					<span className="text-xs font-normal opacity-70">{open ? 'Hide' : 'Show'}</span>
+				</button>
+			)}
+
+			{showBody ? (
+				<div
+					className={`space-y-3 py-3 ${embedded ? 'px-0 pt-0' : `border-t px-3 ${PANEL_DIVIDER}`}`}
+				>
 					<div className="flex flex-wrap items-center gap-2">
 						<label className="flex items-center gap-2 text-[13px]">
 							<span className="opacity-80">Project</span>
