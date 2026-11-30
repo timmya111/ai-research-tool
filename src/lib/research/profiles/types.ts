@@ -545,8 +545,8 @@ export type ProfileDetail = {
 	/** Main category labels derived from linked orgs/events + manual tags */
 	categoryTags: ProfileType[];
 	/**
-	 * Ownership / Group tree (parent + subsidiaries). Always present: solo-root shell when
-	 * there are no owned_by links; firms also auto-link on create/upsert.
+	 * Ownership / Group tree (parent + subsidiaries). Always present as a solo-root shell when
+	 * there are no owned_by links; the Overview UI hides the card for solo shells.
 	 */
 	ownershipGroup: FirmOwnershipGroup;
 	counts: {

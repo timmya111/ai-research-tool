@@ -1327,6 +1327,16 @@ function peerIsInactive(peer: { startDate?: string | null; endDate?: string | nu
 	return Boolean(peer.endDate && String(peer.endDate).trim());
 }
 
+/** Ended span or role labeled Former… (e.g. Former subsidiary) — Ownership / Group sorts these last. */
+function ownershipPeerIsFormer(peer: {
+	startDate?: string | null;
+	endDate?: string | null;
+	role?: string | null;
+}): boolean {
+	if (peerIsInactive(peer)) return true;
+	return /\bformer\b/i.test(String(peer.role || '').trim());
+}
+
 /**
  * Sort key for hierarchy rows: most recent year first.
  * Active (no endDate) sort above ended; among actives later start wins;
@@ -1352,6 +1362,17 @@ function compareTreePeersByRecentYear(
 		if (aStart != null && bStart != null && aStart !== bStart) return bStart - aStart;
 	}
 	return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+}
+
+/** Ownership / Group: current units first; Former… / ended roles last; then recent-year order. */
+function compareOwnershipPeers(
+	a: { name: string; startDate?: string | null; endDate?: string | null; role?: string | null },
+	b: { name: string; startDate?: string | null; endDate?: string | null; role?: string | null },
+): number {
+	const aFormer = ownershipPeerIsFormer(a);
+	const bFormer = ownershipPeerIsFormer(b);
+	if (aFormer !== bFormer) return aFormer ? 1 : -1;
+	return compareTreePeersByRecentYear(a, b);
 }
 
 const FAMILY_ROLE_GEN_RE = /^(\d+)(?:st|nd|rd|th)\s+Generation\s*[·•\-–—]\s*(.+)$/i;
@@ -1765,6 +1786,13 @@ function FamilyRelativesTree({
 }
 
 /** ASCII ownership tree from expanded FirmOwnershipGroup (parent root + all subsidiaries). */
+/** True when Ownership / Group has a parent and/or subsidiaries (hide solo-root shells). */
+function hasOwnershipRelations(group: FirmOwnershipGroup | null | undefined): group is FirmOwnershipGroup {
+	if (!group) return false;
+	if (group.subsidiaries.length > 0) return true;
+	return group.root.id !== group.currentProfileId;
+}
+
 function FirmOwnershipTree({
 	group,
 	onJump,
@@ -1772,7 +1800,7 @@ function FirmOwnershipTree({
 	group: FirmOwnershipGroup;
 	onJump: (id: string) => void;
 }): ReactNode {
-	const subsidiaries = [...group.subsidiaries].sort(compareTreePeersByRecentYear);
+	const subsidiaries = [...group.subsidiaries].sort(compareOwnershipPeers);
 
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
 	const rootInactive = peerIsInactive(group.root);
@@ -10227,8 +10255,8 @@ export default function ProfilesClient({
 													})
 													.filter((x): x is FamilyRelativePeer => x !== null)
 													.filter((peer, i, arr) => arr.findIndex((p) => p.id === peer.id) === i);
-												// Ownership / Group ASCII: expanded group (parent root + subsidiaries), or solo-root shell.
-												const ownershipGroup = detail.ownershipGroup ?? null;
+												// Ownership / Group ASCII: parent root + subsidiaries only (hide solo-root shells).
+												const ownershipGroup = hasOwnershipRelations(detail.ownershipGroup) ? detail.ownershipGroup : null;
 												const occupationOrgPeers = detail.links
 													.map((l) => {
 														if (!OCCUPATION_LINK_RELATIONS.has(l.relationType)) return null;
