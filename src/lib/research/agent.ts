@@ -253,7 +253,7 @@ function buildSystemPrompt(
 	}
 	if (has('search_finra_sidecar') || has('lookup_brokercheck') || has('lookup_firm_connections')) {
 		rules.push(
-			'- For FINRA/SEC identity: call search_finra_sidecar (always-on full name/CRD index). Firm CRDs and Individual CRDs are distinct — report "Firm CRD#" vs "Individual CRD#"; never call lookup_brokercheck on a firm CRD. Call lookup_brokercheck for deeper individual CRD details (exams/disclosures/employments) and lookup_firm_connections for firm rosters (list people as Name :: Individual CRD#).',
+			'- For FINRA/SEC identity: call search_finra_sidecar (always-on full name/CRD index). Firm CRDs and Individual CRDs are distinct — report "Firm CRD#" vs "Individual CRD#"; never call lookup_brokercheck on a firm CRD. Call lookup_brokercheck / individual Redis for true dated employment history on the person. lookup_firm_connections is only a living firm-side index of linked people (updated over time, may be incomplete) — list as Name :: Individual CRD#, then open the person for full employment dates.',
 		);
 	}
 	if (has('chart_filings')) {

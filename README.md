@@ -335,7 +335,12 @@ See `.env.example` for the full list. Common ones:
 | `ALLOW_LOCAL_AI` | Allow non-localhost access when `1` |
 | `RESEARCH_FETCH_HOSTS` | Extra `fetch_url` hosts |
 | `RESEARCH_OPEN_FETCH` | `1` = any public HTTPS host (default on); private IPs still blocked |
-| `NEXT_PUBLIC_FINRA_APP_ORIGIN` | Live FINRA visualizer origin |
+| `NEXT_PUBLIC_FINRA_APP_ORIGIN` | FINRA visualizer origin (dashboard links + HTTP fallback) |
+| `FINRA_REDIS_URL` | Local FINRA Redis (default `redis://127.0.0.1:6379` from `/home/lenny/Dev/db`) |
+| `FINRA_REDIS` | Set `0` to disable Redis reads (force visualizer HTTP) |
+| `FINRA_REDIS_VALIDATE` | Set `1` to compare Redis firm detail vs live BrokerCheck/AdviserInfo |
+| `FINRA_CRD_SCAN_PROBE_LIVE` | Gap-scan live probe for new/gap CRDs only (`1` default; `0` = Redis inventory report only) |
+| `FINRA_CRD_SCAN_DISCOVERY_BATCH` / `FINRA_CRD_SCAN_GAP_BATCH` | How many high-water+ / gap CRDs to queue+probe per kind |
 | `RESEARCH_DATA_DIR` | Knowledge root (default `.data/knowledge`) |
 | `RESEARCH_EMBED_MODEL` | Default `nomic-embed-text` |
 | `RESEARCH_RAG_AUTO` / `RESEARCH_RAG_TOP_K` | Auto-inject knowledge into chat |
@@ -352,6 +357,7 @@ See `.env.example` for the full list. Common ones:
 | --- | --- |
 | `.data/knowledge/` | SQLite knowledge store + embeddings |
 | `.data/profiles/` | Profiles SQLite |
+| `.data/finra-crd-scan/` | Daily Redis CRD inventory / gap report (`pnpm finra:crd-gap-scan`) |
 | `.data/monitors/` | OKCR / Bryan / RSS checkpoints |
 | `.data/seismic/`, `.data/tornadoes/`, `.data/dallas-deeds/` | Mirror downloads |
 | `.data/authority-timelines/`, `.data/entity-dossiers/` | Authority / dossier corpora |

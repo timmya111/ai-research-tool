@@ -66,6 +66,7 @@
 		"finra:collect-firms": "node scripts/finra-visualizer-collect-firms.mjs",
 		"finra:backfill-dates": "node scripts/finra-backfill-employment-dates.mjs",
 		"finra:daily-sync": "node scripts/finra-daily-sync.mjs",
+		"finra:crd-gap-scan": "node scripts/finra-crd-gap-scan.mjs",
 		"finra:harvest-details": "node scripts/finra-visualizer-harvest-details.mjs",
 		"iwm:build": "node scripts/iwm-conflict-timeline-build.mjs",
 		"iwm:crawl": "node scripts/iwm-site-corpus.mjs",
@@ -124,12 +125,14 @@
 		"dams:import-nid": "node scripts/import-us-dams-nid.mjs",
 		"dams:ollama-worker": "node scripts/enrich-us-dams-ollama.mjs",
 		"bridges:download": "node scripts/download-us-bridges-feeds.mjs",
+		"bridges:download-nbi": "node scripts/download-us-bridges-nbi-featureserver.mjs",
 		"bridges:import": "node scripts/import-us-bridges-nbi.mjs",
 		"bridges:ollama-worker": "node scripts/enrich-us-bridges-ollama.mjs",
 		"mcp:research": "node scripts/mcp-research-server.mjs",
 		"news:rss:daily": "NEWS_RSS_DAILY=1 NEWS_RSS_REQUIRE_SIGNIFICANCE=1 NEWS_RSS_MAX_PER_FEED=10 NEWS_RSS_DAILY_MAX=40 NEWS_RSS_MATCH_PROFILES=1 node scripts/news-rss-ingest.mjs"
 	},
 	"dependencies": {
+		"ioredis": "^6.1.0",
 		"isomorphic-dompurify": "^4.8.0",
 		"marked": "^18.2.1",
 		"next": "16.4.6",

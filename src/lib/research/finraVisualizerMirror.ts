@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { finraApiUrl } from '@/lib/research/finraApp';
+import { getMergedFirmFromRedis, getMergedIndividualFromRedis } from '@/lib/research/finraRedis';
 import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/db';
 import {
 	buildProfileIdentityContext,
@@ -347,30 +348,41 @@ export async function getCachedOrFetchVisualizerIndividual(
 		return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
 	}
 
-	const url = finraApiUrl(`/api/finra/merged/individual/${clean}`);
-	const res = await readOnlyGetJson(url);
-	if (!res.ok || !res.data) {
-		// If live site temporarily fails, gracefully serve the local cached copy!
-		if (prior) return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
-		return { snapshot: null, fromCache: false, changed: false, previousSnapshot: null };
+	// Prefer local FINRA Redis (finra:individual / sec:individual); HTTP merged API is fallback.
+	let nodePayload: Record<string, unknown> | null = null;
+	let sourceUrl = `redis:finra|sec:individual:${clean}`;
+	let foundFlag = false;
+
+	const fromRedis = await getMergedIndividualFromRedis(clean);
+	if (fromRedis?.merged) {
+		nodePayload = fromRedis.merged;
+		foundFlag = fromRedis.found;
+		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
+	} else {
+		const url = finraApiUrl(`/api/finra/merged/individual/${clean}`);
+		const res = await readOnlyGetJson(url);
+		if (!res.ok || !res.data) {
+			if (prior) return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
+			return { snapshot: null, fromCache: false, changed: false, previousSnapshot: null };
+		}
+		nodePayload =
+			(res.data.merged && typeof res.data.merged === 'object'
+				? (res.data.merged as Record<string, unknown>)
+				: res.data.finraNode && typeof res.data.finraNode === 'object'
+					? (res.data.finraNode as Record<string, unknown>)
+					: res.data) || (res.data as Record<string, unknown>);
+		foundFlag = res.data.found !== false;
+		sourceUrl = url;
 	}
 
-	// Prefer merged (BrokerCheck + IAPD combined) — same shape as /api/finra/merged/individual/{crd}.
-	const nodePayload =
-		(res.data.merged && typeof res.data.merged === 'object'
-			? (res.data.merged as Record<string, unknown>)
-			: res.data.finraNode && typeof res.data.finraNode === 'object'
-				? (res.data.finraNode as Record<string, unknown>)
-				: res.data) || res.data;
-
 	const found =
-		res.data.found !== false &&
+		foundFlag &&
 		Boolean(
-			nodePayload.basicInformation ||
-				(Array.isArray(nodePayload.currentEmployments) && nodePayload.currentEmployments.length > 0) ||
-				(Array.isArray(nodePayload.previousEmployments) && nodePayload.previousEmployments.length > 0) ||
-				(Array.isArray(nodePayload.currentIAEmployments) && nodePayload.currentIAEmployments.length > 0) ||
-				(Array.isArray(nodePayload.previousIAEmployments) && nodePayload.previousIAEmployments.length > 0),
+			nodePayload?.basicInformation ||
+				(Array.isArray(nodePayload?.currentEmployments) && (nodePayload?.currentEmployments as unknown[]).length > 0) ||
+				(Array.isArray(nodePayload?.previousEmployments) && (nodePayload?.previousEmployments as unknown[]).length > 0) ||
+				(Array.isArray(nodePayload?.currentIAEmployments) && (nodePayload?.currentIAEmployments as unknown[]).length > 0) ||
+				(Array.isArray(nodePayload?.previousIAEmployments) && (nodePayload?.previousIAEmployments as unknown[]).length > 0),
 		);
 
 	const contentHash = individualCanonicalHash(found ? nodePayload : null);
@@ -379,7 +391,7 @@ export async function getCachedOrFetchVisualizerIndividual(
 		crd: clean,
 		found,
 		fetchedAt: now,
-		sourceUrl: url,
+		sourceUrl,
 		contentHash,
 		payload: found ? nodePayload : null,
 	};
@@ -419,7 +431,7 @@ export async function getCachedOrFetchVisualizerIndividual(
 			entityType: 'individual',
 			crd: clean,
 			name: fullName || `CRD# ${clean}`,
-			sourceUrl: url,
+			sourceUrl,
 			summary: `Individual CRD# ${clean} updated (${added.length} added, ${statusChanged.length} modified, ${removed.length} removed).`,
 			details: { added, statusChanged, removed },
 		});
@@ -989,22 +1001,35 @@ export async function getCachedOrFetchVisualizerFirmDetail(
 		return { snapshot: prior, fromCache: true, changed: false };
 	}
 
-	const url = finraApiUrl(`/api/finra/merged/firm/${clean}`);
-	const res = await readOnlyGetJson(url);
-	if (!res.ok || !res.data) {
-		if (prior) return { snapshot: prior, fromCache: true, changed: false };
-		return { snapshot: null, fromCache: false, changed: false };
+	let node: Record<string, unknown> | null = null;
+	let sourceUrl = `redis:finra|sec:firm:${clean}`;
+	let foundFlag = false;
+
+	const fromRedis = await getMergedFirmFromRedis(clean);
+	if (fromRedis?.merged) {
+		node = fromRedis.merged;
+		foundFlag = fromRedis.found;
+		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
+	} else {
+		const url = finraApiUrl(`/api/finra/merged/firm/${clean}`);
+		const res = await readOnlyGetJson(url);
+		if (!res.ok || !res.data) {
+			if (prior) return { snapshot: prior, fromCache: true, changed: false };
+			return { snapshot: null, fromCache: false, changed: false };
+		}
+		node =
+			(res.data.finraNode && typeof res.data.finraNode === 'object'
+				? (res.data.finraNode as Record<string, unknown>)
+				: res.data.merged && typeof res.data.merged === 'object'
+					? (res.data.merged as Record<string, unknown>)
+					: res.data) || (res.data as Record<string, unknown>);
+		foundFlag = res.data.found !== false;
+		sourceUrl = url;
 	}
 
-	const node =
-		(res.data.finraNode && typeof res.data.finraNode === 'object'
-			? (res.data.finraNode as Record<string, unknown>)
-			: res.data.merged && typeof res.data.merged === 'object'
-				? (res.data.merged as Record<string, unknown>)
-				: res.data) || res.data;
-	const found = res.data.found !== false && Boolean(node.basicInformation);
+	const found = foundFlag && Boolean(node?.basicInformation);
 	const contentHash = sha256(
-		found
+		found && node
 			? {
 					bi: node.basicInformation,
 					addr: node.firmAddressDetails || node.iaFirmAddressDetails || null,
@@ -1018,7 +1043,7 @@ export async function getCachedOrFetchVisualizerFirmDetail(
 		firmCrd: clean,
 		found,
 		fetchedAt: now,
-		sourceUrl: url,
+		sourceUrl,
 		contentHash,
 		payload: found ? node : null,
 	};
@@ -1396,10 +1421,10 @@ export async function ingestFirmDetailsFromVisualizer(
 	opts?: { forceRefresh?: boolean; profileIdOverride?: string | null },
 ): Promise<IngestVisualizerFirmDetailResult> {
 	const clean = String(firmCrd || '').replace(/\D/g, '');
-	const sourceUrl = finraApiUrl(`/api/finra/merged/firm/${clean}`);
 	const { snapshot, fromCache, changed } = await getCachedOrFetchVisualizerFirmDetail(clean, {
 		forceRefresh: opts?.forceRefresh,
 	});
+	const sourceUrl = snapshot?.sourceUrl || `redis:finra|sec:firm:${clean}`;
 	if (!snapshot || !snapshot.found || !snapshot.payload) {
 		return {
 			firmCrd: clean,

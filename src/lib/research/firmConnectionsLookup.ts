@@ -1,10 +1,20 @@
 /**
- * Firm ↔ broker CRD roster from the live FINRA SEC visualizer API
- * (`GET /api/finra/firm/{id}/connections`). No canvas / node-graph required.
+ * Firm ↔ broker CRD index from local FINRA Redis
+ * (`firm-connections:firm:{id}` at redis://127.0.0.1:6379 / `/home/lenny/Dev/db`).
+ *
+ * This array is a living firm-side index updated over time (upserts as people are
+ * loaded) — it is **not** a complete employment history. True dated employment
+ * (current + previous, start/end, branches) lives on **person** records:
+ * Redis `finra:individual` / `sec:individual`, BrokerCheck individual detail, and
+ * Profiles `registered_at` links after person ingest.
+ *
+ * Falls back to the visualizer HTTP API only when Redis misses.
+ * Live BrokerCheck/AdviserInfo are for validation — see finra-sec-api-patterns docs.
  */
 import fs from 'fs';
 import path from 'path';
 import { finraApiUrl, getFinraAppOrigin } from '@/lib/research/finraApp';
+import { getFirmConnectionsFromRedis } from '@/lib/research/finraRedis';
 import { searchFinraSidecar } from '@/lib/research/finraSidecarSearch';
 
 export type FirmConnectionPerson = {
@@ -71,7 +81,12 @@ function rosterDir(): string {
 	return path.join(process.cwd(), '.data', 'finra-rosters');
 }
 
-function writeFullRoster(firmId: string, firmName: string | undefined, people: FirmConnectionPerson[]) {
+function writeFullRoster(
+	firmId: string,
+	firmName: string | undefined,
+	people: FirmConnectionPerson[],
+	source = `redis:firm-connections:firm:${firmId}`,
+) {
 	const dir = rosterDir();
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const filePath = path.join(dir, `firm-${firmId}-connections.json`);
@@ -79,7 +94,7 @@ function writeFullRoster(firmId: string, firmName: string | undefined, people: F
 		firmId,
 		firmName: firmName || null,
 		generatedAt: new Date().toISOString(),
-		source: finraApiUrl(`/api/finra/firm/${firmId}/connections`),
+		source,
 		total: people.length,
 		currentCount: people.filter((p) => p.isCurrent).length,
 		previousCount: people.filter((p) => !p.isCurrent).length,
@@ -132,7 +147,7 @@ async function resolveFirmName(firmId: string): Promise<string | undefined> {
 }
 
 /**
- * Look up all broker CRD connections for a firm from the live visualizer API.
+ * Look up firm↔broker CRD connections from local FINRA Redis first.
  */
 export async function lookupFirmConnections(args: {
 	firmCrd?: string;
@@ -162,58 +177,74 @@ export async function lookupFirmConnections(args: {
 		.toLowerCase();
 	const saveFull = args.saveFull !== false;
 
-	const url =
-		bucket === 'all'
-			? finraApiUrl(`/api/finra/firm/${firmId}/connections`)
-			: finraApiUrl(`/api/finra/firm/${firmId}/connections?bucket=${bucket}`);
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), 90_000);
-	let payload: unknown = null;
-	try {
-		const res = await fetch(url, {
-			method: 'GET',
-			cache: 'no-store',
-			signal: controller.signal,
-			headers: { Accept: 'application/json' },
-		});
-		const text = await res.text();
+	let dataSource: 'redis' | 'visualizer-api' = 'redis';
+	let sourceLabel = `redis:firm-connections:firm:${firmId}`;
+	let currentRaw: unknown[] = [];
+	let previousRaw: unknown[] = [];
+
+	const fromRedis = await getFirmConnectionsFromRedis(firmId);
+	if (fromRedis) {
+		currentRaw = fromRedis.currentConnections;
+		previousRaw = fromRedis.previousConnections;
+		dataSource = 'redis';
+		sourceLabel = fromRedis.redisKey;
+	} else {
+		// Redis miss → visualizer HTTP (itself Redis-backed on :4444 / Vercel)
+		const url =
+			bucket === 'all'
+				? finraApiUrl(`/api/finra/firm/${firmId}/connections`)
+				: finraApiUrl(`/api/finra/firm/${firmId}/connections?bucket=${bucket}`);
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 90_000);
+		let payload: unknown = null;
 		try {
-			payload = text ? JSON.parse(text) : null;
-		} catch {
-			return {
-				ok: false,
-				result: { ok: false, firmId, error: `non-JSON from connections API`, status: res.status, url },
-			};
-		}
-		if (!res.ok) {
+			const res = await fetch(url, {
+				method: 'GET',
+				cache: 'no-store',
+				signal: controller.signal,
+				headers: { Accept: 'application/json' },
+			});
+			const text = await res.text();
+			try {
+				payload = text ? JSON.parse(text) : null;
+			} catch {
+				return {
+					ok: false,
+					result: { ok: false, firmId, error: `non-JSON from connections API`, status: res.status, url },
+				};
+			}
+			if (!res.ok) {
+				return {
+					ok: false,
+					result: {
+						ok: false,
+						firmId,
+						error: `HTTP ${res.status}`,
+						status: res.status,
+						url,
+					},
+				};
+			}
+		} catch (error: unknown) {
 			return {
 				ok: false,
 				result: {
 					ok: false,
 					firmId,
-					error: `HTTP ${res.status}`,
-					status: res.status,
+					error: error instanceof Error ? error.message : String(error),
 					url,
 				},
 			};
+		} finally {
+			clearTimeout(timer);
 		}
-	} catch (error: unknown) {
-		return {
-			ok: false,
-			result: {
-				ok: false,
-				firmId,
-				error: error instanceof Error ? error.message : String(error),
-				url,
-			},
-		};
-	} finally {
-		clearTimeout(timer);
+		const root = asRecord(payload) || {};
+		currentRaw = Array.isArray(root.currentConnections) ? root.currentConnections : [];
+		previousRaw = Array.isArray(root.previousConnections) ? root.previousConnections : [];
+		dataSource = 'visualizer-api';
+		sourceLabel = url;
 	}
 
-	const root = asRecord(payload) || {};
-	const currentRaw = Array.isArray(root.currentConnections) ? root.currentConnections : [];
-	const previousRaw = Array.isArray(root.previousConnections) ? root.previousConnections : [];
 	const people: FirmConnectionPerson[] = [];
 	const seen = new Set<string>();
 	for (const row of currentRaw) {
@@ -250,7 +281,7 @@ export async function lookupFirmConnections(args: {
 	let saved: { jsonPath: string; mdPath: string } | null = null;
 	if (saveFull && people.length) {
 		try {
-			saved = writeFullRoster(firmId, firmName, people);
+			saved = writeFullRoster(firmId, firmName, people, sourceLabel);
 		} catch (error: unknown) {
 			saved = null;
 			console.error('[firmConnectionsLookup] save failed', error);
@@ -268,9 +299,13 @@ export async function lookupFirmConnections(args: {
 			firmName: firmName || null,
 			display: firmName ? `${firmName} :: CRD# ${firmId}` : `Firm :: CRD# ${firmId}`,
 			origin: getFinraAppOrigin(),
-			source: url,
-			note: 'Roster from live visualizer /api/finra/firm/{id}/connections. Node-graph checkbox is not required.',
-			found: root.found !== false,
+			source: sourceLabel,
+			dataSource,
+			note:
+				dataSource === 'redis'
+					? 'Firm-side connections index from Redis firm-connections:firm:{id} (/home/lenny/Dev/db). This array is updated over time and may be incomplete. True dated employment history is on person profiles (individual Redis / BrokerCheck / Profiles registered_at). Node-graph checkbox is not required.'
+					: 'Redis miss — firm-side connections from visualizer /api/finra/firm/{id}/connections fallback (same living index). True employment history is on person profiles. Node-graph checkbox is not required.',
+			found: true,
 			bucket,
 			totals: {
 				current: people.filter((p) => p.isCurrent).length,

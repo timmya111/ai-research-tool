@@ -10,16 +10,18 @@ const FINRA_VISUALIZER_DASHBOARD =
 function formatSourceCorpusLabel(corpus: string | null | undefined): string {
 	const c = String(corpus || '').trim();
 	if (!c) return 'source';
-	// Local ingest tag — show as FINRA API (not a visual/canvas source).
-	// Identity comes from the visualizer merged/firm|individual API + dashboard:
-	// https://finra-sec-data-visualizer-canvas.vercel.app/dashboard?disable_analytics=1
+	// Local ingest tag — show as FINRA Redis (not a visual/canvas source).
+	// Identity comes from local Redis at /home/lenny/Dev/db (finra:* / sec:* / firm-connections:*).
+	// Live BrokerCheck/AdviserInfo are for validation only (finra-sec-api-patterns docs).
+	// Dashboard: https://finra-sec-data-visualizer-canvas.vercel.app/dashboard?disable_analytics=1
 	if (
 		c === 'finra-visualizer' ||
 		c === 'finra-api' ||
+		c === 'finra-redis' ||
 		c === 'finra-brokercheck' ||
 		c === 'finra-rosters'
 	) {
-		return 'FINRA API';
+		return 'FINRA Redis';
 	}
 	if (c.startsWith('knowledge:')) return c.slice('knowledge:'.length) || c;
 	return c;
@@ -31,15 +33,17 @@ function isFinraIngestCorpus(corpus: string | null | undefined): boolean {
 	return (
 		c === 'finra-visualizer' ||
 		c === 'finra-api' ||
+		c === 'finra-redis' ||
 		c === 'finra-brokercheck' ||
 		c === 'finra-rosters' ||
-		c === 'finra api'
+		c === 'finra api' ||
+		c === 'finra redis'
 	);
 }
 
 /**
  * Normalize corpus for match-weight chips.
- * FINRA ingest tags ("FINRA API") never count as a shared corpus match —
+ * FINRA ingest tags ("FINRA Redis") never count as a shared corpus match —
  * identity is firmCRD / personCRD, not the ingest tag. Empty → "".
  */
 function corpusMatchKey(corpus: string | null | undefined): string {
@@ -155,7 +159,7 @@ function mergeInsightForKind(
 				ctx.hasRight
 					? `${left} and ${right} share a ${k.replace(/_/g, ' ')} signal in “${corpus}”.`
 					: `Co-location signal in “${corpus}”.`,
-				'closer_look requires matching same-kind firmCRD or personCRD. FINRA API is an ingest tag only — not a match chip. Exact same building address + matching strong CRD can auto-accept; otherwise observation.',
+				'closer_look requires matching same-kind firmCRD or personCRD. FINRA Redis is an ingest tag only — not a match chip. Exact same building address + matching strong CRD can auto-accept; otherwise observation.',
 				'Large buildings and city blocks create many false positives (multi-tenant HQ ≠ same registrant).',
 				ev.geoKey ? `Geo key: ${ev.geoKey}.` : `Chip: ${scrubLabels(ev.label) || 'location overlap'}.`,
 			],
@@ -648,8 +652,8 @@ export default function AlignmentEvidenceList({
 											className={`${chipClass} text-inherit no-underline hover:underline`}
 											title={
 												hit
-													? 'Matching FINRA CRD — open visualizer API dashboard'
-													: 'Open FINRA visualizer dashboard (API-backed)'
+													? 'Matching FINRA CRD — open visualizer dashboard'
+													: 'Open FINRA visualizer dashboard (Redis-backed)'
 											}
 										>
 											{i.scheme}={i.value}
@@ -787,7 +791,7 @@ export default function AlignmentEvidenceList({
 							}
 							return unique.map((c, idx) => {
 								const label = formatSourceCorpusLabel(c);
-								const finraTag = isFinraIngestCorpus(c) || label === 'FINRA API';
+								const finraTag = isFinraIngestCorpus(c) || label === 'FINRA Redis' || label === 'FINRA API';
 								const k = corpusMatchKey(c) || (finraTag ? normKey(label) : '');
 								const peerHit = Boolean(
 									!finraTag && k && matches?.corpusKeys.has(k),

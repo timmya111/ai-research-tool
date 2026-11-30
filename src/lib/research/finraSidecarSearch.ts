@@ -1,4 +1,5 @@
 import { finraApiUrl, getFinraAppOrigin } from '@/lib/research/finraApp';
+import { getMergedFirmFromRedis, getMergedIndividualFromRedis } from '@/lib/research/finraRedis';
 
 export type FinraSidecarRegistry = 'finra' | 'sec' | 'both';
 export type FinraSidecarEntity = 'individual' | 'firm' | 'both';
@@ -271,13 +272,20 @@ function formatCrdDisplay(hit: Pick<FinraSidecarHit, 'name' | 'entity' | 'crd'>)
 }
 
 /**
- * Full employment detail for a person CRD from the visualizer merged individual API
- * (same payload as /api/finra/merged/individual/{crd}).
+ * Full employment detail for a person CRD from local FINRA Redis
+ * (`finra:individual` + `sec:individual`), with visualizer HTTP fallback.
  */
 async function fetchMergedIndividualHit(
 	crd: string,
 	registry: 'finra' | 'sec' = 'finra',
 ): Promise<{ ok: boolean; hit: FinraSidecarHit | null; url: string; error?: string }> {
+	const fromRedis = await getMergedIndividualFromRedis(crd);
+	if (fromRedis?.merged) {
+		const url = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
+		const hit = compactIndividual(fromRedis.merged, registry);
+		return { ok: Boolean(hit), hit, url };
+	}
+
 	const url = finraApiUrl(`/api/finra/merged/individual/${crd}`);
 	const res = await fetchJson(url);
 	if (!res.ok) {
@@ -287,7 +295,6 @@ async function fetchMergedIndividualHit(
 	if (root.found === false) {
 		return { ok: false, hit: null, url, error: 'merged individual not found' };
 	}
-	// Prefer merged (BC+IA combined) over finraNode alone — matches the site API the UI uses.
 	const node =
 		asRecord(root.merged) ||
 		asRecord(root.finraNode) ||
@@ -300,8 +307,7 @@ async function fetchMergedIndividualHit(
 }
 
 /**
- * Firm dossier for a firm CRD from the visualizer merged firm API
- * (same payload as /api/finra/merged/firm/{crd} / dashboard/firm/{crd}).
+ * Firm dossier from local FINRA Redis (`finra:firm` + `sec:firm`), HTTP fallback.
  * Firm and individual CRD namespaces overlap numerically — never treat a firm
  * hit as a person (or the reverse) without checking this endpoint.
  */
@@ -309,6 +315,14 @@ async function fetchMergedFirmHit(
 	crd: string,
 	registry: 'finra' | 'sec' = 'finra',
 ): Promise<{ ok: boolean; hit: FinraSidecarHit | null; url: string; error?: string }> {
+	const fromRedis = await getMergedFirmFromRedis(crd);
+	if (fromRedis?.merged) {
+		const url = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
+		const hit = compactFirm(fromRedis.merged, registry);
+		if (!hit) return { ok: false, hit: null, url, error: 'merged firm compact failed' };
+		return { ok: true, hit, url };
+	}
+
 	const url = finraApiUrl(`/api/finra/merged/firm/${crd}`);
 	const res = await fetchJson(url);
 	if (!res.ok) {
@@ -601,9 +615,9 @@ export async function searchFinraSidecar(args: {
 			entity,
 			origin: getFinraAppOrigin(),
 			source:
-				'prod search-index sidecar via /api/finra/search (+ sec-search); numeric CRDs resolved via /api/finra/merged/firm/{crd} and /api/finra/merged/individual/{crd} separately',
+				'prod search-index sidecar via /api/finra/search (+ sec-search); numeric CRDs resolved from local FINRA Redis (finra:*/sec:* at /home/lenny/Dev/db) with visualizer HTTP fallback',
 			note:
-				'Firm CRDs and Individual CRDs are distinct namespaces that share the same numeric format. Hits are labeled entity=firm|individual. Firm detail matches dashboard/firm/{crd}; individual employment detail matches merged/individual (current + IA + previous, dates, branches).',
+				'Firm CRDs and Individual CRDs are distinct namespaces that share the same numeric format. Hits are labeled entity=firm|individual. Firm/individual detail prefers Redis keys finra:{kind}:{crd} + sec:{kind}:{crd}; live BrokerCheck/AdviserInfo are for validation only (finra-sec-api-patterns).',
 			crdEntityResolved: crdQuery
 				? {
 						crd: crdQuery,

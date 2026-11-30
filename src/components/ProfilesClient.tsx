@@ -5309,6 +5309,32 @@ export default function ProfilesClient({
 	const [finraDisclosures, setFinraDisclosures] = useState<ProfileFinraDisclosures | null>(null);
 	const [loadingFinraDisclosures, setLoadingFinraDisclosures] = useState(false);
 	const [finraDisclosuresError, setFinraDisclosuresError] = useState<string | null>(null);
+	const [finraLiveValidation, setFinraLiveValidation] = useState<{
+		crd: string;
+		crdKind: 'firm' | 'individual';
+		status: 'match' | 'mismatch' | 'redis_only' | 'live_only' | 'missing' | 'error';
+		redisName: string | null;
+		liveName: string | null;
+		nameMatch: boolean | null;
+		checkedAt: string;
+		error?: string;
+	} | null>(null);
+	const [loadingFinraLiveValidation, setLoadingFinraLiveValidation] = useState(false);
+	const finraLiveValidationCacheRef = useRef<
+		Map<
+			string,
+			{
+				crd: string;
+				crdKind: 'firm' | 'individual';
+				status: 'match' | 'mismatch' | 'redis_only' | 'live_only' | 'missing' | 'error';
+				redisName: string | null;
+				liveName: string | null;
+				nameMatch: boolean | null;
+				checkedAt: string;
+				error?: string;
+			}
+		>
+	>(new Map());
 
 	// Global alignments triage state
 	const [globalAlignments, setGlobalAlignments] = useState<AlignmentCandidate[]>([]);
@@ -6640,6 +6666,89 @@ export default function ProfilesClient({
 		loadTimeline,
 		profileTab,
 	]);
+
+	// On firm/person profile open: validate Redis CRD identity against live BrokerCheck/AdviserInfo.
+	useEffect(() => {
+		if (!detail?.profile?.id || mainView !== 'profile' || !detailFinraCrd) {
+			setFinraLiveValidation(null);
+			setLoadingFinraLiveValidation(false);
+			return;
+		}
+		const profileType = detail.profile.profileType;
+		if (profileType !== 'firm' && profileType !== 'person') {
+			setFinraLiveValidation(null);
+			return;
+		}
+		const crdKind = profileType === 'firm' ? 'firm' : 'individual';
+		const cacheKey = `${crdKind}:${detailFinraCrd}`;
+		const cached = finraLiveValidationCacheRef.current.get(cacheKey);
+		if (cached) {
+			setFinraLiveValidation(cached);
+			setLoadingFinraLiveValidation(false);
+			return;
+		}
+		let cancelled = false;
+		setLoadingFinraLiveValidation(true);
+		void (async () => {
+			try {
+				const body =
+					crdKind === 'firm' ? { firmCrd: detailFinraCrd } : { individualCrd: detailFinraCrd };
+				const res = await fetch('/api/profiles/finra-validate', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify(body),
+					cache: 'no-store',
+				});
+				const data = (await res.json()) as {
+					ok?: boolean;
+					error?: string;
+					validation?: {
+						crd: string;
+						crdKind: 'firm' | 'individual';
+						status: 'match' | 'mismatch' | 'redis_only' | 'live_only' | 'missing' | 'error';
+						redisName: string | null;
+						liveName: string | null;
+						nameMatch: boolean | null;
+						checkedAt: string;
+						error?: string;
+					};
+				};
+				if (cancelled) return;
+				if (!res.ok || !data.validation) {
+					setFinraLiveValidation({
+						crd: detailFinraCrd,
+						crdKind,
+						status: 'error',
+						redisName: null,
+						liveName: null,
+						nameMatch: null,
+						checkedAt: new Date().toISOString(),
+						error: data.error || `HTTP ${res.status}`,
+					});
+					return;
+				}
+				finraLiveValidationCacheRef.current.set(cacheKey, data.validation);
+				setFinraLiveValidation(data.validation);
+			} catch (err) {
+				if (cancelled) return;
+				setFinraLiveValidation({
+					crd: detailFinraCrd,
+					crdKind,
+					status: 'error',
+					redisName: null,
+					liveName: null,
+					nameMatch: null,
+					checkedAt: new Date().toISOString(),
+					error: err instanceof Error ? err.message : String(err),
+				});
+			} finally {
+				if (!cancelled) setLoadingFinraLiveValidation(false);
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [detail?.profile?.id, detail?.profile?.profileType, detailFinraCrd, mainView]);
 
 	// Browser tab: "Profile Name · Profiles" (or Alignments / Profiles browse).
 	useEffect(() => {
@@ -9621,9 +9730,80 @@ export default function ProfilesClient({
 														})
 													:	[];
 
+												const liveChip =
+													headerCrd && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
+														loadingFinraLiveValidation &&
+														(!finraLiveValidation || finraLiveValidation.crd !== headerCrd) ?
+															{
+																label: 'Live…',
+																title: 'Checking Redis CRD against live BrokerCheck / AdviserInfo',
+																className:
+																	'rounded border border-slate-500/35 bg-slate-500/10 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200',
+															}
+														: finraLiveValidation && finraLiveValidation.crd === headerCrd ?
+															(() => {
+																const st = finraLiveValidation.status;
+																const title = [
+																	`Redis: ${finraLiveValidation.redisName || '—'}`,
+																	`Live: ${finraLiveValidation.liveName || '—'}`,
+																	finraLiveValidation.error ? `Error: ${finraLiveValidation.error}` : null,
+																	`Checked ${finraLiveValidation.checkedAt}`,
+																]
+																	.filter(Boolean)
+																	.join('\n');
+																if (st === 'match') {
+																	return {
+																		label: 'Live ✓',
+																		title,
+																		className:
+																			'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
+																	};
+																}
+																if (st === 'mismatch') {
+																	return {
+																		label: 'Live ≠',
+																		title,
+																		className:
+																			'rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-100',
+																	};
+																}
+																if (st === 'redis_only') {
+																	return {
+																		label: 'Live miss',
+																		title,
+																		className:
+																			'rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200',
+																	};
+																}
+																if (st === 'live_only') {
+																	return {
+																		label: 'Live only',
+																		title,
+																		className:
+																			'rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:text-sky-200',
+																	};
+																}
+																if (st === 'error') {
+																	return {
+																		label: 'Live err',
+																		title,
+																		className:
+																			'rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200',
+																	};
+																}
+																return {
+																	label: 'Live ?',
+																	title,
+																	className:
+																		'rounded border border-slate-500/35 bg-slate-500/10 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200',
+																};
+															})()
+														:	null
+													:	null;
+
 												return (
 													<>
-														{crdHeaderTags.length > 0 ?
+														{crdHeaderTags.length > 0 || liveChip ?
 															<div className='mb-1.5 mt-1 flex flex-wrap items-center gap-1.5'>
 																{crdHeaderTags.map((tag, idx) =>
 																	tag.kind === 'fact' ?
@@ -9640,6 +9820,13 @@ export default function ProfilesClient({
 																			{tag.label}
 																		</span>,
 																)}
+																{liveChip ?
+																	<span
+																		className={liveChip.className}
+																		title={liveChip.title}>
+																		{liveChip.label}
+																	</span>
+																:	null}
 															</div>
 														:	null}
 														<h2 className='mt-0.5 mb-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-lg font-semibold'>

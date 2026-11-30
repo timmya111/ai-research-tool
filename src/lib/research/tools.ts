@@ -520,7 +520,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 		function: {
 			name: 'lookup_firm_connections',
 			description:
-				'List all broker/person CRDs connected to a firm from the live FINRA SEC visualizer API (/api/finra/firm/{id}/connections). firmCrd must be a Firm CRD (dashboard/firm/{id}), not an individual person CRD. Use for firm roster / connections / “who works at” / “all CRD connections for firm X” questions. Does NOT require opening the live graph or checking “Question about node graph”. Returns totals plus a page of Name :: Individual CRD# rows; full roster is also saved under .data/finra-rosters/.',
+				'List person CRDs currently indexed on a firm from local FINRA Redis firm-connections:firm:{id} (living firm-side index at redis://127.0.0.1:6379 / /home/lenny/Dev/db; updated over time, may be incomplete). Falls back to visualizer HTTP only on Redis miss. firmCrd must be a Firm CRD, not an individual CRD. Use for “who is linked to firm X” / roster index questions — NOT as full employment history. For true dated employment (start/end, previous firms, branches) use the person: search_finra_sidecar / lookup_brokercheck / Profiles registered_at after individual ingest. Does NOT require the node-graph checkbox. Returns a page of Name :: Individual CRD# rows; snapshot also saved under .data/finra-rosters/.',
 			parameters: {
 				type: 'object',
 				properties: {

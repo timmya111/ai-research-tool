@@ -1,0 +1,619 @@
+/**
+ * Local FINRA/SEC Redis reader (`redis://127.0.0.1:6379`, dump under `/home/lenny/Dev/db/redis`).
+ *
+ * Preferred identity source for research-tool (same keys as finra-sec-data-visualizer-canvas).
+ * Live BrokerCheck / AdviserInfo APIs are for validation only — see
+ * `finra-sec-data-visualizer-canvas/.github/instructions/finra-sec-api-patterns.instructions.md`.
+ *
+ * Keys:
+ *   finra:firm:{crd} | sec:firm:{crd}     — firm identity / scopes
+ *   finra:individual:{crd} | sec:individual:{crd} — **canonical dated employment** on the person
+ *   firm-connections:firm:{crd} — living firm-side person index (updated over time; incomplete OK)
+ *
+ * Values may be plain JSON or brotli `br:<base64>` (canvas redisCache.compressPayload).
+ */
+import zlib from 'node:zlib';
+import Redis from 'ioredis';
+
+export const DEFAULT_FINRA_REDIS_URL = 'redis://127.0.0.1:6379';
+
+let client: Redis | null = null;
+let clientFailed = false;
+
+function redisUrl(): string {
+	return (
+		String(process.env.FINRA_REDIS_URL || process.env.REDIS_URL || '')
+			.trim()
+			.replace(/\/$/, '') || DEFAULT_FINRA_REDIS_URL
+	);
+}
+
+/** Disable Redis reads when FINRA_REDIS=0 / FINRA_REDIS_DISABLED=1. */
+export function isFinraRedisEnabled(): boolean {
+	const off = String(process.env.FINRA_REDIS || process.env.FINRA_REDIS_ENABLED || '1')
+		.trim()
+		.toLowerCase();
+	if (off === '0' || off === 'false' || off === 'off' || off === 'no') return false;
+	if (String(process.env.FINRA_REDIS_DISABLED || '').trim() === '1') return false;
+	return !clientFailed;
+}
+
+export function getFinraRedis(): Redis | null {
+	if (!isFinraRedisEnabled()) return null;
+	if (client) return client;
+	try {
+		client = new Redis(redisUrl(), {
+			maxRetriesPerRequest: 1,
+			enableReadyCheck: true,
+			lazyConnect: true,
+			connectTimeout: 2500,
+			commandTimeout: 8000,
+		});
+		client.on('error', () => {
+			/* avoid unhandled; next command will surface */
+		});
+		return client;
+	} catch {
+		clientFailed = true;
+		return null;
+	}
+}
+
+export function decompressRedisPayload(value: string): string {
+	if (typeof value === 'string' && value.startsWith('br:')) {
+		return zlib.brotliDecompressSync(Buffer.from(value.slice(3), 'base64')).toString('utf-8');
+	}
+	return value;
+}
+
+async function redisGetRaw(key: string): Promise<string | null> {
+	const r = getFinraRedis();
+	if (!r) return null;
+	try {
+		if (r.status !== 'ready') await r.connect().catch(() => undefined);
+		const v = await r.get(key);
+		return typeof v === 'string' && v.length ? v : null;
+	} catch {
+		return null;
+	}
+}
+
+export async function redisGetJson(key: string): Promise<unknown | null> {
+	const raw = await redisGetRaw(key);
+	if (!raw) return null;
+	try {
+		return JSON.parse(decompressRedisPayload(raw));
+	} catch {
+		return null;
+	}
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+	return value && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: null;
+}
+
+/**
+ * Unwrap canvas/BrokerCheck/AdviserInfo Redis detail shells into the inner detail object.
+ * FINRA embeds JSON in `_source.content`; SEC in `_source.iacontent` (object or string).
+ */
+export function parseDetailPayload(data: unknown, contentKey: 'content' | 'iacontent' = 'content'): Record<string, unknown> | null {
+	if (!data) return null;
+	const root = asRecord(data);
+	if (!root) return null;
+
+	// Already a flat detail object
+	if (root.basicInformation || root.currentEmployments || root.previousEmployments) {
+		return root;
+	}
+
+	const hits = asRecord(root.hits);
+	const hitList = hits && Array.isArray(hits.hits) ? hits.hits : null;
+	const first = hitList && hitList[0] ? asRecord(hitList[0]) : null;
+	const source = first ? asRecord(first._source) : asRecord(root._source);
+	if (!source) return null;
+
+	const raw = source[contentKey] ?? (contentKey === 'content' ? source.iacontent : source.content);
+	if (raw == null) return null;
+	if (typeof raw === 'string') {
+		try {
+			const parsed = JSON.parse(raw);
+			return asRecord(parsed);
+		} catch {
+			return null;
+		}
+	}
+	return asRecord(raw);
+}
+
+function mergeBasicInformation(
+	primary: Record<string, unknown> | null,
+	secondary: Record<string, unknown> | null,
+): Record<string, unknown> {
+	const a = asRecord(primary?.basicInformation) || {};
+	const b = asRecord(secondary?.basicInformation) || {};
+	const out: Record<string, unknown> = { ...b, ...a };
+	for (const key of [
+		'firmStatus',
+		'firmStatusDate',
+		'firmType',
+		'firmSize',
+		'regulator',
+		'formedState',
+		'formedDate',
+		'districtName',
+		'isLegacy',
+		'iaSECNumber',
+		'iaSecNumber',
+		'bdSECNumber',
+		'bdSecNumber',
+		'bcScope',
+		'iaScope',
+		'fiscalMonthEndCode',
+		'firmName',
+		'iaFirmName',
+		'firmId',
+	]) {
+		if ((out[key] == null || out[key] === '') && b[key] != null && b[key] !== '') out[key] = b[key];
+	}
+	const aNames = Array.isArray(a.otherNames) ? a.otherNames : [];
+	const bNames = Array.isArray(b.otherNames) ? b.otherNames : [];
+	if (!aNames.length && bNames.length) out.otherNames = bNames;
+	else if (aNames.length) out.otherNames = aNames;
+	return out;
+}
+
+function mergeFirmDetails(
+	finraDetail: Record<string, unknown> | null,
+	secDetail: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+	if (!finraDetail && !secDetail) return null;
+	const detail: Record<string, unknown> = { ...(finraDetail || secDetail || {}) };
+	if (secDetail) {
+		detail.basicInformation = mergeBasicInformation(finraDetail, secDetail);
+		for (const key of [
+			'firmAddressDetails',
+			'iaFirmAddressDetails',
+			'registrations',
+			'registrationStatus',
+			'noticeFilings',
+			'brochures',
+			'orgScopeStatusFlags',
+			'exemptReportingAdvisers',
+			'accountantSurpriseExams',
+			'compilationData',
+		] as const) {
+			if (!detail[key] && secDetail[key]) detail[key] = secDetail[key];
+		}
+		for (const key of ['directOwners', 'indirectOwners', 'disclosures'] as const) {
+			const a = Array.isArray(detail[key]) ? (detail[key] as unknown[]) : [];
+			const b = Array.isArray(secDetail[key]) ? (secDetail[key] as unknown[]) : [];
+			if (!a.length && b.length) detail[key] = b;
+		}
+	} else if (finraDetail) {
+		detail.basicInformation = asRecord(finraDetail.basicInformation) || {};
+	}
+	const bi = asRecord(detail.basicInformation) || {};
+	const hasFinra = Boolean(
+		finraDetail &&
+			(bi.bcScope ||
+				bi.firmStatus ||
+				bi.bdSECNumber ||
+				bi.bdSecNumber ||
+				(Array.isArray(finraDetail.registrations) && (finraDetail.registrations as unknown[]).length)),
+	);
+	const hasSec = Boolean(
+		secDetail ||
+			bi.iaScope ||
+			bi.iaSECNumber ||
+			bi.iaSecNumber ||
+			bi.isIAFirm === 'Y' ||
+			detail.brochures ||
+			detail.noticeFilings,
+	);
+	detail.hasFinraData = hasFinra;
+	detail.hasSecData = hasSec;
+	return detail;
+}
+
+function mergeIndividualDetails(
+	finraDetail: Record<string, unknown> | null,
+	secDetail: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+	if (!finraDetail && !secDetail) return null;
+	const detail: Record<string, unknown> = { ...(finraDetail || secDetail || {}) };
+	detail.basicInformation = mergeBasicInformation(finraDetail, secDetail);
+	for (const key of [
+		'currentEmployments',
+		'previousEmployments',
+		'currentIAEmployments',
+		'previousIAEmployments',
+		'registeredStates',
+		'registeredWithStates',
+		'exams',
+		'disclosures',
+		'iaDisclosures',
+	] as const) {
+		const a = Array.isArray(detail[key]) ? (detail[key] as unknown[]) : [];
+		const b = secDetail && Array.isArray(secDetail[key]) ? (secDetail[key] as unknown[]) : [];
+		if (!a.length && b.length) detail[key] = b;
+	}
+	const bi = asRecord(detail.basicInformation) || {};
+	detail.hasFinraData = Boolean(finraDetail && (bi.bcScope || detail.currentEmployments || detail.previousEmployments));
+	detail.hasSecData = Boolean(secDetail || bi.iaScope || detail.currentIAEmployments || detail.previousIAEmployments);
+	return detail;
+}
+
+export type FinraRedisFirmResult = {
+	found: boolean;
+	firmId: string;
+	source: 'redis';
+	redisKeys: { finra: string; sec: string };
+	hasFinraData: boolean;
+	hasSecData: boolean;
+	sources: { finra: { found: boolean }; sec: { found: boolean } };
+	merged: Record<string, unknown> | null;
+	finraNode: Record<string, unknown> | null;
+};
+
+export type FinraRedisIndividualResult = {
+	found: boolean;
+	crd: string;
+	source: 'redis';
+	redisKeys: { finra: string; sec: string };
+	hasFinraData: boolean;
+	hasSecData: boolean;
+	sources: { finra: { found: boolean }; sec: { found: boolean } };
+	merged: Record<string, unknown> | null;
+};
+
+export async function getMergedFirmFromRedis(firmCrd: string): Promise<FinraRedisFirmResult | null> {
+	const id = String(firmCrd || '').replace(/\D/g, '');
+	if (!/^\d{4,10}$/.test(id)) return null;
+	if (!isFinraRedisEnabled()) return null;
+
+	const finraKey = `finra:firm:${id}`;
+	const secKey = `sec:firm:${id}`;
+	const [finraRaw, secRaw] = await Promise.all([redisGetJson(finraKey), redisGetJson(secKey)]);
+	if (!finraRaw && !secRaw) return null;
+
+	const finraDetail = parseDetailPayload(finraRaw, 'content');
+	const secDetail = parseDetailPayload(secRaw, 'iacontent');
+	const merged = mergeFirmDetails(finraDetail, secDetail);
+	if (!merged) return null;
+
+	return {
+		found: true,
+		firmId: id,
+		source: 'redis',
+		redisKeys: { finra: finraKey, sec: secKey },
+		hasFinraData: Boolean(merged.hasFinraData),
+		hasSecData: Boolean(merged.hasSecData),
+		sources: { finra: { found: Boolean(finraDetail) }, sec: { found: Boolean(secDetail) } },
+		merged,
+		finraNode: merged,
+	};
+}
+
+export async function getMergedIndividualFromRedis(crd: string): Promise<FinraRedisIndividualResult | null> {
+	const id = String(crd || '').replace(/\D/g, '');
+	if (!/^\d{4,10}$/.test(id)) return null;
+	if (!isFinraRedisEnabled()) return null;
+
+	const finraKey = `finra:individual:${id}`;
+	const secKey = `sec:individual:${id}`;
+	const [finraRaw, secRaw] = await Promise.all([redisGetJson(finraKey), redisGetJson(secKey)]);
+	if (!finraRaw && !secRaw) return null;
+
+	const finraDetail = parseDetailPayload(finraRaw, 'content');
+	const secDetail = parseDetailPayload(secRaw, 'iacontent');
+	const merged = mergeIndividualDetails(finraDetail, secDetail);
+	if (!merged) return null;
+
+	return {
+		found: true,
+		crd: id,
+		source: 'redis',
+		redisKeys: { finra: finraKey, sec: secKey },
+		hasFinraData: Boolean(merged.hasFinraData),
+		hasSecData: Boolean(merged.hasSecData),
+		sources: { finra: { found: Boolean(finraDetail) }, sec: { found: Boolean(secDetail) } },
+		merged,
+	};
+}
+
+export type FinraRedisConnectionsResult = {
+	found: boolean;
+	firmId: string;
+	source: 'redis';
+	redisKey: string;
+	currentConnections: unknown[];
+	previousConnections: unknown[];
+	fetchedAt?: string | null;
+	rosterSource?: string | null;
+};
+
+export async function getFirmConnectionsFromRedis(firmCrd: string): Promise<FinraRedisConnectionsResult | null> {
+	const id = String(firmCrd || '').replace(/\D/g, '');
+	if (!/^\d{4,10}$/.test(id)) return null;
+	if (!isFinraRedisEnabled()) return null;
+
+	const key = `firm-connections:firm:${id}`;
+	const raw = await redisGetJson(key);
+	const rec = asRecord(raw);
+	if (!rec) return null;
+
+	const current = Array.isArray(rec.currentConnections) ? rec.currentConnections : [];
+	const previous = Array.isArray(rec.previousConnections) ? rec.previousConnections : [];
+	if (!current.length && !previous.length) {
+		// Empty roster still counts as a Redis hit (IA-only firms often have 0)
+		return {
+			found: true,
+			firmId: id,
+			source: 'redis',
+			redisKey: key,
+			currentConnections: current,
+			previousConnections: previous,
+			fetchedAt: typeof rec.fetchedAt === 'string' ? rec.fetchedAt : null,
+			rosterSource: typeof rec.source === 'string' ? rec.source : null,
+		};
+	}
+
+	return {
+		found: true,
+		firmId: id,
+		source: 'redis',
+		redisKey: key,
+		currentConnections: current,
+		previousConnections: previous,
+		fetchedAt: typeof rec.fetchedAt === 'string' ? rec.fetchedAt : null,
+		rosterSource: typeof rec.source === 'string' ? rec.source : null,
+	};
+}
+
+/** Live by-id detail URLs for validating Redis content (do not use as primary read path). */
+export const FINRA_SEC_LIVE_VALIDATE_URLS = {
+	firmFinra: (crd: string) => `https://api.brokercheck.finra.org/search/firm/${encodeURIComponent(crd)}?hl=true&wt=json`,
+	firmSec: (crd: string) => `https://api.adviserinfo.sec.gov/search/firm/${encodeURIComponent(crd)}?hl=true&wt=json`,
+	individualFinra: (crd: string) =>
+		`https://api.brokercheck.finra.org/search/individual/${encodeURIComponent(crd)}?hl=true&includePrevious=true&wt=json`,
+	individualSec: (crd: string) =>
+		`https://api.adviserinfo.sec.gov/search/individual/${encodeURIComponent(crd)}?hl=true&includePrevious=true&wt=json`,
+} as const;
+
+export type FinraLiveValidationResult = {
+	ok: boolean;
+	crdKind: 'firm' | 'individual';
+	crd: string;
+	redisFound: boolean;
+	redisName: string | null;
+	redisBcScope: unknown;
+	redisIaScope: unknown;
+	liveFound: boolean;
+	liveName: string | null;
+	liveBcScope: unknown;
+	liveIaScope: unknown;
+	nameMatch: boolean | null;
+	scopeMatch: boolean | null;
+	status: 'match' | 'mismatch' | 'redis_only' | 'live_only' | 'missing' | 'error';
+	checkedAt: string;
+	docs: string;
+	error?: string;
+};
+
+function personLiveName(bi: Record<string, unknown>): string | null {
+	const first = String(bi.firstName || '').trim();
+	const middle = String(bi.middleName || '').trim();
+	const last = String(bi.lastName || '').trim();
+	const parts = [first, middle, last].filter(Boolean);
+	return parts.length ? parts.join(' ') : null;
+}
+
+function normalizeNameForMatch(value: unknown): string {
+	return String(value || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+}
+
+function normalizeScope(value: unknown): string {
+	return String(value || '')
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z]/g, '');
+}
+
+function deriveValidationStatus(input: {
+	redisFound: boolean;
+	liveFound: boolean;
+	nameMatch: boolean | null;
+	scopeMatch: boolean | null;
+}): FinraLiveValidationResult['status'] {
+	if (!input.redisFound && !input.liveFound) return 'missing';
+	if (input.redisFound && !input.liveFound) return 'redis_only';
+	if (!input.redisFound && input.liveFound) return 'live_only';
+	if (input.nameMatch === false || input.scopeMatch === false) return 'mismatch';
+	if (input.nameMatch === true || input.scopeMatch === true) return 'match';
+	return 'match';
+}
+
+/**
+ * Redis ↔ live API name/scope check for a firm CRD (BrokerCheck + AdviserInfo by-id).
+ * Used on profile click; cron gap-scan does not re-validate known CRDs.
+ */
+export async function validateFirmRedisAgainstLiveApis(firmCrd: string): Promise<FinraLiveValidationResult> {
+	const id = String(firmCrd || '').replace(/\D/g, '');
+	const checkedAt = new Date().toISOString();
+	const docs =
+		'finra-sec-data-visualizer-canvas/.github/instructions/finra-sec-api-patterns.instructions.md';
+	try {
+		const redis = await getMergedFirmFromRedis(id);
+		const headers = {
+			Accept: 'application/json',
+			'User-Agent': 'ai-research-tool/finra-redis-validate',
+		};
+		const [finraRes, secRes] = await Promise.allSettled([
+			fetch(FINRA_SEC_LIVE_VALIDATE_URLS.firmFinra(id), {
+				headers,
+				cache: 'no-store',
+				signal: AbortSignal.timeout(20000),
+			}).then((r) => r.json()),
+			fetch(FINRA_SEC_LIVE_VALIDATE_URLS.firmSec(id), {
+				headers,
+				cache: 'no-store',
+				signal: AbortSignal.timeout(20000),
+			}).then((r) => r.json()),
+		]);
+		const liveFinra = finraRes.status === 'fulfilled' ? parseDetailPayload(finraRes.value, 'content') : null;
+		const liveSec = secRes.status === 'fulfilled' ? parseDetailPayload(secRes.value, 'iacontent') : null;
+		const redisBi = asRecord(redis?.merged?.basicInformation) || {};
+		const liveBi = mergeBasicInformation(liveFinra, liveSec);
+		const redisName = (redisBi.firmName || redisBi.iaFirmName || null) as string | null;
+		const liveName = (liveBi.firmName || liveBi.iaFirmName || null) as string | null;
+		const liveFound = Boolean(liveFinra || liveSec);
+		const nameMatch =
+			redisName && liveName ? normalizeNameForMatch(redisName) === normalizeNameForMatch(liveName) : null;
+		const redisBc = normalizeScope(redisBi.bcScope);
+		const liveBc = normalizeScope(liveBi.bcScope);
+		const redisIa = normalizeScope(redisBi.iaScope);
+		const liveIa = normalizeScope(liveBi.iaScope);
+		const scopeMatch =
+			(redisBc || liveBc || redisIa || liveIa) &&
+			(!redisBc || !liveBc || redisBc === liveBc) &&
+			(!redisIa || !liveIa || redisIa === liveIa)
+				? Boolean(redisBc || redisIa) && Boolean(liveBc || liveIa)
+					? (!redisBc || !liveBc || redisBc === liveBc) && (!redisIa || !liveIa || redisIa === liveIa)
+					: null
+				: null;
+		const redisFound = Boolean(redis?.found);
+		const status = deriveValidationStatus({ redisFound, liveFound, nameMatch, scopeMatch });
+		return {
+			ok: true,
+			crdKind: 'firm',
+			crd: id,
+			redisFound,
+			redisName,
+			redisBcScope: redisBi.bcScope || null,
+			redisIaScope: redisBi.iaScope || null,
+			liveFound,
+			liveName,
+			liveBcScope: liveBi.bcScope || null,
+			liveIaScope: liveBi.iaScope || null,
+			nameMatch,
+			scopeMatch,
+			status,
+			checkedAt,
+			docs,
+		};
+	} catch (e: unknown) {
+		return {
+			ok: false,
+			crdKind: 'firm',
+			crd: id,
+			redisFound: false,
+			redisName: null,
+			redisBcScope: null,
+			redisIaScope: null,
+			liveFound: false,
+			liveName: null,
+			liveBcScope: null,
+			liveIaScope: null,
+			nameMatch: null,
+			scopeMatch: null,
+			status: 'error',
+			checkedAt,
+			docs,
+			error: e instanceof Error ? e.message : String(e),
+		};
+	}
+}
+
+/**
+ * Redis ↔ live API name/scope check for an individual CRD (BrokerCheck + AdviserInfo by-id).
+ * Used on person profile click; true dated employment still comes from the person Redis/BrokerCheck record.
+ */
+export async function validateIndividualRedisAgainstLiveApis(
+	individualCrd: string,
+): Promise<FinraLiveValidationResult> {
+	const id = String(individualCrd || '').replace(/\D/g, '');
+	const checkedAt = new Date().toISOString();
+	const docs =
+		'finra-sec-data-visualizer-canvas/.github/instructions/finra-sec-api-patterns.instructions.md';
+	try {
+		const redis = await getMergedIndividualFromRedis(id);
+		const headers = {
+			Accept: 'application/json',
+			'User-Agent': 'ai-research-tool/finra-redis-validate',
+		};
+		const [finraRes, secRes] = await Promise.allSettled([
+			fetch(FINRA_SEC_LIVE_VALIDATE_URLS.individualFinra(id), {
+				headers,
+				cache: 'no-store',
+				signal: AbortSignal.timeout(20000),
+			}).then((r) => r.json()),
+			fetch(FINRA_SEC_LIVE_VALIDATE_URLS.individualSec(id), {
+				headers,
+				cache: 'no-store',
+				signal: AbortSignal.timeout(20000),
+			}).then((r) => r.json()),
+		]);
+		const liveFinra = finraRes.status === 'fulfilled' ? parseDetailPayload(finraRes.value, 'content') : null;
+		const liveSec = secRes.status === 'fulfilled' ? parseDetailPayload(secRes.value, 'iacontent') : null;
+		const redisBi = asRecord(redis?.merged?.basicInformation) || {};
+		const liveBi = mergeBasicInformation(liveFinra, liveSec);
+		const redisName = personLiveName(redisBi);
+		const liveName = personLiveName(liveBi);
+		const liveFound = Boolean(liveFinra || liveSec);
+		const nameMatch =
+			redisName && liveName ? normalizeNameForMatch(redisName) === normalizeNameForMatch(liveName) : null;
+		const redisBc = normalizeScope(redisBi.bcScope);
+		const liveBc = normalizeScope(liveBi.bcScope);
+		const redisIa = normalizeScope(redisBi.iaScope);
+		const liveIa = normalizeScope(liveBi.iaScope);
+		const scopeMatch =
+			redisBc || liveBc || redisIa || liveIa
+				? (!redisBc || !liveBc || redisBc === liveBc) && (!redisIa || !liveIa || redisIa === liveIa)
+				: null;
+		const redisFound = Boolean(redis?.found);
+		const status = deriveValidationStatus({ redisFound, liveFound, nameMatch, scopeMatch });
+		return {
+			ok: true,
+			crdKind: 'individual',
+			crd: id,
+			redisFound,
+			redisName,
+			redisBcScope: redisBi.bcScope || null,
+			redisIaScope: redisBi.iaScope || null,
+			liveFound,
+			liveName,
+			liveBcScope: liveBi.bcScope || null,
+			liveIaScope: liveBi.iaScope || null,
+			nameMatch,
+			scopeMatch,
+			status,
+			checkedAt,
+			docs,
+		};
+	} catch (e: unknown) {
+		return {
+			ok: false,
+			crdKind: 'individual',
+			crd: id,
+			redisFound: false,
+			redisName: null,
+			redisBcScope: null,
+			redisIaScope: null,
+			liveFound: false,
+			liveName: null,
+			liveBcScope: null,
+			liveIaScope: null,
+			nameMatch: null,
+			scopeMatch: null,
+			status: 'error',
+			checkedAt,
+			docs,
+			error: e instanceof Error ? e.message : String(e),
+		};
+	}
+}

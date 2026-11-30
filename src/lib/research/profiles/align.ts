@@ -1090,7 +1090,7 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 			const displayCorpus = (c: string) =>
 				isFinraPersonCorpus(c) ? 'finra-api' : String(c || '');
 			const displayLabel = (c: string) =>
-				isFinraPersonCorpus(c) ? 'Present in FINRA API' : `Present in ${c}`;
+				isFinraPersonCorpus(c) ? 'Present in FINRA Redis' : `Present in ${c}`;
 			const corporaForRationale = [
 				...new Set(corpora.map((c) => displayCorpus(c))),
 			];
