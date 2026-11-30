@@ -8394,7 +8394,7 @@ export default function ProfilesClient({
 									`left=${left}`,
 									`top=${top}`,
 									'resizable=yes',
-									'scrollbars=yes',
+									'scrollbars=no',
 									'location=no',
 									'toolbar=no',
 									'menubar=no',

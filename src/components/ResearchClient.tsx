@@ -286,6 +286,41 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		};
 	}, [isPopup]);
 
+	/** Popup window: fit the viewport (no page zoom/scrollbars); ask bar stays on-screen when resized. */
+	useEffect(() => {
+		if (!isPopup) return;
+		const root = document.documentElement;
+		const body = document.body;
+		const prevRootZoom = root.style.zoom;
+		const prevRootOverflow = root.style.overflow;
+		const prevRootHeight = root.style.height;
+		const prevBodyOverflow = body.style.overflow;
+		const prevBodyHeight = body.style.height;
+		const prevBodyMinHeight = body.style.minHeight;
+		const prevBodyOverscroll = body.style.overscrollBehavior;
+		root.classList.add('chat-popup');
+		body.classList.add('chat-popup');
+		// Inline overrides beat the global `html { zoom: 1.25 }` so h-dvh matches the window.
+		root.style.zoom = '1';
+		root.style.overflow = 'hidden';
+		root.style.height = '100%';
+		body.style.overflow = 'hidden';
+		body.style.height = '100%';
+		body.style.minHeight = '0';
+		body.style.overscrollBehavior = 'none';
+		return () => {
+			root.classList.remove('chat-popup');
+			body.classList.remove('chat-popup');
+			root.style.zoom = prevRootZoom;
+			root.style.overflow = prevRootOverflow;
+			root.style.height = prevRootHeight;
+			body.style.overflow = prevBodyOverflow;
+			body.style.height = prevBodyHeight;
+			body.style.minHeight = prevBodyMinHeight;
+			body.style.overscrollBehavior = prevBodyOverscroll;
+		};
+	}, [isPopup]);
+
 	/** Load durable chat session from `.data/chat-sessions/current.json`. */
 	useEffect(() => {
 		let cancelled = false;
@@ -1016,7 +1051,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			</div>
 			<div
 				ref={chatScrollRef}
-				className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3"
+				className={`flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3${isPopup ? ' chat-popup-scroll' : ''}`}
 			>
 				{history.length === 0 ? (
 					<p className="m-0 opacity-60">
@@ -1166,7 +1201,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				{controlsOpen ? (
 					<div
 						id="research-chat-controls"
-						className={`absolute inset-x-0 bottom-full z-40 mx-auto mb-2 max-h-[min(62vh,720px)] w-full max-w-[920px] overflow-y-auto rounded-lg border px-3 py-3 shadow-2xl ${PANEL_OUTLINE} ${PANEL_BG}`}
+						className={`absolute inset-x-0 bottom-full z-40 mx-auto mb-2 max-h-[min(62vh,720px)] w-full max-w-[920px] overflow-y-auto rounded-lg border px-3 py-3 shadow-2xl ${PANEL_OUTLINE} ${PANEL_BG}${isPopup ? ' chat-popup-scroll' : ''}`}
 						style={{ boxShadow: 'var(--app-ask-bar-shadow)' }}
 					>
 						<div className="mb-2 flex items-center justify-between gap-2">
