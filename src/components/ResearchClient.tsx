@@ -286,12 +286,11 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		};
 	}, [isPopup]);
 
-	/** Popup window: fit the viewport (no page zoom/scrollbars); ask bar stays on-screen when resized. */
+	/** Popup window: fit the viewport (no page scrollbars); ask bar stays on-screen when resized. */
 	useEffect(() => {
 		if (!isPopup) return;
 		const root = document.documentElement;
 		const body = document.body;
-		const prevRootZoom = root.style.zoom;
 		const prevRootOverflow = root.style.overflow;
 		const prevRootHeight = root.style.height;
 		const prevBodyOverflow = body.style.overflow;
@@ -300,8 +299,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		const prevBodyOverscroll = body.style.overscrollBehavior;
 		root.classList.add('chat-popup');
 		body.classList.add('chat-popup');
-		// Inline overrides beat the global `html { zoom: 1.25 }` so h-dvh matches the window.
-		root.style.zoom = '1';
 		root.style.overflow = 'hidden';
 		root.style.height = '100%';
 		body.style.overflow = 'hidden';
@@ -311,7 +308,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		return () => {
 			root.classList.remove('chat-popup');
 			body.classList.remove('chat-popup');
-			root.style.zoom = prevRootZoom;
 			root.style.overflow = prevRootOverflow;
 			root.style.height = prevRootHeight;
 			body.style.overflow = prevBodyOverflow;

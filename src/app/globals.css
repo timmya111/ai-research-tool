@@ -43,14 +43,6 @@
 		color-scheme: dark;
 	}
 
-	/*
-	  Readable at browser 100% zoom (was tuned for ~125% zoom).
-	  `zoom` scales rem utilities and arbitrary px classes together.
-	*/
-	html {
-		zoom: 1.25;
-	}
-
 	body {
 		background-color: var(--app-bg);
 		color: var(--app-fg);
@@ -81,11 +73,9 @@
 
 /*
   /chat popup (Profiles → AI Chat): fill the window at any size with no document
-  scrollbars. Global html zoom:1.25 would otherwise make h-dvh taller than the
-  viewport and push the ask bar below the fold.
+  scrollbars so the ask bar stays on-screen when resized.
 */
 html.chat-popup {
-	zoom: 1;
 	height: 100%;
 	overflow: hidden;
 }

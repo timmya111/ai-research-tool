@@ -1,6 +1,15 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+	createContext,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type ReactNode,
+} from 'react';
 import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
 import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerView';
@@ -154,8 +163,159 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
 	return null;
 }
 
-function googleMapsCoordUrl(lat: number, lon: number, zoom = 7.5): string {
-	return `https://www.google.com/maps/place/${lat},${lon}/@${lat},${lon},${zoom}z/data=!4m4!3m3!8m2!3d${lat}!4d${lon}`;
+/**
+ * Prefer name + address so the listing disambiguates; fall back to lat,lon.
+ * Used for documented Maps search URLs and the local `/maps-popup` shell.
+ * https://developers.google.com/maps/documentation/urls/get-started
+ */
+function buildGoogleMapsSearchQuery(opts: {
+	name?: string | null;
+	address?: string | null;
+	lat?: number | null;
+	lon?: number | null;
+}): string | null {
+	const name = String(opts.name || '').trim();
+	const address = String(opts.address || '').trim();
+	if (name && address) {
+		return address.toLowerCase().includes(name.toLowerCase()) ? address : `${name}, ${address}`;
+	}
+	if (address) return address;
+	if (name) return name;
+	if (isValidCoordinatePair(opts.lat, opts.lon)) return `${Number(opts.lat)},${Number(opts.lon)}`;
+	return null;
+}
+
+function buildGoogleMapsSearchUrl(opts: {
+	name?: string | null;
+	address?: string | null;
+	lat?: number | null;
+	lon?: number | null;
+}): string | null {
+	const query = buildGoogleMapsSearchQuery(opts);
+	if (!query) return null;
+	return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+/** Same chrome-less popup style as AI Chat (`popup=yes`, resizable, no toolbar/menubar). */
+function openAppPopup(
+	url: string,
+	name: string,
+	opts?: { width?: number; height?: number; scrollbars?: boolean },
+): Window | null {
+	if (typeof window === 'undefined') return null;
+	const width = Math.min(opts?.width ?? 960, Math.max(640, window.screen.availWidth - 80));
+	const height = Math.min(opts?.height ?? 900, Math.max(560, window.screen.availHeight - 80));
+	const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
+	const top = Math.max(0, Math.round((window.screen.availHeight - height) / 2));
+	// location/toolbar/menubar=no requested for a chrome-less popup.
+	// Chromium still forces an address bar on web popups for security.
+	const features = [
+		'popup=yes',
+		`width=${width}`,
+		`height=${height}`,
+		`left=${left}`,
+		`top=${top}`,
+		'resizable=yes',
+		opts?.scrollbars === false ? 'scrollbars=no' : 'scrollbars=yes',
+		'location=no',
+		'toolbar=no',
+		'menubar=no',
+		'status=no',
+	].join(',');
+	const win = window.open(url, name, features);
+	win?.focus();
+	return win;
+}
+
+type GoogleMapsLaunchOpts = {
+	name?: string | null;
+	address?: string | null;
+	lat?: number | null;
+	lon?: number | null;
+};
+
+/** How long the Maps button keeps its spinner after click (app launch lag). */
+const GOOGLE_MAPS_LAUNCH_SPINNER_MS = 2800;
+
+/**
+ * Open the installed Google Maps Chrome app (desktop entry app-id mnhk…) via local API.
+ * Falls back to the documented Maps search URL in a browser popup if the API fails.
+ */
+async function openGoogleMapsApp(opts: GoogleMapsLaunchOpts): Promise<void> {
+	const query = buildGoogleMapsSearchQuery(opts);
+	const mapsUrl = buildGoogleMapsSearchUrl(opts);
+	if (!query || !mapsUrl) return;
+
+	try {
+		const res = await fetch('/api/maps/open', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ query, url: mapsUrl }),
+		});
+		const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+		if (res.ok && data?.ok) return;
+	} catch {
+		/* fall through */
+	}
+	openAppPopup(mapsUrl, 'google-maps-popup', { width: 1100, height: 800, scrollbars: true });
+}
+
+function GoogleMapsLink({
+	opts,
+	href,
+	title,
+	className,
+	children,
+}: {
+	opts: GoogleMapsLaunchOpts;
+	href: string;
+	title?: string;
+	className?: string;
+	children: ReactNode;
+}) {
+	const [launching, setLaunching] = useState(false);
+	const timerRef = useRef<number | null>(null);
+
+	useEffect(
+		() => () => {
+			if (timerRef.current != null) window.clearTimeout(timerRef.current);
+		},
+		[],
+	);
+
+	return (
+		<a
+			href={href}
+			target='_blank'
+			rel='noopener noreferrer'
+			title={launching ? 'Opening Google Maps…' : title}
+			aria-busy={launching}
+			aria-disabled={launching || undefined}
+			onClick={(event) => {
+				// Keep href for open-in-new-tab / copy link; primary click launches the Maps desktop app.
+				if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+				event.preventDefault();
+				if (launching) return;
+				setLaunching(true);
+				void openGoogleMapsApp(opts);
+				if (timerRef.current != null) window.clearTimeout(timerRef.current);
+				timerRef.current = window.setTimeout(() => {
+					setLaunching(false);
+					timerRef.current = null;
+				}, GOOGLE_MAPS_LAUNCH_SPINNER_MS);
+			}}
+			className={`${className || ''} ${launching ? 'pointer-events-none opacity-80' : ''}`.trim()}>
+			{launching ?
+				<span className='inline-flex items-center gap-1.5'>
+					<span
+						aria-hidden
+						className='inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent'
+					/>
+					<span>Opening…</span>
+				</span>
+			:	children}
+		</a>
+	);
 }
 
 function getProfilePrimaryCoords(detail: ProfileDetail): { lat: number; lon: number } | null {
@@ -4842,17 +5002,23 @@ function ProfileSummaryText({
 																:	'px-2.5 py-1.5 leading-relaxed text-white/95'
 															}>
 															{coords ?
-																<a
-																	href={googleMapsCoordUrl(coords.lat, coords.lon)}
-																	target='_blank'
-																	rel='noopener noreferrer'
+																(() => {
+																	const mapsOpts = { lat: coords.lat, lon: coords.lon };
+																	const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+																	if (!mapsUrl) return cell;
+																	return (
+																<GoogleMapsLink
+																	opts={mapsOpts}
+																	href={mapsUrl}
 																	title={`Open ${coords.lat}, ${coords.lon} in Google Maps`}
 																	className='inline-flex items-center gap-1.5 font-medium text-sky-300 underline decoration-sky-400/50 underline-offset-2 transition hover:text-sky-200'>
 																	<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
 																	<span className='rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold no-underline text-sky-200'>
 																		Google Maps ↗
 																	</span>
-																</a>
+																</GoogleMapsLink>
+																	);
+																})()
 															:	<SummaryMarkdown
 																	text={cell}
 																	inline
@@ -5118,6 +5284,7 @@ export default function ProfilesClient({
 	const urlInitializedRef = useRef(false);
 	const selectedRowRef = useRef<HTMLButtonElement | null>(null);
 	const detailTopRef = useRef<HTMLDivElement | null>(null);
+	const detailScrollRef = useRef<HTMLElement | null>(null);
 	const [timelineFocusTitle, setTimelineFocusTitle] = useState<string | null>(null);
 
 	// Timeline state
@@ -8347,10 +8514,6 @@ export default function ProfilesClient({
 					:	`Opened ${destLabel || id}.`,
 				);
 			}
-			requestAnimationFrame(() => {
-				window.scrollTo({ top: 0, behavior: 'smooth' });
-				detailTopRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-			});
 		},
 		[],
 	);
@@ -8358,6 +8521,13 @@ export default function ProfilesClient({
 	useEffect(() => {
 		jumpToProfileRef.current = jumpToProfile;
 	}, [jumpToProfile]);
+
+	// Reset dossier scroll when switching profiles (sidebar or jump links).
+	useEffect(() => {
+		if (!selectedId) return;
+		const panel = detailScrollRef.current;
+		if (panel) panel.scrollTop = 0;
+	}, [selectedId]);
 
 	// After a timeline-entry jump, scroll the matching destination entry into view.
 	useEffect(() => {
@@ -8372,36 +8542,16 @@ export default function ProfilesClient({
 	}, [timelineFocusTitle, profileTab, loadingTimeline, timeline]);
 
 	return (
-		<div className={`min-h-dvh ${CURRENT_ACTOR_PANEL_BG}`}>
-			<main className={`mx-auto flex min-h-dvh max-w-[1380px] flex-col px-4 py-5 ${CURRENT_ACTOR_PANEL_BG}`}>
+		<div className={`h-dvh overflow-hidden ${CURRENT_ACTOR_PANEL_BG}`}>
+			<main className={`mx-auto flex h-full max-w-[1380px] flex-col overflow-hidden px-4 py-5 ${CURRENT_ACTOR_PANEL_BG}`}>
 				{/* Top Header — action row only */}
-				<header className='mb-4'>
+				<header className='mb-4 shrink-0'>
 					<div className='flex flex-wrap items-center gap-2'>
 						<button
 							type='button'
 							title='Open AI Chat in a resizable popup window'
 							onClick={() => {
-								const width = Math.min(960, Math.max(640, window.screen.availWidth - 80));
-								const height = Math.min(900, Math.max(560, window.screen.availHeight - 80));
-								const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
-								const top = Math.max(0, Math.round((window.screen.availHeight - height) / 2));
-								// location/toolbar/menubar=no requested for a chrome-less popup.
-								// Chromium still forces an address bar on web popups for security.
-								const features = [
-									'popup=yes',
-									`width=${width}`,
-									`height=${height}`,
-									`left=${left}`,
-									`top=${top}`,
-									'resizable=yes',
-									'scrollbars=no',
-									'location=no',
-									'toolbar=no',
-									'menubar=no',
-									'status=no',
-								].join(',');
-								const win = window.open('/chat', 'ai-research-chat', features);
-								win?.focus();
+								openAppPopup('/chat', 'ai-research-chat', { scrollbars: false });
 							}}
 							className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
 							AI Chat
@@ -8572,10 +8722,12 @@ export default function ProfilesClient({
 					</div>
 				</header>
 
-				<OllamaStatusBar />
+				<div className='shrink-0'>
+					<OllamaStatusBar />
+				</div>
 
 				{banner ?
-					<div className='mb-3 flex items-center justify-between rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs'>
+					<div className='mb-3 flex shrink-0 items-center justify-between rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs'>
 						<span>{banner}</span>
 						<button
 							type='button'
@@ -8655,7 +8807,7 @@ export default function ProfilesClient({
 
 				{/* Stats Bar / Quick Type Filters */}
 				{stats ?
-					<section className='mb-4 grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-10'>
+					<section className='mb-4 grid shrink-0 grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-10'>
 						<button
 							type='button'
 							onClick={() => {
@@ -8717,7 +8869,7 @@ export default function ProfilesClient({
 				{showCreate ?
 					<form
 						onSubmit={(e) => void handleCreateProfile(e)}
-						className={`mb-4 rounded-lg border border-[#1e3a8a]/50 p-3.5 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
+						className={`mb-4 max-h-[40vh] shrink-0 overflow-y-auto rounded-lg border border-[#1e3a8a]/50 p-3.5 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
 						<div className='mb-2 flex items-center justify-between'>
 							<h2 className='m-0 text-sm font-semibold'>Create Canonical Profile</h2>
 							<button
@@ -8882,7 +9034,7 @@ export default function ProfilesClient({
 
 				{/* Main Content Area — flex-1 fills remaining viewport under the header/stats */}
 				{mainView === 'alignments' ?
-					<section className='min-h-0 flex-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] p-4'>
+					<section className='min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] p-4'>
 						<div className='mb-3 flex flex-wrap items-center justify-between gap-2'>
 							<div>
 								<h2 className='m-0 text-base font-semibold'>Cross-Source Alignment Leads ({globalAlignTotal})</h2>
@@ -9096,10 +9248,10 @@ export default function ProfilesClient({
 							</div>
 						}
 					</section>
-				:	<div className='grid min-h-0 flex-1 items-stretch gap-4 lg:grid-cols-[360px_1fr]'>
-						{/* Left Sidebar: tracks detail column; lg:h-0 lg:min-h-full keeps list from inflating the row; scrolls inside */}
+				:	<div className='grid min-h-0 flex-1 grid-rows-[minmax(0,40vh)_minmax(0,1fr)] gap-4 lg:grid-rows-none lg:grid-cols-[360px_1fr]'>
+						{/* Left menu: pinned in the viewport shell; list scrolls inside */}
 						<aside
-							className={`flex min-h-0 min-w-0 flex-col self-stretch overflow-hidden rounded-lg border border-[#1e3a8a]/50 lg:h-0 lg:min-h-full dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
+							className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-[#1e3a8a]/50 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
 							<div className={`flex shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 py-2 text-[11px] ${LEFT_PANEL_TOP_CONTROLS}`}>
 								<span className='opacity-80'>
 									{loadingList ?
@@ -9286,9 +9438,10 @@ export default function ProfilesClient({
 							</div>
 						</aside>
 
-						{/* Right Workspace: fills the flex-1 grid cell (min-h-full) so short dossiers still reach the viewport bottom */}
+						{/* Right Workspace: only this column scrolls; left menu stays pinned */}
 						<section
-							className={`min-h-full min-w-0 rounded-lg border p-4 ${
+							ref={detailScrollRef}
+							className={`min-h-0 min-w-0 overflow-y-auto rounded-lg border p-4 ${
 								detail && isCurrentPersonOrFirm(detail.profile, detail.identifiers) ? CURRENT_ACTOR_DETAIL_OUTLINE : DETAIL_PANEL_OUTLINE
 							}`}>
 							{loadingDetail && !detail ?
@@ -9721,6 +9874,13 @@ export default function ProfilesClient({
 														: null;
 													const isConfirmedResidence = match?.role === 'residence' && Boolean(match.confirmed);
 													const isConfirmedHq = match?.role === 'hq' && Boolean(match.confirmed);
+													const mapsOpts = {
+														name: detail.profile.name,
+														address: primary || match?.raw || null,
+														lat: primaryCoords?.lat,
+														lon: primaryCoords?.lon,
+													};
+													const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
 													return (
 														<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs opacity-90'>
 															{primary ?
@@ -9744,19 +9904,20 @@ export default function ProfilesClient({
 																	{match.role.replace(/_/g, ' ')}
 																</span>
 															:	null}
-															{primaryCoords ?
-																<a
-																	href={googleMapsCoordUrl(primaryCoords.lat, primaryCoords.lon)}
-																	target='_blank'
-																	rel='noopener noreferrer'
-																	title={`Open ${primaryCoords.lat.toFixed(5)}, ${primaryCoords.lon.toFixed(5)} in Google Maps`}
+															{mapsUrl ?
+																<GoogleMapsLink
+																	opts={mapsOpts}
+																	href={mapsUrl}
+																	title='Open in Google Maps'
 																	className='inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 transition hover:bg-sky-500/25 dark:text-sky-200'>
 																	<span>🗺️ Google Maps</span>
-																	<span className='font-mono opacity-80'>
-																		({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
-																	</span>
+																	{primaryCoords ?
+																		<span className='font-mono opacity-80'>
+																			({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
+																		</span>
+																	:	null}
 																	<span aria-hidden>↗</span>
-																</a>
+																</GoogleMapsLink>
 															:	null}
 														</div>
 													);
@@ -11051,20 +11212,32 @@ export default function ProfilesClient({
 																							unconfirmed
 																						</span>
 																					:	null}
-																					{isValidCoordinatePair(loc.lat, loc.lon) ?
-																						<a
-																							href={googleMapsCoordUrl(Number(loc.lat), Number(loc.lon))}
-																							target='_blank'
-																							rel='noopener noreferrer'
-																							title={`Open ${Number(loc.lat).toFixed(5)}, ${Number(loc.lon).toFixed(5)} in Google Maps`}
+																					{(() => {
+																						const mapsOpts = {
+																							name: detail.profile.name,
+																							address: loc.raw,
+																							lat: loc.lat,
+																							lon: loc.lon,
+																						};
+																						const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+																						if (!mapsUrl) return null;
+																						const hasCoords = isValidCoordinatePair(loc.lat, loc.lon);
+																						return (
+																						<GoogleMapsLink
+																							opts={mapsOpts}
+																							href={mapsUrl}
+																							title='Open in Google Maps'
 																							className='inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300'>
 																							<span>Google Maps</span>
-																							<span className='font-mono opacity-75'>
-																								({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
-																							</span>
+																							{hasCoords ?
+																								<span className='font-mono opacity-75'>
+																									({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
+																								</span>
+																							:	null}
 																							<span aria-hidden>↗</span>
-																						</a>
-																					:	null}
+																						</GoogleMapsLink>
+																						);
+																					})()}
 																				</div>
 																			</li>
 																		))
