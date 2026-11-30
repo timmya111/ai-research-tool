@@ -46,16 +46,20 @@ export type VisionNomenclature = {
 	detectedUrl?: string | null;
 	logoOrBrand?: string | null;
 	ocrText?: string;
+	/** Short vision analysis for chat context (document type, people, dates, etc.). */
+	analysisSummary?: string;
 	error?: string;
 };
 
 /**
  * Ask a local vision/OCR model to propose a document title from a screenshot/image,
  * preferring visible URL host, logo/brand, then main on-page heading/text.
+ * Pass `purpose: 'chat'` for fuller OCR + a short analysis used as ask context.
  */
 export async function suggestNomenclatureFromImage(options: {
 	imageBase64: string;
 	fileName?: string;
+	purpose?: 'library' | 'chat';
 }): Promise<VisionNomenclature> {
 	const imageBase64 = String(options.imageBase64 || '').replace(/^data:image\/[a-zA-Z0-9+.+-]+;base64,/, '');
 	if (!imageBase64) {
@@ -72,10 +76,27 @@ export async function suggestNomenclatureFromImage(options: {
 		};
 	}
 
-	const prompt = `You are naming a saved screenshot/document for a local research library.
+	const forChat = options.purpose === 'chat';
+	const ocrSpecialist = /ocr/i.test(model);
+	// glm-ocr and similar specialists follow plain OCR instructions better than JSON schemas.
+	const prompt = ocrSpecialist
+		? forChat
+			? `Perform OCR on this image for a research chat. Return plain text only:
+Line 1: short title
+Then all readable text from the image (names, dates, places, amounts, labels).
+If nothing is readable, reply exactly: EMPTY`
+			: `OCR this image. Return plain text: a short title on line 1, then key readable words. If empty, reply EMPTY.`
+		: forChat
+			? `You are analyzing an image attached to a research chat question.
+Perform OCR and a brief research-oriented analysis.
+Inspect for: readable text, URL/domain, logo/brand, document type (license, deed, screenshot, ID, chart, letter, etc.), names, dates, places, amounts, and other key facts.
+Reply with ONLY compact JSON (no markdown):
+{"title":"short title","url":"","logo":"","text":"full readable OCR text","analysis":"2-5 sentences on document type and key facts"}
+If nothing readable, use {"title":"screenshot","url":"","logo":"","text":"","analysis":"No readable text detected."}.`
+			: `You are naming a saved screenshot/document for a local research library.
 Inspect the image for: (1) any visible URL/domain in the address bar or page, (2) logo or brand name, (3) main headline or distinctive on-page text.
 Reply with ONLY compact JSON (no markdown):
-{"title":"short library title <=80 chars","url":"https://... or empty","logo":"brand or empty","text":"key readable text up to 600 chars"}
+{"title":"short library title","url":"","logo":"","text":"key readable text"}
 Prefer title like "example.com — Article headline" when a URL/domain is visible. If nothing readable, use {"title":"screenshot","url":"","logo":"","text":""}.`;
 
 	try {
@@ -92,7 +113,7 @@ Prefer title like "example.com — Article headline" when a URL/domain is visibl
 						images: [imageBase64],
 					},
 				],
-				options: { num_predict: 400 },
+				options: { num_predict: forChat ? 1800 : 400 },
 			}),
 			cache: 'no-store',
 		});
@@ -104,6 +125,34 @@ Prefer title like "example.com — Article headline" when a URL/domain is visibl
 			message?: { content?: string; thinking?: string };
 		};
 		const content = String(data.message?.content || data.message?.thinking || '').trim();
+		const fallbackName = String(options.fileName || '')
+			.replace(/\.[a-z0-9]+$/i, '')
+			.replace(/[_-]+/g, ' ')
+			.trim();
+
+		if (ocrSpecialist || !content.includes('{')) {
+			const cleaned = /^EMPTY$/i.test(content.trim()) ? '' : content;
+			const lines = cleaned.split(/\n/).map((l) => l.trim()).filter(Boolean);
+			const title = (lines[0] || fallbackName || 'screenshot').slice(0, 80);
+			const ocrText = (lines.length > 1 ? lines.slice(1).join('\n') : cleaned).slice(
+				0,
+				forChat ? 12000 : 4000,
+			);
+			return {
+				ok: true,
+				model,
+				suggestedTitle: title,
+				detectedUrl: null,
+				logoOrBrand: null,
+				ocrText,
+				analysisSummary: forChat
+					? ocrText
+						? `OCR via ${model} (${ocrText.length.toLocaleString()} chars).`
+						: 'No readable text detected by OCR model.'
+					: undefined,
+			};
+		}
+
 		const jsonMatch = content.match(/\{[\s\S]*\}/);
 		let parsed: Record<string, unknown> | null = null;
 		if (jsonMatch) {
@@ -114,11 +163,6 @@ Prefer title like "example.com — Article headline" when a URL/domain is visibl
 			}
 		}
 
-		const fallbackName = String(options.fileName || '')
-			.replace(/\.[a-z0-9]+$/i, '')
-			.replace(/[_-]+/g, ' ')
-			.trim();
-
 		if (!parsed) {
 			const title = (content.split('\n')[0] || fallbackName || 'screenshot').slice(0, 80);
 			return {
@@ -127,7 +171,10 @@ Prefer title like "example.com — Article headline" when a URL/domain is visibl
 				suggestedTitle: title,
 				detectedUrl: null,
 				logoOrBrand: null,
-				ocrText: content.slice(0, 4000),
+				ocrText: content.slice(0, forChat ? 12000 : 4000),
+				analysisSummary: forChat
+					? content.slice(0, 800) || 'Vision model returned unstructured OCR text.'
+					: undefined,
 			};
 		}
 
@@ -140,7 +187,12 @@ Prefer title like "example.com — Article headline" when a URL/domain is visibl
 			'screenshot';
 		const detectedUrl = String(parsed.url || '').trim() || null;
 		const logoOrBrand = String(parsed.logo || '').trim() || null;
-		const ocrText = String(parsed.text || content || '').trim().slice(0, 8000);
+		const ocrText = String(parsed.text || content || '')
+			.trim()
+			.slice(0, forChat ? 12000 : 8000);
+		const analysisSummary = forChat
+			? String(parsed.analysis || '').trim().slice(0, 1200) || undefined
+			: undefined;
 
 		return {
 			ok: true,
@@ -149,6 +201,7 @@ Prefer title like "example.com — Article headline" when a URL/domain is visibl
 			detectedUrl,
 			logoOrBrand,
 			ocrText,
+			analysisSummary,
 		};
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);

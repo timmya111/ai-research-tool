@@ -175,7 +175,7 @@ function buildSystemPrompt(
 	const rules: string[] = [
 		'- Conversation continuity (critical): Prior user/assistant turns in this chat are the active thread until the user starts a New session. Stay on that subject. Resolve pronouns and vague references (he/she/they/it/this/that/those/the same/more/continue) using the most recent questions and answers. Prefer follow-up tools and entities from that thread over switching topics. Only change subject when the user clearly starts a new one.',
 		'- Use tools for facts when the user pastes a URL or asks you to look something up. Do not invent page contents, quotes, or citations.',
-		'- Uploaded PDFs and images are saved in the selected local knowledge project as extracted text, not attached as raw chat files. When local knowledge snippets are present, use them rather than claiming there is no upload mechanism. If no relevant text was retrieved, say that clearly and suggest a narrower question or checking the document preview.',
+		'- Files/images dragged into the ask box are OCR’d or text-extracted and attached as primary evidence for that question (see “Attachments for this question”). Prefer those extracts when answering. They may also be saved into the selected knowledge project. If an attachment extract is empty or OCR failed, say so clearly.',
 		'- When the user pastes any http(s) URL (page, API, or PDF), call fetch_url with that URL. Open fetch is on by default for public hosts (private/local still blocked). For HTML pages, linked PDFs are downloaded under .data/fetched/pdfs/ and text-extracted (default maxPdfs=20). If discoveredPdfCount > pdfDownloads length, call fetch_url again with a higher maxPdfs. Prefer extracted PDF text for citations; scanned plates may have empty text but files are still saved.',
 		'- Prefer search_knowledge before inventing prior facts from earlier sessions. Empty hits mean no local memory for that query.',
 	];
@@ -315,7 +315,11 @@ export type ResearchAgentResult = {
 		toolTrace: ResearchAgentResult['toolTrace'];
 	}>;
 	canvas?: { source?: string; nodeCount?: number; linkCount?: number } | null;
-	knowledge?: { retrieved?: number; projectId?: string | null } | null;
+	knowledge?: {
+		retrieved?: number;
+		projectId?: string | null;
+		attachmentContext?: boolean;
+	} | null;
 	error?: string;
 };
 async function runToolAgentLoop(options: {
@@ -653,6 +657,8 @@ export async function runResearchAgent(options: {
 	projectId?: string | null;
 	ragAuto?: boolean;
 	knowledgeSnippets?: string;
+	/** OCR / extract from files dragged into this ask — primary evidence for the question. */
+	attachmentContext?: string;
 	knowledgeFocus?: string[];
 	stream?: boolean;
 	onEvent?: (event: ResearchAgentStreamEvent) => void;
@@ -664,6 +670,7 @@ export async function runResearchAgent(options: {
 		.map((title) => String(title || '').trim().slice(0, 120))
 		.filter(Boolean)
 		.slice(0, 8);
+	const attachmentContext = String(options.attachmentContext || '').trim();
 	const chatActivityId = startOllamaActivity({
 		kind: 'chat',
 		title: `Research Chat: ${String(options.question || '').trim().slice(0, 64) || 'Query'}`,
@@ -689,7 +696,9 @@ export async function runResearchAgent(options: {
 	const topK = Math.max(1, Math.min(12, Number(process.env.RESEARCH_RAG_TOP_K) || 8));
 	const ragQuery = knowledgeFocus.length
 		? `${followUpQuery}\n\nRecently uploaded documents: ${knowledgeFocus.join('; ')}`
-		: followUpQuery;
+		: attachmentContext
+			? `${followUpQuery}\n\n${attachmentContext.slice(0, 1500)}`
+			: followUpQuery;
 
 	// Overlap model routing + capability probing with RAG embedding & SQLite retrieval.
 	const [route, ragResult] = await Promise.all([
@@ -730,12 +739,16 @@ export async function runResearchAgent(options: {
 					linkCount: canvasSnapshot.linkCount,
 				}
 			: null;
-	const knowledgeSnippets = ragResult.snippets;
+	const mergedSnippets = [attachmentContext || null, ragResult.snippets || null]
+		.filter(Boolean)
+		.join('\n\n');
+	const knowledgeSnippets = mergedSnippets || undefined;
 	const retrievedCount = ragResult.retrievedCount;
 
 	const knowledgeMeta = {
 		retrieved: retrievedCount,
 		projectId,
+		attachmentContext: Boolean(attachmentContext),
 	};
 
 	if (!String(options.question || '').trim()) {

@@ -2,8 +2,20 @@
 
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ComposerAttach } from '@/components/ComposerAttach';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type DragEvent as ReactDragEvent,
+} from 'react';
+import {
+	ComposerAttach,
+	MAX_UPLOAD_LABEL,
+	type ChatAttachmentResult,
+	type ComposerAttachHandle,
+} from '@/components/ComposerAttach';
 import KnowledgePanel from '@/components/KnowledgePanel';
 import ThemeToggle from '@/components/ThemeToggle';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
@@ -202,6 +214,16 @@ export default function ResearchClient() {
 	const [knowledgeRefreshToken, setKnowledgeRefreshToken] = useState(0);
 	const [uploadIndicator, setUploadIndicator] = useState<{ title?: string; count: number } | null>(null);
 	const [uploadFocus, setUploadFocus] = useState<{ projectId: string; titles: string[] } | null>(null);
+	/** Files dropped on the ask box — OCR/extract is bound to the next question. */
+	const [pendingAttachments, setPendingAttachments] = useState<ChatAttachmentResult[]>([]);
+	const [attachBusy, setAttachBusy] = useState(false);
+	const [dragOverAsk, setDragOverAsk] = useState(false);
+	const [dragOverChat, setDragOverChat] = useState(false);
+	const attachRef = useRef<ComposerAttachHandle | null>(null);
+	const askDragDepthRef = useRef(0);
+	const chatDragDepthRef = useRef(0);
+	const pendingAttachmentsRef = useRef<ChatAttachmentResult[]>([]);
+	pendingAttachmentsRef.current = pendingAttachments;
 	const [fetchToast, setFetchToast] = useState<{
 		count: number;
 		toolTrace: unknown[];
@@ -457,19 +479,146 @@ export default function ResearchClient() {
 		window.setTimeout(() => setKnowledgeRefreshToken((n) => n + 1), 2500);
 	}, []);
 
+	const formatPendingAttachmentContext = useCallback((items: ChatAttachmentResult[]) => {
+		if (!items.length) return '';
+		const parts = items.map((a, i) => {
+			const label = a.title || a.fileName || `attachment ${i + 1}`;
+			const header = [
+				`### User-attached for this question: ${label}`,
+				`- Kind: ${a.analysisKind || a.sourceType || 'file'}`,
+				a.fileName ? `- File: ${a.fileName}` : null,
+				a.ocrModel ? `- OCR model: ${a.ocrModel}` : null,
+				a.analysisSummary ? `- Analysis: ${a.analysisSummary}` : null,
+			]
+				.filter(Boolean)
+				.join('\n');
+			const body = String(a.extractedText || '').trim() || '(no extract)';
+			return `${header}\n\n${body}`;
+		});
+		return [
+			'## Attachments for this question',
+			'The user dragged these files into the ask box. Treat them as primary evidence for this question (ahead of general knowledge-store retrieval).',
+			'',
+			...parts,
+		].join('\n');
+	}, []);
+
+	const onAttachedToAsk = useCallback(
+		(info: {
+			title?: string;
+			titles?: string[];
+			count?: number;
+			attachments: ChatAttachmentResult[];
+		}) => {
+			const next = info.attachments || [];
+			if (next.length) {
+				setPendingAttachments((prev) => [...prev, ...next].slice(0, 8));
+			}
+			setKnowledgeRefreshToken((n) => n + 1);
+			setUploadIndicator({
+				title: info.title,
+				count: info.count || next.length || 1,
+			});
+			if (projectId && (info.titles?.length || next.length)) {
+				setUploadFocus({
+					projectId,
+					titles: info.titles?.length
+						? info.titles
+						: next.map((a) => a.title).filter(Boolean),
+				});
+				setRagAuto(true);
+				writeFlag(LS_RAG, projectId, true);
+			}
+			setError(null);
+		},
+		[projectId],
+	);
+
+	const removePendingAttachment = useCallback((index: number) => {
+		setPendingAttachments((prev) => prev.filter((_, i) => i !== index));
+	}, []);
+
+	const hasFileDrag = useCallback((e: ReactDragEvent) => {
+		const types = e.dataTransfer?.types;
+		if (!types) return false;
+		return Array.from(types).includes('Files');
+	}, []);
+
+	const makeDropHandlers = useCallback(
+		(
+			setActive: (v: boolean) => void,
+			depthRef: { current: number },
+		) => ({
+			onDragEnter: (e: ReactDragEvent) => {
+				if (!hasFileDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				depthRef.current += 1;
+				setActive(true);
+			},
+			onDragLeave: (e: ReactDragEvent) => {
+				e.preventDefault();
+				e.stopPropagation();
+				depthRef.current = Math.max(0, depthRef.current - 1);
+				if (depthRef.current === 0) setActive(false);
+			},
+			onDragOver: (e: ReactDragEvent) => {
+				if (!hasFileDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				e.dataTransfer.dropEffect = 'copy';
+			},
+			onDrop: (e: ReactDragEvent) => {
+				if (!hasFileDrag(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				depthRef.current = 0;
+				setActive(false);
+				const files = e.dataTransfer?.files;
+				if (!files?.length) return;
+				void attachRef.current?.uploadFiles(files);
+			},
+		}),
+		[hasFileDrag],
+	);
+
+	const askDropHandlers = useMemo(
+		() => makeDropHandlers(setDragOverAsk, askDragDepthRef),
+		[makeDropHandlers],
+	);
+	const chatDropHandlers = useMemo(
+		() => makeDropHandlers(setDragOverChat, chatDragDepthRef),
+		[makeDropHandlers],
+	);
+
 	const ask = useCallback(async (
 		overrideQuestion?: string,
 		opts?: { projectId?: string | null; ragAuto?: boolean; aboutNodeGraph?: boolean },
 	) => {
 		const q = String(overrideQuestion ?? question).trim();
-		if (!q || busy || !sessionReady) return;
+		const attachmentsForAsk = pendingAttachmentsRef.current.slice();
+		if ((!q && !attachmentsForAsk.length) || busy || attachBusy || !sessionReady) return;
+		const questionText =
+			q ||
+			(attachmentsForAsk.length
+				? `Please analyze the attached file${attachmentsForAsk.length === 1 ? '' : 's'} and summarize the key facts.`
+				: '');
+		if (!questionText) return;
+		const attachmentContext = formatPendingAttachmentContext(attachmentsForAsk);
+		const displayQuestion = attachmentsForAsk.length
+			? `${questionText}\n\n📎 Attached: ${attachmentsForAsk
+					.map((a) => a.title || a.fileName)
+					.filter(Boolean)
+					.join(', ')}`
+			: questionText;
 		setBusy(true);
 		setError(null);
 		setToolTrace(null);
 		setWorkerTraces(null);
 		setLastRoute(null);
-		setHistory((prev) => [...prev, { role: 'user', content: q }]);
+		setHistory((prev) => [...prev, { role: 'user', content: displayQuestion }]);
 		setQuestion('');
+		setPendingAttachments([]);
 		try {
 			const useGraph =
 				opts?.aboutNodeGraph !== undefined ? opts.aboutNodeGraph : aboutNodeGraph;
@@ -481,11 +630,15 @@ export default function ResearchClient() {
 			const canPersist = Boolean(activeProjectId);
 			const activeUploadFocus =
 				uploadFocus?.projectId === activeProjectId ? uploadFocus.titles : [];
+			const focusTitles = [
+				...activeUploadFocus,
+				...attachmentsForAsk.map((a) => a.title).filter(Boolean),
+			].filter((t, i, arr) => arr.indexOf(t) === i);
 			const res = await fetch('/api/chat', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					question: q,
+					question: questionText,
 					model: requestedModel,
 					// Full session until New session; server compactSessionHistory keeps it in budget.
 					history: historyRef.current.map((t) => ({ role: t.role, content: t.content })),
@@ -493,17 +646,18 @@ export default function ResearchClient() {
 					aboutNodeGraph: useGraph,
 					canvasSnapshot: snap,
 					projectId: activeProjectId || undefined,
-					knowledgeFocus: activeUploadFocus,
+					knowledgeFocus: focusTitles,
+					attachmentContext: attachmentContext || undefined,
 					persistChat: canPersist && persistChat,
 					persistFetches: canPersist && persistFetches,
-					ragAuto: canPersist ? activeRag : false,
+					ragAuto: canPersist ? activeRag || Boolean(attachmentContext) : false,
 				}),
 			});
 			const data = await res.json();
 			if (!res.ok || !data?.ok) {
 				throw new Error(data?.error || `chat failed (${res.status})`);
 			}
-			if (activeUploadFocus.length) setUploadFocus(null);
+			if (focusTitles.length) setUploadFocus(null);
 			const route = data?.route && typeof data.route === 'object' ? data.route : null;
 			setLastRoute(
 				route
@@ -525,7 +679,7 @@ export default function ResearchClient() {
 				{
 					role: 'assistant',
 					content: answer,
-					question: q,
+					question: questionText,
 					toolTrace: trace,
 					chartUrls,
 					saved: Boolean(data?.knowledge?.persistChat),
@@ -545,14 +699,22 @@ export default function ResearchClient() {
 			const message = e instanceof Error ? e.message : String(e);
 			setError(message);
 			setHistory((prev) => [...prev, { role: 'assistant', content: `Error: ${message}` }]);
+			// Restore pending attachments if the ask failed before the model answered.
+			if (attachmentsForAsk.length) {
+				setPendingAttachments((prev) =>
+					prev.length ? prev : attachmentsForAsk,
+				);
+			}
 		} finally {
 			setBusy(false);
 		}
 	}, [
 		aboutNodeGraph,
+		attachBusy,
 		autoMode,
 		bumpKnowledge,
 		busy,
+		formatPendingAttachmentContext,
 		model,
 		persistChat,
 		persistFetches,
@@ -706,45 +868,105 @@ export default function ResearchClient() {
 				e.preventDefault();
 				void ask();
 			}}
-			className="mx-auto flex w-full max-w-[920px] items-end gap-2"
+			className={`relative mx-auto flex w-full max-w-[920px] flex-col gap-2 ${
+				dragOverAsk ? 'rounded-lg ring-2 ring-[#3b82f6] ring-offset-2 ring-offset-[var(--app-ask-bar-bg)]' : ''
+			}`}
+			{...askDropHandlers}
 		>
-			<textarea
-				value={question}
-				onChange={(e) => setQuestion(e.target.value)}
-				placeholder="Ask about Bryan County filings (grantor, grantee, instrument, legal…)…"
-				rows={2}
-				disabled={busy || !sessionReady}
-				className={`max-h-40 min-h-[52px] flex-1 resize-y p-2.5 font-[inherit] ${CONTROL_INPUT}`}
-				onKeyDown={(e) => {
-					if (e.key === 'Enter' && !e.shiftKey) {
-						e.preventDefault();
-						void ask();
-					}
-				}}
-			/>
-			<div className="flex flex-col items-center gap-1.5">
-				<ComposerAttach
-					projectId={projectId}
+			{dragOverAsk ? (
+				<div
+					aria-hidden="true"
+					className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-[#3b82f6] bg-[#0a1430]/88"
+				>
+					<p className="m-0 px-3 text-center text-sm font-semibold text-[#e8eeff]">
+						Drop to attach to this question
+						<span className="mt-1 block text-xs font-normal opacity-70">
+							Images are OCR’d · PDFs/text extracted · max {MAX_UPLOAD_LABEL}
+						</span>
+					</p>
+				</div>
+			) : null}
+			{pendingAttachments.length > 0 || attachBusy ? (
+				<div className="flex flex-wrap items-center gap-1.5">
+					{attachBusy ? (
+						<span className="rounded-md border border-[#3b82f6]/35 bg-[#3b82f6]/15 px-2 py-1 text-[11px] text-[#e8eeff]">
+							Analyzing / OCR…
+						</span>
+					) : null}
+					{pendingAttachments.map((a, idx) => (
+						<span
+							key={`${a.fileName}-${idx}`}
+							className="inline-flex max-w-full items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-950/50 px-2 py-1 text-[11px] text-emerald-100"
+							title={a.analysisSummary || a.extractedText?.slice(0, 240) || a.fileName}
+						>
+							<span className="truncate">
+								📎 {a.title || a.fileName}
+								{a.analysisKind === 'ocr'
+									? ' · OCR'
+									: a.analysisKind === 'pdf_text'
+										? ' · PDF'
+										: a.analysisKind === 'plain_text'
+											? ' · text'
+											: ''}
+							</span>
+							<button
+								type="button"
+								aria-label={`Remove ${a.title || a.fileName}`}
+								className="shrink-0 cursor-pointer rounded px-0.5 opacity-70 hover:opacity-100"
+								onClick={() => removePendingAttachment(idx)}
+							>
+								×
+							</button>
+						</span>
+					))}
+				</div>
+			) : null}
+			<div className="flex w-full items-end gap-2">
+				<textarea
+					value={question}
+					onChange={(e) => setQuestion(e.target.value)}
+					placeholder={`Ask a question… or drag an image/PDF here (OCR + analysis, max ${MAX_UPLOAD_LABEL})`}
+					rows={2}
 					disabled={busy || !sessionReady}
-					onAttached={(info) => {
-						setKnowledgeRefreshToken((n) => n + 1);
-						setUploadIndicator({ title: info.title, count: info.count || 1 });
-						if (projectId) setUploadFocus({ projectId, titles: info.titles || [] });
-						setRagAuto(true);
-						writeFlag(LS_RAG, projectId, true);
-						setError(null);
+					className={`max-h-40 min-h-[52px] flex-1 resize-y p-2.5 font-[inherit] ${CONTROL_INPUT}`}
+					onKeyDown={(e) => {
+						if (e.key === 'Enter' && !e.shiftKey) {
+							e.preventDefault();
+							void ask();
+						}
 					}}
-					onError={(message) => {
-						setError(message);
+					onPaste={(e) => {
+						const items = e.clipboardData?.files;
+						if (items && items.length > 0) {
+							e.preventDefault();
+							void attachRef.current?.uploadFiles(items);
+						}
 					}}
 				/>
-				<button
-					type="submit"
-					disabled={busy || !sessionReady || !question.trim()}
-					className={`min-h-[36px] min-w-[64px] cursor-pointer px-2.5 py-1.5 text-sm disabled:cursor-wait ${PRIMARY_BTN}`}
-				>
-					{busy ? '…' : 'Ask'}
-				</button>
+				<div className="flex flex-col items-center gap-1.5">
+					<ComposerAttach
+						ref={attachRef}
+						projectId={projectId}
+						disabled={busy || !sessionReady}
+						onAttached={onAttachedToAsk}
+						onBusyChange={setAttachBusy}
+						onError={(message) => {
+							setError(message);
+						}}
+					/>
+					<button
+						type="submit"
+						disabled={
+							busy ||
+							attachBusy ||
+							!sessionReady ||
+							(!question.trim() && pendingAttachments.length === 0)
+						}
+						className={`min-h-[36px] min-w-[64px] cursor-pointer px-2.5 py-1.5 text-sm disabled:cursor-wait ${PRIMARY_BTN}`}
+					>
+						{busy ? '…' : attachBusy ? 'OCR' : 'Ask'}
+					</button>
+				</div>
 			</div>
 		</form>
 	);
@@ -753,7 +975,7 @@ export default function ResearchClient() {
 		<section
 			className={
 				chatExpanded
-					? `z-40 flex flex-col border-b ${PANEL_DIVIDER} ${PANEL_BG}`
+					? `relative z-40 flex flex-col border-b ${PANEL_DIVIDER} ${PANEL_BG}`
 					: `relative mb-3 flex min-h-[280px] flex-col ${PANEL_OUTLINE}`
 			}
 			style={
@@ -768,7 +990,21 @@ export default function ResearchClient() {
 						}
 					: undefined
 			}
+			{...chatDropHandlers}
 		>
+			{dragOverChat ? (
+				<div
+					aria-hidden="true"
+					className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[inherit] border-2 border-dashed border-[#3b82f6] bg-[#0a1430]/85"
+				>
+					<p className="m-0 px-4 text-center text-sm font-semibold text-[#e8eeff]">
+						Drop to attach to your next question
+						<span className="mt-1 block text-xs font-normal opacity-70">
+							Images OCR’d · PDFs/text extracted · max {MAX_UPLOAD_LABEL}
+						</span>
+					</p>
+				</div>
+			) : null}
 			<div className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 ${PANEL_DIVIDER}`}>
 				<div className="min-w-0">
 					<p className="m-0 text-xs font-semibold opacity-80">Q&amp;A</p>
@@ -821,7 +1057,7 @@ export default function ResearchClient() {
 				{history.length === 0 ? (
 					<p className="m-0 opacity-60">
 						{sessionReady
-							? 'No messages yet. The model remembers this whole thread (for follow-ups like “tell me more”) until you click New session. Pick a suggested question above (with Auto-retrieve on) to see full filing details from the local knowledge store.'
+							? `No messages yet. Drag an image or document onto the ask box below (max ${MAX_UPLOAD_LABEL}) — it is OCR’d/extracted and bound to your question. Or pick a suggested question above with Auto-retrieve on.`
 							: 'Loading saved chat session…'}
 					</p>
 				) : (
@@ -1344,6 +1580,7 @@ export default function ResearchClient() {
 					background: 'var(--app-ask-bar-bg)',
 					boxShadow: 'var(--app-ask-bar-shadow)',
 				}}
+				{...askDropHandlers}
 			>
 				{uploadIndicator ? (
 					<div
@@ -1353,11 +1590,12 @@ export default function ResearchClient() {
 					>
 						<div>
 							<p className="m-0 font-semibold">
-								Saved to knowledge: {uploadIndicator.title || `${uploadIndicator.count} document${uploadIndicator.count === 1 ? '' : 's'}`}
+								Ready for this question: {uploadIndicator.title || `${uploadIndicator.count} file${uploadIndicator.count === 1 ? '' : 's'}`}
 								{uploadIndicator.count > 1 ? ` (+${uploadIndicator.count - 1} more)` : ''}
 							</p>
 							<p className="m-0 mt-0.5 opacity-85">
-								Auto-retrieve is on for this project. Ask about it and the assistant will search its extracted text; the original PDF is not sent as a chat attachment.
+								OCR / text extract is attached as context for your next Ask
+								{projectId ? ' (also saved to the knowledge project when selected)' : ''}.
 							</p>
 						</div>
 						<button

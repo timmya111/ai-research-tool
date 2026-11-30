@@ -5,12 +5,23 @@ import {
 } from '@/lib/research/knowledge/attachments';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
 import { ingestNote } from '@/lib/research/knowledge/ingest';
+import { ensureDefaultProject } from '@/lib/research/knowledge/projects';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 export const maxDuration = 300;
 
-const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+/** Per-file upload limit (matches ComposerAttach drag-drop). */
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const MAX_UPLOAD_LABEL = '200 MB';
+
+function truthy(value: unknown): boolean {
+	if (value === true || value === 1) return true;
+	const s = String(value ?? '')
+		.trim()
+		.toLowerCase();
+	return s === '1' || s === 'true' || s === 'yes' || s === 'on';
+}
 
 export async function POST(request: Request) {
 	const blocked = rejectUnlessLocalKnowledge(request);
@@ -57,23 +68,36 @@ export async function POST(request: Request) {
 			);
 		}
 
-		// Multipart: files / screenshots
+		// Multipart: files / screenshots for chat ask context (+ optional knowledge persist)
 		if (contentType.includes('multipart/form-data')) {
 			const form = await request.formData();
-			const projectId = String(form.get('projectId') || '').trim();
+			let projectId = String(form.get('projectId') || '').trim();
 			const titleRaw = form.get('title');
 			const title = titleRaw != null ? String(titleRaw) : undefined;
-			const files = form.getAll('files').filter((v): v is File => typeof File !== 'undefined' && v instanceof File);
+			const forChat = truthy(form.get('forChat') ?? '1');
+			const persistFlag = form.get('persist');
+			const persistRequested =
+				persistFlag == null ? Boolean(projectId) : truthy(persistFlag);
+			const files = form
+				.getAll('files')
+				.filter((v): v is File => typeof File !== 'undefined' && v instanceof File);
 			if (!files.length) {
 				const single = form.get('file');
 				if (typeof File !== 'undefined' && single instanceof File) files.push(single);
 			}
-			if (!projectId) {
-				return NextResponse.json({ ok: false, error: 'projectId required' }, { status: 400 });
-			}
 			if (!files.length) {
 				return NextResponse.json({ ok: false, error: 'file required' }, { status: 400 });
 			}
+
+			// Chat drops should still OCR/analyze without a selected project.
+			if (!projectId && persistRequested) {
+				try {
+					projectId = ensureDefaultProject().id;
+				} catch {
+					projectId = '';
+				}
+			}
+			const persist = persistRequested && Boolean(projectId);
 
 			const results = [];
 			for (const file of files.slice(0, 8)) {
@@ -82,19 +106,25 @@ export async function POST(request: Request) {
 					results.push({
 						ok: false,
 						fileName: file.name,
-						error: `file exceeds ${MAX_UPLOAD_BYTES} bytes`,
+						error: `file exceeds ${MAX_UPLOAD_LABEL} limit`,
 					});
 					continue;
 				}
 				try {
 					const saved = await ingestUploadedFile({
-						projectId,
+						projectId: persist ? projectId : null,
 						fileName: file.name || 'upload',
 						mimeType: file.type || undefined,
 						bytes: buf,
 						title: files.length === 1 ? title : undefined,
+						persist,
+						forChat,
 					});
-					results.push({ ok: true, fileName: file.name, ...saved });
+					results.push({
+						ok: true,
+						fileName: file.name,
+						...saved,
+					});
 				} catch (error: unknown) {
 					const message = error instanceof Error ? error.message : String(error);
 					results.push({ ok: false, fileName: file.name, error: message });
@@ -103,7 +133,7 @@ export async function POST(request: Request) {
 
 			const ok = results.some((r) => r.ok);
 			return NextResponse.json(
-				{ ok, results },
+				{ ok, results, forChat, persisted: persist },
 				{ status: ok ? 200 : 400, headers: { 'Cache-Control': 'no-store' } },
 			);
 		}
