@@ -1965,6 +1965,56 @@ function FirmOwnershipTree({
 	const rootInactive = peerIsInactive(group.root);
 	const rootIsCurrent = group.root.id === group.currentProfileId;
 
+	const renderNode = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean): ReactNode => {
+		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
+		const inactive = peerIsInactive(peer);
+		const isCurrent = peer.id === group.currentProfileId;
+		const kids = [...(peer.children || [])].sort(compareOwnershipPeers);
+		const branch = isLast ? '└── ' : '├── ';
+		const prefix =
+			guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
+		return (
+			<div key={peer.id}>
+				<div className={`flex min-w-0 items-start ${inactive && !isCurrent ? 'opacity-55' : ''}`}>
+					<span className='shrink-0 whitespace-pre text-sky-200/40'>{prefix}</span>
+					<div className='min-w-0 flex-1 break-words'>
+						{isCurrent ?
+							<span
+								className={
+									inactive ?
+										'min-w-0 break-words font-semibold text-zinc-300'
+									:	'min-w-0 break-words font-semibold text-sky-100/90'
+								}>
+								{peer.name}
+							</span>
+						:	<button
+								type='button'
+								onClick={() => onJump(peer.id)}
+								className={
+									inactive ?
+										'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-zinc-400 underline decoration-zinc-500/60'
+									:	'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-[#F97316] underline'
+								}>
+								{peer.name}
+							</button>
+						}
+						{years ?
+							<span className={`ml-1.5 shrink-0 text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/45'}`}>
+								{years}
+							</span>
+						:	null}
+						{peer.role ?
+							<span className={`ml-1.5 text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/50'}`}>
+								· {peer.role}
+							</span>
+						:	null}
+					</div>
+				</div>
+				{kids.map((child, ii) => renderNode(child, [...guides, !isLast], ii === kids.length - 1))}
+			</div>
+		);
+	};
+
 	return (
 		<div className='mt-1 min-w-0 overflow-hidden rounded border border-sky-500/20 bg-black/25 px-2.5 py-2 font-mono text-[11px] leading-snug'>
 			<div className={`mb-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 ${rootInactive ? 'opacity-55' : ''}`}>
@@ -1992,48 +2042,7 @@ function FirmOwnershipTree({
 					<span className={`shrink-0 text-[10px] ${rootInactive ? 'text-zinc-500' : 'text-sky-100/45'}`}>{rootYears}</span>
 				:	null}
 			</div>
-			{subsidiaries.map((peer, ii) => {
-				const last = ii === subsidiaries.length - 1;
-				const prefix = last ? '└── ' : '├── ';
-				const years = formatTreeYearSpan(peer.startDate, peer.endDate);
-				const inactive = peerIsInactive(peer);
-				const isCurrent = peer.id === group.currentProfileId;
-				return (
-					<div
-						key={peer.id}
-						className={`flex min-w-0 items-start ${inactive && !isCurrent ? 'opacity-55' : ''}`}>
-						<span className='shrink-0 whitespace-pre text-sky-200/40'>{prefix}</span>
-						<div className='min-w-0 flex-1 break-words'>
-							{isCurrent ?
-								<span
-									className={
-										inactive ?
-											'min-w-0 break-words font-semibold text-zinc-300'
-										:	'min-w-0 break-words font-semibold text-sky-100/90'
-									}>
-									{peer.name}
-								</span>
-							:	<button
-									type='button'
-									onClick={() => onJump(peer.id)}
-									className={
-										inactive ?
-											'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-zinc-400 underline decoration-zinc-500/60'
-										:	'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-[#F97316] underline'
-									}>
-									{peer.name}
-								</button>
-							}
-							{years ?
-								<span className={`text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/45'}`}>{`  ${years}`}</span>
-							:	null}
-							{peer.role ?
-								<span className={`text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/50'}`}>{`  [${peer.role}]`}</span>
-							:	null}
-						</div>
-					</div>
-				);
-			})}
+			{subsidiaries.map((peer, ii) => renderNode(peer, [], ii === subsidiaries.length - 1))}
 		</div>
 	);
 }

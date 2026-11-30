@@ -37,6 +37,49 @@ function isPidAlive(pid: number | null | undefined): boolean {
 	}
 }
 
+const KNOWN_MONITORS: Array<{
+	id: string;
+	label: string;
+	fileName: string;
+	totalKey: string;
+	itemKey: string;
+	defaultStep: string;
+}> = [
+	{
+		id: 'us-bridges-ollama',
+		label: 'US Bridges Ollama Worker',
+		fileName: 'us-bridges-ollama.json',
+		totalKey: 'totalBridges',
+		itemKey: 'lastBridge',
+		defaultStep: 'Synthesizing U.S. bridge timeline & history via Ollama',
+	},
+	{
+		id: 'us-dams-ollama',
+		label: 'US Dams Ollama Worker',
+		fileName: 'us-dams-ollama.json',
+		totalKey: 'totalDams',
+		itemKey: 'lastDam',
+		defaultStep: 'Synthesizing U.S. dam timeline & history via Ollama',
+	},
+	{
+		id: 'profile-hydrate-ollama',
+		label: 'Profile Hydration Worker',
+		fileName: 'profile-hydrate-ollama.json',
+		totalKey: 'total',
+		itemKey: 'lastProfile',
+		defaultStep: 'Hydrating profile summaries via Ollama',
+	},
+];
+
+function humanizeMonitorId(id: string): string {
+	return id
+		.replace(/-ollama$/i, '')
+		.split(/[-_]+/)
+		.filter(Boolean)
+		.map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+		.join(' ');
+}
+
 function readMonitorFile(
 	id: string,
 	label: string,
@@ -53,7 +96,10 @@ function readMonitorFile(
 		const state = String(raw.state || 'unknown');
 		const alive = isPidAlive(pid);
 		const updatedAt = raw.updatedAt ? String(raw.updatedAt) : null;
-		const currentItem = raw[fields.itemKey] ? String(raw[fields.itemKey]) : null;
+		const currentItem =
+			(raw[fields.itemKey] ? String(raw[fields.itemKey]) : null) ||
+			(raw.lastProfile ? String(raw.lastProfile) : null) ||
+			(raw.currentItem ? String(raw.currentItem) : null);
 		const model = raw.currentModel
 			? String(raw.currentModel)
 			: raw.primaryModel
@@ -66,17 +112,22 @@ function readMonitorFile(
 				: state === 'completed'
 					? 'Completed'
 					: 'Stopped';
+		const total =
+			Number(raw[fields.totalKey] || 0) ||
+			Number(raw.total || 0) ||
+			Number(raw.totalProfiles || 0) ||
+			0;
 		return {
 			id,
-			label,
+			label: raw.label ? String(raw.label) : label,
 			alive,
 			state: alive ? 'running' : state === 'running' ? 'stopped' : state,
 			pid,
 			model,
 			step,
 			currentItem,
-			enrichedTotal: Number(raw.enrichedTotal || 0),
-			total: Number(raw[fields.totalKey] || 0),
+			enrichedTotal: Number(raw.enrichedTotal || raw.done || raw.completed || 0),
+			total,
 			ratePerMin: typeof raw.ratePerMin === 'number' ? raw.ratePerMin : null,
 			etaHours: typeof raw.etaHours === 'number' ? raw.etaHours : null,
 			updatedAt,
@@ -86,10 +137,49 @@ function readMonitorFile(
 	}
 }
 
+function listBackgroundWorkers(): OllamaBackgroundWorkerStatus[] {
+	const dir = path.join(os.tmpdir(), 'ai-research-ollama-monitors');
+	const seen = new Set<string>();
+	const out: OllamaBackgroundWorkerStatus[] = [];
+
+	for (const known of KNOWN_MONITORS) {
+		const w = readMonitorFile(known.id, known.label, known.fileName, {
+			totalKey: known.totalKey,
+			itemKey: known.itemKey,
+			defaultStep: known.defaultStep,
+		});
+		if (w) {
+			seen.add(known.fileName);
+			out.push(w);
+		}
+	}
+
+	try {
+		if (!fs.existsSync(dir)) return out;
+		for (const name of fs.readdirSync(dir)) {
+			if (!name.endsWith('-ollama.json') && !name.endsWith('_ollama.json')) continue;
+			if (name === 'in-app-tasks.json') continue;
+			if (seen.has(name)) continue;
+			const id = name.replace(/\.json$/i, '');
+			const w = readMonitorFile(id, `${humanizeMonitorId(id)} Worker`, name, {
+				totalKey: 'total',
+				itemKey: 'currentItem',
+				defaultStep: 'Running Ollama worker',
+			});
+			if (w) out.push(w);
+		}
+	} catch {
+		/* ignore */
+	}
+
+	return out;
+}
+
 async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; models: OllamaLoadedModel[] }> {
 	try {
+		// Longer timeout while Ollama is mid-inference — /api/ps can stall briefly under load.
 		const res = await fetch(`${baseUrl}/api/ps`, {
-			signal: AbortSignal.timeout(2000),
+			signal: AbortSignal.timeout(8000),
 			cache: 'no-store',
 		});
 		if (!res.ok) return { reachable: false, models: [] };
@@ -125,18 +215,7 @@ export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapsho
 	const baseUrl = getActivityOllamaBaseUrl();
 	const ps = await fetchOllamaPs(baseUrl);
 	const inAppTasks = listOllamaInAppTasks();
-	const workers = [
-		readMonitorFile('us-bridges-ollama', 'US Bridges Ollama Worker', 'us-bridges-ollama.json', {
-			totalKey: 'totalBridges',
-			itemKey: 'lastBridge',
-			defaultStep: 'Synthesizing U.S. bridge timeline & history via Ollama',
-		}),
-		readMonitorFile('us-dams-ollama', 'US Dams Ollama Worker', 'us-dams-ollama.json', {
-			totalKey: 'totalDams',
-			itemKey: 'lastDam',
-			defaultStep: 'Synthesizing U.S. dam timeline & history via Ollama',
-		}),
-	].filter((w): w is OllamaBackgroundWorkerStatus => Boolean(w));
+	const workers = listBackgroundWorkers();
 
 	const activeWork = inAppTasks.length > 0 || workers.some((w) => w.alive);
 

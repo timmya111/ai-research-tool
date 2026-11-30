@@ -1,8 +1,9 @@
 /**
- * Preferred historic-news focus: global affairs, big-money deals, geology/money,
- * military, gov geophysical/quantum data, international forums (WEF + summits),
- * NATO, and material law/regulation changes — not personal-injury anecdotes,
- * pet stories, or routine quarterly earnings releases.
+ * Preferred historic-news focus for daily high-signal ingest:
+ * laws/land/military/government, science & bioengineering, photonic/quantum,
+ * geomagnetic / geodynamo / polar regions, private explorations & digs,
+ * significant deals and forums — not small personal stories, pet pieces,
+ * worker anecdotes, or routine earnings.
  */
 
 export const DEFAULT_FOCUS_TOPICS = [
@@ -24,19 +25,17 @@ export const DEFAULT_FOCUS_TOPICS = [
 	'ASEAN',
 	'NATO',
 	'North Atlantic Council',
-	// Money / deals
+	// Money / deals (keep significant — paired with significance gate)
 	'billion',
 	'million contract',
 	'contract award',
 	'acquisition',
 	'merger',
 	'joint venture',
-	'IPO',
-	'enterprise value',
-	'funding',
-	'investment',
 	'critical minerals',
-	// Geology / earth / space weather / quantum
+	'private equity',
+	'venture funding',
+	// Geology / earth / magnetic / polar / digs
 	'seismic',
 	'earthquake',
 	'geology',
@@ -44,13 +43,51 @@ export const DEFAULT_FOCUS_TOPICS = [
 	'geomagnetic',
 	'magnetic field',
 	'magnetosphere',
+	'geodynamo',
+	'geo-dynamo',
+	'dynamo theory',
 	'space weather',
 	'solar storm',
-	'quantum',
-	'USGS',
-	'aquifer',
+	'aurora',
+	'magnetic pole',
+	'north magnetic',
+	'south magnetic',
+	'Arctic',
+	'Antarctic',
+	'Svalbard',
+	'Greenland ice',
+	'excavation',
+	'archaeological dig',
+	'archaeology',
+	'expedition',
+	'exploration drilling',
 	'subsurface',
-	// Military / defense construction & programs
+	'aquifer',
+	'USGS',
+	// Quantum / photonics / bioengineering / blood science
+	'quantum',
+	'photonic',
+	'photonics',
+	'quantum computing',
+	'bioengineering',
+	'biotech',
+	'synthetic biology',
+	'gene therapy',
+	'CRISPR',
+	'blood plasma',
+	'synthetic blood',
+	'blood product',
+	'hematology',
+	// Land / deeds / property law
+	'land deed',
+	'property deed',
+	'quitclaim',
+	'eminent domain',
+	'land grant',
+	'cadastral',
+	'real property',
+	'mineral rights',
+	// Military / defense
 	'MILCON',
 	'Sentinel',
 	'ICBM',
@@ -61,7 +98,9 @@ export const DEFAULT_FOCUS_TOPICS = [
 	'Army Corps',
 	'Vandenberg',
 	'Global Strike',
-	// Law / regulation changes
+	'DoD',
+	'Pentagon',
+	// Law / regulation / government
 	'legislation',
 	'statute',
 	'permitting reform',
@@ -72,7 +111,23 @@ export const DEFAULT_FOCUS_TOPICS = [
 	'executive order',
 	'sanctions',
 	'treaty',
+	'FOIA',
+	'federal rule',
+	'rulemaking',
 ];
+
+/** Headline/body cues that an item is “significant” enough for a historic_event card. */
+const SIGNIFICANCE_RE =
+	/\b(?:billion|\$\d|\d\s*billion|treaty|executive order|legislation|statute|sanctions|magnitude\s+\d|earthquake|geomagnetic|magnetic\s+(?:field|pole|storm)|geodynamo|solar\s+storm|space\s+weather|quantum|photonic|CRISPR|bioengineering|synthetic\s+biolog|gene\s+therap|excavation|archaeolog|expedition|Arctic|Antarctic|magnetic\s+north|magnetic\s+south|MILCON|ICBM|NATO|WEF|Davos|G7|G20|Security Council|eminent\s+domain|mineral\s+rights|land\s+deed|critical\s+minerals|contract\s+award|acquisition|merger)\b/i;
+
+/**
+ * Small personal / human-interest stories (skip for historic timelines).
+ */
+const SMALL_PERSONAL_TITLE_RE =
+	/\b(?:heartwarming|viral (?:tiktok|video|clip)|local hero|my journey|our family|wedding day|birthday surprise|proud (?:mom|dad|parent)|meet the|day in the life|feel[- ]good|tear[- ]jerker|wholesome|adopted (?:a |their )?(?:dog|cat|puppy)|blood drive|donates? blood|fundraiser for|goFundMe|neighborhood watch|high school (?:student|senior)|prom night|retirement party|surprise party)\b/i;
+
+const SMALL_PERSONAL_BODY_RE =
+	/\b(?:told our reporter|spoke exclusively about (?:his|her|their) (?:family|struggle)|personal struggle|overcame adversity with the help of neighbors)\b/i;
 
 const PERSONAL_INJURY_TITLE_RE =
 	/\b(?:electrical injury|cumulative injur(?:y|ies)|worker(?:s)? (?:injured|hurt|killed|shocked)|shock injury|personal injury|deserve(?:d)? a .{0,20}(?:safety )?fine|lock\s*out\s*tag\s*out|OSHA .{0,40}injury|injury deserve|safety fine for .{0,40}injury|hurt on the job|workplace injury|prevent .{0,40}injur(?:y|ies) among .{0,40}workers?)\b/i;
@@ -94,6 +149,38 @@ const QUARTERLY_EARNINGS_TITLE_RE =
 const QUARTERLY_EARNINGS_BODY_RE =
 	/\b(?:reported (?:Q[1-4]|quarterly) (?:revenue|earnings|results)|(?:Q[1-4]|quarterly) (?:earnings|results) (?:call|release)|year[- ]over[- ]year revenue growth of|adjusted EBITDA for the (?:quarter|period))\b/i;
 
+const PROFILE_NAME_STOP = new Set(
+	[
+		'inc',
+		'llc',
+		'ltd',
+		'corp',
+		'corporation',
+		'company',
+		'group',
+		'the',
+		'and',
+		'of',
+		'united states',
+		'u.s.',
+		'us',
+		'new',
+		'bank',
+		'national',
+		'international',
+		'services',
+		'holdings',
+		'partners',
+		'capital',
+		'management',
+		'financial',
+		'securities',
+		'investment',
+		'advisors',
+		'advisory',
+	].map((s) => s.toLowerCase()),
+);
+
 /**
  * @param {string[]} topics
  * @param {{ title?: string, summary?: string, description?: string, rssBody?: string }} item
@@ -114,6 +201,33 @@ export function itemMatchesFocusTopics(item, topics = DEFAULT_FOCUS_TOPICS) {
 }
 
 /**
+ * True when the item looks like a significant headline (not routine chatter).
+ * @param {{ title?: string, summary?: string, description?: string, rssBody?: string }} item
+ */
+export function itemHasSignificance(item = {}) {
+	const hay = `${item.title || ''}\n${item.description || ''}\n${item.summary || ''}\n${String(item.rssBody || '').slice(0, 1_500)}`;
+	return SIGNIFICANCE_RE.test(hay);
+}
+
+/**
+ * Match against notable existing profile names (firms/regions/gov).
+ * @param {{ title?: string, summary?: string, description?: string, rssBody?: string }} item
+ * @param {string[]} profileNames
+ */
+export function itemMatchesProfileNames(item, profileNames = []) {
+	const list = (profileNames || []).map(String).filter((n) => n && n.length >= 5);
+	if (!list.length) return { matched: false, name: null };
+	const hay = `${item.title || ''} ${item.description || ''} ${item.summary || ''}`.toLowerCase();
+	for (const name of list) {
+		const needle = name.toLowerCase().trim();
+		if (needle.length < 5) continue;
+		if (PROFILE_NAME_STOP.has(needle)) continue;
+		if (hay.includes(needle)) return { matched: true, name };
+	}
+	return { matched: false, name: null };
+}
+
+/**
  * Worker-anecdote / personal-injury safety stories (skip for historic timelines).
  * @param {{ title?: string, summary?: string, description?: string }} input
  */
@@ -125,7 +239,6 @@ export function classifyPersonalInjuryStory(input = {}) {
 	if (PERSONAL_INJURY_BODY_RE.test(title) || PERSONAL_INJURY_BODY_RE.test(body.slice(0, 1_500))) {
 		if (!reasons.includes('personal_injury_body')) reasons.push('personal_injury_body');
 	}
-	// Title asks whether an injury "deserved" a fine / penalty → anecdote framing.
 	if (/\bdeserve|\binjury\b.*\b(?:fine|penalty|osha)\b|\b(?:fine|penalty|osha)\b.*\binjury\b/i.test(title)) {
 		if (!reasons.length) reasons.push('injury_fine_framing');
 	}
@@ -149,8 +262,6 @@ export function classifyPetStory(input = {}) {
 
 /**
  * Routine quarterly earnings / revenue-release stories (skip for historic timelines).
- * Keeps industry-trend Q mentions (e.g. "cancellations in Q3 doubled") unless they are
- * company earnings/revenue releases.
  * @param {{ title?: string, summary?: string, description?: string }} input
  */
 export function classifyQuarterlyEarnings(input = {}) {
@@ -160,6 +271,21 @@ export function classifyQuarterlyEarnings(input = {}) {
 	if (QUARTERLY_EARNINGS_TITLE_RE.test(title)) reasons.push('quarterly_earnings_title');
 	if (QUARTERLY_EARNINGS_BODY_RE.test(title) || QUARTERLY_EARNINGS_BODY_RE.test(body.slice(0, 1_500))) {
 		if (!reasons.includes('quarterly_earnings_body')) reasons.push('quarterly_earnings_body');
+	}
+	return { soft: reasons.length > 0, reasons, score: reasons.length ? 4 : 0 };
+}
+
+/**
+ * Small personal / human-interest stories (skip for historic timelines).
+ * @param {{ title?: string, summary?: string, description?: string }} input
+ */
+export function classifySmallPersonalStory(input = {}) {
+	const title = String(input.title || '');
+	const body = String(input.summary || input.description || '');
+	const reasons = [];
+	if (SMALL_PERSONAL_TITLE_RE.test(title)) reasons.push('small_personal_title');
+	if (SMALL_PERSONAL_BODY_RE.test(title) || SMALL_PERSONAL_BODY_RE.test(body.slice(0, 1_500))) {
+		if (!reasons.includes('small_personal_body')) reasons.push('small_personal_body');
 	}
 	return { soft: reasons.length > 0, reasons, score: reasons.length ? 4 : 0 };
 }

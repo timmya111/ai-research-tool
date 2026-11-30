@@ -73,7 +73,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	if (!snap.reachable && !hasWork) {
 		return (
 			<div
-				className={`mb-3 flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200 ${className}`}>
+				className={`sticky top-0 z-30 mb-3 flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 backdrop-blur-sm dark:text-amber-200 ${className}`}>
 				<span className='inline-block h-2 w-2 rounded-full bg-amber-400' />
 				<span className='font-semibold'>Ollama Offline</span>
 				<span className='opacity-75'>Start local Ollama (`127.0.0.1:11434`) to run AI research &amp; timeline synthesis.</span>
@@ -82,19 +82,20 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	}
 
 	if (!hasWork) {
-		if (snap.loadedModels.length === 0) return null;
-		const primary = snap.loadedModels[0]!;
+		const primary = snap.loadedModels[0];
 		return (
 			<div
-				className={`mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-1.5 text-[11px] text-emerald-900 dark:text-emerald-200/90 ${className}`}>
+				className={`sticky top-0 z-30 mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-1.5 text-[11px] text-emerald-900 backdrop-blur-sm dark:text-emerald-200/90 ${className}`}>
 				<span className='inline-block h-2 w-2 rounded-full bg-emerald-400' />
 				<span className='font-semibold'>Ollama Ready</span>
-				<span className='opacity-80'>
-					{primary.name}
-					{primary.parameterSize ? ` · ${primary.parameterSize}` : ''}
-					{primary.sizeVramGb ? ` · ${primary.sizeVramGb} GB VRAM` : ''}
-					{snap.loadedModels.length > 1 ? ` (+${snap.loadedModels.length - 1} loaded)` : ''}
-				</span>
+				{primary ?
+					<span className='opacity-80'>
+						{primary.name}
+						{primary.parameterSize ? ` · ${primary.parameterSize}` : ''}
+						{primary.sizeVramGb ? ` · ${primary.sizeVramGb} GB VRAM` : ''}
+						{snap.loadedModels.length > 1 ? ` (+${snap.loadedModels.length - 1} loaded)` : ''}
+					</span>
+				:	<span className='opacity-80'>Online · no model loaded in VRAM</span>}
 				<span className='opacity-60'>· Idle</span>
 			</div>
 		);
@@ -104,7 +105,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 
 	return (
 		<div
-			className={`mb-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-950 dark:text-sky-100 ${className}`}>
+			className={`sticky top-0 z-30 mb-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-950 backdrop-blur-sm dark:text-sky-100 ${className}`}>
 			<div className='flex flex-wrap items-center justify-between gap-2'>
 				<div className='flex flex-wrap items-center gap-2'>
 					<span className='relative flex h-2.5 w-2.5 shrink-0'>
@@ -112,6 +113,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 						<span className='relative inline-flex h-2.5 w-2.5 rounded-full bg-sky-400' />
 					</span>
 					<span className='font-semibold tracking-tight'>Ollama Running</span>
+					<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
+						{totalActive} active
+					</span>
 					{snap.loadedModels.map((m) => (
 						<span
 							key={m.name}

@@ -7,11 +7,14 @@
  * auto-rewrites Overview to lead + Timeline rail via news-rss-format-card
  * (sparse/no-date articles → reduced expressive paragraphs under pub date).
  *
- *   pnpm news:rss              # one-shot
- *   pnpm news:rss:loop         # poll every NEWS_RSS_INTERVAL_MS (default 30m)
+ *   pnpm news:rss              # one-shot (prefer daily cron)
+ *   pnpm news:rss:daily        # high-signal daily defaults (max/feed + significance gate)
+ *   pnpm news:rss:loop         # poll every NEWS_RSS_INTERVAL_MS (default 30m; optional)
  *   NEWS_RSS_BACKFILL_FULL=1 pnpm news:rss   # refill summaries on existing news_rss events
  *   NEWS_RSS_AUTO_FORMAT=0 pnpm news:rss     # skip Overview Timeline rewrite after create
- *   NEWS_RSS_MAX_PER_FEED=20 NEWS_RSS_DRY_RUN=1 pnpm news:rss
+ *   NEWS_RSS_MAX_PER_FEED=10 NEWS_RSS_DRY_RUN=1 pnpm news:rss
+ *   NEWS_RSS_REQUIRE_SIGNIFICANCE=1 — keep only significant or profile-related items
+ *   NEWS_RSS_DAILY_MAX=40 — hard cap creates per run (0 = unlimited)
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -21,7 +24,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { JSDOM } from 'jsdom';
 import { Readability } from '@mozilla/readability';
 import { classifySoftJournalism } from './lib/news-rss-soft-journalism.mjs';
-import { DEFAULT_FOCUS_TOPICS, itemMatchesFocusTopics } from './lib/news-rss-focus-topics.mjs';
+import {
+	DEFAULT_FOCUS_TOPICS,
+	itemHasSignificance,
+	itemMatchesFocusTopics,
+	itemMatchesProfileNames,
+} from './lib/news-rss-focus-topics.mjs';
 import { fetchArticleBody as fetchArticleBodyShared, extractFromHtml as extractFromHtmlShared, cleanArticleText as cleanArticleTextShared } from './lib/news-rss-article-body.mjs';
 import { formatOne, loadProfileByRef } from './news-rss-format-card.mjs';
 
@@ -53,6 +61,12 @@ const INTERVAL_MS = Math.max(
 	60_000,
 	Number(process.env.NEWS_RSS_INTERVAL_MS) || 30 * 60 * 1000,
 );
+/** Default on for daily high-signal runs; set NEWS_RSS_REQUIRE_SIGNIFICANCE=0 to disable. */
+const REQUIRE_SIGNIFICANCE = !/^(0|false|no)$/i.test(
+	String(process.env.NEWS_RSS_REQUIRE_SIGNIFICANCE ?? (process.env.NEWS_RSS_DAILY === '1' ? '1' : '0')),
+);
+const DAILY_MAX = Math.max(0, Number(process.env.NEWS_RSS_DAILY_MAX || 0));
+const MATCH_PROFILES = !/^(0|false|no)$/i.test(String(process.env.NEWS_RSS_MATCH_PROFILES ?? '1'));
 /** After create, rewrite Overview into lead + Timeline rail (sparse paragraphs under pub date when needed). */
 const AUTO_FORMAT = !/^(0|false|no)$/i.test(String(process.env.NEWS_RSS_AUTO_FORMAT || '1'));
 const AUTO_FORMAT_RESCRAPE = /^(1|true|yes)$/i.test(String(process.env.NEWS_RSS_AUTO_FORMAT_RESCRAPE || '0'));
@@ -461,11 +475,12 @@ function itemMatchesKeywords(item, keywords) {
 	});
 }
 
-async function createEvent({ feed, item, article }) {
+async function createEvent({ feed, item, article, relatedProfileName = null }) {
 	const startDate = toIsoDate(item.pubDate);
 	const summary = buildSummary({ feed, item, article });
 	const corpora = ['news_rss', feed.bucket, feed.id].filter(Boolean);
 	if (feed.region) corpora.push(`region:${feed.region}`);
+	if (relatedProfileName) corpora.push('profile_related');
 	const ingestedAt = new Date().toISOString();
 	/** Map news buckets → profile category chips (non-person ProfileTypes). */
 	const bucketTags = {
@@ -499,6 +514,7 @@ async function createEvent({ feed, item, article }) {
 			articleChars: summary.length,
 			articleFullTextAt: ingestedAt,
 			articleByline: article.byline || null,
+			relatedProfileName: relatedProfileName || null,
 			ingestedAt,
 			// Float on left list (All + Historic Events same-day tie-break).
 			userTouchedAt: ingestedAt,
@@ -634,6 +650,60 @@ async function backfillFullText() {
 	return summary;
 }
 
+/**
+ * Notable existing profiles for “related to what I already track” matching.
+ * Prefer pinned / public-ID firms, regions, and government cards with usable names.
+ */
+function loadNotableProfileNames(limit = 800) {
+	if (!MATCH_PROFILES) return [];
+	try {
+		const db = new DatabaseSync(PROFILES_DB, { readOnly: true });
+		const rows = db
+			.prepare(
+				`
+			SELECT p.name
+			FROM profiles p
+			WHERE p.profile_type IN ('firm', 'region', 'government', 'nonprofit', 'education')
+			  AND length(trim(p.name)) >= 6
+			  AND (
+			    p.status = 'pinned'
+			    OR EXISTS (
+			      SELECT 1 FROM profile_identifiers i
+			      WHERE i.profile_id = p.id
+			        AND i.scheme IN ('ticker', 'sec_cik', 'wikidata', 'finra_crd')
+			    )
+			    OR p.profile_type IN ('region', 'government')
+			  )
+			ORDER BY
+			  CASE p.status WHEN 'pinned' THEN 0 ELSE 1 END,
+			  length(p.name) DESC
+			LIMIT ?
+			`,
+			)
+			.all(limit);
+		db.close?.();
+		const names = [];
+		const seen = new Set();
+		for (const r of rows) {
+			const name = String(r.name || '')
+				.replace(/\s+/g, ' ')
+				.trim();
+			if (name.length < 6) continue;
+			const key = name.toLowerCase();
+			if (seen.has(key)) continue;
+			seen.add(key);
+			names.push(name);
+		}
+		return names;
+	} catch (err) {
+		console.warn(
+			`[news-rss] profile-name load failed:`,
+			err instanceof Error ? err.message : err,
+		);
+		return [];
+	}
+}
+
 async function pollOnce() {
 	const catalog = loadJson(CATALOG, null);
 	if (!catalog?.feeds?.length) {
@@ -645,8 +715,9 @@ async function pollOnce() {
 	for (const u of Object.keys(state.seenUrls || {})) known.add(normalizeUrl(u));
 
 	const enabled = catalog.feeds.filter((f) => f.enabled && f.rss);
+	const profileNames = loadNotableProfileNames();
 	console.log(
-		`[news-rss] feeds=${enabled.length}/${catalog.feeds.length} maxPerFeed=${MAX_PER_FEED} fetchArticle=${FETCH_ARTICLE} autoFormat=${AUTO_FORMAT} dryRun=${DRY_RUN} focusDefault=${!!catalog.defaultMatchFocusTopics} base=${BASE_URL}`,
+		`[news-rss] feeds=${enabled.length}/${catalog.feeds.length} maxPerFeed=${MAX_PER_FEED} fetchArticle=${FETCH_ARTICLE} autoFormat=${AUTO_FORMAT} dryRun=${DRY_RUN} focusDefault=${!!catalog.defaultMatchFocusTopics} requireSignificance=${REQUIRE_SIGNIFICANCE} dailyMax=${DAILY_MAX || '∞'} profileNames=${profileNames.length} base=${BASE_URL}`,
 	);
 
 	const summary = {
@@ -659,6 +730,10 @@ async function pollOnce() {
 	};
 
 	for (const feed of enabled) {
+		if (DAILY_MAX > 0 && summary.created >= DAILY_MAX) {
+			console.log(`[news-rss] daily create cap reached (${DAILY_MAX}); stopping feed walk`);
+			break;
+		}
 		const feedStat = {
 			fetched: 0,
 			created: 0,
@@ -676,6 +751,7 @@ async function pollOnce() {
 				`[news-rss] ${feed.id}: items=${items.length} filter=${kw.mode}${kw.keywords ? `(${kw.keywords.length})` : ''}`,
 			);
 			for (const item of items) {
+				if (DAILY_MAX > 0 && summary.created >= DAILY_MAX) break;
 				const url = normalizeUrl(item.link);
 				if (!url || known.has(url)) {
 					feedStat.skipped += 1;
@@ -687,6 +763,13 @@ async function pollOnce() {
 					: kw.mode === 'focus' ? itemMatchesFocusTopics(item, kw.keywords)
 					:	itemMatchesKeywords(item, kw.keywords);
 				if (!topicOk) {
+					feedStat.filtered += 1;
+					summary.filtered += 1;
+					continue;
+				}
+				const profileHit = itemMatchesProfileNames(item, profileNames);
+				const significant = itemHasSignificance(item) || profileHit.matched;
+				if (REQUIRE_SIGNIFICANCE && !significant) {
 					feedStat.filtered += 1;
 					summary.filtered += 1;
 					continue;
@@ -735,7 +818,12 @@ async function pollOnce() {
 						await sleep(80);
 						continue;
 					}
-					const created = await createEvent({ feed, item, article });
+					const created = await createEvent({
+						feed,
+						item,
+						article,
+						relatedProfileName: profileHit.matched ? profileHit.name : null,
+					});
 					known.add(url);
 					let formatStatus = null;
 					if (AUTO_FORMAT && created?.id && !DRY_RUN) {

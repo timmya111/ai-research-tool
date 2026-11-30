@@ -3426,13 +3426,59 @@ function buildOwnershipGroup(
 	_links: ProfileLink[],
 	db: DatabaseSync,
 ): FirmOwnershipGroup {
+	const OWNERSHIP_NEST_DEPTH = 4;
+
 	const toSubNode = (
 		id: string,
 		name: string,
 		role: string | null,
 		startDate: string | null,
 		endDate: string | null,
-	): FirmOwnershipGroupNode => ({ id, name, role, startDate, endDate });
+		children?: FirmOwnershipGroupNode[],
+	): FirmOwnershipGroupNode => ({
+		id,
+		name,
+		role,
+		startDate,
+		endDate,
+		...(children && children.length ? { children } : {}),
+	});
+
+	const loadDirectChildren = (parentId: string) =>
+		db
+			.prepare(
+				`SELECT fp.id AS id, fp.name AS name, fp.start_date AS start_date, fp.end_date AS end_date,
+              pl.role_label AS role_label, pl.end_date AS link_end_date
+       FROM profile_links pl
+       JOIN profiles fp ON fp.id = pl.from_profile_id
+       WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
+       ORDER BY fp.name ASC`,
+			)
+			.all(parentId) as Array<Record<string, unknown>>;
+
+	const nestChildren = (parentId: string, depth: number, seen: Set<string>): FirmOwnershipGroupNode[] => {
+		if (depth <= 0) return [];
+		const out: FirmOwnershipGroupNode[] = [];
+		for (const r of loadDirectChildren(parentId)) {
+			const id = String(r.id);
+			if (seen.has(id)) continue;
+			seen.add(id);
+			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
+			const profileEnd = r.end_date != null ? String(r.end_date) : null;
+			const kids = nestChildren(id, depth - 1, seen);
+			out.push(
+				toSubNode(
+					id,
+					String(r.name),
+					r.role_label != null ? String(r.role_label) : null,
+					r.start_date != null ? String(r.start_date) : null,
+					linkEnd || profileEnd,
+					kids,
+				),
+			);
+		}
+		return out;
+	};
 
 	const soloShell = (): FirmOwnershipGroup => ({
 		currentProfileId: profile.id,
@@ -3457,21 +3503,13 @@ function buildOwnershipGroup(
 		)
 		.all(profile.id) as Array<Record<string, unknown>>;
 
-	const childRows = db
-		.prepare(
-			`SELECT fp.id AS id, fp.name AS name, fp.start_date AS start_date, fp.end_date AS end_date,
-              pl.role_label AS role_label
-       FROM profile_links pl
-       JOIN profiles fp ON fp.id = pl.from_profile_id
-       WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
-       ORDER BY fp.name ASC`,
-		)
-		.all(profile.id) as Array<Record<string, unknown>>;
+	const childRows = loadDirectChildren(profile.id);
 
 	if (!parentRows.length && !childRows.length) return soloShell();
 
 	if (parentRows.length) {
-		// Prefer the first parent; load all owned_by children of that parent (siblings + self).
+		// Prefer the first parent; load all owned_by children of that parent (siblings + self),
+		// and nest each sibling's descendants so intermediate holdings still show their chains.
 		const parentLink = parentRows[0]!;
 		const parentId = String(parentLink.id);
 		const root: FirmOwnershipGroupNode = {
@@ -3481,19 +3519,14 @@ function buildOwnershipGroup(
 			startDate: parentLink.start_date != null ? String(parentLink.start_date) : null,
 			endDate: parentLink.end_date != null ? String(parentLink.end_date) : null,
 		};
-		const siblingRows = db
-			.prepare(
-				`SELECT fp.id AS id, fp.name AS name, fp.start_date AS start_date, fp.end_date AS end_date,
-                pl.role_label AS role_label
-         FROM profile_links pl
-         JOIN profiles fp ON fp.id = pl.from_profile_id
-         WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
-         ORDER BY fp.name ASC`,
-			)
-			.all(parentId) as Array<Record<string, unknown>>;
+		const seen = new Set<string>([parentId]);
 		const byId = new Map<string, FirmOwnershipGroupNode>();
-		for (const r of siblingRows) {
+		for (const r of loadDirectChildren(parentId)) {
 			const id = String(r.id);
+			if (seen.has(id)) continue;
+			seen.add(id);
+			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
+			const profileEnd = r.end_date != null ? String(r.end_date) : null;
 			byId.set(
 				id,
 				toSubNode(
@@ -3501,7 +3534,8 @@ function buildOwnershipGroup(
 					String(r.name),
 					r.role_label != null ? String(r.role_label) : null,
 					r.start_date != null ? String(r.start_date) : null,
-					r.end_date != null ? String(r.end_date) : null,
+					linkEnd || profileEnd,
+					nestChildren(id, OWNERSHIP_NEST_DEPTH - 1, seen),
 				),
 			);
 		}
@@ -3515,13 +3549,23 @@ function buildOwnershipGroup(
 					parentLink.role_label != null ? String(parentLink.role_label) : null,
 					profile.startDate,
 					profile.endDate,
+					nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen),
 				),
 			);
+		} else {
+			// Current may already be present — ensure its own children are nested.
+			const cur = byId.get(profile.id)!;
+			if (!cur.children?.length) {
+				byId.set(profile.id, {
+					...cur,
+					children: nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen),
+				});
+			}
 		}
 		return { currentProfileId: profile.id, root, subsidiaries: [...byId.values()] };
 	}
 
-	// Current profile is the ownership root.
+	// Current profile is the ownership root — nest descendants for mega-group trees (e.g. JPM).
 	const root: FirmOwnershipGroupNode = {
 		id: profile.id,
 		name: profile.name,
@@ -3529,15 +3573,8 @@ function buildOwnershipGroup(
 		startDate: profile.startDate,
 		endDate: profile.endDate,
 	};
-	const subsidiaries = childRows.map((r) =>
-		toSubNode(
-			String(r.id),
-			String(r.name),
-			r.role_label != null ? String(r.role_label) : null,
-			r.start_date != null ? String(r.start_date) : null,
-			r.end_date != null ? String(r.end_date) : null,
-		),
-	);
+	const seen = new Set<string>([profile.id]);
+	const subsidiaries = nestChildren(profile.id, OWNERSHIP_NEST_DEPTH, seen);
 	return { currentProfileId: profile.id, root, subsidiaries };
 }
 

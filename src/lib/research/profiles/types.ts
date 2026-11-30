@@ -518,6 +518,8 @@ export type FirmOwnershipGroupNode = {
 	role: string | null;
 	startDate: string | null;
 	endDate: string | null;
+	/** Nested owned_by children (depth-capped when building the group tree). */
+	children?: FirmOwnershipGroupNode[];
 };
 
 /**

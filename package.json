@@ -126,7 +126,8 @@
 		"bridges:download": "node scripts/download-us-bridges-feeds.mjs",
 		"bridges:import": "node scripts/import-us-bridges-nbi.mjs",
 		"bridges:ollama-worker": "node scripts/enrich-us-bridges-ollama.mjs",
-		"mcp:research": "node scripts/mcp-research-server.mjs"
+		"mcp:research": "node scripts/mcp-research-server.mjs",
+		"news:rss:daily": "NEWS_RSS_DAILY=1 NEWS_RSS_REQUIRE_SIGNIFICANCE=1 NEWS_RSS_MAX_PER_FEED=10 NEWS_RSS_DAILY_MAX=40 NEWS_RSS_MATCH_PROFILES=1 node scripts/news-rss-ingest.mjs"
 	},
 	"dependencies": {
 		"isomorphic-dompurify": "^4.8.0",

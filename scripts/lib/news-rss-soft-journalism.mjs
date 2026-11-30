@@ -7,6 +7,7 @@ import {
 	classifyPersonalInjuryStory,
 	classifyPetStory,
 	classifyQuarterlyEarnings,
+	classifySmallPersonalStory,
 } from './news-rss-focus-topics.mjs';
 
 const INTERVIEW_RE =
@@ -71,6 +72,11 @@ export function classifySoftJournalism(input = {}) {
 		score += 4;
 		reasons.push(...earnings.reasons);
 	}
+	const personal = classifySmallPersonalStory({ title, summary: body });
+	if (personal.soft) {
+		score += 4;
+		reasons.push(...personal.reasons);
+	}
 	const subj = body.slice(0, 3_000).match(new RegExp(SUBJECTIVE_BODY_RE.source, 'gi')) || [];
 	if (subj.length >= 3) {
 		score += 2;
@@ -84,14 +90,15 @@ export function classifySoftJournalism(input = {}) {
 		reasons.push(`modest_qty=${qty}`);
 	}
 
-	// Soft if clear interview/opinion/how-to/injury/pet/earnings signal, or opinion+low quantitative density.
+	// Soft if clear interview/opinion/how-to/injury/pet/earnings/personal signal, or opinion+low quantitative density.
 	const soft =
 		injury.soft ||
 		pet.soft ||
 		earnings.soft ||
+		personal.soft ||
 		(score >= 3 &&
 			(reasons.some((r) =>
-				/interview|speaker_turns|opinion_title|howto_guide|personal_injury|injury_fine|pet_story|quarterly_earnings/.test(
+				/interview|speaker_turns|opinion_title|howto_guide|personal_injury|injury_fine|pet_story|quarterly_earnings|small_personal/.test(
 					r,
 				),
 			) ||
