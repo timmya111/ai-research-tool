@@ -58,6 +58,7 @@ import type {
 	ProfileType,
 } from '@/lib/research/profiles/types';
 import { LOCATION_ROLES } from '@/lib/research/profiles/types';
+import { notifyJobComplete } from '@/lib/pwa/serviceWorker';
 
 /** Typed date inputs: preferred MM-DD-YYYY plus compact MMDDYYYY (also accepts Month D, YYYY). */
 const DATE_INPUT_PLACEHOLDER = 'MM-DD-YYYY or MMDDYYYY';
@@ -8611,8 +8612,28 @@ export default function ProfilesClient({
 				:	'No validated new fields merged.';
 			const noteMsg = report.heldNameOnlyNotes > 0 ? ` ${report.heldNameOnlyNotes} name-only match(es) held as review notes (NOT merged).` : '';
 			setBanner(`${summaryMsg}${noteMsg}`);
+			const profileName =
+				(data.detail as ProfileDetail | undefined)?.profile?.name ||
+				detail?.profile?.name ||
+				'Profile';
+			const rawSlug = String(
+				(data.detail as ProfileDetail | undefined)?.profile?.slug || selectedId,
+			);
+			const profilePath = `/profiles/${rawSlug.replace(/^([^:]+):/, '$1/')}`;
+			void notifyJobComplete({
+				title: 'Enrichment complete',
+				body: `${profileName}: ${summaryMsg}`,
+				url: profilePath,
+				tag: `enrich-${selectedId}`,
+			});
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
+			void notifyJobComplete({
+				title: 'Enrichment failed',
+				body: e instanceof Error ? e.message : String(e),
+				url: typeof window !== 'undefined' ? window.location.pathname : '/profiles',
+				tag: `enrich-fail-${selectedId}`,
+			});
 		} finally {
 			setEnriching(false);
 		}
