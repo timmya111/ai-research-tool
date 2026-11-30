@@ -47,12 +47,11 @@ next-env.d.ts
 # Bryan monitor Python venv
 .venv-monitors/
 data/.local_user_id
-scripts/bryan-2026-backfill.mjs
+scripts/*
 .gitignore
-scripts/bryan-backfill-2016-current.mjs
-scripts/bryan-2026-backfill.mjs
-scripts/bryan-2026-backfill.mjs
-scripts/bryan-2026-backfill.mjs
+
 
 # yt-dlp / API secrets
 .data/secrets/
+scripts/hydrate-dallas-establishment.mjs
+.gitignore

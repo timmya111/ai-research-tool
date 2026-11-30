@@ -3447,8 +3447,10 @@ function buildOwnershipGroup(
 	const loadDirectChildren = (parentId: string) =>
 		db
 			.prepare(
-				`SELECT fp.id AS id, fp.name AS name, fp.start_date AS start_date, fp.end_date AS end_date,
-              pl.role_label AS role_label, pl.end_date AS link_end_date
+				`SELECT fp.id AS id, fp.name AS name,
+              pl.role_label AS role_label,
+              pl.start_date AS link_start_date,
+              pl.end_date AS link_end_date
        FROM profile_links pl
        JOIN profiles fp ON fp.id = pl.from_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
@@ -3456,6 +3458,11 @@ function buildOwnershipGroup(
 			)
 			.all(parentId) as Array<Record<string, unknown>>;
 
+	/**
+	 * Ownership / Group years are the **owned_by link** span (when the parent held the unit),
+	 * not the child profile's founding year. Showing peer start_date made ASCO look like
+	 * Emerson-owned since 1888 and NI since 1976.
+	 */
 	const nestChildren = (parentId: string, depth: number, seen: Set<string>): FirmOwnershipGroupNode[] => {
 		if (depth <= 0) return [];
 		const out: FirmOwnershipGroupNode[] = [];
@@ -3463,16 +3470,16 @@ function buildOwnershipGroup(
 			const id = String(r.id);
 			if (seen.has(id)) continue;
 			seen.add(id);
+			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
 			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
-			const profileEnd = r.end_date != null ? String(r.end_date) : null;
 			const kids = nestChildren(id, depth - 1, seen);
 			out.push(
 				toSubNode(
 					id,
 					String(r.name),
 					r.role_label != null ? String(r.role_label) : null,
-					r.start_date != null ? String(r.start_date) : null,
-					linkEnd || profileEnd,
+					linkStart,
+					linkEnd,
 					kids,
 				),
 			);
@@ -3525,16 +3532,16 @@ function buildOwnershipGroup(
 			const id = String(r.id);
 			if (seen.has(id)) continue;
 			seen.add(id);
+			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
 			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
-			const profileEnd = r.end_date != null ? String(r.end_date) : null;
 			byId.set(
 				id,
 				toSubNode(
 					id,
 					String(r.name),
 					r.role_label != null ? String(r.role_label) : null,
-					r.start_date != null ? String(r.start_date) : null,
-					linkEnd || profileEnd,
+					linkStart,
+					linkEnd,
 					nestChildren(id, OWNERSHIP_NEST_DEPTH - 1, seen),
 				),
 			);

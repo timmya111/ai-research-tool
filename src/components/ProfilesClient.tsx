@@ -1534,6 +1534,26 @@ function compareOwnershipPeers(
 	return compareTreePeersByRecentYear(a, b);
 }
 
+/** FY-style business-group buckets parsed from owned_by role labels (Emerson and similar). */
+const OWNERSHIP_SEGMENT_ORDER = [
+	'Software & Systems',
+	'Intelligent Devices',
+	'Safety & Productivity',
+	'Other units',
+	'Former / Divested',
+] as const;
+
+type OwnershipSegment = (typeof OWNERSHIP_SEGMENT_ORDER)[number];
+
+function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | null }): OwnershipSegment {
+	if (ownershipPeerIsFormer(peer)) return 'Former / Divested';
+	const role = String(peer.role || '');
+	if (/Software\s*&\s*Systems/i.test(role)) return 'Software & Systems';
+	if (/Intelligent\s*Devices/i.test(role)) return 'Intelligent Devices';
+	if (/Safety\s*&\s*Productivity/i.test(role)) return 'Safety & Productivity';
+	return 'Other units';
+}
+
 const FAMILY_ROLE_GEN_RE = /^(\d+)(?:st|nd|rd|th)\s+Generation\s*[·•\-–—]\s*(.+)$/i;
 
 function parseFamilyRelativeRole(role: string | null | undefined): { generation: number | null; branch: string } {
@@ -1960,6 +1980,11 @@ function FirmOwnershipTree({
 	onJump: (id: string) => void;
 }): ReactNode {
 	const subsidiaries = [...group.subsidiaries].sort(compareOwnershipPeers);
+	const segmentBuckets = OWNERSHIP_SEGMENT_ORDER.map((label) => ({
+		label,
+		peers: subsidiaries.filter((p) => ownershipSegmentOf(p) === label),
+	})).filter((b) => b.peers.length > 0);
+	const useSegments = segmentBuckets.length > 1;
 
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
 	const rootInactive = peerIsInactive(group.root);
@@ -1967,39 +1992,45 @@ function FirmOwnershipTree({
 
 	const renderNode = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean): ReactNode => {
 		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
-		const inactive = peerIsInactive(peer);
+		const inactive = peerIsInactive(peer) || ownershipPeerIsFormer(peer);
 		const isCurrent = peer.id === group.currentProfileId;
 		const kids = [...(peer.children || [])].sort(compareOwnershipPeers);
 		const branch = isLast ? '└── ' : '├── ';
-		const prefix =
-			guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
+		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
 		return (
 			<div key={peer.id}>
-				<div className={`flex min-w-0 items-start ${inactive && !isCurrent ? 'opacity-55' : ''}`}>
+				<div className={`flex min-w-0 flex-nowrap items-baseline ${inactive && !isCurrent ? 'opacity-55' : ''}`}>
 					<span className='shrink-0 whitespace-pre text-sky-200/40'>{prefix}</span>
-					<div className='min-w-0 flex-1 break-words'>
+					<span className='min-w-0'>
 						{isCurrent ?
 							<span
 								className={
 									inactive ?
-										'min-w-0 break-words font-semibold text-zinc-300'
-									:	'min-w-0 break-words font-semibold text-sky-100/90'
+										'font-semibold text-zinc-300'
+									:	'font-semibold text-sky-100/90'
 								}>
 								{peer.name}
 							</span>
 						:	<button
 								type='button'
 								onClick={() => onJump(peer.id)}
+								title={
+									years ?
+										`Ownership span ${years}${peer.role ? ` · ${peer.role}` : ''}`
+									:	peer.role || peer.name
+								}
 								className={
 									inactive ?
-										'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-zinc-400 underline decoration-zinc-500/60'
-									:	'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-[#F97316] underline'
+										'inline cursor-pointer border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-zinc-400 underline decoration-zinc-500/60'
+									:	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-[#F97316] underline'
 								}>
 								{peer.name}
 							</button>
 						}
 						{years ?
-							<span className={`ml-1.5 shrink-0 text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/45'}`}>
+							<span
+								className={`ml-1.5 whitespace-nowrap text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/45'}`}
+								title='Parent ownership span (not unit founding year)'>
 								{years}
 							</span>
 						:	null}
@@ -2008,12 +2039,15 @@ function FirmOwnershipTree({
 								· {peer.role}
 							</span>
 						:	null}
-					</div>
+					</span>
 				</div>
 				{kids.map((child, ii) => renderNode(child, [...guides, !isLast], ii === kids.length - 1))}
 			</div>
 		);
 	};
+
+	const renderFlat = (peers: FirmOwnershipGroupNode[]) =>
+		peers.map((peer, ii) => renderNode(peer, [], ii === peers.length - 1));
 
 	return (
 		<div className='mt-1 min-w-0 overflow-hidden rounded border border-sky-500/20 bg-black/25 px-2.5 py-2 font-mono text-[11px] leading-snug'>
@@ -2042,7 +2076,18 @@ function FirmOwnershipTree({
 					<span className={`shrink-0 text-[10px] ${rootInactive ? 'text-zinc-500' : 'text-sky-100/45'}`}>{rootYears}</span>
 				:	null}
 			</div>
-			{subsidiaries.map((peer, ii) => renderNode(peer, [], ii === subsidiaries.length - 1))}
+			{useSegments ?
+				segmentBuckets.map((bucket, bi) => (
+					<div
+						key={bucket.label}
+						className={bi === 0 ? 'mt-1' : 'mt-2'}>
+						<div className='mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-200/55'>
+							{bucket.label}
+						</div>
+						{renderFlat(bucket.peers)}
+					</div>
+				))
+			:	renderFlat(subsidiaries)}
 		</div>
 	);
 }
