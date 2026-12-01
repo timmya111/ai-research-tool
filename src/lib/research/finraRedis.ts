@@ -296,6 +296,65 @@ export async function getMergedFirmFromRedis(firmCrd: string): Promise<FinraRedi
 	};
 }
 
+export type FinraLiveFirmDetailResult = {
+	found: boolean;
+	firmId: string;
+	source: 'live';
+	hasFinraData: boolean;
+	hasSecData: boolean;
+	merged: Record<string, unknown> | null;
+	sourceUrl: string;
+};
+
+/**
+ * Live BrokerCheck + AdviserInfo by-id firm detail when Redis / visualizer miss
+ * (inventory stubs). Used so CRD firm headers can show ACTIVE / INACTIVE /
+ * TERMINATED / BARRED like person cards with synced scopes.
+ */
+export async function fetchLiveMergedFirmDetail(firmCrd: string): Promise<FinraLiveFirmDetailResult | null> {
+	const id = String(firmCrd || '').replace(/\D/g, '');
+	if (!/^\d{4,10}$/.test(id)) return null;
+	const headers = {
+		Accept: 'application/json',
+		'User-Agent': 'ai-research-tool/finra-live-firm-detail',
+	};
+	const [finraRes, secRes] = await Promise.allSettled([
+		fetch(FINRA_SEC_LIVE_VALIDATE_URLS.firmFinra(id), {
+			headers,
+			cache: 'no-store',
+			signal: AbortSignal.timeout(15000),
+		}).then((r) => (r.ok ? r.json() : null)),
+		fetch(FINRA_SEC_LIVE_VALIDATE_URLS.firmSec(id), {
+			headers,
+			cache: 'no-store',
+			signal: AbortSignal.timeout(15000),
+		}).then((r) => (r.ok ? r.json() : null)),
+	]);
+	const finraDetail = finraRes.status === 'fulfilled' ? parseDetailPayload(finraRes.value, 'content') : null;
+	const secDetail = secRes.status === 'fulfilled' ? parseDetailPayload(secRes.value, 'iacontent') : null;
+	const merged = mergeFirmDetails(finraDetail, secDetail);
+	if (!merged?.basicInformation) {
+		return {
+			found: false,
+			firmId: id,
+			source: 'live',
+			hasFinraData: false,
+			hasSecData: false,
+			merged: null,
+			sourceUrl: FINRA_SEC_LIVE_VALIDATE_URLS.firmFinra(id),
+		};
+	}
+	return {
+		found: true,
+		firmId: id,
+		source: 'live',
+		hasFinraData: Boolean(merged.hasFinraData),
+		hasSecData: Boolean(merged.hasSecData),
+		merged,
+		sourceUrl: `live:${FINRA_SEC_LIVE_VALIDATE_URLS.firmFinra(id)}+${FINRA_SEC_LIVE_VALIDATE_URLS.firmSec(id)}`,
+	};
+}
+
 export async function getMergedIndividualFromRedis(crd: string): Promise<FinraRedisIndividualResult | null> {
 	const id = String(crd || '').replace(/\D/g, '');
 	if (!/^\d{4,10}$/.test(id)) return null;

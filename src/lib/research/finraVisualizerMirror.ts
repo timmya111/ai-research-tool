@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { finraApiUrl } from '@/lib/research/finraApp';
-import { getMergedFirmFromRedis, getMergedIndividualFromRedis } from '@/lib/research/finraRedis';
+import {
+	fetchLiveMergedFirmDetail,
+	getMergedFirmFromRedis,
+	getMergedIndividualFromRedis,
+} from '@/lib/research/finraRedis';
 import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/db';
 import {
 	buildProfileIdentityContext,
@@ -1013,18 +1017,29 @@ export async function getCachedOrFetchVisualizerFirmDetail(
 	} else {
 		const url = finraApiUrl(`/api/finra/merged/firm/${clean}`);
 		const res = await readOnlyGetJson(url);
-		if (!res.ok || !res.data) {
-			if (prior) return { snapshot: prior, fromCache: true, changed: false };
-			return { snapshot: null, fromCache: false, changed: false };
+		if (res.ok && res.data && res.data.found !== false) {
+			node =
+				(res.data.finraNode && typeof res.data.finraNode === 'object'
+					? (res.data.finraNode as Record<string, unknown>)
+					: res.data.merged && typeof res.data.merged === 'object'
+						? (res.data.merged as Record<string, unknown>)
+						: res.data) || (res.data as Record<string, unknown>);
+			foundFlag = Boolean(node?.basicInformation);
+			sourceUrl = url;
+		} else {
+			// Inventory stubs / Redis gaps: live BrokerCheck + AdviserInfo for scope status
+			// (ACTIVE / INACTIVE / TERMINATED / BARRED) so firm headers match person chips.
+			const live = await fetchLiveMergedFirmDetail(clean);
+			if (live?.found && live.merged) {
+				node = live.merged;
+				foundFlag = true;
+				sourceUrl = live.sourceUrl;
+			} else if (prior) {
+				return { snapshot: prior, fromCache: true, changed: false };
+			} else {
+				return { snapshot: null, fromCache: false, changed: false };
+			}
 		}
-		node =
-			(res.data.finraNode && typeof res.data.finraNode === 'object'
-				? (res.data.finraNode as Record<string, unknown>)
-				: res.data.merged && typeof res.data.merged === 'object'
-					? (res.data.merged as Record<string, unknown>)
-					: res.data) || (res.data as Record<string, unknown>);
-		foundFlag = res.data.found !== false;
-		sourceUrl = url;
 	}
 
 	const found = foundFlag && Boolean(node?.basicInformation);

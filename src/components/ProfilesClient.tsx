@@ -301,6 +301,28 @@ function firmHasActiveFinraScope(p: Pick<Profile, 'metadata' | 'hasActiveFinraSc
 	return detectFirmActiveFinraScope(p.metadata);
 }
 
+/** True when the firm/person card carries a FINRA CRD (metadata or identifier). */
+function firmOrPersonHasFinraCrd(
+	metadata: Record<string, unknown> | null | undefined,
+	identifiers?: Array<{ scheme: string; value: string }> | null,
+): boolean {
+	return Boolean(resolveProfileFinraCrd('firm', metadata, identifiers));
+}
+
+/**
+ * Known-inactive FINRA/SEC firm: every recorded BC/IA scope is inactive (or firm
+ * status is terminated). Missing scopes (Redis stub / not yet synced) are not inactive.
+ */
+function firmLooksFinraInactive(p: Pick<Profile, 'summary' | 'metadata'>): boolean {
+	if (orgHasClosedClues(p)) return true;
+	const meta = (p.metadata || {}) as Record<string, unknown>;
+	const bcRaw = formatFinraScopeLabel(meta.finraBcScope);
+	const iaRaw = formatFinraScopeLabel(meta.finraIaScope);
+	const scopes = [bcRaw, iaRaw].filter((s) => s && s !== 'NOT IN SCOPE');
+	if (scopes.length === 0) return false;
+	return scopes.every((s) => scopeLooksInactive(s));
+}
+
 /** Stock ticker on the firm (identifier or metadata) counts as currently listed. */
 function firmHasActiveTicker(p: Pick<Profile, 'metadata' | 'hasActiveTicker'>, identifiers?: Array<{ scheme: string; value: string }> | null): boolean {
 	if (p.hasActiveTicker === true) return true;
@@ -378,7 +400,8 @@ function personHasInactiveFinraSecScopes(p: Pick<Profile, 'profileType' | 'summa
  * Soft green / electric-blue “current” tint:
  * - people: living (no endDate) AND not inactive across both FINRA & SEC scopes
  * - firms: not ended, and any of: startDate, live listing URL, ACTIVE FINRA/SEC,
- *   stock ticker, or recent contract/timeline activity
+ *   stock ticker, recent contract/timeline activity, or a FINRA CRD that is not
+ *   known-inactive (matches Truist-style mint Firm badge for CRD firms)
  * - education / nonprofit / hospital / government: green by default; gray when
  *   endDate or closed/archived/dissolved clues appear
  * - region / historic_event: always current — corridors and events have no
@@ -395,7 +418,18 @@ function isCurrentPersonOrFirm(
 	if (profileHasEnded(p)) return false;
 	if (p.profileType === 'person') return !personHasInactiveFinraSecScopes(p);
 	if (p.profileType === 'firm') {
-		return profileHasStartDate(p) || firmHasLiveSourceUrl(p, identifiers) || firmHasActiveFinraScope(p) || firmHasActiveTicker(p, identifiers) || firmHasRecentActivity(p);
+		if (
+			profileHasStartDate(p) ||
+			firmHasLiveSourceUrl(p, identifiers) ||
+			firmHasActiveFinraScope(p) ||
+			firmHasActiveTicker(p, identifiers) ||
+			firmHasRecentActivity(p)
+		) {
+			return true;
+		}
+		// FINRA/SEC CRD firms get the same mint Firm badge as Truist even before
+		// scope metadata is synced — unless BrokerCheck/IA scopes (or status) say inactive.
+		return firmOrPersonHasFinraCrd(p.metadata, identifiers) && !firmLooksFinraInactive(p);
 	}
 	if (ORG_TYPES_DEFAULT_CURRENT.has(p.profileType)) {
 		return !orgHasClosedClues(p);
@@ -471,6 +505,8 @@ type ViewHistoryEntry = {
 	primaryLocation?: string | null;
 	countryCodes?: string[];
 	alternateNames?: string[];
+	/** FINRA CRD when known — shown first on the sidebar second line. */
+	finraCrd?: string | null;
 	endDate?: string | null;
 	viewedAt: string;
 };
@@ -491,6 +527,7 @@ function readViewHistory(): ViewHistoryEntry[] {
 			const name = String(row.name || '').trim();
 			const profileType = String(row.profileType || '') as ProfileType;
 			if (!id || !slug || !name || !ALL_TYPES.includes(profileType)) continue;
+			const crdRaw = row.finraCrd != null ? String(row.finraCrd).trim() : '';
 			out.push({
 				id,
 				slug,
@@ -499,6 +536,7 @@ function readViewHistory(): ViewHistoryEntry[] {
 				primaryLocation: row.primaryLocation != null ? String(row.primaryLocation) : null,
 				countryCodes: Array.isArray(row.countryCodes) ? row.countryCodes.map(String).filter(Boolean) : [],
 				alternateNames: Array.isArray(row.alternateNames) ? row.alternateNames.map(String).filter(Boolean) : [],
+				finraCrd: /^\d{1,10}$/.test(crdRaw) ? crdRaw : null,
 				endDate: row.endDate != null ? String(row.endDate) : null,
 				viewedAt: String(row.viewedAt || new Date().toISOString()),
 			});
@@ -530,7 +568,7 @@ function historyEntryToProfile(entry: ViewHistoryEntry): Profile {
 		summary: '',
 		startDate: null,
 		endDate: entry.endDate ?? null,
-		metadata: {},
+		metadata: entry.finraCrd ? { finraCrd: entry.finraCrd } : {},
 		createdAt: entry.viewedAt,
 		updatedAt: entry.viewedAt,
 		aliasCount: entry.alternateNames?.length || 0,
@@ -542,6 +580,7 @@ function historyEntryToProfile(entry: ViewHistoryEntry): Profile {
 		categoryTags: [],
 		countryCodes: entry.countryCodes || [],
 		alternateNames: entry.alternateNames || [],
+		finraCrd: entry.finraCrd ?? null,
 	};
 }
 
@@ -592,8 +631,8 @@ const ENRICHED_DETAIL_FIELDS: Array<{ key: string; label: string }> = [
 	{ key: 'commanders', label: 'Commanders / Leaders' },
 	{ key: 'casualties', label: 'Casualties / Losses' },
 	{ key: 'causes', label: 'Causes' },
-	{ key: 'finraBcScope', label: 'FINRA BrokerCheck Scope' },
-	{ key: 'finraIaScope', label: 'SEC IA Scope' },
+	// finraBcScope / finraIaScope / finraFirmStatus / iaSecNumber omitted — CRD header chips
+	// already show FINRA:/SEC: status (and SEC file presence).
 	{ key: 'finraYearsExperience', label: 'Years of Experience' },
 	{ key: 'finraFirmsAllTime', label: 'Firms (all time)' },
 	{ key: 'finraStateLicenses', label: 'State Licenses' },
@@ -602,20 +641,21 @@ const ENRICHED_DETAIL_FIELDS: Array<{ key: string; label: string }> = [
 	{ key: 'finraSroCount', label: 'SRO Registrations' },
 	{ key: 'finraStateBrokerCount', label: 'State Broker Lic.' },
 	{ key: 'finraStateIaCount', label: 'State (IA) Lic.' },
+	// finraFirmType / finraFormedState / finraFirmSize / finraDistrict omitted when shown
+	// as CRD header fact chips for firms — keep cards only where header has no fact row.
 	{ key: 'finraFirmType', label: 'Firm Type' },
 	{ key: 'finraFormedState', label: 'Formed State' },
 	{ key: 'finraFirmSize', label: 'Firm Size' },
-	{ key: 'finraFirmStatus', label: 'Firm Status' },
 	{ key: 'finraDistrict', label: 'FINRA District' },
 	{ key: 'finraApprovedDate', label: 'FINRA Approved' },
 	{ key: 'finraPhone', label: 'Business Phone' },
-	{ key: 'iaSecNumber', label: 'IA SEC#' },
 	{ key: 'finraDaysInIndustrySince', label: 'In Industry Since' },
 	{ key: 'finraDaysInIndustry', label: 'Days in Industry' },
-	{ key: 'finraDisclosureCount', label: 'FINRA Disclosures' },
+	// finraDisclosureCount omitted — Disclosures panel / timeline cover it; header chrome
+	// already signals FINRA presence.
 	{ key: 'finraRegisteredSROs', label: 'Registered SROs' },
 	{ key: 'finraExams', label: 'FINRA Exams' },
-	{ key: 'finraRegisteredStates', label: 'Registered States' },
+	// finraRegisteredStates omitted — redundant with FINRA header / BrokerCheck detail.
 	// website omitted — shown as Website ↗ in Sources & Identifiers when present
 ];
 
@@ -623,7 +663,6 @@ const MILITARY_DETAIL_KEYS = new Set(['militaryBranch', 'militaryRank', 'yearsOf
 
 /** Fields that are always rendered full-width in the overview detail grid. */
 const FULL_WIDTH_DETAIL_KEYS = new Set([
-	'finraRegisteredStates',
 	'finraExams',
 	'finraPrimaryOffice',
 	'knownFor',
@@ -1148,6 +1187,31 @@ function scopeLooksInactive(scopeLabel: string): boolean {
 	);
 }
 
+/** Firm status tokens that are more specific than a bare INACTIVE bcScope (Timothy-style chip text). */
+function specificFirmStatusLabel(firmStatus: unknown): string {
+	const raw = String(firmStatus || '').trim();
+	if (!raw) return '';
+	const compact = raw.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+	if (
+		/^(terminated|barred|banned|expelled|revoked|suspended|cancelled|canceled|withdrawn|denied|defunct|dissolved|closed)$/.test(
+			compact,
+		)
+	) {
+		return raw.replace(/\s+/g, ' ').toUpperCase();
+	}
+	return '';
+}
+
+/**
+ * FINRA chip label for firms: prefer Terminated / Barred / Expulsion-style firmStatus
+ * over generic INACTIVE bcScope so Colin-style terminated firms show the real text.
+ */
+function firmFinraStatusChipLabel(bcScope: string, firmStatus: unknown): string {
+	const specific = specificFirmStatusLabel(firmStatus);
+	if (specific) return specific;
+	return bcScope;
+}
+
 type FinraCrdHeaderTag =
 	| { kind: 'entity' | 'crd' | 'role'; label: string; title?: string; className: string }
 	| { kind: 'scope'; label: string; inactive: boolean; className: string }
@@ -1155,9 +1219,9 @@ type FinraCrdHeaderTag =
 
 /**
  * Visualizer-style header tags for firm/person CRDs: CRD + FINRA:/SEC: scopes
- * (standalone FINRA/SEC presence chips, purple FIRM entity chip, and firm B/IA
- * role chips omitted), INDIVIDUAL chip for person CRDs, plus District/Type/
- * State/Size facts for firms. Type badge above the name already says Firm.
+ * (standalone FINRA/SEC presence chips, FIRM/INDIVIDUAL entity chips, and firm
+ * B/IA role chips omitted), plus District/Type/State/Size facts for firms.
+ * Type badge above the name already says Person/Firm.
  */
 function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; metadata: Record<string, unknown> | null | undefined }): FinraCrdHeaderTag[] {
 	const meta = opts.metadata || {};
@@ -1165,28 +1229,23 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 	const iaScope = formatFinraScopeLabel(meta.finraIaScope);
 
 	const tags: FinraCrdHeaderTag[] = [];
-	// Purple FIRM chip omitted — redundant with the green/gray Firm type badge.
-	if (opts.profileType !== 'firm') {
-		tags.push({
-			kind: 'entity',
-			label: 'INDIVIDUAL',
-			className: 'rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-indigo-900 dark:text-indigo-100',
-		});
-	}
+	// FIRM / INDIVIDUAL entity chips omitted — type badge above the name already says Person/Firm.
 	tags.push({
 		kind: 'crd',
 		label: `CRD ${opts.crd}`,
 		className: 'rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:text-sky-200',
 	});
 
-	// Only emit FINRA:/SEC: chips from explicit scope tokens — never invent ACTIVE
-	// when scope is missing or NOTINSCOPE (that false ACTIVE made historical firms
-	// look registered while the type badge correctly stayed inactive/gray).
-	if (bcScope) {
-		const inactive = scopeLooksInactive(bcScope);
+	// Target chrome (U.S. Bancorp Advisors / Timothy Register): FINRA: ACTIVE|INACTIVE|
+	// TERMINATED|BARRED + SEC: … Never invent ACTIVE. Bare FINRA presence only for CRD
+	// stubs with no BC scope and no IA scope yet (IA-only firms show SEC: … alone).
+	const firmStatusChip =
+		opts.profileType === 'firm' ? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus) : bcScope;
+	if (firmStatusChip) {
+		const inactive = scopeLooksInactive(firmStatusChip);
 		tags.push({
 			kind: 'scope',
-			label: `FINRA: ${bcScope}`,
+			label: `FINRA: ${firmStatusChip}`,
 			inactive,
 			className:
 				inactive ?
@@ -1206,6 +1265,29 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 				inactive ?
 					'rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'
 				:	'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
+		});
+	} else if (meta.iaSecNumber != null && String(meta.iaSecNumber).trim()) {
+		// Require an IA SEC file number — hasSecData alone is too noisy (BD firms often
+		// set regulator=SEC without an AdviserInfo registration).
+		tags.push({
+			kind: 'role',
+			label: 'SEC',
+			title: 'SEC IA data on file — AdviserInfo scope not synced yet',
+			className: 'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
+		});
+	}
+
+	// CRD-only stub (no BC/status chip, no IA scope/presence): emerald FINRA presence.
+	if (
+		!firmStatusChip &&
+		!(iaScope && iaScope !== 'NOT IN SCOPE') &&
+		!(meta.iaSecNumber != null && String(meta.iaSecNumber).trim())
+	) {
+		tags.push({
+			kind: 'role',
+			label: 'FINRA',
+			title: 'FINRA CRD on file — BrokerCheck scope not synced yet',
+			className: 'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
 		});
 	}
 
@@ -5070,8 +5152,8 @@ export default function ProfilesClient({
 	const [profiles, setProfiles] = useState<Profile[]>([]);
 	const [totalProfiles, setTotalProfiles] = useState(0);
 	const [loadingList, setLoadingList] = useState(false);
-	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>([]);
-	const viewHistoryRef = useRef<ViewHistoryEntry[]>([]);
+	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>(() => (typeof window !== 'undefined' ? readViewHistory() : []));
+	const viewHistoryRef = useRef<ViewHistoryEntry[]>(typeof window !== 'undefined' ? readViewHistory() : []);
 
 	// Filters
 	/** Committed list search term (applied only via Search button / Enter). */
@@ -5097,6 +5179,8 @@ export default function ProfilesClient({
 	const listAbortRef = useRef<AbortController | null>(null);
 	const detailAbortRef = useRef<AbortController | null>(null);
 	const timelineAbortRef = useRef<AbortController | null>(null);
+	/** CRDs already offered to /api/profiles/finra-sync this session (avoid loops on Redis stubs). */
+	const finraHydrateAttemptedRef = useRef<Set<string>>(new Set());
 	const [detail, setDetail] = useState<ProfileDetail | null>(null);
 	const [loadingDetail, setLoadingDetail] = useState(false);
 	const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'alignments'>('overview');
@@ -6195,10 +6279,17 @@ export default function ProfilesClient({
 		}
 	}, [alignKindFilter, alignStatusFilter, alignOffset]);
 
+	// Client-only hydrate: do not clobber a persist merge that already ran in this tick.
 	useEffect(() => {
 		const initial = readViewHistory();
-		viewHistoryRef.current = initial;
-		setViewHistory(initial);
+		setViewHistory((prev) => {
+			if (prev.length > 0) {
+				viewHistoryRef.current = prev;
+				return prev;
+			}
+			viewHistoryRef.current = initial;
+			return initial;
+		});
 	}, []);
 
 	useEffect(() => {
@@ -6255,6 +6346,7 @@ export default function ProfilesClient({
 		if (!detail?.profile?.id || mainView !== 'profile') return;
 		const p = detail.profile;
 		const locFromDetail = detail.locations?.find((l) => l.role === 'hq' || l.role === 'residence')?.raw || detail.locations?.[0]?.raw || null;
+		const historyCrd = resolveProfileFinraCrd(p.profileType, p.metadata, detail.identifiers);
 		const entry: ViewHistoryEntry = {
 			id: p.id,
 			slug: p.slug,
@@ -6263,22 +6355,40 @@ export default function ProfilesClient({
 			primaryLocation: p.primaryLocation || locFromDetail,
 			countryCodes: p.countryCodes || [],
 			alternateNames: p.alternateNames || [],
+			finraCrd: historyCrd,
 			endDate: p.endDate ?? null,
 			viewedAt: new Date().toISOString(),
 		};
 		setViewHistory((prev) => {
-			const alreadyTop = prev[0]?.id === entry.id || prev[0]?.slug === entry.slug;
+			// Prefer in-memory list; if persist races ahead of hydrate, fall back to ref / localStorage.
+			const base = prev.length > 0 ? prev : viewHistoryRef.current.length > 0 ? viewHistoryRef.current : readViewHistory();
+			const prior = base.find((e) => e.id === entry.id || e.slug === entry.slug);
+			const merged: ViewHistoryEntry = prior ?
+				{
+					...prior,
+					...entry,
+					primaryLocation: entry.primaryLocation || prior.primaryLocation,
+					finraCrd: entry.finraCrd || prior.finraCrd,
+					alternateNames:
+						entry.alternateNames && entry.alternateNames.length > 0 ? entry.alternateNames : prior.alternateNames,
+				}
+			:	entry;
+			const alreadyTop = base[0]?.id === entry.id || base[0]?.slug === entry.slug;
 			if (alreadyTop) {
-				const merged: ViewHistoryEntry = { ...prev[0], ...entry };
-				const next = [merged, ...prev.slice(1)];
+				const next = [merged, ...base.slice(1)];
 				writeViewHistory(next);
 				viewHistoryRef.current = next;
 				const sameDisplay =
-					prev[0].name === merged.name && prev[0].primaryLocation === merged.primaryLocation && (prev[0].countryCodes || []).join() === (merged.countryCodes || []).join();
-				return sameDisplay ? prev : next;
+					base[0].name === merged.name &&
+					base[0].primaryLocation === merged.primaryLocation &&
+					(base[0].countryCodes || []).join() === (merged.countryCodes || []).join() &&
+					(base[0].finraCrd || '') === (merged.finraCrd || '') &&
+					(base[0].alternateNames || []).join('\0') === (merged.alternateNames || []).join('\0');
+				return sameDisplay && prev.length > 0 ? prev : next;
 			}
-			const next = [entry, ...prev.filter((e) => e.id !== entry.id && e.slug !== entry.slug)].slice(0, HISTORY_LIMIT);
+			const next = [merged, ...base.filter((e) => e.id !== entry.id && e.slug !== entry.slug)].slice(0, HISTORY_LIMIT);
 			writeViewHistory(next);
+			viewHistoryRef.current = next;
 			return next;
 		});
 	}, [detail, mainView]);
@@ -6396,6 +6506,56 @@ export default function ProfilesClient({
 			cancelled = true;
 		};
 	}, [detail?.profile?.id, detail?.profile?.slug, detailFinraCrd, mainView, loadDetail, loadTimeline, profileTab]);
+
+	// Hydrate FINRA/SEC header scopes + District/Type/State/Size for CRD firms/people.
+	// Target chrome (U.S. Bancorp Advisors): CRD + FINRA: ACTIVE + SEC: ACTIVE + facts.
+	// Re-run when either BC or IA scope is missing so SEC-only Redis firms still get SEC: ACTIVE.
+	useEffect(() => {
+		if (!detail?.profile?.id || mainView !== 'profile' || !detailFinraCrd) return;
+		const pType = detail.profile.profileType;
+		if (pType !== 'firm' && pType !== 'person') return;
+		const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const bc = formatFinraScopeLabel(meta.finraBcScope);
+		const ia = formatFinraScopeLabel(meta.finraIaScope);
+		const hasBc = Boolean(bc);
+		const hasIa = Boolean(ia && ia !== 'NOT IN SCOPE');
+		if (hasBc && hasIa) return;
+		// Person cards only need one scope family; firms often need both FINRA + SEC chips.
+		if (pType === 'person' && (hasBc || hasIa)) return;
+		const attemptKey = `${pType}:${detailFinraCrd}:${hasBc ? 'bc' : 'nobc'}:${hasIa ? 'ia' : 'noia'}`;
+		if (finraHydrateAttemptedRef.current.has(attemptKey)) return;
+		finraHydrateAttemptedRef.current.add(attemptKey);
+		let cancelled = false;
+		const profileKey = detail.profile.slug || detail.profile.id;
+		void (async () => {
+			try {
+				const body =
+					pType === 'firm' ?
+						{ firmCrd: detailFinraCrd, force: false }
+					:	{ individualCrd: detailFinraCrd, force: false };
+				const res = await fetch('/api/profiles/finra-sync', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify(body),
+				});
+				const data = (await res.json()) as {
+					ok?: boolean;
+					firm?: { found?: boolean };
+					individual?: { found?: boolean };
+				};
+				if (cancelled) return;
+				const found = pType === 'firm' ? Boolean(data?.firm?.found) : Boolean(data?.individual?.found);
+				if (data?.ok && found && !profileEditingRef.current && !savingCoreRef.current) {
+					void loadDetail(profileKey);
+				}
+			} catch {
+				/* best-effort hydrate — header still shows CRD + FINRA presence chips */
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [detail?.profile?.id, detail?.profile?.slug, detail?.profile?.profileType, detail?.profile?.metadata, detailFinraCrd, mainView, loadDetail]);
 
 	// Browser tab: "Profile Name · Profiles" (or Alignments / Profiles browse).
 	useEffect(() => {
@@ -9042,15 +9202,41 @@ export default function ProfilesClient({
 									const alreadyInList = detail?.profile && profiles.some((p) => p.id === detail.profile.id);
 									const pinnedDetailItem: Profile | null =
 										detailMatchesFilter && !alreadyInList && detail ?
-											{
-												...detail.profile,
-												aliasCount: detail.counts.aliases,
-												linkCount: detail.counts.links,
-												timelineCount: detail.counts.timelineEntries,
-												alignmentCount: detail.counts.alignments,
-												categoryTags: detail.categoryTags,
-												corpora: Array.isArray(detail.profile.metadata?.corpora) ? (detail.profile.metadata.corpora as unknown[]).map(String) : [],
-											}
+											(() => {
+												const pinnedCrd = resolveProfileFinraCrd(
+													detail.profile.profileType,
+													detail.profile.metadata,
+													detail.identifiers,
+												);
+												const altNames = detail.aliases
+													.filter((a) => a.aliasKind === 'other_name' || a.aliasKind === 'former_name' || a.aliasKind === 'name')
+													.map((a) => a.alias.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim())
+													.filter(Boolean)
+													.slice(0, 4);
+												const seenAlt = new Set([detail.profile.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()]);
+												const uniqueAlts = altNames.filter((a) => {
+													const key = a.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+													if (!key || seenAlt.has(key)) return false;
+													seenAlt.add(key);
+													return true;
+												});
+												return {
+													...detail.profile,
+													aliasCount: detail.counts.aliases,
+													linkCount: detail.counts.links,
+													timelineCount: detail.counts.timelineEntries,
+													alignmentCount: detail.counts.alignments,
+													categoryTags: detail.categoryTags,
+													corpora: Array.isArray(detail.profile.metadata?.corpora) ? (detail.profile.metadata.corpora as unknown[]).map(String) : [],
+													finraCrd: pinnedCrd,
+													alternateNames: uniqueAlts.length ? uniqueAlts : detail.profile.alternateNames || [],
+													primaryLocation:
+														detail.profile.primaryLocation ||
+														detail.locations?.find((l) => l.role === 'hq' || l.role === 'residence')?.raw ||
+														detail.locations?.[0]?.raw ||
+														null,
+												};
+											})()
 										:	null;
 									const visibleProfiles = pinnedDetailItem ? [pinnedDetailItem, ...profiles] : profiles;
 
@@ -9116,7 +9302,15 @@ export default function ProfilesClient({
 												}
 												{(() => {
 													const hasAlts = Boolean(p.alternateNames && p.alternateNames.length > 0);
-													const hasCrd = (p.profileType === 'person' || p.profileType === 'firm') && Boolean(p.finraCrd);
+													// Prefer list finraCrd; fall back to open dossier so pinned/history rows still show CRD first.
+													const rowCrd =
+														(p.profileType === 'person' || p.profileType === 'firm') ?
+															p.finraCrd ||
+															(detail && (p.id === detail.profile.id || p.slug === detail.profile.slug) ?
+																resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers)
+															:	null)
+														:	null;
+													const hasCrd = Boolean(rowCrd);
 													const loc = p.primaryLocation ? p.primaryLocation : null;
 													const hasEventDate = p.profileType === 'historic_event' && Boolean(p.startDate || p.endDate);
 													if (!hasCrd && !hasEventDate && !loc && !hasAlts) return null;
@@ -9124,14 +9318,18 @@ export default function ProfilesClient({
 													if (hasCrd) {
 														bits.push({
 															key: 'crd',
-															node: <span className='not-italic font-medium tabular-nums'>CRD {p.finraCrd}</span>,
+															node: (
+																<span className='not-italic font-medium tabular-nums text-[#0891b2] dark:text-[#67e8f9]'>
+																	CRD {rowCrd}
+																</span>
+															),
 														});
 													}
 													if (hasEventDate) {
 														bits.push({
 															key: 'date',
 															node: (
-																<span className='not-italic font-medium tabular-nums'>
+																<span className='not-italic font-medium tabular-nums opacity-70'>
 																	<ProfileDateSpanText
 																		startDate={p.startDate}
 																		endDate={p.endDate}
@@ -9144,21 +9342,21 @@ export default function ProfilesClient({
 													if (loc) {
 														bits.push({
 															key: 'loc',
-															node: <span>{loc}</span>,
+															node: <span className='opacity-70'>{loc}</span>,
 														});
 													}
 													if (hasAlts) {
 														bits.push({
 															key: 'alts',
-															node: <span className='italic'>{p.alternateNames!.join(' · ')}</span>,
+															node: <span className='italic opacity-70'>{p.alternateNames!.join(' · ')}</span>,
 														});
 													}
 													return (
-														<div className='mt-0.5 truncate text-[10px] opacity-70'>
+														<div className='mt-0.5 truncate text-[10px]'>
 															{bits.map((b, i) => (
 																<span key={b.key}>
 																	{i > 0 ?
-																		<span className='opacity-50'> · </span>
+																		<span className='opacity-40'> · </span>
 																	:	null}
 																	{b.node}
 																</span>
@@ -10070,9 +10268,15 @@ export default function ProfilesClient({
 											<div className='space-y-4'>
 												{(() => {
 													const meta = detail.profile.metadata || {};
+													// Firm CRD header already shows District / Type / State / Size fact chips.
+													const firmCrdHeaderFactKeys =
+														detail.profile.profileType === 'firm' && resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers) ?
+															new Set(['finraDistrict', 'finraFirmType', 'finraFormedState', 'finraFirmSize'])
+														:	null;
 													const detailRows = ENRICHED_DETAIL_FIELDS.map(({ key, label }) => {
 														// Net worth / unstructured family / political party hidden from UI.
 														if (key === 'netWorth' || key === 'familyAndRelatives' || key === 'politicalParty') return null;
+														if (firmCrdHeaderFactKeys?.has(key)) return null;
 														const raw = meta[key];
 														if (raw == null || raw === '') return null;
 														const text = Array.isArray(raw) ? raw.map(String).filter(Boolean).join(' · ') : String(raw).trim();

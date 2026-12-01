@@ -1,7 +1,7 @@
 /* AI Research Tool service worker — app shell + retrieval cache + notifications.
  * Ollama / chat / enrich POSTs are never cached (network-only).
  */
-const VERSION = 'art-sw-v3';
+const VERSION = 'art-sw-v7';
 const SHELL_CACHE = `${VERSION}-shell`;
 const DATA_CACHE = `${VERSION}-data`;
 
