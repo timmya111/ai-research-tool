@@ -128,6 +128,14 @@ export const STATIC_SLASH_COMMANDS: SlashCommand[] = [
 		group: 'app',
 		keywords: ['options', 'settings', 'gear'],
 	},
+	{
+		id: 'apply-gemini-alignments',
+		label: '/apply-gemini-alignments',
+		description:
+			'Hint: paste alignment-triage.v1 JSON from Gemini; chat will call apply_gemini_alignment_triage',
+		group: 'app',
+		keywords: ['gemini', 'alignment', 'triage', 'bundle'],
+	},
 ];
 
 export function isSlashDraft(value: string): boolean {

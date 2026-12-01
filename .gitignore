@@ -57,3 +57,6 @@ scripts/hydrate-dallas-establishment.mjs
 .gitignore
 betty-mcdonald-flags.png
 notes.txt
+scripts/enrich-us-bridges-ollama.mjs
+scripts/enrich-us-dams-ollama.mjs
+scripts/mcp-research-server.mjs

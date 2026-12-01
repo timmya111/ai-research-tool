@@ -25,6 +25,7 @@ import {
 } from '@/lib/research/profiles/timelineRangeNest';
 import { formatFamilyPeerRoleLabel, invertFamilyRoleForOutbound, type PersonGender } from '@/lib/research/profiles/personGender';
 import { pickCanonicalMergeTarget as pickCanonicalMergeTargetShared } from '@/lib/research/profiles/alignmentMergeTarget';
+import { buildGeminiAlignmentsSharePrompt } from '@/lib/research/profiles/geminiTriageSchema';
 import type {
 	AliasKind,
 	AlignmentCandidate,
@@ -5242,6 +5243,7 @@ export default function ProfilesClient({
 	const [alignOffset, setAlignOffset] = useState(0);
 	const [loadingGlobalAlign, setLoadingGlobalAlign] = useState(false);
 	const [bulkAlignBusy, setBulkAlignBusy] = useState(false);
+	const [geminiPromptCopied, setGeminiPromptCopied] = useState(false);
 	const ALIGN_PAGE_SIZE = 80;
 
 	// Sync, Enrich & Create states
@@ -8967,7 +8969,7 @@ export default function ProfilesClient({
 				{mainView === 'alignments' ?
 					<section className='min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] p-4'>
 						<div className='mb-3 flex flex-wrap items-center justify-between gap-2'>
-							<div>
+							<div className='min-w-0 flex-1'>
 								<h2 className='m-0 text-base font-semibold'>Cross-Source Alignment Leads ({globalAlignTotal})</h2>
 								<p className='m-0 text-xs opacity-75'>
 									Possible links, alias collisions, geo-temporal overlaps, multi-angle windows, and knowledge.sqlite / Research Drive matches. Click a source chip for merge
@@ -9021,6 +9023,63 @@ export default function ProfilesClient({
 									onClick={() => void handleSync('align_only')}
 									className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1 text-xs font-semibold hover:bg-[var(--app-surface-hover)]'>
 									Re-run Alignment Pass
+								</button>
+								<button
+									type='button'
+									title={
+										geminiPromptCopied ?
+											'Copied Gemini review prompt'
+										:	'Copy Gemini review prompt (API URLs + alignment-triage.v1 schema) for cloud Gemini; paste its JSON into AI Chat'
+									}
+									aria-label={geminiPromptCopied ? 'Copied Gemini prompt' : 'Copy Gemini alignment review prompt'}
+									onClick={() => {
+										const prompt = buildGeminiAlignmentsSharePrompt({
+											baseUrl: typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3333',
+											status: alignStatusFilter || 'proposed',
+											limit: 100,
+										});
+										void navigator.clipboard
+											?.writeText(prompt)
+											.then(() => {
+												setGeminiPromptCopied(true);
+												setBanner(
+													'Copied Gemini review prompt (API + schema). Paste into Gemini, then paste its JSON into AI Chat (/apply-gemini-alignments).',
+												);
+												window.setTimeout(() => {
+													setGeminiPromptCopied((cur) => {
+														if (cur) return false;
+														return cur;
+													});
+												}, 1600);
+											})
+											.catch((e: unknown) => {
+												setError(e instanceof Error ? e.message : 'Clipboard copy failed');
+											});
+									}}
+									className={`inline-flex cursor-pointer items-center justify-center rounded border px-2 py-1 text-xs font-semibold ${
+										geminiPromptCopied ?
+											'border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+										:	'border-[#3b82f6]/40 bg-[var(--app-bg)] text-[var(--app-fg)] hover:bg-[var(--app-surface-hover)]'
+									}`}>
+									<svg
+										className='h-3.5 w-3.5'
+										viewBox='0 0 24 24'
+										fill='none'
+										stroke='currentColor'
+										strokeWidth='2'
+										strokeLinecap='round'
+										strokeLinejoin='round'
+										aria-hidden='true'>
+										<rect
+											x='9'
+											y='9'
+											width='13'
+											height='13'
+											rx='2'
+										/>
+										<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+									</svg>
+									<span className='ml-1 hidden sm:inline'>{geminiPromptCopied ? 'Copied' : 'Gemini'}</span>
 								</button>
 							</div>
 						</div>

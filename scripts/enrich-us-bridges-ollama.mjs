@@ -16,7 +16,7 @@
  * Writes live JSON progress to `.data/monitors/us-bridges-ollama.json`.
  *
  * Usage:
- *   node scripts/enrich-us-bridges-ollama.mjs [--limit=N] [--max-priority=4] [--model=ornith:latest] [--small-model=lfm3:latest]
+ *   node scripts/enrich-us-bridges-ollama.mjs [--limit=N] [--max-priority=4] [--bridge-source=fra-railroad|fhwa-nbi|usace-ienc] [--model=ornith:latest] [--small-model=lfm3:latest]
  */
 
 import crypto from 'node:crypto';
@@ -27,8 +27,6 @@ import { DatabaseSync } from 'node:sqlite';
 
 const ROOT = process.cwd();
 const DB_PATH = path.join(ROOT, '.data', 'profiles', 'profiles.sqlite');
-const MONITOR_PATH = path.join(ROOT, '.data', 'monitors', 'us-bridges-ollama.json');
-const LIVE_MONITOR_PATH = path.join(os.tmpdir(), 'ai-research-ollama-monitors', 'us-bridges-ollama.json');
 const OLLAMA_BASE = String(process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
 const KIWIX_BASE = String(process.env.KIWIX_SERVE_ORIGIN || 'http://127.0.0.1:8765').replace(/\/$/, '');
 
@@ -40,10 +38,18 @@ const getArg = (prefix, fallback = '') => {
 
 const LIMIT = Number(getArg('--limit=', '0')) || 0;
 const MAX_PRIORITY = Math.max(1, Math.min(4, Number(getArg('--max-priority=', '4')) || 4));
+const BRIDGE_SOURCE = String(getArg('--bridge-source=', process.env.BRIDGES_SOURCE || '') || '').trim();
 const PRIMARY_MODEL = getArg('--model=', process.env.BRIDGES_OLLAMA_MODEL || 'ornith:latest');
 const SMALL_MODEL = getArg('--small-model=', process.env.BRIDGES_SMALL_MODEL || 'lfm3:latest');
 const SKIP_WIKI = args.includes('--no-wiki');
 const ALLOW_LIVE_WIKI = !args.includes('--offline-only');
+
+// Source-scoped monitor so FRA / NBI / IENC workers do not clobber each other.
+const MONITOR_BASENAME = BRIDGE_SOURCE
+	? `us-bridges-${BRIDGE_SOURCE}-ollama.json`
+	: 'us-bridges-ollama.json';
+const MONITOR_PATH = path.join(ROOT, '.data', 'monitors', MONITOR_BASENAME);
+const LIVE_MONITOR_PATH = path.join(os.tmpdir(), 'ai-research-ollama-monitors', MONITOR_BASENAME);
 
 const BRIDGE_HISTORY_SCHEMA = {
 	type: 'object',
@@ -324,15 +330,22 @@ async function main() {
 	const smallModel = await resolveOllamaModel(SMALL_MODEL);
 	const kiwixAvailable = SKIP_WIKI ? false : await isKiwixUp();
 
+	const sourceFilterSql = BRIDGE_SOURCE
+		? ` AND json_extract(metadata_json, '$.bridgeSource') = '${BRIDGE_SOURCE.replace(/'/g, "''")}'`
+		: ` AND json_extract(metadata_json, '$.bridgeSource') IS NOT NULL`;
 	const totalBridges = db
-		.prepare("SELECT COUNT(*) as c FROM profiles WHERE profile_type = 'region' AND json_extract(metadata_json, '$.bridgeSource') IS NOT NULL")
+		.prepare(
+			`SELECT COUNT(*) as c FROM profiles WHERE profile_type = 'region'${sourceFilterSql}`,
+		)
 		.get().c;
 	const alreadyEnriched = db
-		.prepare("SELECT COUNT(*) as c FROM profiles WHERE profile_type = 'region' AND json_extract(metadata_json, '$.nbiOllamaEnrichedAt') IS NOT NULL")
+		.prepare(
+			`SELECT COUNT(*) as c FROM profiles WHERE profile_type = 'region'${sourceFilterSql} AND json_extract(metadata_json, '$.nbiOllamaEnrichedAt') IS NOT NULL`,
+		)
 		.get().c;
 
 	console.log(
-		`US Bridges Ollama Worker starting — primary=${primaryModel}, small=${smallModel}, kiwix=${kiwixAvailable}, total=${totalBridges.toLocaleString()}, alreadyEnriched=${alreadyEnriched.toLocaleString()}, maxPriority=${MAX_PRIORITY}, limit=${LIMIT || 'all'}`,
+		`US Bridges Ollama Worker starting — primary=${primaryModel}, small=${smallModel}, kiwix=${kiwixAvailable}, bridgeSource=${BRIDGE_SOURCE || 'all'}, total=${totalBridges.toLocaleString()}, alreadyEnriched=${alreadyEnriched.toLocaleString()}, maxPriority=${MAX_PRIORITY}, limit=${LIMIT || 'all'}`,
 	);
 
 	const updateProfile = db.prepare('UPDATE profiles SET summary = ?, metadata_json = ?, updated_at = ? WHERE id = ?');
@@ -352,7 +365,7 @@ async function main() {
 		SELECT id, slug, name, summary, metadata_json
 		FROM profiles
 		WHERE profile_type = 'region'
-		  AND json_extract(metadata_json, '$.bridgeSource') IS NOT NULL
+		  ${BRIDGE_SOURCE ? `AND json_extract(metadata_json, '$.bridgeSource') = ?` : `AND json_extract(metadata_json, '$.bridgeSource') IS NOT NULL`}
 		  AND json_extract(metadata_json, '$.nbiOllamaEnrichedAt') IS NULL
 		  AND COALESCE(CAST(json_extract(metadata_json, '$.nbiPriorityRank') AS INTEGER), 4) <= ?
 		ORDER BY
@@ -423,15 +436,16 @@ async function main() {
 			null,
 			2,
 		);
-		// Write high-frequency live step heartbeat to /tmp so Next.js dev watcher stays completely idle
+		// Live heartbeat in /tmp (Next.js idle) + always mirror archive for watchers
 		fs.mkdirSync(path.dirname(LIVE_MONITOR_PATH), { recursive: true });
 		const tmpLive = `${LIVE_MONITOR_PATH}.tmp`;
 		fs.writeFileSync(tmpLive, payload);
 		fs.renameSync(tmpLive, LIVE_MONITOR_PATH);
-		if (persistArchive || state !== 'running') {
-			fs.mkdirSync(path.dirname(MONITOR_PATH), { recursive: true });
-			fs.writeFileSync(MONITOR_PATH, payload);
-		}
+		void persistArchive;
+		fs.mkdirSync(path.dirname(MONITOR_PATH), { recursive: true });
+		const tmpArch = `${MONITOR_PATH}.tmp`;
+		fs.writeFileSync(tmpArch, payload);
+		fs.renameSync(tmpArch, MONITOR_PATH);
 	};
 
 	writeMonitor('running', true);
@@ -441,7 +455,9 @@ async function main() {
 		if (fetchSize <= 0) break;
 		currentStep = 'Querying next priority batch from SQLite';
 		writeMonitor('running');
-		const batch = selectBatch.all(MAX_PRIORITY, fetchSize);
+		const batch = BRIDGE_SOURCE
+			? selectBatch.all(BRIDGE_SOURCE, MAX_PRIORITY, fetchSize)
+			: selectBatch.all(MAX_PRIORITY, fetchSize);
 		if (!batch.length) break;
 
 		for (const row of batch) {

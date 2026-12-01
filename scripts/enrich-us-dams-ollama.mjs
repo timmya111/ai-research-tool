@@ -344,8 +344,14 @@ async function main() {
 	const smallModel = await resolveOllamaModel(SMALL_MODEL);
 	const kiwixAvailable = SKIP_WIKI ? false : await isKiwixUp();
 
-	const totalDams = db.prepare("SELECT COUNT(*) as c FROM profiles WHERE profile_type = 'region' AND json_extract(metadata_json, '$.nidId') IS NOT NULL").get().c;
-	const alreadyEnriched = db.prepare("SELECT COUNT(*) as c FROM profiles WHERE profile_type = 'region' AND json_extract(metadata_json, '$.nidOllamaEnrichedAt') IS NOT NULL").get().c;
+	// Lakes minted from NID also carry nidId — restrict to dam cards only.
+	const damFilter = `profile_type = 'region'
+		AND json_extract(metadata_json, '$.regionCategory') = 'dam'
+		AND json_extract(metadata_json, '$.nidId') IS NOT NULL`;
+	const totalDams = db.prepare(`SELECT COUNT(*) as c FROM profiles WHERE ${damFilter}`).get().c;
+	const alreadyEnriched = db
+		.prepare(`SELECT COUNT(*) as c FROM profiles WHERE ${damFilter} AND json_extract(metadata_json, '$.nidOllamaEnrichedAt') IS NOT NULL`)
+		.get().c;
 
 	console.log(`US Dams Ollama Worker starting — primary=${primaryModel}, small=${smallModel}, kiwix=${kiwixAvailable}, total=${totalDams}, alreadyEnriched=${alreadyEnriched}, maxPriority=${MAX_PRIORITY}, limit=${LIMIT || 'all'}`);
 
@@ -363,8 +369,7 @@ async function main() {
 	const selectBatch = db.prepare(`
 		SELECT id, slug, name, summary, metadata_json
 		FROM profiles
-		WHERE profile_type = 'region'
-		  AND json_extract(metadata_json, '$.nidId') IS NOT NULL
+		WHERE ${damFilter}
 		  AND json_extract(metadata_json, '$.nidOllamaEnrichedAt') IS NULL
 		  AND COALESCE(CAST(json_extract(metadata_json, '$.nidPriorityRank') AS INTEGER), 4) <= ?
 		ORDER BY
@@ -440,10 +445,13 @@ async function main() {
 		const tmpLive = `${LIVE_MONITOR_PATH}.tmp`;
 		fs.writeFileSync(tmpLive, payload);
 		fs.renameSync(tmpLive, LIVE_MONITOR_PATH);
-		if (persistArchive || state !== 'running') {
-			fs.mkdirSync(path.dirname(MONITOR_PATH), { recursive: true });
-			fs.writeFileSync(MONITOR_PATH, payload);
-		}
+		// Always mirror to .data/monitors so external watchers see progress
+		// (not only on start/stop). persistArchive kept for call-site clarity.
+		void persistArchive;
+		fs.mkdirSync(path.dirname(MONITOR_PATH), { recursive: true });
+		const tmpArch = `${MONITOR_PATH}.tmp`;
+		fs.writeFileSync(tmpArch, payload);
+		fs.renameSync(tmpArch, MONITOR_PATH);
 	};
 
 	writeMonitor('running', true);

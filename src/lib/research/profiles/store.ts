@@ -312,6 +312,83 @@ const UNIQUE_DEDUPE_ID_SCHEMES = new Set([
 ]);
 
 /**
+ * FINRA BrokerCheck + SEC AdviserInfo share one CRD namespace, but firm CRDs and
+ * individual CRDs are different kinds (same number can exist on both). Match only
+ * person↔person or non-person↔non-person.
+ */
+export function finraCrdKindForProfileType(profileType: ProfileType | string): 'person' | 'firm' {
+	return String(profileType || '') === 'person' ? 'person' : 'firm';
+}
+
+/** Prevent addIdentifier(finra_crd) → mergeProfiles → addIdentifier recursion. */
+const finraCrdMergeInFlight = new Set<string>();
+
+/**
+ * Find an existing active/pinned profile that already holds this CRD (identifier
+ * row and/or metadata.finraCrd), constrained to the same CRD kind.
+ */
+export function findSameKindFinraCrdHolder(
+	crd: string,
+	profileType: ProfileType | string,
+	opts?: { excludeProfileId?: string | null },
+	dbOverride?: DatabaseSync,
+): Profile | null {
+	const clean = String(crd || '').trim();
+	if (!/^\d{1,10}$/.test(clean)) return null;
+	const db = dbOverride ?? getProfilesDb();
+	const excludeId = opts?.excludeProfileId ? String(opts.excludeProfileId) : '';
+	const wantPerson = finraCrdKindForProfileType(profileType) === 'person';
+	const typeSql = wantPerson ? `p.profile_type = 'person'` : `p.profile_type != 'person'`;
+	const rows = db
+		.prepare(
+			`SELECT DISTINCT p.*
+       FROM profiles p
+       LEFT JOIN profile_identifiers pi
+         ON pi.profile_id = p.id AND pi.scheme = 'finra_crd'
+       WHERE p.status IN ('active', 'pinned')
+         AND p.id != ?
+         AND ${typeSql}
+         AND (
+           pi.value = ?
+           OR pi.normalized_value = ?
+           OR CAST(json_extract(p.metadata_json, '$.finraCrd') AS TEXT) = ?
+         )
+       LIMIT 12`,
+		)
+		.all(excludeId, clean, clean, clean) as Array<Record<string, unknown>>;
+	if (rows.length === 0) return null;
+
+	const ranked = rows
+		.map((r) => rowToProfile(r))
+		.sort((a, b) => {
+			// Prefer firm over mistyped education/nonprofit/government for org CRDs.
+			const firmA = a.profileType === 'firm' ? 1 : 0;
+			const firmB = b.profileType === 'firm' ? 1 : 0;
+			if (firmB !== firmA) return firmB - firmA;
+			const pinA = a.status === 'pinned' ? 1 : 0;
+			const pinB = b.status === 'pinned' ? 1 : 0;
+			if (pinB !== pinA) return pinB - pinA;
+			const idA = db
+				.prepare(
+					`SELECT 1 AS ok FROM profile_identifiers
+           WHERE profile_id = ? AND scheme = 'finra_crd' AND value = ? LIMIT 1`,
+				)
+				.get(a.id, clean) as { ok?: number } | undefined;
+			const idB = db
+				.prepare(
+					`SELECT 1 AS ok FROM profile_identifiers
+           WHERE profile_id = ? AND scheme = 'finra_crd' AND value = ? LIMIT 1`,
+				)
+				.get(b.id, clean) as { ok?: number } | undefined;
+			const hasIdA = idA?.ok ? 1 : 0;
+			const hasIdB = idB?.ok ? 1 : 0;
+			if (hasIdB !== hasIdA) return hasIdB - hasIdA;
+			return (b.summary || '').length - (a.summary || '').length;
+		});
+	return ranked[0] || null;
+}
+
+/**
  * Extract base name + acronym from names like "Federal Emergency Management Agency (FEMA)"
  * or "National Oceanic and Atmospheric Administration (NOAA / SPC)".
  */
@@ -552,6 +629,15 @@ export function findExistingProfileDuplicate(
 
 	for (const { scheme, normVal } of idPairs) {
 		if (!normVal) continue;
+		// FINRA/SEC CRD: same numeric system for BrokerCheck + AdviserInfo; firm vs person
+		// kinds stay separate. Match identifier rows and metadata.finraCrd alike.
+		if (scheme === 'finra_crd') {
+			const holder = findSameKindFinraCrdHolder(normVal, input.profileType, { excludeProfileId: excludeId }, db);
+			if (holder) {
+				return attachPrimaryLoc(holder, 'matching finra_crd identifier');
+			}
+			continue;
+		}
 		const rows =
 			scheme === 'url'
 				? (db
@@ -969,9 +1055,26 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 				: undefined;
 
 	let existing: Record<string, unknown> | undefined;
-	if (input.skipDuplicateCheck) {
+	// Unique major IDs (esp. finra_crd) always collapse same-kind holders — even when a
+	// curated import passes skipDuplicateCheck + a fresh slug. BrokerCheck and SEC
+	// AdviserInfo share the CRD system; firm CRD ≠ person CRD.
+	const metaCrdRaw =
+		input.metadata && typeof (input.metadata as { finraCrd?: unknown }).finraCrd === 'string'
+			? String((input.metadata as { finraCrd?: string }).finraCrd || '').trim()
+			: '';
+	const metaCrd = /^\d{1,10}$/.test(metaCrdRaw) ? metaCrdRaw : '';
+	if (metaCrd) {
+		const crdHolder = findSameKindFinraCrdHolder(metaCrd, input.profileType, undefined, db);
+		if (crdHolder) {
+			existing = db.prepare('SELECT * FROM profiles WHERE id = ?').get(crdHolder.id) as
+				| Record<string, unknown>
+				| undefined;
+		}
+	}
+
+	if (!existing && input.skipDuplicateCheck) {
 		slug = allocateUniqueProfileSlug(db, input.profileType, input.slug || cleanName);
-	} else {
+	} else if (!existing) {
 		existing = db.prepare('SELECT * FROM profiles WHERE slug = ?').get(slug) as
 			| Record<string, unknown>
 			| undefined;
@@ -1045,8 +1148,26 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 		const nextEnd =
 			inputEnd !== undefined ? inputEnd : existing.end_date != null ? String(existing.end_date) : null;
 		mergedMeta = syncLifeDateMetadata(input.profileType, mergedMeta, nextStart, nextEnd);
-		const displayName =
-			cleanName.length >= String(existing.name || '').length ? cleanName : String(existing.name);
+		// When collapsing onto an existing same-kind CRD holder, keep that card's display
+		// name (imports often send longer legal/stub strings). Incoming name becomes an alias.
+		const existingAlreadyHasIncomingCrd =
+			Boolean(metaCrd) &&
+			(Boolean(
+				db
+					.prepare(
+						`SELECT 1 AS ok FROM profile_identifiers
+             WHERE profile_id = ? AND scheme = 'finra_crd' AND value = ? LIMIT 1`,
+					)
+					.get(String(existing.id), metaCrd) as { ok?: number } | undefined,
+			) ||
+				String(
+					(typeof prevMeta.finraCrd === 'string' && prevMeta.finraCrd.trim()) || '',
+				) === metaCrd);
+		const displayName = existingAlreadyHasIncomingCrd
+			? String(existing.name || cleanName)
+			: cleanName.length >= String(existing.name || '').length
+				? cleanName
+				: String(existing.name);
 		const displayNormalized = normalizeText(displayName);
 		if (input.profileType === 'historic_event') {
 			mergedMeta.datePrecision = datePrecisionFromStartDate(nextStart);
@@ -1636,6 +1757,86 @@ export function addIdentifier(
 	const clean = String(input.value || '').trim();
 	if (!clean) return;
 	const norm = clean.toLowerCase().replace(/\s+/g, '');
+	const schemeLower = String(input.scheme || '').toLowerCase();
+
+	// Same-kind FINRA/SEC CRD already on another profile → merge content into that holder.
+	// skipDuplicateCheck + later addIdentifier was minting Pershing-style twins.
+	if (schemeLower === 'finra_crd' && /^\d{1,10}$/.test(clean)) {
+		const row = db
+			.prepare(`SELECT id, slug, profile_type, metadata_json FROM profiles WHERE id = ?`)
+			.get(input.profileId) as
+			| { id: string; slug: string; profile_type: string; metadata_json: string }
+			| undefined;
+		if (!row) return;
+		const holder = findSameKindFinraCrdHolder(
+			clean,
+			row.profile_type,
+			{ excludeProfileId: input.profileId },
+			db,
+		);
+		if (holder && holder.id !== input.profileId) {
+			const mergeKey = `crd:${clean}:${finraCrdKindForProfileType(row.profile_type)}`;
+			if (!finraCrdMergeInFlight.has(mergeKey)) {
+				finraCrdMergeInFlight.add(mergeKey);
+				try {
+					const merged = mergeProfiles(holder.id, input.profileId, db);
+					const survivorId = merged?.kept.id || holder.id;
+					const survivorStill = db.prepare('SELECT id FROM profiles WHERE id = ?').get(survivorId) as
+						| { id?: string }
+						| undefined;
+					if (!survivorStill?.id) return;
+					db.prepare(
+						`INSERT OR IGNORE INTO profile_identifiers(
+               id, profile_id, scheme, value, normalized_value, source_corpus
+             ) VALUES (?, ?, ?, ?, ?, ?)`,
+					).run(
+						crypto.randomUUID(),
+						survivorId,
+						'finra_crd',
+						clean,
+						norm,
+						input.sourceCorpus || null,
+					);
+					const survivor = db
+						.prepare(`SELECT id, slug, profile_type, metadata_json FROM profiles WHERE id = ?`)
+						.get(survivorId) as
+						| { id: string; slug: string; profile_type: string; metadata_json: string }
+						| undefined;
+					if (survivor) {
+						let meta: Record<string, unknown> = {};
+						try {
+							meta = JSON.parse(String(survivor.metadata_json || '{}') || '{}') as Record<
+								string,
+								unknown
+							>;
+						} catch {
+							meta = {};
+						}
+						meta.hasFinra = true;
+						meta.hasFinraData = true;
+						meta.finraCrd = clean;
+						const nextType =
+							survivor.profile_type === 'person' || survivor.profile_type === 'firm'
+								? (survivor.profile_type as ProfileType)
+								: ('firm' as ProfileType);
+						updateProfileFields(
+							survivor.id,
+							{
+								profileType: nextType,
+								metadata: meta,
+							},
+							db,
+						);
+					}
+				} finally {
+					finraCrdMergeInFlight.delete(mergeKey);
+				}
+				return;
+			}
+			// Re-entrant from mergeProfiles identifier transfer — fall through to INSERT.
+		}
+	}
+
 	const id = crypto.randomUUID();
 	db.prepare(
 		`INSERT OR IGNORE INTO profile_identifiers(
@@ -1644,14 +1845,14 @@ export function addIdentifier(
 	).run(id, input.profileId, input.scheme, clean, norm, input.sourceCorpus || null);
 
 	// FINRA CRD belongs only on person (individual) or firm (org) profiles.
-	if (String(input.scheme || '').toLowerCase() === 'finra_crd') {
+	// Always promote metadata.finraCrd so list/header chips and dedupe stay in sync.
+	if (schemeLower === 'finra_crd') {
 		const row = db
 			.prepare(`SELECT id, slug, profile_type, metadata_json FROM profiles WHERE id = ?`)
 			.get(input.profileId) as
 			| { id: string; slug: string; profile_type: string; metadata_json: string }
 			| undefined;
-		if (row && row.profile_type !== 'person' && row.profile_type !== 'firm') {
-			const oldSlug = String(row.slug || '');
+		if (row) {
 			let meta: Record<string, unknown> = {};
 			try {
 				meta = JSON.parse(String(row.metadata_json || '{}') || '{}') as Record<string, unknown>;
@@ -1661,31 +1862,35 @@ export function addIdentifier(
 			meta.hasFinra = true;
 			meta.hasFinraData = true;
 			if (/^\d{1,10}$/.test(clean)) meta.finraCrd = clean;
-			meta.reclassifiedFrom = row.profile_type;
-			meta.reclassifyReason = 'Has FINRA CRD — must be firm or person';
-			updateProfileFields(
-				row.id,
-				{
-					profileType: 'firm',
-					metadata: meta,
-				},
-				db,
-			);
-			if (oldSlug) {
-				addAlias(
+			if (row.profile_type !== 'person' && row.profile_type !== 'firm') {
+				const oldSlug = String(row.slug || '');
+				meta.reclassifiedFrom = row.profile_type;
+				meta.reclassifyReason = 'Has FINRA CRD — must be firm or person';
+				updateProfileFields(
+					row.id,
 					{
-						profileId: row.id,
-						alias: oldSlug,
-						aliasKind: 'slug',
-						sourceCorpus: input.sourceCorpus || 'manual',
+						profileType: 'firm',
+						metadata: meta,
 					},
 					db,
 				);
+				if (oldSlug) {
+					addAlias(
+						{
+							profileId: row.id,
+							alias: oldSlug,
+							aliasKind: 'slug',
+							sourceCorpus: input.sourceCorpus || 'manual',
+						},
+						db,
+					);
+				}
+			} else {
+				updateProfileFields(row.id, { metadata: meta }, db);
 			}
 		}
 	}
 
-	const schemeLower = String(input.scheme || '').toLowerCase();
 	if (schemeLower === 'parent_sec_cik' || schemeLower === 'sec_cik') {
 		try {
 			linkFirmOwnershipForProfile(input.profileId, db);

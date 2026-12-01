@@ -496,6 +496,109 @@ export async function triageProfileAlignmentTool(args: TriageProfileAlignmentToo
 	}
 }
 
+export type ApplyGeminiAlignmentTriageToolArgs = {
+	/** Raw paste (JSON string) or already-parsed alignment-triage.v1 object. */
+	bundle?: unknown;
+	/** Alias for bundle when the model passes `json` / `paste`. */
+	json?: unknown;
+	paste?: unknown;
+	dryRun?: boolean;
+	/** Cap how many recommendations to apply in one call (default 200, max 500). */
+	limit?: number;
+};
+
+/**
+ * Apply a Gemini-produced `alignment-triage.v1` recommendation bundle
+ * (paste from cloud Gemini into local Ollama chat).
+ */
+export async function applyGeminiAlignmentTriageTool(
+	args: ApplyGeminiAlignmentTriageToolArgs,
+): Promise<{ ok: boolean; result: Record<string, unknown> }> {
+	try {
+		const { parseGeminiTriageBundle, ALIGNMENT_TRIAGE_SCHEMA_VERSION } = await import(
+			'@/lib/research/profiles/geminiTriageSchema'
+		);
+		const { applyAlignmentTriageAction } = await import('@/lib/research/profiles/alignmentTriage');
+
+		const raw = args.bundle ?? args.json ?? args.paste;
+		const parsed = parseGeminiTriageBundle(raw);
+		if (!parsed.ok) {
+			return {
+				ok: false,
+				result: {
+					ok: false,
+					error: parsed.error,
+					hint: `Paste a single JSON object with schemaVersion "${ALIGNMENT_TRIAGE_SCHEMA_VERSION}" and a recommendations[] array.`,
+				},
+			};
+		}
+
+		const dryRun = Boolean(args.dryRun);
+		const limit = Math.max(1, Math.min(500, Number(args.limit) || 200));
+		const recs = parsed.bundle.recommendations.slice(0, limit);
+		const rowResults: Array<Record<string, unknown>> = [];
+		let appliedCount = 0;
+		let failedCount = 0;
+
+		for (const rec of recs) {
+			const pairLabel =
+				rec.leftName || rec.rightName
+					? `(${[rec.leftName, rec.rightName].filter(Boolean).join(' / ')})`
+					: '';
+			const note = [rec.rationale, pairLabel, rec.kind ? `kind=${rec.kind}` : '', typeof rec.pct === 'number' ? `pct=${rec.pct}` : '', typeof rec.confidence === 'number' ? `conf=${rec.confidence}` : '']
+				.filter(Boolean)
+				.join(' ')
+				.slice(0, 2000);
+
+			const out = applyAlignmentTriageAction({
+				action: rec.action,
+				id: rec.id,
+				keepId: rec.keepId,
+				mergeId: rec.mergeId,
+				preferKeep: rec.preferKeep,
+				force: rec.force,
+				autoMerge: rec.action === 'accept' ? (rec.autoMerge ?? false) : rec.autoMerge,
+				dryRun,
+				note,
+			});
+
+			if (out.ok) appliedCount += 1;
+			else failedCount += 1;
+
+			rowResults.push({
+				id: rec.id,
+				action: rec.action,
+				ok: out.ok,
+				error: out.error,
+				merged: out.merged,
+				dryRun: out.dryRun,
+				rationale: rec.rationale,
+			});
+		}
+
+		return {
+			ok: failedCount === 0,
+			result: {
+				ok: failedCount === 0,
+				schemaVersion: ALIGNMENT_TRIAGE_SCHEMA_VERSION,
+				dryRun,
+				source: parsed.bundle.source || null,
+				totalInBundle: parsed.bundle.recommendations.length,
+				processed: recs.length,
+				applied: appliedCount,
+				failed: failedCount,
+				results: rowResults,
+				hint: dryRun
+					? 'Re-run with dryRun=false to write. Prefer dryRun first on large bundles.'
+					: 'Applied. Refresh /profiles/alignments to see updated statuses.',
+			},
+		};
+	} catch (error: unknown) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { ok: false, result: { ok: false, error: message } };
+	}
+}
+
 export type EnrichProfileToolArgs = {
 	profile?: string;
 	includeWikipedia?: boolean;

@@ -23,6 +23,7 @@ import { searchTwdbTrinity } from '@/lib/research/twdbTrinitySearch';
 import { searchWikipedia } from '@/lib/research/wikipediaSearch';
 import { searchWeb } from '@/lib/research/webSearch';
 import {
+	applyGeminiAlignmentTriageTool,
 	enrichProfileTool,
 	findProfileAlignmentsTool,
 	getProfileTimelineTool,
@@ -53,6 +54,7 @@ export type ResearchToolName =
 	| 'get_profile_timeline'
 	| 'find_profile_alignments'
 	| 'triage_profile_alignment'
+	| 'apply_gemini_alignment_triage'
 	| 'enrich_profile'
 	| 'upsert_profile'
 	| 'verify_person_identity'
@@ -275,6 +277,41 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					note: { type: 'string', description: 'Optional rationale from the reviewer' },
 				},
 				required: ['action'],
+			},
+		},
+	},
+	{
+		type: 'function' as const,
+		function: {
+			name: 'apply_gemini_alignment_triage',
+			description:
+				'Apply a pasted Gemini alignment-triage.v1 JSON bundle (recommendations[] of merge|accept|dismiss|propose). Use when the user pastes schemaVersion "alignment-triage.v1" from cloud Gemini / the Alignments copy-prompt. Prefer dryRun=true first on large bundles. accept defaults autoMerge=false unless the row sets autoMerge true.',
+			parameters: {
+				type: 'object',
+				properties: {
+					bundle: {
+						type: 'string',
+						description:
+							'Full alignment-triage.v1 JSON object (string or object). May include markdown fences.',
+					},
+					json: {
+						type: 'string',
+						description: 'Alias for bundle',
+					},
+					paste: {
+						type: 'string',
+						description: 'Alias for bundle (raw chat paste)',
+					},
+					dryRun: {
+						type: 'boolean',
+						description: 'Preview each action without writing (default false)',
+					},
+					limit: {
+						type: 'number',
+						description: 'Max recommendations to process (default 200, max 500)',
+					},
+				},
+				required: [],
 			},
 		},
 	},
@@ -1609,6 +1646,7 @@ const CORE_TOOLS = new Set<ResearchToolName>([
 	'get_profile_timeline',
 	'find_profile_alignments',
 	'triage_profile_alignment',
+	'apply_gemini_alignment_triage',
 	'enrich_profile',
 	'upsert_profile',
 	'fetch_url',
@@ -1686,6 +1724,15 @@ export function selectResearchToolsForQuestion(
 	}
 	if (/\b(gemini|takeout|prior\s+chat|google\s+chat)\b/.test(q)) {
 		selected.add('search_gemini_qa');
+	}
+	if (
+		/\balignment-triage\.v1\b/.test(q) ||
+		/\b(apply_gemini_alignment_triage|gemini\s+alignment|alignment\s+triage|recommendations)\b/.test(q) ||
+		/"schemaVersion"\s*:\s*"alignment-triage\.v1"/.test(q)
+	) {
+		selected.add('apply_gemini_alignment_triage');
+		selected.add('triage_profile_alignment');
+		selected.add('find_profile_alignments');
 	}
 
 	// Place / town / local-history questions: stick to CORE (wikipedia + web_search + knowledge).
@@ -1900,6 +1947,16 @@ export async function runResearchTool(
 			autoMerge: args.autoMerge === undefined ? undefined : Boolean(args.autoMerge),
 			dryRun: args.dryRun === undefined ? undefined : Boolean(args.dryRun),
 			note: args.note != null ? String(args.note) : undefined,
+		});
+	}
+
+	if (tool === 'apply_gemini_alignment_triage') {
+		return applyGeminiAlignmentTriageTool({
+			bundle: args.bundle,
+			json: args.json,
+			paste: args.paste,
+			dryRun: args.dryRun === undefined ? undefined : Boolean(args.dryRun),
+			limit: args.limit as number | undefined,
 		});
 	}
 

@@ -223,6 +223,7 @@ function buildSystemPrompt(
 	if (has('search_profiles') || has('upsert_profile') || has('enrich_profile') || has('get_profile_timeline')) {
 		rules.push(
 			'- For cross-source entity profiles across ALL local corpora: call search_profiles to find unified profiles and links; verify_person_identity before merging/matching person names (>=2 independent contextual signals; never merge on bare name/state); enrich_profile for offline Wikipedia/BrokerCheck/deeds/UCC research (holds name-only matches as possible_match_name_only); get_profile_timeline for multi-source chronology & gap-fill leads; find_profile_alignments for candidate cross-corpus matches (chunk with limit/offset); triage_profile_alignment to accept/dismiss/merge candidates.',
+			'- When the user pastes JSON with schemaVersion "alignment-triage.v1" (Gemini Alignments review export): call apply_gemini_alignment_triage with the full paste (prefer dryRun=true first on large bundles, then apply). Do not re-litigate each row unless asked; execute the recommendations.',
 			'- When asked to add/save/update entities into Profiles: call upsert_profile (search_profiles first to reuse existing slugs). Include startDate/endDate, summary, aliases, locations (raw + role hq|associated), identifiers (irs_ein, url, …), and links (owned_by subsidiary→parent; business_tie for mergers/predecessors) in one shot. Use endDate="" to clear a wrong end on still-active firms. For follow-up edits pass slug=firm:… and omit name when it contains &. Confirm created/updated slugs.',
 		);
 	}

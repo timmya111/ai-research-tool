@@ -32,6 +32,7 @@ const CORE_TOOLS = new Set([
 	'get_profile_timeline',
 	'find_profile_alignments',
 	'triage_profile_alignment',
+	'apply_gemini_alignment_triage',
 	'verify_person_identity',
 	'enrich_profile',
 	'upsert_profile',

@@ -180,8 +180,9 @@ curl -sS 'http://127.0.0.1:3333/api/gemini/alignments?help=1' | jq .
 pnpm alignments:export-gemini
 
 # MCP tools
-#   find_profile_alignments  — read chunks
-#   triage_profile_alignment — accept | dismiss | merge | …
+#   find_profile_alignments        — read chunks
+#   triage_profile_alignment       — accept | dismiss | merge | …
+#   apply_gemini_alignment_triage  — batch apply alignment-triage.v1 JSON
 ```
 
 ```json
@@ -194,6 +195,14 @@ pnpm alignments:export-gemini
   }
 }
 ```
+
+### Alignments UI → Gemini → Ollama apply loop
+
+1. On `/profiles/alignments`, click the top-right **Gemini** copy icon. Clipboard gets API chunk URLs + the required `alignment-triage.v1` JSON schema (`buildGeminiAlignmentsSharePrompt`).
+2. Paste that prompt into cloud Gemini (tunnel + `GEMINI_ALIGNMENTS_TOKEN` when not on LAN). Gemini returns one JSON object with `schemaVersion: "alignment-triage.v1"` and `recommendations[]`.
+3. In local AI Chat (`/chat` or popup), paste the JSON (or use `/apply-gemini-alignments` then paste). Ollama calls `apply_gemini_alignment_triage` (prefer `dryRun=true` on large bundles first).
+
+Schema module: `src/lib/research/profiles/geminiTriageSchema.ts`.
 
 ---
 

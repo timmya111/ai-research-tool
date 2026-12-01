@@ -384,6 +384,56 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 		)
 		.all() as Array<Record<string, unknown>>;
 
+	// metadata.finraCrd twins (meta↔ident or meta↔meta) — same CRD system as BrokerCheck/SEC;
+	// same-kind only. Identifier-only pairs above already cover ident↔ident.
+	const metaCrdSharedRows = db
+		.prepare(
+			`WITH holders AS (
+         SELECT p.id AS id, p.name AS name, p.profile_type AS profile_type,
+                pi.value AS crd, pi.source_corpus AS corpus,
+                json_extract(p.metadata_json, '$.exchange') AS exchange
+         FROM profiles p
+         JOIN profile_identifiers pi ON pi.profile_id = p.id AND pi.scheme = 'finra_crd'
+         WHERE p.status IN ('active', 'pinned')
+           AND p.profile_type IN ('firm', 'person')
+           AND pi.value GLOB '[0-9]*'
+           AND length(pi.value) BETWEEN 1 AND 10
+         UNION
+         SELECT p.id AS id, p.name AS name, p.profile_type AS profile_type,
+                CAST(json_extract(p.metadata_json, '$.finraCrd') AS TEXT) AS crd,
+                NULL AS corpus,
+                json_extract(p.metadata_json, '$.exchange') AS exchange
+         FROM profiles p
+         WHERE p.status IN ('active', 'pinned')
+           AND p.profile_type IN ('firm', 'person')
+           AND CAST(json_extract(p.metadata_json, '$.finraCrd') AS TEXT) GLOB '[0-9]*'
+           AND length(CAST(json_extract(p.metadata_json, '$.finraCrd') AS TEXT)) BETWEEN 1 AND 10
+       )
+       SELECT a.id AS p1, b.id AS p2, 'finra_crd' AS scheme, a.crd AS value, b.crd AS value_b,
+              a.crd AS normalized_value,
+              a.name AS n1, b.name AS n2, a.profile_type AS t1, b.profile_type AS t2,
+              a.corpus AS c1, b.corpus AS c2,
+              a.exchange AS ex1, b.exchange AS ex2
+       FROM holders a
+       JOIN holders b ON a.crd = b.crd AND a.id < b.id
+       WHERE a.profile_type = b.profile_type
+       LIMIT 200`,
+		)
+		.all() as Array<Record<string, unknown>>;
+	{
+		const seen = new Set(
+			sharedIdentRows.map(
+				(r) => `${String(r.p1)}|${String(r.p2)}|${String(r.scheme)}|${String(r.normalized_value || r.value)}`,
+			),
+		);
+		for (const r of metaCrdSharedRows) {
+			const key = `${String(r.p1)}|${String(r.p2)}|finra_crd|${String(r.normalized_value || r.value)}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			sharedIdentRows.push(r);
+		}
+	}
+
 	// IRS EIN per profile. A shared Wikidata/CIK/ticker is not a stronger
 	// indicator when these sets are both populated and disjoint.
 	const einsByProfile = new Map<string, Set<string>>();

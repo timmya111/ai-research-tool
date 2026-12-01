@@ -647,6 +647,27 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				case 'controls':
 					setControlsOpen(true);
 					break;
+				case 'apply-gemini-alignments': {
+					setQuestion(
+						[
+							'Apply this Gemini alignment triage bundle with apply_gemini_alignment_triage.',
+							'Prefer dryRun=true first if the list is large, then apply for real.',
+							'Do not re-litigate rows unless a recommendation looks unsafe.',
+							'',
+							'Paste the alignment-triage.v1 JSON below this line:',
+							'',
+							'',
+						].join('\n'),
+					);
+					window.requestAnimationFrame(() => {
+						const el = askTextareaRef.current;
+						if (!el) return;
+						el.focus();
+						const end = el.value.length;
+						el.setSelectionRange(end, end);
+					});
+					break;
+				}
 				default:
 					pushLocalNotice(`Unknown command \`${cmd.label}\`. Try \`/help\`.`);
 			}
