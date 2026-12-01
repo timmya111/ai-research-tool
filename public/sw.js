@@ -1,7 +1,7 @@
 /* AI Research Tool service worker — app shell + retrieval cache + notifications.
  * Ollama / chat / enrich POSTs are never cached (network-only).
  */
-const VERSION = 'art-sw-v7';
+const VERSION = 'art-sw-v10';
 const SHELL_CACHE = `${VERSION}-shell`;
 const DATA_CACHE = `${VERSION}-data`;
 
@@ -145,6 +145,12 @@ self.addEventListener('fetch', (event) => {
 	}
 
 	if (isStaticAsset(url)) {
+		// Next/Turbopack often reuses the same `/_next/static/chunks/*.js` URL while
+		// rewriting file contents — cache-first would pin a stale ProfilesClient (etc.).
+		if (url.pathname.startsWith('/_next/')) {
+			event.respondWith(networkFirst(request, SHELL_CACHE));
+			return;
+		}
 		event.respondWith(cacheFirst(request, SHELL_CACHE));
 		return;
 	}

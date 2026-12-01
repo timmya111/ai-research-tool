@@ -568,16 +568,16 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 	result: Record<string, unknown>;
 }> {
 	try {
-		const profileType = resolveProfileType(args.profileType, 'firm');
 		const corpus = String(args.sourceCorpus || DEFAULT_UPSERT_CORPUS).trim() || DEFAULT_UPSERT_CORPUS;
 		const dryRun = Boolean(args.dryRun);
 		const createPeersDefault = args.createPeerIfMissing !== false;
 
 		const slugArg = args.slug ? String(args.slug).trim() : '';
 		const nameArg = String(args.name || '').trim();
-		// Slug-only updates are allowed so models can avoid XML-breaking chars like & in names.
+		// Resolve existing first (any type) so slug-only updates keep person/nonprofit/etc.
+		// Do NOT default profileType to firm before lookup — that previously retyped people.
 		const existingBySlug = slugArg
-			? getProfile(makeProfileSlug(profileType, slugArg)) || resolveExistingProfile(slugArg, profileType)
+			? getProfile(slugArg) || resolveExistingProfile(slugArg)
 			: null;
 		let name = nameArg || existingBySlug?.name || '';
 		if (!name) {
@@ -589,6 +589,15 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 				},
 			};
 		}
+
+		const explicitType =
+			args.profileType != null && String(args.profileType).trim() !== ''
+				? resolveProfileType(args.profileType, 'firm')
+				: null;
+		const profileType: ProfileType =
+			explicitType ||
+			(existingBySlug?.profileType as ProfileType | undefined) ||
+			'firm';
 
 		const requestedSlug = slugArg
 			? makeProfileSlug(profileType, slugArg)
@@ -609,6 +618,9 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 		if (!nameArg && existing) {
 			name = existing.name;
 		}
+		// Prefer explicit type; else keep existing card type on update; else firm on create.
+		const finalProfileType: ProfileType =
+			explicitType || (existing?.profileType as ProfileType | undefined) || profileType;
 
 		const statusRaw = String(args.status || (existing ? existing.status : 'pinned')).trim().toLowerCase();
 		const status = (['pinned', 'active', 'candidate', 'archived'].includes(statusRaw)
@@ -635,7 +647,7 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 				: undefined;
 		const metaIn = coerceUpsertMetadata(args.metadata);
 		let effectiveStartDate = startDate;
-		if (profileType === 'historic_event' && summary) {
+		if (finalProfileType === 'historic_event' && summary) {
 			const sourceTag =
 				typeof metaIn.newsFeedId === 'string' && metaIn.newsFeedId.trim()
 					? metaIn.newsFeedId.trim()
@@ -667,9 +679,9 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 					ok: true,
 					dryRun: true,
 					action: existing ? 'update' : 'create',
-					slug: existing?.slug || requestedSlug,
+					slug: existing?.slug || makeProfileSlug(finalProfileType, slugArg || name),
 					name: existing?.name || name,
-					profileType,
+					profileType: finalProfileType,
 					startDate: startDate === undefined ? existing?.startDate ?? null : startDate,
 					endDate: endDate === undefined ? existing?.endDate ?? null : endDate,
 					aliases: (args.aliases || []).length,
@@ -686,19 +698,23 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 		let locationsAdded = 0;
 		let identifiersAdded = 0;
 
+		const writeSlug = existing?.slug || makeProfileSlug(finalProfileType, slugArg || name);
 		const srId = upsertSourceRecord({
 			corpus,
-			sourceRef: `chat-upsert:${requestedSlug}`,
+			sourceRef: `chat-upsert:${writeSlug}`,
 			sourceUrl: null,
 			title: `Chat upsert: ${name}`,
-			excerpt: summary ? summary.slice(0, 400) : `Profile upserted via research chat (${profileType}).`,
-			metadata: { profileType, name, requestedSlug },
+			excerpt: summary
+				? summary.slice(0, 400)
+				: `Profile upserted via research chat (${finalProfileType}).`,
+			metadata: { profileType: finalProfileType, name, requestedSlug: writeSlug },
 		});
 
 		let profile = existing
 			? updateProfileFields(existing.id, {
 					name,
-					profileType,
+					// Only change type when the caller passed profileType explicitly.
+					...(explicitType ? { profileType: explicitType } : {}),
 					status,
 					summary,
 					startDate: effectiveStartDate,
@@ -710,9 +726,9 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 					},
 				})
 			: upsertProfile({
-					profileType,
+					profileType: finalProfileType,
 					name,
-					slug: requestedSlug,
+					slug: writeSlug,
 					status,
 					summary,
 					startDate: effectiveStartDate,
@@ -844,7 +860,7 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 			const peerName = String(link.peerName || '').trim();
 			const peerSlug = String(link.peerSlug || '').trim();
 			if (!peerName && !peerSlug) continue;
-			const peerType = resolveProfileType(link.peerType, profileType);
+			const peerType = resolveProfileType(link.peerType, finalProfileType);
 			const relationRaw = String(link.relationType || 'business_tie').trim().toLowerCase();
 			const relationType = (ALLOWED_RELATIONS.has(relationRaw as ProfileRelationType)
 				? relationRaw

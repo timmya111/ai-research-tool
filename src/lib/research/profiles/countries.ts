@@ -479,7 +479,8 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 	const validMap = getCountryMap();
 	const exactNames = getExactNameToCode();
 	const weights = new Map<string, number>();
-	const confirmedLocationCodes = new Set<string>();
+	/** Country codes established from structured location rows (confirmed checkbox not required). */
+	const addressLocationCodes = new Set<string>();
 
 	const add = (codeRaw: string, w: number) => {
 		const c = String(codeRaw || '').trim().toLowerCase();
@@ -494,9 +495,9 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 		return [...new Set(meta.manualCountryCodes.map((c) => String(c).toLowerCase()).filter((c) => validMap.has(c)))].slice(0, 8);
 	}
 
-	// 1. Only confirmed, internally consistent location records establish address-based flags.
+	// 1. Structured location records establish address-based flags (geoKey / US state / country).
+	// Confirmed is optional — any established address with a consistent country signal counts.
 	for (const loc of input.locations || []) {
-		if (!loc.confirmed) continue;
 		const gk = String(loc.geoKey || '').toLowerCase();
 		const locationCodes = new Set<string>();
 		if (gk.startsWith('us:')) {
@@ -506,6 +507,9 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 			const mapped = exactNames.get(slug);
 			if (!mapped) continue;
 			locationCodes.add(mapped);
+		} else if (/^[a-z]{2}:/.test(gk)) {
+			const cc = gk.slice(0, 2);
+			if (validMap.has(cc)) locationCodes.add(cc);
 		}
 		if (loc.state && US_STATE_ABBR_SET.has(String(loc.state).toUpperCase())) {
 			locationCodes.add('us');
@@ -518,7 +522,7 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 		}
 		if (locationCodes.size !== 1) continue;
 		const code = [...locationCodes][0];
-		confirmedLocationCodes.add(code);
+		addressLocationCodes.add(code);
 		add(code, 10);
 	}
 
@@ -610,14 +614,14 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 		}
 	}
 
-	// Keep confirmed addresses first; only add non-address flags with multiple signals or a
+	// Keep address-derived codes first; only add non-address flags with multiple signals or a
 	// direct ownership/acquisition reference, which is strong evidence of another country.
 	const ranked = [...weights.entries()]
-		.filter(([code, weight]) => !confirmedLocationCodes.has(code) && weight >= 6)
+		.filter(([code, weight]) => !addressLocationCodes.has(code) && weight >= 6)
 		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
 		.map(([code]) => code);
 
-	return [...confirmedLocationCodes, ...ranked].slice(0, 6);
+	return [...addressLocationCodes, ...ranked].slice(0, 6);
 }
 
 /** Extra aliases used when filtering profiles by a flag / country code. */

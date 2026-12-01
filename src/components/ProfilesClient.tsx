@@ -1912,6 +1912,14 @@ function FamilyRelativesTree({
 	);
 }
 
+/**
+ * Ownership / Connected peer jump control — sky blue underline (FINRA Summary / overview peer links).
+ */
+const PROFILE_PEER_JUMP_LINK_CLASS =
+	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-sky-600 underline decoration-sky-500/45 underline-offset-2 hover:text-sky-500 dark:text-sky-300 dark:decoration-sky-300/45 dark:hover:text-sky-100';
+const PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS =
+	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-zinc-400 underline decoration-zinc-500/50 underline-offset-2 hover:opacity-90';
+
 /** ASCII ownership tree from expanded FirmOwnershipGroup (parent root + all subsidiaries). */
 /** True when Ownership / Group has a parent and/or subsidiaries (hide solo-root shells). */
 function hasOwnershipRelations(group: FirmOwnershipGroup | null | undefined): group is FirmOwnershipGroup {
@@ -1950,11 +1958,7 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 								type='button'
 								onClick={() => onJump(peer.id)}
 								title={years ? `Ownership span ${years}${peer.role ? ` · ${peer.role}` : ''}` : peer.role || peer.name}
-								className={
-									inactive ?
-										'inline cursor-pointer border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-zinc-400 underline decoration-zinc-500/60'
-									:	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-[#F97316] underline'
-								}>
+								className={inactive ? PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS : PROFILE_PEER_JUMP_LINK_CLASS}>
 								{peer.name}
 							</button>
 						}
@@ -1985,11 +1989,7 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 				:	<button
 						type='button'
 						onClick={() => onJump(group.root.id)}
-						className={
-							rootInactive ?
-								'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-zinc-400 underline decoration-zinc-500/60'
-							:	'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-[#F97316] underline'
-						}>
+						className={`${rootInactive ? PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS : PROFILE_PEER_JUMP_LINK_CLASS} break-words`}>
 						{group.root.name}
 					</button>
 				}
@@ -2930,8 +2930,9 @@ function textMatchesActiveProfile(text: string, matcher: ProfileHighlightMatcher
 function renderPeerChipHtml(peerHit: string, matcher: ProfileHighlightMatcher, variant: 'chip' | 'link' = 'chip', contextText?: string, matchStart?: number): string {
 	const info = lookupPeerTarget(peerHit, matcher, contextText, matchStart);
 	if (info) {
+		// Sky blue underline — match React peer jumps / FINRA Summary links (not the old green #d4ffd1 chip).
 		const linkStyle =
-			'display:inline-block;max-width:100%;vertical-align:baseline;margin:0;background:rgb(23 33 27 / 0%);color: #d4ffd1;border-radius:3px;border-bottom:1px solid rgba(52,211,153,0.84);padding:0 0px;font-size:inherit;line-height:1.3';
+			'display:inline;max-width:100%;vertical-align:baseline;margin:0;padding:0;background:transparent;color:#7dd3fc;font-weight:600;font-size:inherit;line-height:inherit;text-decoration:underline;text-decoration-color:rgba(125,211,252,0.45);text-underline-offset:2px';
 		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${linkStyle}">${peerHit}</a>`;
 	}
 	if (variant === 'link') return peerHit;
@@ -3375,6 +3376,14 @@ function isOverviewTimelineHeading(text: string | null | undefined): boolean {
 	return /^(timeline|chronolog|milestones?|key dates|history)\b/i.test(String(text || '').trim());
 }
 
+/** True for `## Timeline` and for nested titles like `Updated Summary & Clean Timeline`. */
+function headingImpliesOverviewTimeline(text: string | null | undefined): boolean {
+	const t = String(text || '').trim();
+	if (!t) return false;
+	if (isOverviewTimelineHeading(t)) return true;
+	return /\b(timeline|chronolog(?:y|ies)?|milestones?|key dates)\b/i.test(t);
+}
+
 /**
  * If a profile summary contains more than one narrative timeline rail (e.g. an
  * inline dated chronology plus a second `## Timeline` section appended below),
@@ -3383,14 +3392,16 @@ function isOverviewTimelineHeading(text: string | null | undefined): boolean {
  */
 function consolidateOverviewTimelines(items: SummaryBlock[]): SummaryBlock[] {
 	const eligibleIndices: number[] = [];
-	let currentH2: string | null = null;
+	let currentSection: string | null = null;
 	for (let i = 0; i < items.length; i++) {
 		const b = items[i];
-		if (b.kind === 'heading' && (b.level ?? 2) <= 2) {
-			currentH2 = b.text;
+		// Track ANY heading level so nested `#### Timeline` / "… Clean Timeline"
+		// sections participate in merge (level<=2-only previously left a second rail at the bottom).
+		if (b.kind === 'heading') {
+			currentSection = b.text;
 			continue;
 		}
-		if (b.kind === 'timeline' && (!currentH2 || isOverviewTimelineHeading(currentH2))) {
+		if (b.kind === 'timeline' && (!currentSection || headingImpliesOverviewTimeline(currentSection))) {
 			eligibleIndices.push(i);
 		}
 	}
@@ -3431,15 +3442,20 @@ function consolidateOverviewTimelines(items: SummaryBlock[]): SummaryBlock[] {
 		}
 	}
 
-	// Drop any now-empty timeline heading (e.g. a trailing `## Timeline` whose rail was absorbed).
+	// Drop empty / redundant timeline headings (e.g. trailing `## Timeline` or
+	// "Updated Summary & Clean Timeline" whose rail was absorbed into the primary).
 	const cleaned: SummaryBlock[] = [];
+	let keptTimelineHeading = false;
 	for (let i = 0; i < afterMerge.length; i++) {
 		const b = afterMerge[i]!;
-		if (b.kind === 'heading' && isOverviewTimelineHeading(b.text)) {
+		if (b.kind === 'heading' && headingImpliesOverviewTimeline(b.text)) {
 			const next = afterMerge[i + 1];
-			if (!next || (next.kind === 'heading' && (next.level ?? 2) <= (b.level ?? 2))) {
-				continue;
-			}
+			const nextIsTimelineRail = next?.kind === 'timeline';
+			const emptySection =
+				!next || (next.kind === 'heading' && (next.level ?? 2) <= (b.level ?? 2));
+			if (emptySection) continue;
+			if (nextIsTimelineRail && keptTimelineHeading) continue;
+			if (nextIsTimelineRail) keptTimelineHeading = true;
 		}
 		cleaned.push(b);
 	}
@@ -9284,20 +9300,31 @@ export default function ProfilesClient({
 														<div className='flex items-center gap-2'>
 															<span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeTone}`}>{typeLabel}</span>
 														</div>
-														<div className='mt-1 flex flex-wrap items-center gap-1.5 text-xs font-semibold leading-snug'>
-															<span>{p.name}</span>
-															<CountryFlags
-																codes={p.countryCodes}
-																size='sm'
-															/>
+														{/* Inline title+flag so wrapping names keep the flag on the last title line (not a flex wrap orphan). */}
+														<div className='mt-1 text-xs font-semibold leading-snug'>
+															{p.name}
+															{p.countryCodes && p.countryCodes.length > 0 ?
+																<>
+																	{' '}
+																	<CountryFlags
+																		codes={p.countryCodes}
+																		size='sm'
+																	/>
+																</>
+															:	null}
 														</div>
 													</>
-												:	<div className='flex flex-wrap items-center gap-1.5 text-xs font-semibold leading-snug'>
-														<span>{p.name}</span>
-														<CountryFlags
-															codes={p.countryCodes}
-															size='sm'
-														/>
+												:	<div className='text-xs font-semibold leading-snug'>
+														{p.name}
+														{p.countryCodes && p.countryCodes.length > 0 ?
+															<>
+																{' '}
+																<CountryFlags
+																	codes={p.countryCodes}
+																	size='sm'
+																/>
+															</>
+														:	null}
 													</div>
 												}
 												{(() => {
@@ -9659,7 +9686,7 @@ export default function ProfilesClient({
 																				</option>
 																			))}
 																	</select>
-																	<span className='opacity-60'>Automatic flags use confirmed locations and strong country evidence; up to 8 flags.</span>
+																	<span className='opacity-60'>Automatic flags use established addresses (geo / state / country) and strong country evidence; up to 8 flags.</span>
 																</div>
 															:	null}
 															{historicSourceTags.length > 0 ?
@@ -11887,7 +11914,7 @@ export default function ProfilesClient({
 																							<button
 																								type='button'
 																								onClick={() => jumpToProfile(peerId)}
-																								className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
+																								className={`${PROFILE_PEER_JUMP_LINK_CLASS} text-xs`}>
 																								{peerName}
 																							</button>
 																							<CountryFlags
