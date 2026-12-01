@@ -7,6 +7,8 @@ const extraDevOrigins = String(process.env.RESEARCH_ALLOWED_DEV_ORIGINS || '')
 	.filter(Boolean);
 
 const nextConfig: NextConfig = {
+	// Hide the on-screen Next.js N-badge / route indicator in `next dev`
+	devIndicators: false,
 	allowedDevOrigins: [
 		'127.0.0.1',
 		'localhost',

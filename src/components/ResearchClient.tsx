@@ -19,6 +19,7 @@ import {
 import KnowledgePanel from '@/components/KnowledgePanel';
 import ThemeToggle from '@/components/ThemeToggle';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
+import SlashCommandMenu from '@/components/SlashCommandMenu';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { parseCanvasSnapshotJson } from '@/lib/research/canvasSnapshot';
 import {
@@ -33,6 +34,17 @@ import {
 	PREFERRED_CHAT_MODELS,
 } from '@/lib/research/ollama';
 import { isResearchChatModel, RESEARCH_AUTO_MODEL } from '@/lib/research/orchestrator';
+import {
+	attachmentIcon,
+	splitUserAttachments,
+	TerminalPlain,
+} from '@/lib/research/chatTerminal';
+import {
+	filterSlashCommands,
+	isSlashDraft,
+	STATIC_SLASH_COMMANDS,
+	type SlashCommand,
+} from '@/lib/research/slashCommands';
 import type {
 	SuggestedExample,
 	SuggestedExampleGroups,
@@ -60,6 +72,8 @@ type ChatTurn = {
 	chartUrls?: string[];
 	saved?: boolean;
 	saving?: boolean;
+	/** Slash-command notices — shown in UI, never sent to /api/chat or session disk. */
+	localOnly?: boolean;
 };
 
 type StatusPayload = {
@@ -237,6 +251,9 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	const [savingFetches, setSavingFetches] = useState(false);
 	const [suggestedExamples, setSuggestedExamples] = useState<SuggestedExampleGroups | null>(null);
 	const [suggestedExamplesError, setSuggestedExamplesError] = useState<string | null>(null);
+	/** Highlighted row in the `/` slash-command menu. */
+	const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+	const askTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 	const liveWindowRef = useRef<Window | null>(null);
 
 	useEffect(() => {
@@ -268,6 +285,22 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		const ordered = [...prefer.filter((m) => models.includes(m)), ...models.filter((m) => !prefer.includes(m))];
 		return ordered.length ? ordered : prefer;
 	}, [status]);
+
+	const slashItems = useMemo(
+		() => (isSlashDraft(question) ? filterSlashCommands(question, preferredModels) : []),
+		[question, preferredModels],
+	);
+	const slashMenuOpen = isSlashDraft(question);
+
+	useEffect(() => {
+		setSlashSelectedIndex(0);
+	}, [question]);
+
+	useEffect(() => {
+		if (slashSelectedIndex >= slashItems.length) {
+			setSlashSelectedIndex(Math.max(0, slashItems.length - 1));
+		}
+	}, [slashItems.length, slashSelectedIndex]);
 
 	useEffect(() => {
 		const timer = window.setTimeout(() => {
@@ -368,14 +401,16 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	useEffect(() => {
 		if (!sessionReady) return;
 		const timer = window.setTimeout(() => {
-			const turns = history.map((t) => ({
-				role: t.role,
-				content: t.content,
-				question: t.question,
-				toolTrace: t.toolTrace,
-				chartUrls: t.chartUrls,
-				saved: t.saved,
-			}));
+			const turns = history
+				.filter((t) => !t.localOnly)
+				.map((t) => ({
+					role: t.role,
+					content: t.content,
+					question: t.question,
+					toolTrace: t.toolTrace,
+					chartUrls: t.chartUrls,
+					saved: t.saved,
+				}));
 			void fetch('/api/chat/session', {
 				method: 'PUT',
 				headers: { 'Content-Type': 'application/json' },
@@ -401,9 +436,14 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		return () => window.clearTimeout(timer);
 	}, [history, sessionReady, sessionMeta?.id, sessionMeta?.createdAt]);
 
+	const pushLocalNotice = useCallback((content: string) => {
+		setHistory((prev) => [...prev, { role: 'assistant', content, localOnly: true }]);
+	}, []);
+
 	const startNewSession = useCallback(async () => {
 		if (busy) return;
-		if (history.length > 0) {
+		const durableTurns = history.filter((t) => !t.localOnly);
+		if (durableTurns.length > 0) {
 			const ok = window.confirm(
 				'Start a new chat session?\n\nThe current Q&A will leave the screen. It is archived under .data/chat-sessions/archive/ on disk.',
 			);
@@ -428,7 +468,152 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
 		}
-	}, [busy, history.length]);
+	}, [busy, history]);
+
+	const runSlashCommand = useCallback(
+		(cmd: SlashCommand) => {
+			setError(null);
+
+			if (cmd.id === 'load') {
+				setQuestion('/load ');
+				setSlashSelectedIndex(0);
+				window.requestAnimationFrame(() => askTextareaRef.current?.focus());
+				return;
+			}
+
+			if (cmd.id.startsWith('load:')) {
+				const name = cmd.id.slice('load:'.length);
+				setAutoMode(false);
+				setShowAdvancedModel(true);
+				setModel(name);
+				setQuestion('');
+				pushLocalNotice(`Model set to **${name}** (manual mode).`);
+				return;
+			}
+
+			setQuestion('');
+
+			switch (cmd.id) {
+				case 'help': {
+					const lines = [
+						'### Slash commands',
+						'',
+						...STATIC_SLASH_COMMANDS.map((c) => `- \`${c.label}\` — ${c.description}`),
+						'',
+						'Type `/load` then pick a model. Arrow keys move · Enter selects · Esc closes.',
+					];
+					pushLocalNotice(lines.join('\n'));
+					break;
+				}
+				case 'clear':
+				case 'new-session':
+					void startNewSession();
+					break;
+				case 'show-info': {
+					const primary = status?.defaultModel || model;
+					const lines = [
+						'### /show info',
+						'',
+						`- Ollama status API: ${status?.ok ? 'ok' : 'unreachable'}`,
+						`- Base URL: ${status?.baseUrl || 'http://127.0.0.1:11434'}`,
+						`- Default / picker model: ${primary}`,
+						`- Chat mode: ${autoMode ? 'auto' : `manual (${model})`}`,
+						`- Installed chat models: ${preferredModels.length}`,
+						status?.knowledge
+							? `- Knowledge: ${status.knowledge.documentCount ?? '?'} docs · ${status.knowledge.chunkCount ?? '?'} chunks · embed \`${status.knowledge.embedModel || '?'}\``
+							: '- Knowledge: (not in status)',
+						status?.profiles
+							? `- Profiles: ${status.profiles.totalProfiles ?? '?'} · alignments ${status.profiles.totalAlignments ?? '?'}`
+							: null,
+					].filter(Boolean);
+					pushLocalNotice(lines.join('\n'));
+					break;
+				}
+				case 'show-parameters': {
+					const lines = [
+						'### /show parameters',
+						'',
+						`- autoMode: ${autoMode}`,
+						`- model: ${autoMode ? 'auto → tools specialist' : model}`,
+						`- ragAuto (Auto-retrieve): ${ragAuto}`,
+						`- persistChat (Remember answers): ${persistChat}`,
+						`- persistFetches: ${persistFetches}`,
+						`- projectId: ${projectId || '(none)'}`,
+						`- aboutNodeGraph: ${aboutNodeGraph}`,
+					];
+					pushLocalNotice(lines.join('\n'));
+					break;
+				}
+				case 'show-system':
+					pushLocalNotice(
+						'### /show system\n\nResearch Chat uses a built-in multi-tool system prompt (knowledge, FINRA Redis, Wikipedia, web_search, profiles, …). It is not editable via `/set system` in this UI.',
+					);
+					break;
+				case 'show-models':
+					pushLocalNotice(
+						`### /show models\n\n${preferredModels.map((m) => `- \`${m}\``).join('\n') || '(none)'}`,
+					);
+					break;
+				case 'auto':
+					setAutoMode(true);
+					pushLocalNotice('Auto model routing **on**.');
+					break;
+				case 'manual':
+					setAutoMode(false);
+					setShowAdvancedModel(true);
+					pushLocalNotice(`Manual model **${model}**.`);
+					break;
+				case 'rag-on':
+					if (!projectId) {
+						setError('Select a knowledge project before enabling Auto-retrieve.');
+						setControlsOpen(true);
+						break;
+					}
+					setRagAuto(true);
+					writeFlag(LS_RAG, projectId, true);
+					pushLocalNotice('Auto-retrieve **on** for the active project.');
+					break;
+				case 'rag-off':
+					setRagAuto(false);
+					writeFlag(LS_RAG, projectId, false);
+					pushLocalNotice('Auto-retrieve **off**.');
+					break;
+				case 'remember-on':
+					if (!projectId) {
+						setError('Select a knowledge project before enabling Remember answers.');
+						setControlsOpen(true);
+						break;
+					}
+					setPersistChat(true);
+					writeFlag(LS_REMEMBER, projectId, true);
+					pushLocalNotice('Remember answers **on**.');
+					break;
+				case 'remember-off':
+					setPersistChat(false);
+					writeFlag(LS_REMEMBER, projectId, false);
+					pushLocalNotice('Remember answers **off**.');
+					break;
+				case 'controls':
+					setControlsOpen(true);
+					break;
+				default:
+					pushLocalNotice(`Unknown command \`${cmd.label}\`. Try \`/help\`.`);
+			}
+		},
+		[
+			aboutNodeGraph,
+			autoMode,
+			model,
+			persistChat,
+			persistFetches,
+			preferredModels,
+			projectId,
+			pushLocalNotice,
+			ragAuto,
+			startNewSession,
+			status,
+		],
+	);
 
 	const refreshCanvasInfo = useCallback(async () => {
 		try {
@@ -609,6 +794,14 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		overrideQuestion?: string,
 		opts?: { projectId?: string | null; ragAuto?: boolean; aboutNodeGraph?: boolean },
 	) => {
+		if (overrideQuestion === undefined && isSlashDraft(question)) {
+			const items = filterSlashCommands(question, preferredModels);
+			const cmd = items[slashSelectedIndex] || items[0];
+			if (cmd) {
+				runSlashCommand(cmd);
+				return;
+			}
+		}
 		const q = String(overrideQuestion ?? question).trim();
 		const attachmentsForAsk = pendingAttachmentsRef.current.slice();
 		if ((!q && !attachmentsForAsk.length) || busy || attachBusy || !sessionReady) return;
@@ -655,7 +848,9 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					question: questionText,
 					model: requestedModel,
 					// Full session until New session; server compactSessionHistory keeps it in budget.
-					history: historyRef.current.map((t) => ({ role: t.role, content: t.content })),
+					history: historyRef.current
+						.filter((t) => !t.localOnly)
+						.map((t) => ({ role: t.role, content: t.content })),
 					availableModels: status?.models || preferredModels,
 					aboutNodeGraph: useGraph,
 					canvasSnapshot: snap,
@@ -738,7 +933,9 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		question,
 		ragAuto,
 		refreshCanvasInfo,
+		runSlashCommand,
 		sessionReady,
+		slashSelectedIndex,
 		status,
 	]);
 
@@ -930,28 +1127,76 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					))}
 				</div>
 			) : null}
-			<div className="flex w-full items-end gap-2">
-				<textarea
-					value={question}
-					onChange={(e) => setQuestion(e.target.value)}
-					placeholder={`Ask a question… or drag an image/PDF here (OCR + analysis, max ${MAX_UPLOAD_LABEL})`}
-					rows={2}
-					disabled={busy || !sessionReady}
-					className={`max-h-40 min-h-[52px] flex-1 resize-y p-2.5 font-[inherit] ${CONTROL_INPUT}`}
-					onKeyDown={(e) => {
-						if (e.key === 'Enter' && !e.shiftKey) {
-							e.preventDefault();
-							void ask();
+			<div className="relative flex w-full items-end gap-2">
+				<div className="relative min-w-0 flex-1">
+					{slashMenuOpen ? (
+						<SlashCommandMenu
+							items={slashItems}
+							selectedIndex={slashSelectedIndex}
+							onSelectIndex={setSlashSelectedIndex}
+							onChoose={runSlashCommand}
+						/>
+					) : null}
+					<textarea
+						ref={askTextareaRef}
+						value={question}
+						onChange={(e) => setQuestion(e.target.value)}
+						placeholder={`Ask… type / for quick commands · drag image/PDF (OCR, max ${MAX_UPLOAD_LABEL})`}
+						rows={2}
+						disabled={busy || !sessionReady}
+						aria-autocomplete="list"
+						aria-controls={slashMenuOpen ? 'slash-command-listbox' : undefined}
+						aria-activedescendant={
+							slashMenuOpen && slashItems[slashSelectedIndex]
+								? `slash-cmd-${slashItems[slashSelectedIndex].id}`
+								: undefined
 						}
-					}}
-					onPaste={(e) => {
-						const items = e.clipboardData?.files;
-						if (items && items.length > 0) {
-							e.preventDefault();
-							void attachRef.current?.uploadFiles(items);
-						}
-					}}
-				/>
+						className={`max-h-40 min-h-[52px] w-full resize-y p-2.5 font-[inherit] ${CONTROL_INPUT}`}
+						onKeyDown={(e) => {
+							if (slashMenuOpen) {
+								if (e.key === 'ArrowDown') {
+									e.preventDefault();
+									if (!slashItems.length) return;
+									setSlashSelectedIndex((i) => (i + 1) % slashItems.length);
+									return;
+								}
+								if (e.key === 'ArrowUp') {
+									e.preventDefault();
+									if (!slashItems.length) return;
+									setSlashSelectedIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
+									return;
+								}
+								if (e.key === 'Escape') {
+									e.preventDefault();
+									setQuestion('');
+									return;
+								}
+								if (e.key === 'Enter' && !e.shiftKey) {
+									e.preventDefault();
+									const cmd = slashItems[slashSelectedIndex];
+									if (cmd) runSlashCommand(cmd);
+									return;
+								}
+								if (e.key === 'Tab' && slashItems[slashSelectedIndex]) {
+									e.preventDefault();
+									runSlashCommand(slashItems[slashSelectedIndex]);
+									return;
+								}
+							}
+							if (e.key === 'Enter' && !e.shiftKey) {
+								e.preventDefault();
+								void ask();
+							}
+						}}
+						onPaste={(e) => {
+							const items = e.clipboardData?.files;
+							if (items && items.length > 0) {
+								e.preventDefault();
+								void attachRef.current?.uploadFiles(items);
+							}
+						}}
+					/>
+				</div>
 				<div className="flex flex-col items-center gap-1.5">
 					<ComposerAttach
 						ref={attachRef}
@@ -998,39 +1243,41 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 
 	const chatPanel = (
 		<section
-			className={`relative flex min-h-0 flex-1 flex-col border ${PANEL_OUTLINE} ${PANEL_BG}`}
+			className={`chat-term relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#1e3a8a]/50 dark:border-[#3b82f6]/35`}
 			{...chatDropHandlers}
 		>
 			{dragOverChat ? (
 				<div
 					aria-hidden="true"
-					className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[inherit] border-2 border-dashed border-[#3b82f6] bg-[#0a1430]/85"
+					className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[inherit] border-2 border-dashed border-[#2dd4bf] bg-[#02080f]/90"
 				>
-					<p className="m-0 px-4 text-center text-sm font-semibold text-[#e8eeff]">
-						Drop to attach to your next question
-						<span className="mt-1 block text-xs font-normal opacity-70">
-							Images OCR’d · PDFs/text extracted · max {MAX_UPLOAD_LABEL}
+					<p className="m-0 px-4 text-center font-mono text-sm text-[#99f6e4]">
+						drop → attach to next prompt
+						<span className="mt-1 block text-xs font-normal text-[#6b8499]">
+							images OCR · PDFs/text extract · max {MAX_UPLOAD_LABEL}
 						</span>
 					</p>
 				</div>
 			) : null}
-			<div className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 ${PANEL_DIVIDER}`}>
+			<div className="chat-term-titlebar flex shrink-0 items-center justify-between gap-2 px-3 py-2">
 				<div className="min-w-0">
-					<p className="m-0 text-xs font-semibold opacity-80">Q&amp;A</p>
+					<p className="m-0 flex items-center gap-2 font-mono text-[11px] tracking-wide text-[#99f6e4]">
+						<span className="chat-term-titlebar-dot" aria-hidden />
+						<span>Q&amp;A · terminal</span>
+					</p>
 					{sessionReady && history.length > 0 ? (
-						<p className="m-0 truncate text-[10px] opacity-55">
-							{history.length} message{history.length === 1 ? '' : 's'} · model keeps this thread’s
-							context · saved until New session
+						<p className="m-0 truncate font-mono text-[10px] text-[#6b8499]">
+							{history.length} line{history.length === 1 ? '' : 's'} · durable context until new session
 							{sessionMeta?.createdAt
-								? ` · started ${new Date(sessionMeta.createdAt).toLocaleString()}`
+								? ` · ${new Date(sessionMeta.createdAt).toLocaleString()}`
 								: ''}
 						</p>
 					) : sessionReady ? (
-						<p className="m-0 text-[10px] opacity-55">
-							Follow-ups stay on subject until New session (full thread remembered)
+						<p className="m-0 font-mono text-[10px] text-[#6b8499]">
+							ready · type / for commands · drop docs onto the ask bar
 						</p>
 					) : (
-						<p className="m-0 text-[10px] opacity-55">Loading session…</p>
+						<p className="m-0 font-mono text-[10px] text-[#6b8499]">loading session…</p>
 					)}
 				</div>
 				<div className="flex shrink-0 items-center gap-1.5">
@@ -1039,7 +1286,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						onClick={() => void startNewSession()}
 						disabled={busy || !sessionReady}
 						title="Clear the chat and start a fresh session (current history is archived on disk)"
-						className={`cursor-pointer px-2 py-1 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${CONTROL_BTN}`}
+						className={`cursor-pointer px-2 py-1 font-mono text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${CONTROL_BTN}`}
 					>
 						New session
 					</button>
@@ -1047,72 +1294,96 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			</div>
 			<div
 				ref={chatScrollRef}
-				className={`flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3${isPopup ? ' chat-popup-scroll' : ''}`}
+				className={`chat-term-body flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 py-2.5${isPopup ? ' chat-popup-scroll' : ''}`}
 			>
 				{history.length === 0 ? (
-					<p className="m-0 opacity-60">
+					<pre className="chat-term-empty m-0 whitespace-pre-wrap font-mono text-[12px] leading-relaxed">
 						{sessionReady
-							? `No messages yet. Drag an image or document onto the ask box below (max ${MAX_UPLOAD_LABEL}) — it is OCR’d/extracted and bound to your question. Or pick a suggested question above with Auto-retrieve on.`
-							: 'Loading saved chat session…'}
-					</p>
+							? `$ waiting for input_\n# drag image/PDF onto ask bar (max ${MAX_UPLOAD_LABEL})\n# / for quick commands · Auto-retrieve for local corpus Q&A`
+							: '$ loading saved chat session…'}
+					</pre>
 				) : (
-					history.map((turn, index) => (
-						<div
-							key={`${turn.role}-${index}`}
-							className={`rounded-[10px] border px-3 py-2.5 leading-snug ${
-								turn.role === 'user'
-									? 'max-w-[92%] self-end whitespace-pre-wrap border-[#F97316]/35'
-									: `max-w-full self-start border-[#3b82f6]/25 sm:max-w-[96%]`
-							}`}
-							style={{
-								background: turn.role === 'user' ? 'var(--app-chat-user)' : 'var(--app-chat-assistant)',
-							}}
-						>
-							<div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] opacity-60">
-								<span>{turn.role === 'user' ? 'You' : 'Assistant'}</span>
-								{turn.role === 'assistant' && turn.saved ? (
-									<span className="rounded border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-1.5 py-0.5 text-[10px] font-semibold text-[#c5d4ff]">
-										{persistChat ? 'Remembered' : 'Saved'}
+					history.map((turn, index) => {
+						const userParts =
+							turn.role === 'user' ? splitUserAttachments(turn.content) : null;
+						const promptClass =
+							turn.role === 'user'
+								? 'chat-term-prompt-user'
+								: turn.localOnly
+									? 'chat-term-prompt-local'
+									: 'chat-term-prompt-asst';
+						const lineClass =
+							turn.role === 'user'
+								? 'chat-term-line chat-term-line--user'
+								: turn.localOnly
+									? 'chat-term-line chat-term-line--assistant chat-term-line--local'
+									: 'chat-term-line chat-term-line--assistant';
+						return (
+							<div key={`${turn.role}-${index}`} className={lineClass}>
+								<div className="chat-term-prompt">
+									<span className={promptClass}>
+										{turn.role === 'user' ? '❯ you' : turn.localOnly ? '◇ sys' : '◆ asst'}
 									</span>
-								) : null}
-								{turn.role === 'assistant' && turn.question && !turn.saved && !persistChat ? (
-									<button
-										type="button"
-										disabled={!projectId || turn.saving || busy}
-										onClick={() => void saveTurn(index)}
-										className={`cursor-pointer px-1.5 py-0.5 text-[11px] font-semibold disabled:opacity-40 ${CONTROL_BTN}`}
-									>
-										{turn.saving ? 'Saving…' : 'Save to knowledge'}
-									</button>
+									{turn.role === 'assistant' && turn.saved ? (
+										<span className="chat-term-badge">
+											{persistChat ? 'remembered' : 'saved'}
+										</span>
+									) : null}
+									{turn.role === 'assistant' && turn.question && !turn.saved && !persistChat ? (
+										<button
+											type="button"
+											disabled={!projectId || turn.saving || busy}
+											onClick={() => void saveTurn(index)}
+											className={`cursor-pointer px-1.5 py-0.5 font-mono text-[10px] font-semibold disabled:opacity-40 ${CONTROL_BTN}`}
+										>
+											{turn.saving ? 'saving…' : 'save → knowledge'}
+										</button>
+									) : null}
+								</div>
+								{turn.role === 'assistant' ? (
+									<ChatMarkdown
+										content={displayAnswerContent(turn.content, turn.chartUrls || [])}
+									/>
+								) : (
+									<>
+										<TerminalPlain text={userParts?.body || turn.content} />
+										{userParts && userParts.attachments.length > 0 ? (
+											<div className="chat-term-docs" aria-label="Attached documents">
+												{userParts.attachments.map((name) => (
+													<span key={name} className="chat-term-doc" title={name}>
+														<span className="chat-term-doc-icon" aria-hidden>
+															{attachmentIcon(name)}
+														</span>
+														<span className="chat-term-doc-name">{name}</span>
+													</span>
+												))}
+											</div>
+										) : null}
+									</>
+								)}
+								{turn.role === 'assistant' && turn.chartUrls && turn.chartUrls.length > 0 ? (
+									<div className="mt-2 flex flex-col gap-2">
+										{turn.chartUrls.map((url) => (
+											<a
+												key={url}
+												href={url}
+												target="_blank"
+												rel="noreferrer"
+												className="chat-term-chart"
+											>
+												{/* eslint-disable-next-line @next/next/no-img-element */}
+												<img
+													src={url}
+													alt="Bryan County filings chart"
+													className="block h-auto w-full max-w-full"
+												/>
+											</a>
+										))}
+									</div>
 								) : null}
 							</div>
-							{turn.role === 'assistant' ? (
-								<ChatMarkdown content={displayAnswerContent(turn.content, turn.chartUrls || [])} />
-							) : (
-								displayAnswerContent(turn.content, turn.chartUrls || [])
-							)}
-							{turn.role === 'assistant' && turn.chartUrls && turn.chartUrls.length > 0 ? (
-								<div className="mt-2 flex flex-col gap-2">
-									{turn.chartUrls.map((url) => (
-										<a
-											key={url}
-											href={url}
-											target="_blank"
-											rel="noreferrer"
-											className="block overflow-hidden rounded-md border border-[#3b82f6]/35 bg-[#0a1228]"
-										>
-											{/* eslint-disable-next-line @next/next/no-img-element */}
-											<img
-												src={url}
-												alt="Bryan County filings chart"
-												className="block h-auto w-full max-w-full"
-											/>
-										</a>
-									))}
-								</div>
-							) : null}
-						</div>
-					))
+						);
+					})
 				)}
 			</div>
 		</section>

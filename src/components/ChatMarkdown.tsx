@@ -1,6 +1,7 @@
 'use client';
 
 import { Fragment, type ReactNode } from 'react';
+import { colorizeTerminalPlain } from '@/lib/research/chatTerminal';
 
 type Block =
 	| { type: 'table'; headers: string[]; rows: string[][] }
@@ -117,7 +118,7 @@ function isNumericCell(text: string): boolean {
 	return /^-?\d+(\.\d+)?%?$/.test(t) || /^m\s*[≥>=]?\s*\d/i.test(t);
 }
 
-/** Inline markdown: **bold**, `code`, [text](url) */
+/** Inline markdown: **bold**, `code`, [text](url) + terminal keyword colors on plain spans. */
 function renderInline(text: string): ReactNode[] {
 	const nodes: ReactNode[] = [];
 	const re = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
@@ -125,20 +126,20 @@ function renderInline(text: string): ReactNode[] {
 	let m: RegExpExecArray | null;
 	let key = 0;
 	while ((m = re.exec(text)) != null) {
-		if (m.index > last) nodes.push(text.slice(last, m.index));
+		if (m.index > last) {
+			nodes.push(...colorizeTerminalPlain(text.slice(last, m.index), key));
+			key += 40;
+		}
 		const token = m[0];
 		if (token.startsWith('**')) {
 			nodes.push(
-				<strong key={key++} className="font-semibold">
+				<strong key={key++} className="chat-term-strong font-semibold">
 					{token.slice(2, -2)}
 				</strong>,
 			);
 		} else if (token.startsWith('`')) {
 			nodes.push(
-				<code
-					key={key++}
-					className="rounded px-1 py-0.5 text-[0.92em] bg-[var(--app-surface-hover)]"
-				>
+				<code key={key++} className="chat-term-code">
 					{token.slice(1, -1)}
 				</code>,
 			);
@@ -151,7 +152,7 @@ function renderInline(text: string): ReactNode[] {
 						href={link[2]}
 						target="_blank"
 						rel="noreferrer"
-						className="underline underline-offset-2 opacity-90 hover:opacity-100"
+						className="chat-term-kw chat-term-kw-url"
 					>
 						{link[1]}
 					</a>,
@@ -162,7 +163,7 @@ function renderInline(text: string): ReactNode[] {
 		}
 		last = m.index + token.length;
 	}
-	if (last < text.length) nodes.push(text.slice(last));
+	if (last < text.length) nodes.push(...colorizeTerminalPlain(text.slice(last), key));
 	return nodes;
 }
 
@@ -176,14 +177,14 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
 	});
 
 	return (
-		<div className="chat-md-table-wrap my-2.5 max-w-full overflow-x-auto rounded-md border border-[var(--app-border)]">
-			<table className="chat-md-table w-max min-w-full border-collapse text-[12.5px] leading-snug">
+		<div className="chat-md-table-wrap my-2 max-w-full overflow-x-auto">
+			<table className="chat-md-table w-max min-w-full border-collapse text-[12px] leading-snug">
 				<thead>
-					<tr className="bg-[var(--app-surface-hover)]">
+					<tr>
 						{headers.map((h, i) => (
 							<th
 								key={`h-${i}`}
-								className={`border-b border-[var(--app-border)] px-2.5 py-1.5 font-semibold whitespace-nowrap ${
+								className={`whitespace-nowrap px-2 py-1 font-semibold ${
 									numericCols[i] ? 'text-right' : 'text-left'
 								}`}
 							>
@@ -194,18 +195,15 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
 				</thead>
 				<tbody>
 					{rows.map((row, ri) => (
-						<tr
-							key={`r-${ri}`}
-							className="odd:bg-transparent even:bg-[color-mix(in_srgb,var(--app-surface-hover)_45%,transparent)]"
-						>
+						<tr key={`r-${ri}`}>
 							{Array.from({ length: colCount }, (_, ci) => {
 								const cell = row[ci] ?? '';
 								return (
 									<td
 										key={`c-${ri}-${ci}`}
-										className={`border-b border-[var(--app-border)] px-2.5 py-1 align-top ${
+										className={`px-2 py-1 align-top ${
 											numericCols[ci]
-												? 'text-right whitespace-nowrap tabular-nums'
+												? 'whitespace-nowrap text-right tabular-nums'
 												: 'text-left'
 										}`}
 									>
@@ -222,28 +220,31 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
 }
 
 const headingClass: Record<1 | 2 | 3 | 4, string> = {
-	1: 'mt-3 mb-1.5 text-[1.15em] font-semibold tracking-tight',
-	2: 'mt-3 mb-1.5 text-[1.08em] font-semibold tracking-tight',
-	3: 'mt-2.5 mb-1 text-[1.02em] font-semibold tracking-tight',
-	4: 'mt-2 mb-1 text-[0.98em] font-semibold tracking-tight',
+	1: 'chat-term-h mt-2.5 mb-1 text-[1.05em]',
+	2: 'chat-term-h mt-2.5 mb-1 text-[1.02em]',
+	3: 'chat-term-h mt-2 mb-1 text-[1em]',
+	4: 'chat-term-h mt-1.5 mb-0.5 text-[0.98em]',
 };
 
 export default function ChatMarkdown({ content }: { content: string }) {
 	const blocks = parseBlocks(content);
 
 	return (
-		<div className="chat-md text-[13.5px] leading-[1.45]">
+		<div className="chat-md chat-term-md text-[12.5px] leading-[1.5]">
 			{blocks.map((block, i) => {
 				if (block.type === 'blank') {
-					return <div key={i} className="h-2" aria-hidden />;
+					return <div key={i} className="h-1.5" aria-hidden />;
 				}
 				if (block.type === 'hr') {
-					return <hr key={i} className="my-3 border-0 border-t border-[var(--app-border)]" />;
+					return <hr key={i} className="chat-term-hr my-2.5" />;
 				}
 				if (block.type === 'heading') {
 					const Tag = `h${block.level}` as 'h1' | 'h2' | 'h3' | 'h4';
 					return (
 						<Tag key={i} className={headingClass[block.level]}>
+							<span className="chat-term-h-prefix" aria-hidden>
+								{'#'.repeat(block.level)}{' '}
+							</span>
 							{renderInline(block.text)}
 						</Tag>
 					);
@@ -256,7 +257,7 @@ export default function ChatMarkdown({ content }: { content: string }) {
 					return (
 						<ListTag
 							key={i}
-							className={`my-1.5 pl-5 ${block.ordered ? 'list-decimal' : 'list-disc'}`}
+							className={`chat-term-list my-1 pl-4 ${block.ordered ? 'list-decimal' : 'list-disc'}`}
 						>
 							{block.items.map((item, j) => (
 								<li key={j} className="my-0.5 pl-0.5">
@@ -267,7 +268,7 @@ export default function ChatMarkdown({ content }: { content: string }) {
 					);
 				}
 				return (
-					<p key={i} className="my-1.5 whitespace-pre-wrap">
+					<p key={i} className="my-1 whitespace-pre-wrap">
 						{block.text.split('\n').map((line, li, arr) => (
 							<Fragment key={li}>
 								{renderInline(line)}

@@ -78,6 +78,249 @@
 	-webkit-overflow-scrolling: touch;
 }
 
+/* ── Research chat terminal panel (Q&A window only; shell stays navy) ── */
+.chat-term {
+	--term-bg: #02080f;
+	--term-bg-elev: #061018;
+	--term-line: rgba(94, 234, 212, 0.22);
+	--term-line-strong: rgba(94, 234, 212, 0.45);
+	--term-fg: #c8d7e6;
+	--term-muted: #6b8499;
+	--term-user: #fb923c;
+	--term-asst: #2dd4bf;
+	--term-sys: #7dd3fc;
+	background:
+		linear-gradient(180deg, rgba(6, 16, 32, 0.92) 0%, rgba(2, 8, 15, 0.98) 100%);
+	box-shadow:
+		inset 0 0 0 1px rgba(59, 130, 246, 0.28),
+		inset 0 1px 0 rgba(94, 234, 212, 0.12);
+	color: var(--term-fg);
+}
+
+.chat-term-titlebar {
+	border-bottom: 1px solid var(--term-line-strong);
+	background: linear-gradient(180deg, #0a1628 0%, #07101c 100%);
+}
+
+.chat-term-titlebar-dot {
+	display: inline-block;
+	width: 0.45rem;
+	height: 0.45rem;
+	border-radius: 999px;
+	background: #34d399;
+	box-shadow: 0 0 6px rgba(52, 211, 153, 0.7);
+}
+
+.chat-term-body {
+	background-color: var(--term-bg);
+	background-image:
+		linear-gradient(rgba(45, 212, 191, 0.035) 1px, transparent 1px);
+	background-size: 100% 1.25rem;
+	background-attachment: local;
+}
+
+.chat-term-empty {
+	font-family: var(--font-spline-sans-mono), ui-monospace, monospace;
+	color: var(--term-muted);
+	border: 1px dashed var(--term-line);
+	padding: 0.75rem 0.9rem;
+}
+
+.chat-term-line {
+	font-family: var(--font-spline-sans-mono), ui-monospace, monospace;
+	border: 1px solid var(--term-line);
+	border-radius: 2px;
+	background: var(--term-bg-elev);
+	padding: 0.55rem 0.7rem 0.65rem;
+	max-width: 100%;
+}
+
+.chat-term-line--user {
+	border-color: rgba(249, 115, 22, 0.45);
+	border-left: 2px solid var(--term-user);
+	align-self: stretch;
+}
+
+.chat-term-line--assistant {
+	border-color: rgba(45, 212, 191, 0.28);
+	border-left: 2px solid var(--term-asst);
+	align-self: stretch;
+}
+
+.chat-term-line--local {
+	border-style: dashed;
+	border-left-color: var(--term-sys);
+	border-color: rgba(125, 211, 252, 0.35);
+}
+
+.chat-term-prompt {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.4rem 0.55rem;
+	margin-bottom: 0.35rem;
+	font-size: 10px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--term-muted);
+}
+
+.chat-term-prompt-user {
+	color: var(--term-user);
+}
+
+.chat-term-prompt-asst {
+	color: var(--term-asst);
+}
+
+.chat-term-prompt-local {
+	color: var(--term-sys);
+}
+
+.chat-term-docs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem;
+	margin: 0.45rem 0 0.15rem;
+}
+
+.chat-term-doc {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	max-width: 100%;
+	border: 1px solid rgba(125, 211, 252, 0.35);
+	background: rgba(8, 24, 40, 0.85);
+	color: #bae6fd;
+	padding: 0.15rem 0.45rem;
+	font-size: 11px;
+	border-radius: 2px;
+}
+
+.chat-term-doc-icon {
+	flex-shrink: 0;
+	line-height: 1;
+}
+
+.chat-term-doc-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.chat-term-kw-crd {
+	color: #67e8f9;
+}
+
+.chat-term-kw-obs {
+	color: #86efac;
+}
+
+.chat-term-kw-look {
+	color: #fde047;
+}
+
+.chat-term-kw-strong {
+	color: #fb7185;
+}
+
+.chat-term-kw-inst {
+	color: #e879f9;
+}
+
+.chat-term-kw-date {
+	color: #a3e635;
+}
+
+.chat-term-kw-url {
+	color: #60a5fa;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+.chat-term-kw-error {
+	color: #f87171;
+}
+
+.chat-term-strong {
+	color: #e2e8f0;
+	font-weight: 600;
+}
+
+.chat-term-code {
+	border: 1px solid rgba(94, 234, 212, 0.25);
+	background: rgba(2, 12, 20, 0.9);
+	color: #5eead4;
+	border-radius: 2px;
+	padding: 0.05rem 0.3rem;
+	font-size: 0.92em;
+}
+
+.chat-term-h {
+	color: #99f6e4;
+	font-weight: 600;
+	letter-spacing: 0.01em;
+}
+
+.chat-term-h-prefix {
+	color: var(--term-muted);
+	font-weight: 400;
+}
+
+.chat-term-hr {
+	border: 0;
+	border-top: 1px solid var(--term-line-strong);
+	opacity: 0.85;
+}
+
+.chat-term-list {
+	color: var(--term-fg);
+}
+
+.chat-term-list ::marker {
+	color: var(--term-muted);
+}
+
+.chat-term .chat-md-table-wrap {
+	border: 1px solid var(--term-line);
+	border-radius: 2px;
+	background: rgba(0, 0, 0, 0.25);
+}
+
+.chat-term .chat-md-table th,
+.chat-term .chat-md-table td {
+	border-bottom: 1px solid var(--term-line);
+	border-right: 1px solid rgba(94, 234, 212, 0.12);
+}
+
+.chat-term .chat-md-table th {
+	background: rgba(45, 212, 191, 0.08);
+	color: #99f6e4;
+}
+
+.chat-term .chat-md-table tr:nth-child(even) td {
+	background: rgba(45, 212, 191, 0.03);
+}
+
+.chat-term-badge {
+	border: 1px solid rgba(45, 212, 191, 0.4);
+	background: rgba(45, 212, 191, 0.1);
+	color: #99f6e4;
+	border-radius: 2px;
+	padding: 0.05rem 0.35rem;
+	font-size: 10px;
+	text-transform: none;
+	letter-spacing: 0;
+}
+
+.chat-term-chart {
+	border: 1px solid var(--term-line);
+	border-radius: 2px;
+	background: #01060c;
+	overflow: hidden;
+	display: block;
+}
+
 /*
   /chat popup (Profiles → AI Chat): fill the window at any size with no document
   scrollbars so the ask bar stays on-screen when resized.
