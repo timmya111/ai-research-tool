@@ -85,15 +85,38 @@ export async function POST(request: Request) {
 						stream: true,
 						onEvent: (ev) => send(ev.type, ev),
 					});
+					const persistScheduled = Boolean(result.ok && projectId && (persistChat || persistFetches));
+					if (persistScheduled) {
+						const trace = result.toolTrace;
+						const answer = result.answer;
+						const pid = projectId;
+						after(async () => {
+							try {
+								if (persistChat) {
+									await ingestChatPair({
+										projectId: pid,
+										question,
+										answer,
+										toolTrace: trace,
+									});
+								}
+								if (persistFetches) {
+									await ingestFetchFromToolTrace(trace, { projectId: pid });
+								}
+							} catch (error: unknown) {
+								console.error('[knowledge] deferred ingest failed', error);
+							}
+						});
+					}
 					send('done', {
 						...result,
 						knowledge: {
 							...(result.knowledge && typeof result.knowledge === 'object' ? result.knowledge : {}),
 							retrieved: result.knowledge?.retrieved ?? 0,
 							projectId: projectId || result.knowledge?.projectId || null,
-							persistScheduled: false,
-							persistChat: false,
-							persistFetches: false,
+							persistScheduled,
+							persistChat: persistScheduled ? persistChat : false,
+							persistFetches: persistScheduled ? persistFetches : false,
 						},
 					});
 				} catch (err: unknown) {

@@ -18,6 +18,13 @@ import {
 } from '@/components/ComposerAttach';
 import KnowledgePanel from '@/components/KnowledgePanel';
 import AsciiOptionsPanel from '@/components/AsciiOptionsPanel';
+import ChatProcessStatus, {
+	ChatConvoStatusPill,
+	formatElapsedMs,
+	type ChatProcessPhase,
+	type ChatProcessState,
+	type ChatProcessStep,
+} from '@/components/ChatProcessStatus';
 import SlashCommandMenu from '@/components/SlashCommandMenu';
 import ThemeToggle from '@/components/ThemeToggle';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
@@ -198,6 +205,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	const [sessionReady, setSessionReady] = useState(false);
 	const [sessionMeta, setSessionMeta] = useState<{ id: string; createdAt: string } | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [processState, setProcessState] = useState<ChatProcessState | null>(null);
+	const [processElapsedMs, setProcessElapsedMs] = useState(0);
 	const [error, setError] = useState<string | null>(null);
 	const chatScrollRef = useRef<HTMLDivElement | null>(null);
 	/** Knowledge + ASCII options drawer (⚙ in top bar). */
@@ -256,6 +265,32 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		return ordered.length ? ordered : prefer;
 	}, [status]);
 
+	const shortModelName = useCallback((name: string) => {
+		const raw = String(name || '').trim();
+		if (!raw) return '—';
+		return raw.replace(/:latest$/i, '');
+	}, []);
+
+	/** Currently enabled agent label (Grok-style “Grok 4.5” affordance → local auto/model). */
+	const activeAgent = useMemo(() => {
+		if (autoMode) {
+			const routed = lastRoute?.model ? shortModelName(lastRoute.model) : null;
+			const fallback = shortModelName(status?.defaultModel || DEFAULT_RESEARCH_MODEL);
+			return {
+				id: 'auto',
+				title: routed ? `auto · ${routed}` : `auto · ${fallback}`,
+				detail: routed
+					? 'GPU-resident tools route (last reply)'
+					: 'GPU-resident tools model',
+			};
+		}
+		return {
+			id: model,
+			title: shortModelName(model),
+			detail: 'manual model',
+		};
+	}, [autoMode, lastRoute?.model, model, shortModelName, status?.defaultModel]);
+
 	const slashItems = useMemo(
 		() => (isSlashDraft(question) ? filterSlashCommands(question, preferredModels) : []),
 		[question, preferredModels],
@@ -265,6 +300,17 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	useEffect(() => {
 		setSlashSelectedIndex(0);
 	}, [question]);
+
+	useEffect(() => {
+		if (!processState || processState.phase === 'done' || processState.phase === 'error') {
+			setProcessElapsedMs(0);
+			return;
+		}
+		const tick = () => setProcessElapsedMs(Date.now() - processState.startedAt);
+		tick();
+		const id = window.setInterval(tick, 200);
+		return () => window.clearInterval(id);
+	}, [processState]);
 
 	useEffect(() => {
 		if (slashSelectedIndex >= slashItems.length) {
@@ -444,8 +490,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		(cmd: SlashCommand) => {
 			setError(null);
 
-			if (cmd.id === 'load') {
-				setQuestion('/load ');
+			if (cmd.id === 'load' || cmd.id === 'model') {
+				setQuestion('/model ');
 				setSlashSelectedIndex(0);
 				window.requestAnimationFrame(() => askTextareaRef.current?.focus());
 				return;
@@ -457,7 +503,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				setShowAdvancedModel(true);
 				setModel(name);
 				setQuestion('');
-				pushLocalNotice(`Model set to **${name}** (manual mode).`);
+				pushLocalNotice(`Agent set to **${name}** (manual mode).`);
 				return;
 			}
 
@@ -470,7 +516,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						'',
 						...STATIC_SLASH_COMMANDS.map((c) => `- \`${c.label}\` — ${c.description}`),
 						'',
-						'Type `/load` then pick a model. Arrow keys move · Enter selects · Esc closes.',
+						'Type `/model` then pick an agent. Arrow keys move · Enter selects · Esc closes.',
+						'`/auto` enables routing · `/load` is an alias of `/model`.',
 					];
 					pushLocalNotice(lines.join('\n'));
 					break;
@@ -788,11 +835,59 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					.filter(Boolean)
 					.join(', ')}`
 			: questionText;
+		const startedAt = Date.now();
+		const pushProcessStep = (
+			phase: ChatProcessPhase,
+			label: string,
+			extra?: { detail?: string; model?: string | null; tool?: string | null; icon?: string },
+		) => {
+			setProcessState((prev) => {
+				const base: ChatProcessState = prev || {
+					phase,
+					label,
+					startedAt,
+					steps: [],
+				};
+				const step: ChatProcessStep = {
+					id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+					icon: extra?.icon || (phase === 'tool' ? '⚙' : phase === 'thinking' ? '◈' : phase === 'answering' ? '◆' : phase === 'retrieving' ? '📚' : '⟳'),
+					label,
+					detail: extra?.detail,
+					at: Date.now(),
+				};
+				return {
+					...base,
+					phase,
+					label,
+					detail: extra?.detail,
+					model: extra?.model !== undefined ? extra.model : base.model,
+					tool: extra?.tool !== undefined ? extra.tool : base.tool,
+					startedAt: base.startedAt || startedAt,
+					steps: [...base.steps, step].slice(-12),
+					partialAnswer: base.partialAnswer,
+				};
+			});
+		};
+
 		setBusy(true);
 		setError(null);
 		setToolTrace(null);
 		setWorkerTraces(null);
 		setLastRoute(null);
+		setProcessState({
+			phase: 'routing',
+			label: 'routing model & knowledge',
+			detail: 'starting research agent…',
+			startedAt,
+			steps: [
+				{
+					id: `start-${startedAt}`,
+					icon: '⟳',
+					label: 'routing model & knowledge',
+					at: startedAt,
+				},
+			],
+		});
 		setHistory((prev) => [...prev, { role: 'user', content: displayQuestion }]);
 		setQuestion('');
 		setPendingAttachments([]);
@@ -811,12 +906,17 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				...activeUploadFocus,
 				...attachmentsForAsk.map((a) => a.title).filter(Boolean),
 			].filter((t, i, arr) => arr.indexOf(t) === i);
+			pushProcessStep('retrieving', 'retrieving local snippets', {
+				detail: activeRag ? 'auto-retrieve on' : 'attachments / context',
+				icon: '📚',
+			});
 			const res = await fetch('/api/chat', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
+				headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
 				body: JSON.stringify({
 					question: questionText,
 					model: requestedModel,
+					stream: true,
 					// Full session until New session; server compactSessionHistory keeps it in budget.
 					history: historyRef.current
 						.filter((t) => !t.localOnly)
@@ -832,27 +932,163 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					ragAuto: canPersist ? activeRag || Boolean(attachmentContext) : false,
 				}),
 			});
-			const data = await res.json();
-			if (!res.ok || !data?.ok) {
-				throw new Error(data?.error || `chat failed (${res.status})`);
+			if (!res.ok || !res.body) {
+				let message = `chat failed (${res.status})`;
+				try {
+					const errData = await res.json();
+					if (errData?.error) message = String(errData.error);
+				} catch {
+					/* ignore */
+				}
+				throw new Error(message);
+			}
+
+			const reader = res.body.getReader();
+			const decoder = new TextDecoder();
+			let buffer = '';
+			let eventName = 'message';
+			let data: Record<string, unknown> | null = null;
+			let partial = '';
+
+			const handleEvent = (name: string, payload: Record<string, unknown>) => {
+				if (name === 'tool_call') {
+					const tool = String(payload.tool || 'tool');
+					pushProcessStep('tool', `calling ${tool}`, {
+						tool,
+						detail: 'tool round',
+						icon: '⚙',
+					});
+					return;
+				}
+				if (name === 'tool_result') {
+					const tool = String(payload.tool || 'tool');
+					const ok = payload.ok !== false;
+					pushProcessStep('tool', `${ok ? '✓' : '✗'} ${tool}`, {
+						tool,
+						detail: ok ? 'result ok' : 'result failed',
+						icon: ok ? '✓' : '✗',
+					});
+					return;
+				}
+				if (name === 'thinking') {
+					const delta = String(payload.delta || '');
+					setProcessState((prev) => {
+						if (!prev) return prev;
+						const already = prev.phase === 'thinking';
+						const steps = already
+							? prev.steps
+							: [
+									...prev.steps,
+									{
+										id: `think-${Date.now()}`,
+										icon: '◈',
+										label: 'reasoning',
+										detail: 'chain-of-thought',
+										at: Date.now(),
+									},
+								].slice(-12);
+						return {
+							...prev,
+							phase: 'thinking',
+							label: 'reasoning',
+							detail: delta ? delta.slice(0, 96) : prev.detail || 'chain-of-thought',
+							steps,
+						};
+					});
+					return;
+				}
+				if (name === 'content') {
+					const delta = String(payload.delta || '');
+					if (delta) {
+						partial += delta;
+						setProcessState((prev) => {
+							if (!prev) return prev;
+							const already = prev.phase === 'answering';
+							const steps = already
+								? prev.steps
+								: [
+										...prev.steps,
+										{
+											id: `answer-${Date.now()}`,
+											icon: '◆',
+											label: 'streaming answer',
+											at: Date.now(),
+										},
+									].slice(-12);
+							return {
+								...prev,
+								phase: 'answering',
+								label: 'streaming answer',
+								partialAnswer: partial,
+								steps,
+							};
+						});
+					}
+					return;
+				}
+				if (name === 'error') {
+					throw new Error(String(payload.error || 'chat stream error'));
+				}
+				if (name === 'done') {
+					data = payload;
+				}
+			};
+
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				buffer += decoder.decode(value, { stream: true });
+				const chunks = buffer.split('\n');
+				buffer = chunks.pop() || '';
+				for (const rawLine of chunks) {
+					const line = rawLine.replace(/\r$/, '');
+					if (!line) {
+						continue;
+					}
+					if (line.startsWith('event:')) {
+						eventName = line.slice(6).trim() || 'message';
+						continue;
+					}
+					if (line.startsWith('data:')) {
+						const jsonText = line.slice(5).trim();
+						if (!jsonText) continue;
+						try {
+							const payload = JSON.parse(jsonText) as Record<string, unknown>;
+							handleEvent(eventName, payload);
+						} catch {
+							/* ignore malformed SSE chunk */
+						}
+						eventName = 'message';
+					}
+				}
+			}
+
+			if (!data || data.ok === false) {
+				throw new Error(String(data?.error || 'chat failed (empty stream)'));
 			}
 			if (focusTitles.length) setUploadFocus(null);
-			const route = data?.route && typeof data.route === 'object' ? data.route : null;
+			const route = data?.route && typeof data.route === 'object' ? (data.route as Record<string, unknown>) : null;
 			setLastRoute(
 				route
 					? {
-							mode: route.mode,
-							model: route.model || data.model,
-							reason: route.reason,
-							pipeline: route.pipeline,
-							workers: Array.isArray(route.workers) ? route.workers : undefined,
-							mergeModel: route.mergeModel,
+							mode: String(route.mode || ''),
+							model: String(route.model || data.model || ''),
+							reason: route.reason != null ? String(route.reason) : undefined,
+							pipeline: route.pipeline != null ? String(route.pipeline) : undefined,
+							workers: Array.isArray(route.workers)
+								? (route.workers as Array<{ id?: string; role?: string; model?: string }>)
+								: undefined,
+							mergeModel: route.mergeModel != null ? String(route.mergeModel) : undefined,
 						}
-					: { mode: autoMode ? 'auto' : 'manual', model: data.model, pipeline: 'single' },
+					: { mode: autoMode ? 'auto' : 'manual', model: String(data.model || ''), pipeline: 'single' },
 			);
 			const trace = Array.isArray(data.toolTrace) ? data.toolTrace : [];
-			const answer = String(data.answer || '');
+			const answer = String(data.answer || partial || '');
 			const chartUrls = extractChartUrls(trace, answer);
+			const knowledge =
+				data.knowledge && typeof data.knowledge === 'object'
+					? (data.knowledge as Record<string, unknown>)
+					: null;
 			setHistory((prev) => [
 				...prev,
 				{
@@ -861,12 +1097,12 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					question: questionText,
 					toolTrace: trace,
 					chartUrls,
-					saved: Boolean(data?.knowledge?.persistChat),
+					saved: Boolean(knowledge?.persistChat),
 				},
 			]);
 			setToolTrace(trace);
 			setWorkerTraces(Array.isArray(data.workerTraces) ? data.workerTraces : null);
-			if (data?.knowledge?.persistScheduled) bumpKnowledge();
+			if (knowledge?.persistScheduled) bumpKnowledge();
 
 			const fetchCount = countSuccessfulFetches(trace);
 			if (canPersist && !persistFetches && fetchCount > 0) {
@@ -874,10 +1110,26 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			} else {
 				setFetchToast(null);
 			}
+			setProcessState((prev) =>
+				prev
+					? {
+							...prev,
+							phase: 'done',
+							label: 'done',
+							detail: formatElapsedMs(Date.now() - startedAt),
+							partialAnswer: undefined,
+						}
+					: prev,
+			);
 		} catch (e: unknown) {
 			const message = e instanceof Error ? e.message : String(e);
 			setError(message);
 			setHistory((prev) => [...prev, { role: 'assistant', content: `Error: ${message}` }]);
+			setProcessState((prev) =>
+				prev
+					? { ...prev, phase: 'error', label: 'error', detail: message, partialAnswer: undefined }
+					: prev,
+			);
 			// Restore pending attachments if the ask failed before the model answered.
 			if (attachmentsForAsk.length) {
 				setPendingAttachments((prev) =>
@@ -886,6 +1138,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			}
 		} finally {
 			setBusy(false);
+			window.setTimeout(() => setProcessState(null), 1200);
 		}
 	}, [
 		aboutNodeGraph,
@@ -1171,6 +1424,22 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					)}
 				</button>
 			</div>
+			<div className="chat-term-agent-row" title="Change with /model · /auto · /manual">
+				<span className="chat-term-agent-label">agent</span>
+				<span className="chat-term-agent-name">{activeAgent.title}</span>
+				<span className="chat-term-agent-meta">
+					{lastRouteLine || activeAgent.detail}
+					{' · '}
+					/model
+				</span>
+				{busy ? (
+					<ChatConvoStatusPill
+						phase={processState?.phase || 'thinking'}
+						elapsedMs={processElapsedMs}
+						label={processState?.label}
+					/>
+				) : null}
+			</div>
 		</form>
 	);
 
@@ -1290,9 +1559,20 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						);
 					})
 				)}
+				{busy && processState ? (
+					<div className="chat-term-line chat-term-line--assistant chat-term-line--local">
+						<div className="chat-term-prompt">
+							<span className="chat-term-prompt-local">◇ process</span>
+							<span className="chat-term-badge">{processState.phase}</span>
+						</div>
+						<ChatProcessStatus state={processState} />
+					</div>
+				) : null}
 			</div>
 		</section>
 	);
+
+	const convoPhase: ChatProcessPhase = processState?.phase || (busy ? 'thinking' : 'idle');
 
 	return (
 		<div className={`flex h-dvh flex-col overflow-hidden ${PANEL_BG}`}>
@@ -1313,6 +1593,11 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 								: 'loading…'}
 						</p>
 					</div>
+					<ChatConvoStatusPill
+						phase={convoPhase}
+						elapsedMs={busy ? processElapsedMs : undefined}
+						label={processState?.label}
+					/>
 				</div>
 				<div className="flex shrink-0 items-center gap-1.5">
 					<Link

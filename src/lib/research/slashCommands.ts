@@ -75,17 +75,25 @@ export const STATIC_SLASH_COMMANDS: SlashCommand[] = [
 		keywords: ['model', 'switch'],
 	},
 	{
+		id: 'model',
+		label: '/model',
+		description: 'Switch agent/model — same as /load; pick from the submenu',
+		group: 'ollama',
+		keywords: ['agent', 'switch', 'load'],
+	},
+	{
 		id: 'auto',
 		label: '/auto',
 		description: 'Use auto model routing (GPU-resident tools model)',
 		group: 'app',
-		keywords: ['route'],
+		keywords: ['route', 'agent'],
 	},
 	{
 		id: 'manual',
 		label: '/manual',
 		description: 'Disable auto routing and use the selected model',
 		group: 'app',
+		keywords: ['agent'],
 	},
 	{
 		id: 'rag-on',
@@ -133,36 +141,36 @@ function haystack(cmd: SlashCommand): string {
 	return [cmd.label, cmd.description, ...(cmd.keywords || [])].join(' ').toLowerCase();
 }
 
-/** Build `/load <model>` rows for the menu. */
+/** Build `/model <name>` rows for the menu (`/load` is an alias). */
 export function modelLoadCommands(models: string[]): SlashCommand[] {
 	return models.map((name) => ({
 		id: `load:${name}`,
-		label: `/load ${name}`,
+		label: `/model ${name}`,
 		description: `Use ${name} (manual mode)`,
 		group: 'ollama' as const,
-		keywords: ['model', name.toLowerCase()],
+		keywords: ['model', 'load', 'agent', name.toLowerCase()],
 	}));
 }
 
 /**
  * Filter the catalog for the current ask-box draft.
- * When the draft is `/load` or `/load <prefix>`, include matching model rows.
+ * When the draft is `/model`, `/load`, or either with a prefix, include matching model rows.
  */
 export function filterSlashCommands(draft: string, models: string[] = []): SlashCommand[] {
 	if (!isSlashDraft(draft)) return [];
 	const q = draft.trim().toLowerCase();
-	const loadPrefix = q.match(/^\/load(?:\s+(.*))?$/i);
+	const modelPrefix = q.match(/^\/(?:model|load)(?:\s+(.*))?$/i);
 	const modelCmds = modelLoadCommands(models);
 
-	if (loadPrefix) {
-		const rest = (loadPrefix[1] || '').trim().toLowerCase();
+	if (modelPrefix) {
+		const rest = (modelPrefix[1] || '').trim().toLowerCase();
 		const matchedModels = rest
 			? modelCmds.filter((c) => c.label.toLowerCase().includes(rest) || haystack(c).includes(rest))
 			: modelCmds;
-		const loadParent = STATIC_SLASH_COMMANDS.filter((c) => c.id === 'load');
-		// Prefer concrete models when typing after /load
-		if (rest) return matchedModels.length ? matchedModels : loadParent;
-		return [...loadParent, ...matchedModels];
+		const parents = STATIC_SLASH_COMMANDS.filter((c) => c.id === 'model' || c.id === 'load');
+		// Prefer concrete models when typing after /model or /load
+		if (rest) return matchedModels.length ? matchedModels : parents;
+		return [...parents, ...matchedModels];
 	}
 
 	const all = [...STATIC_SLASH_COMMANDS, ...modelCmds];
