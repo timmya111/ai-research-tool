@@ -24,6 +24,7 @@ import {
 	type RangeSpanChapter,
 } from '@/lib/research/profiles/timelineRangeNest';
 import { formatFamilyPeerRoleLabel, invertFamilyRoleForOutbound, type PersonGender } from '@/lib/research/profiles/personGender';
+import { pickCanonicalMergeTarget as pickCanonicalMergeTargetShared } from '@/lib/research/profiles/alignmentMergeTarget';
 import type {
 	AliasKind,
 	AlignmentCandidate,
@@ -8124,60 +8125,12 @@ export default function ProfilesClient({
 		keepLabel: string;
 		mergeLabel: string;
 	} | null {
-		if (!al.rightProfileId) return null;
-		const left = {
-			id: al.leftProfileId,
-			type: String(al.leftType || ''),
-			slug: String(al.leftSlug || ''),
-			name: String(al.leftName || al.leftSlug || al.leftProfileId),
-		};
-		const right = {
-			id: al.rightProfileId,
-			type: String(al.rightType || ''),
-			slug: String(al.rightSlug || ''),
-			name: String(al.rightName || al.rightSlug || al.rightProfileId),
-		};
-		const isFinraCrd = al.alignmentKind === 'shared_identifier' && /finra_crd/i.test(al.rationale || '');
-		if (isFinraCrd) {
-			const leftPerson = left.type === 'person';
-			const rightPerson = right.type === 'person';
-			if (leftPerson !== rightPerson) {
-				setError(
-					'Cannot merge: finra_crd is a shared numeric namespace for Firm CRDs and Individual CRDs. Merge only firm↔firm (same Firm CRD) or person↔person (same Individual CRD).',
-				);
-				return null;
-			}
+		const picked = pickCanonicalMergeTargetShared(al);
+		if (!picked.ok) {
+			setError(picked.error);
+			return null;
 		}
-		// Client hint only — server mergeProfiles re-picks keep by official IDs / longest name.
-		const score = (p: { type: string; slug: string; name: string }) => {
-			let s = 0;
-			if (p.type === 'firm') s += 20;
-			if (p.type === 'person') s += 15;
-			if (p.slug.startsWith('firm:')) s += 10;
-			if (p.slug.startsWith('person:')) s += 8;
-			if (p.type === 'education' || p.type === 'government' || p.type === 'nonprofit' || p.type === 'medical_hospital') {
-				s += 2;
-			}
-			// Prefer longer legal display names (server also enforces official-ID / longest).
-			s += Math.min(12, Math.floor(String(p.name || '').trim().length / 8));
-			const slugBody = p.slug.includes(':') ? p.slug.slice(p.slug.indexOf(':') + 1) : p.slug;
-			s += Math.min(6, Math.floor(slugBody.length / 14));
-			return s;
-		};
-		if (score(left) >= score(right)) {
-			return {
-				keepId: left.id,
-				mergeId: right.id,
-				keepLabel: left.name,
-				mergeLabel: right.name,
-			};
-		}
-		return {
-			keepId: right.id,
-			mergeId: left.id,
-			keepLabel: right.name,
-			mergeLabel: left.name,
-		};
+		return picked.target;
 	}
 
 	async function handleMergeProfiles(keepId: string, mergeId: string, keepLabel: string, mergeLabel: string, opts?: { skipConfirm?: boolean; quiet?: boolean }) {

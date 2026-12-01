@@ -66,15 +66,22 @@ export const GEMINI_ALIGNMENTS_PARAMETER_DOCS = [
 	},
 	{
 		name: 'limit',
-		type: '1..100',
+		type: '1..250',
 		default: '25',
-		description: 'Page size. Gemini review sweet spot is 10–25.',
+		description:
+			'Chunk size. Use 50–100 (max 250) with offset/nextUrl to walk the full set without tiny pages.',
 	},
 	{
 		name: 'offset',
 		type: 'integer >=0',
 		default: '0',
-		description: 'Pagination offset.',
+		description: 'Chunk offset. Response includes hasMore, nextOffset, nextUrl.',
+	},
+	{
+		name: 'summary',
+		type: '0|1',
+		default: '0',
+		description: 'Inventory only (by status/kind/score band + chunk guide); no rows.',
 	},
 	{
 		name: 'includeRules',
@@ -281,16 +288,26 @@ export function buildGeminiAlignmentsUsageNotes(baseUrl = 'http://127.0.0.1:3333
 			mcpToolsBridge: `${baseUrl.replace(/\/$/, '')}/api/tools`,
 		},
 		note:
-			'Cloud Gemini cannot reach 127.0.0.1. Use MCP locally, curl+paste, or a temporary public tunnel (see docs/gemini-alignments-api.md).',
-		lowestPctExample: `${api}?sort=score_asc&orderMode=score_only&status=proposed&limit=25&includeRules=1`,
-		borderlineBandExample: `${api}?sort=score_asc&maxScore=0.15&status=proposed&limit=25`,
-		mcpTool: 'find_profile_alignments',
+			'Cloud Gemini cannot reach 127.0.0.1. Share a temporary tunnel URL + GEMINI_ALIGNMENTS_TOKEN (see docs/gemini-alignments-api.md). Chunk with limit/offset/nextUrl; triage via POST accept|dismiss|merge.',
+		summaryExample: `${api}?summary=1&status=proposed`,
+		lowestPctExample: `${api}?sort=score_asc&orderMode=score_only&status=proposed&limit=100&includeRules=1`,
+		borderlineBandExample: `${api}?sort=score_asc&maxScore=0.15&status=proposed&limit=100`,
+		chunkWalk:
+			'GET first chunk → follow response.nextUrl until hasMore=false. Prefer limit=100. Start with summary=1 to see score bands / kinds.',
+		write: {
+			method: 'POST',
+			url: api,
+			actions: ['accept', 'confirm', 'dismiss', 'merge', 'propose'],
+			autoMergeOnAcceptSharedIdentifier: true,
+			auth: 'Bearer / X-Gemini-Token / ?token= / body.token (required off-loopback)',
+		},
+		mcpTools: ['find_profile_alignments', 'triage_profile_alignment'],
 		mcpExampleArgs: {
 			sort: 'score_asc',
 			orderMode: 'score_only',
 			status: 'proposed',
 			maxScore: 0.15,
-			limit: 25,
+			limit: 100,
 			includeRules: true,
 		},
 	};

@@ -27,6 +27,7 @@ import {
 	findProfileAlignmentsTool,
 	getProfileTimelineTool,
 	searchProfilesTool,
+	triageProfileAlignmentTool,
 	upsertProfileTool,
 } from '@/lib/research/profileAlignmentTools';
 import { verifyPersonIdentityTool } from '@/lib/research/profiles/ollamaIdentityVerify';
@@ -51,6 +52,7 @@ export type ResearchToolName =
 	| 'search_profiles'
 	| 'get_profile_timeline'
 	| 'find_profile_alignments'
+	| 'triage_profile_alignment'
 	| 'enrich_profile'
 	| 'upsert_profile'
 	| 'verify_person_identity'
@@ -225,8 +227,8 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 						description:
 							'score_only (pure score order; use with score_asc for Gemini) | status_then_score (default)',
 					},
-					offset: { type: 'number', description: 'Pagination offset (default 0)' },
-					limit: { type: 'number', description: 'Max hits (default 20, max 100)' },
+					offset: { type: 'number', description: 'Chunk offset (default 0); use with hasMore/nextOffset' },
+					limit: { type: 'number', description: 'Chunk size (default 20, max 250)' },
 					includeRules: {
 						type: 'boolean',
 						description: 'Include scoring & candidate-blocking rules brief (default false)',
@@ -237,6 +239,42 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					},
 				},
 				required: [],
+			},
+		},
+	},
+	{
+		type: 'function' as const,
+		function: {
+			name: 'triage_profile_alignment',
+			description:
+				'Accept, dismiss, merge, or reset an alignment candidate. accept/confirm marks confirmed and auto-merges shared_identifier pairs unless autoMerge=false. dismiss marks noise. merge consolidates two profiles (keepId+mergeId or infer from alignment id). Use dryRun=true to preview. Same as POST /api/gemini/alignments.',
+			parameters: {
+				type: 'object',
+				properties: {
+					action: {
+						type: 'string',
+						description: 'accept | confirm | dismiss | merge | propose',
+					},
+					id: { type: 'string', description: 'Alignment candidate id' },
+					keepId: { type: 'string', description: 'Profile to keep (merge action)' },
+					mergeId: { type: 'string', description: 'Profile to absorb (merge action)' },
+					preferKeep: {
+						type: 'boolean',
+						description: 'Honor keepId even if merge side has more official IDs',
+					},
+					force: {
+						type: 'boolean',
+						description: 'Allow merge despite conflicting major IDs (dangerous)',
+					},
+					autoMerge: {
+						type: 'boolean',
+						description:
+							'On accept of shared_identifier, also merge profiles (default true)',
+					},
+					dryRun: { type: 'boolean', description: 'Preview without writing (default false)' },
+					note: { type: 'string', description: 'Optional rationale from the reviewer' },
+				},
+				required: ['action'],
 			},
 		},
 	},
@@ -1570,6 +1608,7 @@ const CORE_TOOLS = new Set<ResearchToolName>([
 	'search_profiles',
 	'get_profile_timeline',
 	'find_profile_alignments',
+	'triage_profile_alignment',
 	'enrich_profile',
 	'upsert_profile',
 	'fetch_url',
@@ -1847,6 +1886,20 @@ export async function runResearchTool(
 			limit: args.limit as number | undefined,
 			includeRules: args.includeRules === undefined ? undefined : Boolean(args.includeRules),
 			reviewFormat: args.reviewFormat === undefined ? undefined : Boolean(args.reviewFormat),
+		});
+	}
+
+	if (tool === 'triage_profile_alignment') {
+		return triageProfileAlignmentTool({
+			action: String(args.action || ''),
+			id: args.id != null ? String(args.id) : undefined,
+			keepId: args.keepId != null ? String(args.keepId) : undefined,
+			mergeId: args.mergeId != null ? String(args.mergeId) : undefined,
+			preferKeep: args.preferKeep === undefined ? undefined : Boolean(args.preferKeep),
+			force: args.force === undefined ? undefined : Boolean(args.force),
+			autoMerge: args.autoMerge === undefined ? undefined : Boolean(args.autoMerge),
+			dryRun: args.dryRun === undefined ? undefined : Boolean(args.dryRun),
+			note: args.note != null ? String(args.note) : undefined,
 		});
 	}
 

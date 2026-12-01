@@ -31,6 +31,7 @@ const CORE_TOOLS = new Set([
 	'search_profiles',
 	'get_profile_timeline',
 	'find_profile_alignments',
+	'triage_profile_alignment',
 	'verify_person_identity',
 	'enrich_profile',
 	'upsert_profile',

@@ -1,31 +1,68 @@
 # Gemini Alignments API
 
-Cloud Gemini cannot open `http://127.0.0.1:3333/...` from its session. Use one of:
+Cloud Gemini cannot open `http://127.0.0.1:3333/...` from its session. Share a **temporary public tunnel URL** (plus a write token) so Gemini can:
 
-1. **Local MCP** (`find_profile_alignments`) — Gemini CLI / local agents with the `ai-research-tool` MCP server.
-2. **curl + paste** — fetch JSON locally and paste into Gemini web.
-3. **Temporary public tunnel** — expose loopback briefly so Gemini web can HTTP-fetch.
+1. **Read** all proposed alignments in chunks (`nextUrl` / `offset`)
+2. **Triage** with `accept` / `dismiss` / `merge` (POST)
 
 UI board (HTML): `/profiles/alignments`  
 Board JSON API: `/api/profiles/alignments`  
-**Gemini review API (this doc):** `/api/gemini/alignments`
+**Gemini review + triage API (this doc):** `/api/gemini/alignments`
 
 ---
 
-## Endpoint
+## Share with Gemini (tunnel)
+
+```bash
+# 1) Token for remote read/write (required for POST off-loopback; also gates GET if set)
+export GEMINI_ALIGNMENTS_TOKEN="$(openssl rand -hex 24)"
+
+# 2) Allow tunnel hosts to hit knowledge/profile APIs
+export RESEARCH_KNOWLEDGE_REMOTE=1
+export ALLOW_LOCAL_AI=1
+
+# 3) Start the app (restart if it was already running without these)
+pnpm dev
+
+# 4) Public HTTPS front
+cloudflared tunnel --url http://127.0.0.1:3333
+# → https://<random>.trycloudflare.com
+```
+
+Give Gemini something like:
+
+```text
+Base: https://<random>.trycloudflare.com
+Token: <GEMINI_ALIGNMENTS_TOKEN>
+
+1) GET {base}/api/gemini/alignments?summary=1&status=proposed&token={token}
+2) Walk chunks:
+   GET {base}/api/gemini/alignments?status=proposed&sort=score_asc&orderMode=score_only&limit=100&offset=0&token={token}
+   Follow response.nextUrl until hasMore=false
+3) Triage (examples):
+   POST {base}/api/gemini/alignments?token={token}
+   {"action":"dismiss","id":"<alignment-id>","note":"metro co-location noise"}
+   {"action":"accept","id":"<alignment-id>","autoMerge":true}
+   {"action":"merge","id":"<alignment-id>"}
+   {"action":"accept","id":"<alignment-id>","dryRun":true}
+```
+
+**ngrok:** `ngrok http 3333` with the same env vars.
+
+Security:
+
+- Overrides open profile/alignment JSON beyond loopback — use only briefly.
+- Tear down the tunnel when done; unset env vars and restart.
+- Prefer `?token=` in the share URL so Gemini can fetch without custom headers.
+- Localhost calls do not need the token for GET; POST from a tunnel always does.
+
+---
+
+## GET — read / chunk
 
 ```http
 GET /api/gemini/alignments
 ```
-
-Localhost-only by default (`rejectUnlessLocalKnowledge`). For a tunnel, set:
-
-```bash
-export RESEARCH_KNOWLEDGE_REMOTE=1
-export ALLOW_LOCAL_AI=1
-```
-
-Restart `pnpm dev` after exporting those.
 
 ### Defaults (lowest-% review)
 
@@ -34,140 +71,139 @@ Restart `pnpm dev` after exporting those.
 | `sort` | `score_asc` (weakest first) |
 | `orderMode` | `score_only` |
 | `status` | `proposed` |
-| `limit` | `25` |
+| `limit` | `25` (max **250**) |
 | `includeRules` | `1` |
 | `includeEvidence` | `1` |
 
-### All parameters
+### Chunking (full corpus without tiny pages)
+
+| Field | Meaning |
+| --- | --- |
+| `total` | Matching rows |
+| `returned` | Rows in this chunk |
+| `hasMore` | More chunks remain |
+| `nextOffset` | Offset for the next GET |
+| `nextUrl` | Absolute URL for the next chunk (keeps `token` if you passed it) |
+| `chunk` | `{ index, size, from, to }` |
+
+Recommended walk: `limit=100`, follow `nextUrl`.
+
+### Inventory first
+
+```bash
+curl -sS 'http://127.0.0.1:3333/api/gemini/alignments?summary=1&status=proposed' | jq .
+```
+
+Returns `byStatus`, `byKind`, `scoreBands`, `chunksNeededAt100` — no row payloads.
+
+### Other parameters
 
 | Param | Values | Notes |
 | --- | --- | --- |
-| `help` | `0\|1` | Parameter docs + scoring rules only |
-| `sort` | `score_asc\|score_desc` | Match strength order |
-| `orderMode` | `score_only\|status_then_score` | Pure score vs triage buckets |
-| `status` | `proposed\|confirmed\|dismissed\|all` | Empty/`all` = every status |
-| `kind` | AlignmentKind | See UI filter / tool schema |
+| `help` | `0\|1` | Parameter docs + scoring rules + action schema |
+| `summary` | `0\|1` | Inventory only |
+| `kind` | AlignmentKind | Filter |
 | `cautionTier` | `observation\|closer_look\|stronger_indicator` | |
-| `minScore` / `maxScore` | `0..1` | Inclusive score band |
+| `minScore` / `maxScore` | `0..1` | Score band |
 | `profileId` / `profile` | id or slug | Scope to one profile |
-| `limit` | `1..100` | Page size |
-| `offset` | `>=0` | Pagination |
-| `includeRules` | `0\|1` | Scoring / blocking brief |
-| `includeEvidence` | `0\|1` | Full evidence arrays |
+| `token` | string | Share token when configured |
 
 ### Row shape
 
-Each `alignments[]` item includes:
-
-- `score`, `pct`
-- `kind`, `cautionTier`, `status`, `rationale`
-- `left` / `right`: `{ id, name, slug, type }`
-- `matchingSignals[]` (geoKey, corpora, w_geo, density N, secondary boosts, …)
-- `conflictOrPenaltyCues[]` (no CRD, high density, cross-type, …)
-- `evidence[]` (corpus, label, date, geoKey, snippet, url)
-
-Plus top-level `scoringRules` when `includeRules=1`.
+Each `alignments[]` item includes `id`, `score`, `pct`, `kind`, `cautionTier`, `status`, `rationale`, `left`/`right` `{id,name,slug,type}`, `matchingSignals[]`, `conflictOrPenaltyCues[]`, `evidence[]`.
 
 ---
 
-## curl / paste examples
+## POST — accept / dismiss / merge
 
-```bash
-# Help + rules only
-curl -sS 'http://127.0.0.1:3333/api/gemini/alignments?help=1' | jq .
-
-# Lowest 25 proposed (default)
-curl -sS 'http://127.0.0.1:3333/api/gemini/alignments' | jq .
-
-# Weak band only (≤15%)
-curl -sS 'http://127.0.0.1:3333/api/gemini/alignments?maxScore=0.15&limit=25' | jq .
-
-# Write a paste file for Gemini web
-pnpm alignments:export-gemini
-# → .data/exports/gemini-alignments-lowest.json
+```http
+POST /api/gemini/alignments
+Content-Type: application/json
 ```
 
-Board API with the same review shape:
+Auth (off-loopback): `Authorization: Bearer <token>`, `X-Gemini-Token: <token>`, `?token=`, or `body.token`.
+
+### Single action
+
+| `action` | Effect |
+| --- | --- |
+| `accept` / `confirm` | Set status `confirmed`. For `shared_identifier`, **auto-merges** profiles unless `autoMerge: false` (same as UI Accept). |
+| `dismiss` | Set status `dismissed` |
+| `merge` | Merge profiles (`keepId`+`mergeId`, or infer from alignment `id`). Marks alignment confirmed when `id` is set. |
+| `propose` | Reset to `proposed` |
+
+Optional: `dryRun: true` (preview), `note` (echoed), `preferKeep`, `force` (merge despite conflicting major IDs — dangerous).
 
 ```bash
-curl -sS 'http://127.0.0.1:3333/api/profiles/alignments?format=review&sort=score_asc&orderMode=score_only&status=proposed&limit=25&includeRules=1'
+# Dismiss noise
+curl -sS -X POST 'http://127.0.0.1:3333/api/gemini/alignments' \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"dismiss","id":"ALIGNMENT_ID","note":"block_colocation hub noise"}'
+
+# Accept + auto-merge shared CRD
+curl -sS -X POST 'http://127.0.0.1:3333/api/gemini/alignments' \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"accept","id":"ALIGNMENT_ID","autoMerge":true}'
+
+# Preview only
+curl -sS -X POST 'http://127.0.0.1:3333/api/gemini/alignments' \
+  -H 'Content-Type: application/json' \
+  -d '{"action":"merge","id":"ALIGNMENT_ID","dryRun":true}'
 ```
 
----
-
-## MCP (local Gemini / agents)
-
-Ensure Next is on `:3333` and MCP points at this repo (`.mcp.json` → `scripts/mcp-research-server.mjs`).
-
-Call tool `find_profile_alignments`:
+### Batch (max 50)
 
 ```json
 {
-  "sort": "score_asc",
-  "orderMode": "score_only",
-  "status": "proposed",
-  "maxScore": 0.15,
-  "limit": 25,
-  "includeRules": true
+  "actions": [
+    { "action": "dismiss", "id": "a1" },
+    { "action": "accept", "id": "a2", "autoMerge": true }
+  ]
 }
 ```
 
-Or via HTTP bridge:
+### Merge rules (same as UI)
 
-```bash
-curl -sS -X POST 'http://127.0.0.1:3333/api/tools' \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"find_profile_alignments","arguments":{"sort":"score_asc","orderMode":"score_only","status":"proposed","limit":25,"includeRules":true}}'
-```
+- `accept` auto-merges only for `shared_identifier` (not bare alias / city co-location).
+- Person↔org `finra_crd` pairs are blocked (Firm CRD vs Individual CRD share a numeric namespace).
+- Conflicting major IDs (CRD/CIK/ticker/EIN/CUSIP) block merge unless `force: true`.
 
 ---
 
-## Temporary public tunnel (Gemini web fetch)
-
-**Cloudflare quick tunnel** (no account required for trycloud):
+## Local MCP / curl paste
 
 ```bash
-# Terminal A — app with remote override
-export RESEARCH_KNOWLEDGE_REMOTE=1 ALLOW_LOCAL_AI=1
-pnpm dev
+# Help
+curl -sS 'http://127.0.0.1:3333/api/gemini/alignments?help=1' | jq .
 
-# Terminal B
-cloudflared tunnel --url http://127.0.0.1:3333
-# → https://<random>.trycloudflare.com
+# Export a paste file
+pnpm alignments:export-gemini
+
+# MCP tools
+#   find_profile_alignments  — read chunks
+#   triage_profile_alignment — accept | dismiss | merge | …
 ```
 
-Then tell Gemini to GET:
-
-`https://<random>.trycloudflare.com/api/gemini/alignments?limit=25`
-
-**ngrok:**
-
-```bash
-ngrok http 3333
-# same env overrides on the Next process
+```json
+{
+  "name": "triage_profile_alignment",
+  "arguments": {
+    "action": "dismiss",
+    "id": "…",
+    "note": "dense metro co-location"
+  }
+}
 ```
-
-Security notes:
-
-- Overrides open knowledge/profile JSON beyond loopback — use only briefly.
-- Prefer MCP or curl+paste when possible.
-- Tear down the tunnel when the review is done; unset the env vars and restart.
 
 ---
 
 ## GeoKey hardening (2026-12-01)
 
-Gemini low-% review found collapsed California keys (`us:ca:city:ca`) pairing Orange with Fresno/Sherman Oaks/Antioch.
-
-Fixes:
-- `normalizeGeoKey` / `normalizeLocationRecord` reject state codes in the `:city:` slot; parse `City, ST, ZIP` as three comma parts.
-- `isCityLevelGeoKey` / `isMalformedCityGeoKey` skip state-as-city keys.
-- Dense hubs (`N_city >= 25`): pure `city_colocation` without secondary peer/role/name/CRD signal is not emitted; existing rows are auto-dismissed (`dense_city_no_secondary`).
-- Repair: `pnpm profiles:repair-city-geokeys` (dry-run) / `pnpm profiles:repair-city-geokeys:apply`
+Collapsed California keys (`us:ca:city:ca`) are rejected; dense hub pure `city_colocation` is gated. Repair: `pnpm profiles:repair-city-geokeys:apply`.
 
 ## Related
 
-- Design: `docs/entity-alignment-design.md`
-- Scoring tiers: `src/lib/research/profiles/edgeWeights.ts`
+- Scoring: `src/lib/research/profiles/edgeWeights.ts`
+- Triage helpers: `src/lib/research/profiles/alignmentTriage.ts`
 - Align pass: `src/lib/research/profiles/align.ts`
-- Export helper: `src/lib/research/profiles/alignmentGeminiExport.ts`
+- Design: `docs/entity-alignment-design.md`

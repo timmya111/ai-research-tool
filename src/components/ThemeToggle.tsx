@@ -50,7 +50,9 @@ const DARK_VARS: Record<string, string> = {
 function applyTheme(theme: Theme) {
 	const root = document.documentElement;
 	root.classList.toggle('dark', theme === 'dark');
-	root.style.colorScheme = theme;
+	// Both palettes are navy; keep native controls/scrollbars on the dark scheme
+	// so light theme does not flash paper-white chrome into the left list.
+	root.style.colorScheme = 'dark';
 	const vars = theme === 'dark' ? DARK_VARS : LIGHT_VARS;
 	for (const [key, value] of Object.entries(vars)) {
 		root.style.setProperty(key, value);

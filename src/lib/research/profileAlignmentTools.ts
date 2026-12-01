@@ -371,7 +371,7 @@ export async function findProfileAlignmentsTool(args: FindProfileAlignmentsToolA
 			}
 		}
 
-		const limit = Math.max(1, Math.min(100, Math.floor(Number(args.limit ?? 20))));
+		const limit = Math.max(1, Math.min(250, Math.floor(Number(args.limit ?? 20))));
 		const offset = Math.max(0, Math.floor(Number(args.offset ?? 0)));
 		const sort: AlignmentScoreSort =
 			String(args.sort || '').trim() === 'score_asc' ? 'score_asc' : 'score_desc';
@@ -420,6 +420,9 @@ export async function findProfileAlignmentsTool(args: FindProfileAlignmentsToolA
 					evidence: a.evidence.slice(0, 8),
 				}));
 
+		const nextOffset = offset + alignments.length;
+		const hasMore = nextOffset < res.total;
+
 		return {
 			ok: true,
 			result: {
@@ -438,11 +441,55 @@ export async function findProfileAlignmentsTool(args: FindProfileAlignmentsToolA
 				},
 				total: res.total,
 				returned: alignments.length,
+				hasMore,
+				nextOffset: hasMore ? nextOffset : null,
 				alignments,
 				...(includeRules ? { scoringRules: buildAlignmentScoringRulesBrief() } : {}),
-				hint: 'For cloud Gemini paste, curl GET /api/gemini/alignments (defaults lowest-% first). Local MCP can call this tool with sort=score_asc, orderMode=score_only, includeRules=true.',
+				hint:
+					'Chunk with limit/offset (max 250). Cloud Gemini: GET /api/gemini/alignments via tunnel (?summary=1 then follow nextUrl). Triage: triage_profile_alignment or POST /api/gemini/alignments.',
 			},
 		};
+	} catch (error: unknown) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { ok: false, result: { ok: false, error: message } };
+	}
+}
+
+export type TriageProfileAlignmentToolArgs = {
+	action: string;
+	id?: string;
+	keepId?: string;
+	mergeId?: string;
+	preferKeep?: boolean;
+	force?: boolean;
+	autoMerge?: boolean;
+	dryRun?: boolean;
+	note?: string;
+};
+
+export async function triageProfileAlignmentTool(args: TriageProfileAlignmentToolArgs): Promise<{
+	ok: boolean;
+	result: Record<string, unknown>;
+}> {
+	try {
+		const { applyAlignmentTriageAction } = await import('@/lib/research/profiles/alignmentTriage');
+		const result = applyAlignmentTriageAction({
+			action: String(args.action || '') as
+				| 'accept'
+				| 'confirm'
+				| 'dismiss'
+				| 'merge'
+				| 'propose',
+			id: args.id != null ? String(args.id) : undefined,
+			keepId: args.keepId != null ? String(args.keepId) : undefined,
+			mergeId: args.mergeId != null ? String(args.mergeId) : undefined,
+			preferKeep: args.preferKeep,
+			force: args.force,
+			autoMerge: args.autoMerge,
+			dryRun: args.dryRun,
+			note: args.note != null ? String(args.note) : undefined,
+		});
+		return { ok: result.ok, result };
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
 		return { ok: false, result: { ok: false, error: message } };
