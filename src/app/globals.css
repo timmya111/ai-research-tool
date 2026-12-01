@@ -89,12 +89,19 @@
 	--term-user: #fb923c;
 	--term-asst: #2dd4bf;
 	--term-sys: #7dd3fc;
+	--term-font: var(--font-spline-sans-mono), ui-monospace, monospace;
+	--term-font-size: 13px;
+	--term-line-height: 1.45;
+	font-family: var(--term-font);
+	font-size: var(--term-font-size);
+	line-height: var(--term-line-height);
 	background:
 		linear-gradient(180deg, rgba(6, 16, 32, 0.92) 0%, rgba(2, 8, 15, 0.98) 100%);
 	box-shadow:
 		inset 0 0 0 1px rgba(59, 130, 246, 0.28),
 		inset 0 1px 0 rgba(94, 234, 212, 0.12);
 	color: var(--term-fg);
+	border-radius: 0;
 }
 
 .chat-term-titlebar {
@@ -120,16 +127,21 @@
 }
 
 .chat-term-empty {
-	font-family: var(--font-spline-sans-mono), ui-monospace, monospace;
+	font-family: var(--term-font);
+	font-size: var(--term-font-size);
+	line-height: var(--term-line-height);
 	color: var(--term-muted);
 	border: 1px dashed var(--term-line);
+	border-radius: 0;
 	padding: 0.75rem 0.9rem;
 }
 
 .chat-term-line {
-	font-family: var(--font-spline-sans-mono), ui-monospace, monospace;
+	font-family: var(--term-font);
+	font-size: var(--term-font-size);
+	line-height: var(--term-line-height);
 	border: 1px solid var(--term-line);
-	border-radius: 2px;
+	border-radius: 0;
 	background: var(--term-bg-elev);
 	padding: 0.55rem 0.7rem 0.65rem;
 	max-width: 100%;
@@ -193,8 +205,9 @@
 	background: rgba(8, 24, 40, 0.85);
 	color: #bae6fd;
 	padding: 0.15rem 0.45rem;
+	font-family: var(--term-font);
 	font-size: 11px;
-	border-radius: 2px;
+	border-radius: 0;
 }
 
 .chat-term-doc-icon {
@@ -251,8 +264,9 @@
 	border: 1px solid rgba(94, 234, 212, 0.25);
 	background: rgba(2, 12, 20, 0.9);
 	color: #5eead4;
-	border-radius: 2px;
+	border-radius: 0;
 	padding: 0.05rem 0.3rem;
+	font-family: var(--term-font);
 	font-size: 0.92em;
 }
 
@@ -283,7 +297,7 @@
 
 .chat-term .chat-md-table-wrap {
 	border: 1px solid var(--term-line);
-	border-radius: 2px;
+	border-radius: 0;
 	background: rgba(0, 0, 0, 0.25);
 }
 
@@ -306,7 +320,7 @@
 	border: 1px solid rgba(45, 212, 191, 0.4);
 	background: rgba(45, 212, 191, 0.1);
 	color: #99f6e4;
-	border-radius: 2px;
+	border-radius: 0;
 	padding: 0.05rem 0.35rem;
 	font-size: 10px;
 	text-transform: none;
@@ -315,10 +329,100 @@
 
 .chat-term-chart {
 	border: 1px solid var(--term-line);
-	border-radius: 2px;
+	border-radius: 0;
 	background: #01060c;
 	overflow: hidden;
 	display: block;
+}
+
+/*
+  Bottom ask bar — same mono face/size as .chat-term, square corners,
+  prompt-row chrome so it reads as one AI chat terminal.
+*/
+.chat-term-composer {
+	--term-bg: #02080f;
+	--term-bg-elev: #061018;
+	--term-line: rgba(94, 234, 212, 0.22);
+	--term-line-strong: rgba(94, 234, 212, 0.45);
+	--term-fg: #c8d7e6;
+	--term-muted: #6b8499;
+	--term-font: var(--font-spline-sans-mono), ui-monospace, monospace;
+	--term-font-size: 13px;
+	--term-line-height: 1.45;
+	font-family: var(--term-font);
+	font-size: var(--term-font-size);
+	line-height: var(--term-line-height);
+	color: var(--term-fg);
+}
+
+.chat-term-composer-bar {
+	display: flex;
+	align-items: flex-end;
+	gap: 0.35rem;
+	min-height: 2.75rem;
+	border: 1px solid var(--term-line-strong);
+	border-radius: 0;
+	background: var(--term-bg);
+	box-shadow:
+		inset 0 0 0 1px rgba(59, 130, 246, 0.18),
+		0 -1px 0 rgba(94, 234, 212, 0.08);
+}
+
+.chat-term-composer-bar:focus-within {
+	border-color: rgba(45, 212, 191, 0.55);
+	box-shadow:
+		inset 0 0 0 1px rgba(45, 212, 191, 0.2),
+		0 0 0 1px rgba(45, 212, 191, 0.12);
+}
+
+.chat-term-composer-prompt {
+	flex-shrink: 0;
+	align-self: center;
+	padding-left: 0.65rem;
+	color: var(--term-user);
+	font-family: var(--term-font);
+	font-size: var(--term-font-size);
+	line-height: 1;
+	user-select: none;
+}
+
+.chat-term-composer-input {
+	field-sizing: content;
+	font-family: var(--term-font) !important;
+	font-size: var(--term-font-size) !important;
+	line-height: var(--term-line-height) !important;
+	letter-spacing: inherit;
+}
+
+.chat-term-composer-icon,
+.chat-term-composer-send {
+	border-radius: 0 !important;
+	font-family: var(--term-font);
+	font-size: var(--term-font-size);
+}
+
+.chat-term-composer-send {
+	background: rgba(45, 212, 191, 0.15);
+	border: 1px solid rgba(45, 212, 191, 0.4);
+	color: #99f6e4;
+	font-weight: 600;
+}
+
+.chat-term-composer-send:hover:not(:disabled) {
+	background: rgba(45, 212, 191, 0.28);
+	color: #ccfbf1;
+}
+
+.chat-term-composer-send:disabled {
+	background: transparent;
+	border-color: rgba(94, 234, 212, 0.15);
+	color: rgba(104, 132, 153, 0.7);
+}
+
+.chat-term-composer-chip {
+	border-radius: 0 !important;
+	font-family: var(--term-font);
+	font-size: 11px;
 }
 
 /*

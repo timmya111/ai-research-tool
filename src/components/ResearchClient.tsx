@@ -17,9 +17,9 @@ import {
 	type ComposerAttachHandle,
 } from '@/components/ComposerAttach';
 import KnowledgePanel from '@/components/KnowledgePanel';
-import ThemeToggle from '@/components/ThemeToggle';
-import OllamaStatusBar from '@/components/OllamaStatusBar';
+import AsciiOptionsPanel from '@/components/AsciiOptionsPanel';
 import SlashCommandMenu from '@/components/SlashCommandMenu';
+import ThemeToggle from '@/components/ThemeToggle';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { parseCanvasSnapshotJson } from '@/lib/research/canvasSnapshot';
 import {
@@ -29,31 +29,24 @@ import {
 } from '@/lib/research/captureCanvasSnapshotClient';
 import { getFinraAppOrigin } from '@/lib/research/finraApp';
 import {
+	attachmentIcon,
+	splitUserAttachments,
+	TerminalPlain,
+} from '@/lib/research/chatTerminal';
+import {
 	DEFAULT_RESEARCH_MODEL,
 	filterFreeLocalOllamaModels,
 	PREFERRED_CHAT_MODELS,
 } from '@/lib/research/ollama';
 import { isResearchChatModel, RESEARCH_AUTO_MODEL } from '@/lib/research/orchestrator';
 import {
-	attachmentIcon,
-	splitUserAttachments,
-	TerminalPlain,
-} from '@/lib/research/chatTerminal';
-import {
 	filterSlashCommands,
 	isSlashDraft,
 	STATIC_SLASH_COMMANDS,
 	type SlashCommand,
 } from '@/lib/research/slashCommands';
-import type {
-	SuggestedExample,
-	SuggestedExampleGroups,
-} from '@/lib/research/suggestedExamples';
 import {
-	CHIP,
-	CHIP_ACCENT,
 	CONTROL_BTN,
-	CONTROL_INPUT,
 	INNER_SURFACE,
 	NOTICE_STRIP,
 	PANEL_BG,
@@ -102,13 +95,11 @@ type StatusPayload = {
 	};
 };
 
-const BRYAN_PROJECT_NAME = 'Bryan County';
-const SEISMIC_PROJECT_NAME = 'OK TX Seismic';
-const TORNADO_PROJECT_NAME = 'OK TX Tornadoes';
-const RESEARCH_DRIVE_PROJECT_NAME = 'Research Drive';
 const ChatMarkdown = dynamic(() => import('@/components/ChatMarkdown'), {
 	loading: () => null,
 });
+
+const CHAT_MAX = 'max-w-[820px]';
 
 const LS_REMEMBER = 'research.persistChat';
 const LS_FETCHES = 'research.persistFetches';
@@ -209,7 +200,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const chatScrollRef = useRef<HTMLDivElement | null>(null);
-	/** Knowledge + options drawer opened from the icon under Ask. */
+	/** Knowledge + ASCII options drawer (⚙ in top bar). */
 	/** Always starts closed; not restored from localStorage. */
 	const [controlsOpen, setControlsOpen] = useState(false);
 	const [toolTrace, setToolTrace] = useState<unknown[] | null>(null);
@@ -249,31 +240,10 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		toolTrace: unknown[];
 	} | null>(null);
 	const [savingFetches, setSavingFetches] = useState(false);
-	const [suggestedExamples, setSuggestedExamples] = useState<SuggestedExampleGroups | null>(null);
-	const [suggestedExamplesError, setSuggestedExamplesError] = useState<string | null>(null);
 	/** Highlighted row in the `/` slash-command menu. */
 	const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
 	const askTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 	const liveWindowRef = useRef<Window | null>(null);
-
-	useEffect(() => {
-		if (!controlsOpen || suggestedExamples) return;
-		let cancelled = false;
-		void import('@/lib/research/suggestedExamples')
-			.then((module) => {
-				if (!cancelled) setSuggestedExamples(module.suggestedExamples);
-			})
-			.catch((cause: unknown) => {
-				if (!cancelled) {
-					setSuggestedExamplesError(
-						cause instanceof Error ? cause.message : String(cause),
-					);
-				}
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [controlsOpen, suggestedExamples]);
 
 	const toggleControls = useCallback(() => {
 		setControlsOpen((prev) => !prev);
@@ -939,58 +909,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		status,
 	]);
 
-	const applyBryanExample = useCallback(
-		async (example: SuggestedExample) => {
-			if (busy) return;
-			setError(null);
-			const wantedName = example.projectName || BRYAN_PROJECT_NAME;
-			let activeId: string | null = projectId;
-			try {
-				const res = await fetch('/api/knowledge/projects', { cache: 'no-store' });
-				const data = await res.json();
-				const list = Array.isArray(data?.projects) ? data.projects : [];
-				const wanted = list.find(
-					(p: { name?: string }) => String(p?.name || '') === wantedName,
-				) as { id?: string } | undefined;
-				if (wanted?.id) {
-					activeId = wanted.id;
-					setProjectId(wanted.id);
-					try {
-						window.localStorage.setItem('research.activeProjectId', wanted.id);
-					} catch {
-						/* ignore */
-					}
-				} else if (wantedName === SEISMIC_PROJECT_NAME) {
-					setError(
-						`Knowledge project "${SEISMIC_PROJECT_NAME}" not found. Run pnpm seismic:download && pnpm seismic:ingest.`,
-					);
-					return;
-				} else if (wantedName === TORNADO_PROJECT_NAME) {
-					setError(
-						`Knowledge project "${TORNADO_PROJECT_NAME}" not found. Run pnpm tornado:download && pnpm tornado:ingest.`,
-					);
-					return;
-				} else if (wantedName === RESEARCH_DRIVE_PROJECT_NAME) {
-					setError(
-						`Knowledge project "${RESEARCH_DRIVE_PROJECT_NAME}" not found. Run pnpm research-drive:ocr && pnpm research-drive:ingest.`,
-					);
-					return;
-				}
-			} catch {
-				/* keep current project */
-			}
-			setRagAuto(true);
-			if (activeId) writeFlag(LS_RAG, activeId, true);
-			if (example.useCanvas) setAboutNodeGraph(true);
-			await ask(example.question, {
-				projectId: activeId,
-				ragAuto: true,
-				aboutNodeGraph: Boolean(example.useCanvas) || aboutNodeGraph,
-			});
-		},
-		[aboutNodeGraph, ask, busy, projectId],
-	);
-
 	const savePendingFetches = useCallback(async () => {
 		if (!fetchToast || !projectId || savingFetches) return;
 		setSavingFetches(true);
@@ -1053,6 +971,21 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 
 	const togglesDisabled = !projectId || busy;
 
+	const ollamaLine =
+		status == null
+			? 'ollama · checking…'
+			: status.ok
+				? `ollama ok · ${status.models?.length || 0} free models`
+				: `ollama unreachable · ${status.error || 'unknown'}`;
+
+	const lastRouteLine = lastRoute?.model
+		? lastRoute.pipeline === 'multi'
+			? `last · multi → ${(lastRoute.workers || []).map((w) => `${w.role}:${w.model}`).join(' + ')} → merge:${lastRoute.mergeModel || lastRoute.model}`
+			: lastRoute.mode === 'auto'
+				? `last · auto → ${lastRoute.model}${lastRoute.reason ? ` · ${lastRoute.reason}` : ''}`
+				: `last · ${lastRoute.model}${lastRoute.reason ? ` · ${lastRoute.reason}` : ''}`
+		: null;
+
 	useEffect(() => {
 		const el = chatScrollRef.current;
 		if (!el) return;
@@ -1068,57 +1001,67 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		return () => window.removeEventListener('keydown', onKey);
 	}, [controlsOpen]);
 
+	const canSend =
+		!busy &&
+		!attachBusy &&
+		sessionReady &&
+		(Boolean(question.trim()) || pendingAttachments.length > 0);
+
 	const askForm = (
 		<form
 			onSubmit={(e) => {
 				e.preventDefault();
 				void ask();
 			}}
-			className={`relative mx-auto flex w-full max-w-[920px] flex-col gap-2 ${
-				dragOverAsk ? 'rounded-lg ring-2 ring-[#3b82f6] ring-offset-2 ring-offset-[var(--app-ask-bar-bg)]' : ''
+			className={`chat-term-composer relative mx-auto w-full ${
+				dragOverAsk ? 'outline outline-1 outline-[#2dd4bf]/70 outline-offset-2' : ''
 			}`}
 			{...askDropHandlers}
 		>
+			<ComposerAttach
+				ref={attachRef}
+				projectId={projectId}
+				disabled={busy || !sessionReady}
+				hideButton
+				onAttached={onAttachedToAsk}
+				onBusyChange={setAttachBusy}
+				onError={(message) => {
+					setError(message);
+				}}
+			/>
 			{dragOverAsk ? (
 				<div
 					aria-hidden="true"
-					className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-[#3b82f6] bg-[#0a1430]/88"
+					className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border border-dashed border-[#2dd4bf] bg-[#02080f]/92"
 				>
-					<p className="m-0 px-3 text-center text-sm font-semibold text-[#e8eeff]">
-						Drop to attach to this question
-						<span className="mt-1 block text-xs font-normal opacity-70">
-							Images are OCR’d · PDFs/text extracted · max {MAX_UPLOAD_LABEL}
+					<p className="m-0 px-3 text-center font-mono text-[13px] text-[#99f6e4]">
+						drop → attach
+						<span className="mt-1 block text-[11px] font-normal text-[#6b8499]">
+							OCR / extract · max {MAX_UPLOAD_LABEL}
 						</span>
 					</p>
 				</div>
 			) : null}
 			{pendingAttachments.length > 0 || attachBusy ? (
-				<div className="flex flex-wrap items-center gap-1.5">
+				<div className="mb-2 flex flex-wrap items-center gap-1.5">
 					{attachBusy ? (
-						<span className="rounded-md border border-[#3b82f6]/35 bg-[#3b82f6]/15 px-2 py-1 text-[11px] text-[#e8eeff]">
-							Analyzing / OCR…
+						<span className="chat-term-composer-chip border border-[#2dd4bf]/35 bg-[#2dd4bf]/10 px-2 py-0.5 text-[#99f6e4]">
+							analyzing…
 						</span>
 					) : null}
 					{pendingAttachments.map((a, idx) => (
 						<span
 							key={`${a.fileName}-${idx}`}
-							className="inline-flex max-w-full items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-950/50 px-2 py-1 text-[11px] text-emerald-100"
+							className="chat-term-composer-chip inline-flex max-w-full items-center gap-1 border border-[#7dd3fc]/35 bg-[#061018] px-2 py-0.5 text-[#bae6fd]"
 							title={a.analysisSummary || a.extractedText?.slice(0, 240) || a.fileName}
 						>
 							<span className="truncate">
-								📎 {a.title || a.fileName}
-								{a.analysisKind === 'ocr'
-									? ' · OCR'
-									: a.analysisKind === 'pdf_text'
-										? ' · PDF'
-										: a.analysisKind === 'plain_text'
-											? ' · text'
-											: ''}
+								{attachmentIcon(a.fileName)} {a.title || a.fileName}
 							</span>
 							<button
 								type="button"
 								aria-label={`Remove ${a.title || a.fileName}`}
-								className="shrink-0 cursor-pointer rounded px-0.5 opacity-70 hover:opacity-100"
+								className="shrink-0 cursor-pointer border-0 bg-transparent px-0.5 text-[13px] leading-none opacity-70 hover:opacity-100"
 								onClick={() => removePendingAttachment(idx)}
 							>
 								×
@@ -1127,129 +1070,119 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					))}
 				</div>
 			) : null}
-			<div className="relative flex w-full items-end gap-2">
-				<div className="relative min-w-0 flex-1">
-					{slashMenuOpen ? (
-						<SlashCommandMenu
-							items={slashItems}
-							selectedIndex={slashSelectedIndex}
-							onSelectIndex={setSlashSelectedIndex}
-							onChoose={runSlashCommand}
-						/>
-					) : null}
-					<textarea
-						ref={askTextareaRef}
-						value={question}
-						onChange={(e) => setQuestion(e.target.value)}
-						placeholder={`Ask… type / for quick commands · drag image/PDF (OCR, max ${MAX_UPLOAD_LABEL})`}
-						rows={2}
-						disabled={busy || !sessionReady}
-						aria-autocomplete="list"
-						aria-controls={slashMenuOpen ? 'slash-command-listbox' : undefined}
-						aria-activedescendant={
-							slashMenuOpen && slashItems[slashSelectedIndex]
-								? `slash-cmd-${slashItems[slashSelectedIndex].id}`
-								: undefined
-						}
-						className={`max-h-40 min-h-[52px] w-full resize-y p-2.5 font-[inherit] ${CONTROL_INPUT}`}
-						onKeyDown={(e) => {
-							if (slashMenuOpen) {
-								if (e.key === 'ArrowDown') {
-									e.preventDefault();
-									if (!slashItems.length) return;
-									setSlashSelectedIndex((i) => (i + 1) % slashItems.length);
-									return;
-								}
-								if (e.key === 'ArrowUp') {
-									e.preventDefault();
-									if (!slashItems.length) return;
-									setSlashSelectedIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
-									return;
-								}
-								if (e.key === 'Escape') {
-									e.preventDefault();
-									setQuestion('');
-									return;
-								}
-								if (e.key === 'Enter' && !e.shiftKey) {
-									e.preventDefault();
-									const cmd = slashItems[slashSelectedIndex];
-									if (cmd) runSlashCommand(cmd);
-									return;
-								}
-								if (e.key === 'Tab' && slashItems[slashSelectedIndex]) {
-									e.preventDefault();
-									runSlashCommand(slashItems[slashSelectedIndex]);
-									return;
-								}
+			<div className="chat-term-composer-bar relative">
+				{slashMenuOpen ? (
+					<SlashCommandMenu
+						items={slashItems}
+						selectedIndex={slashSelectedIndex}
+						onSelectIndex={setSlashSelectedIndex}
+						onChoose={runSlashCommand}
+					/>
+				) : null}
+				<span className="chat-term-composer-prompt" aria-hidden>
+					❯
+				</span>
+				<button
+					type="button"
+					aria-label={`Attach file (max ${MAX_UPLOAD_LABEL})`}
+					title={`Attach · max ${MAX_UPLOAD_LABEL}`}
+					disabled={busy || !sessionReady || attachBusy}
+					onClick={() => attachRef.current?.openFilePicker()}
+					className="chat-term-composer-icon mb-1 ml-0.5 flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-transparent text-[#6b8499] hover:border-[#2dd4bf]/30 hover:text-[#99f6e4] disabled:opacity-40"
+				>
+					+
+				</button>
+				<textarea
+					ref={askTextareaRef}
+					value={question}
+					onChange={(e) => setQuestion(e.target.value)}
+					placeholder="ask…  (/ for commands)"
+					rows={1}
+					disabled={busy || !sessionReady}
+					aria-autocomplete="list"
+					aria-controls={slashMenuOpen ? 'slash-command-listbox' : undefined}
+					aria-activedescendant={
+						slashMenuOpen && slashItems[slashSelectedIndex]
+							? `slash-cmd-${slashItems[slashSelectedIndex].id}`
+							: undefined
+					}
+					className="chat-term-composer-input max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent py-2.5 pr-1 text-[#c8d7e6] outline-none placeholder:text-[#6b8499]"
+					onKeyDown={(e) => {
+						if (slashMenuOpen) {
+							if (e.key === 'ArrowDown') {
+								e.preventDefault();
+								if (!slashItems.length) return;
+								setSlashSelectedIndex((i) => (i + 1) % slashItems.length);
+								return;
+							}
+							if (e.key === 'ArrowUp') {
+								e.preventDefault();
+								if (!slashItems.length) return;
+								setSlashSelectedIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
+								return;
+							}
+							if (e.key === 'Escape') {
+								e.preventDefault();
+								setQuestion('');
+								return;
 							}
 							if (e.key === 'Enter' && !e.shiftKey) {
 								e.preventDefault();
-								void ask();
+								const cmd = slashItems[slashSelectedIndex];
+								if (cmd) runSlashCommand(cmd);
+								return;
 							}
-						}}
-						onPaste={(e) => {
-							const items = e.clipboardData?.files;
-							if (items && items.length > 0) {
+							if (e.key === 'Tab' && slashItems[slashSelectedIndex]) {
 								e.preventDefault();
-								void attachRef.current?.uploadFiles(items);
+								runSlashCommand(slashItems[slashSelectedIndex]);
+								return;
 							}
-						}}
-					/>
-				</div>
-				<div className="flex flex-col items-center gap-1.5">
-					<ComposerAttach
-						ref={attachRef}
-						projectId={projectId}
-						disabled={busy || !sessionReady}
-						hideButton
-						onAttached={onAttachedToAsk}
-						onBusyChange={setAttachBusy}
-						onError={(message) => {
-							setError(message);
-						}}
-					/>
-					<button
-						type="submit"
-						disabled={
-							busy ||
-							attachBusy ||
-							!sessionReady ||
-							(!question.trim() && pendingAttachments.length === 0)
 						}
-						className={`min-h-[36px] min-w-[64px] cursor-pointer px-2.5 py-1.5 text-sm disabled:cursor-wait ${PRIMARY_BTN}`}
-					>
-						{busy ? '…' : attachBusy ? 'OCR' : 'Ask'}
-					</button>
-					<button
-						type="button"
-						aria-label={controlsOpen ? 'Hide control panel' : 'Open control panel'}
-						aria-expanded={controlsOpen}
-						aria-controls="research-chat-controls"
-						title="Knowledge, options & suggested questions"
-						onClick={toggleControls}
-						className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border text-base leading-none ${
-							controlsOpen
-								? 'border-[#F97316]/55 bg-[#F97316]/20 text-[#FFEDD5]'
-								: 'border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'
-						}`}
-					>
-						⚙
-					</button>
-				</div>
+						if (e.key === 'Enter' && !e.shiftKey) {
+							e.preventDefault();
+							void ask();
+						}
+					}}
+					onPaste={(e) => {
+						const items = e.clipboardData?.files;
+						if (items && items.length > 0) {
+							e.preventDefault();
+							void attachRef.current?.uploadFiles(items);
+						}
+					}}
+					onInput={(e) => {
+						const el = e.currentTarget;
+						el.style.height = 'auto';
+						el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+					}}
+				/>
+				<button
+					type="submit"
+					aria-label={busy ? 'Sending' : 'Send'}
+					disabled={!canSend}
+					className="chat-term-composer-send mb-1 mr-1 flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center disabled:cursor-not-allowed"
+				>
+					{busy || attachBusy ? (
+						<span className="opacity-80">…</span>
+					) : (
+						<span aria-hidden className="leading-none">
+							↵
+						</span>
+					)}
+				</button>
 			</div>
 		</form>
 	);
 
 	const chatPanel = (
 		<section
-			className={`chat-term relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#1e3a8a]/50 dark:border-[#3b82f6]/35`}
+			className="chat-term relative flex min-h-0 flex-1 flex-col overflow-hidden"
 			{...chatDropHandlers}
 		>
 			{dragOverChat ? (
 				<div
 					aria-hidden="true"
-					className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[inherit] border-2 border-dashed border-[#2dd4bf] bg-[#02080f]/90"
+					className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-[#2dd4bf] bg-[#02080f]/90"
 				>
 					<p className="m-0 px-4 text-center font-mono text-sm text-[#99f6e4]">
 						drop → attach to next prompt
@@ -1259,49 +1192,21 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					</p>
 				</div>
 			) : null}
-			<div className="chat-term-titlebar flex shrink-0 items-center justify-between gap-2 px-3 py-2">
-				<div className="min-w-0">
-					<p className="m-0 flex items-center gap-2 font-mono text-[11px] tracking-wide text-[#99f6e4]">
-						<span className="chat-term-titlebar-dot" aria-hidden />
-						<span>Q&amp;A · terminal</span>
-					</p>
-					{sessionReady && history.length > 0 ? (
-						<p className="m-0 truncate font-mono text-[10px] text-[#6b8499]">
-							{history.length} line{history.length === 1 ? '' : 's'} · durable context until new session
-							{sessionMeta?.createdAt
-								? ` · ${new Date(sessionMeta.createdAt).toLocaleString()}`
-								: ''}
-						</p>
-					) : sessionReady ? (
-						<p className="m-0 font-mono text-[10px] text-[#6b8499]">
-							ready · type / for commands · drop docs onto the ask bar
-						</p>
-					) : (
-						<p className="m-0 font-mono text-[10px] text-[#6b8499]">loading session…</p>
-					)}
-				</div>
-				<div className="flex shrink-0 items-center gap-1.5">
-					<button
-						type="button"
-						onClick={() => void startNewSession()}
-						disabled={busy || !sessionReady}
-						title="Clear the chat and start a fresh session (current history is archived on disk)"
-						className={`cursor-pointer px-2 py-1 font-mono text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${CONTROL_BTN}`}
-					>
-						New session
-					</button>
-				</div>
-			</div>
 			<div
 				ref={chatScrollRef}
-				className={`chat-term-body flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 py-2.5${isPopup ? ' chat-popup-scroll' : ''}`}
+				className={`chat-term-body flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-3${isPopup ? ' chat-popup-scroll' : ''}`}
 			>
 				{history.length === 0 ? (
-					<pre className="chat-term-empty m-0 whitespace-pre-wrap font-mono text-[12px] leading-relaxed">
-						{sessionReady
-							? `$ waiting for input_\n# drag image/PDF onto ask bar (max ${MAX_UPLOAD_LABEL})\n# / for quick commands · Auto-retrieve for local corpus Q&A`
-							: '$ loading saved chat session…'}
-					</pre>
+					<div className="flex flex-1 flex-col items-center justify-center px-4 py-10 text-center">
+						<p className="m-0 font-mono text-[13px] tracking-tight text-[#99f6e4]">
+							$ research-chat
+						</p>
+						<pre className="chat-term-empty mt-3 max-w-md whitespace-pre-wrap text-left">
+							{sessionReady
+								? `# type below · / for commands\n# drop PDF/image (max ${MAX_UPLOAD_LABEL})\n# ⚙ opens ASCII options + knowledge`
+								: '# loading saved chat session…'}
+						</pre>
+					</div>
 				) : (
 					history.map((turn, index) => {
 						const userParts =
@@ -1391,101 +1296,112 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 
 	return (
 		<div className={`flex h-dvh flex-col overflow-hidden ${PANEL_BG}`}>
-		<main
-			className={`mx-auto flex min-h-0 w-full max-w-[920px] flex-1 flex-col px-4 ${PANEL_BG} ${
-				isPopup ? 'pt-2' : 'pt-4'
-			}`}
-		>
-			{isPopup ? null : (
-				<header className="mb-4">
-					<div className="flex flex-wrap items-center justify-between gap-3">
-						<p className="m-0 text-[13px] opacity-70">local only · Ollama</p>
-						<div className="flex items-center gap-2">
-							<Link
-								href="/dashboard"
-								className={`px-2.5 py-1 text-xs font-semibold no-underline ${CONTROL_BTN}`}
-								title="Architecture, live health, and config knobs"
-							>
-								Dashboard
-							</Link>
-							<Link
-								href="/profiles"
-								className={`px-2.5 py-1 text-xs font-semibold no-underline ${CONTROL_BTN}`}
-							>
-								Profiles &amp; Alignment
-								{status?.profiles?.totalProfiles != null
-									? ` (${status.profiles.totalProfiles.toLocaleString()})`
-									: ''}{' '}
-								→
-							</Link>
-							<ThemeToggle />
-						</div>
-					</div>
-					<h1 className="my-1.5 text-[24px] font-semibold tracking-tight">AI Research Tool</h1>
-					<p className="m-0 max-w-4xl text-xs leading-relaxed opacity-80">
-						Query local <strong>Bryan County</strong> OKCountyRecords filings (2016→current): grantor, grantee,
-						legal, book/pages, charts, and detail URLs. Connect the <strong>FINRA/SEC canvas</strong> and use{' '}
-						<strong>CRD ↔ deed / unclaimed names</strong> to hunt shared name patterns. Select the Bryan
-						project, turn on <strong>Auto-retrieve</strong>, then pick a suggested question below.
-					</p>
-				</header>
-			)}
-
-			<div className="shrink-0">
-				<OllamaStatusBar />
-			</div>
-
-			{fetchToast ? (
-				<section className={`mb-4 flex flex-wrap items-center gap-3 px-3 py-2.5 text-sm ${NOTICE_STRIP}`}>
-					<span className="font-semibold">
-						Save {fetchToast.count} successful fetch{fetchToast.count === 1 ? '' : 'es'} to this project?
-					</span>
-					<button
-						type="button"
-						onClick={() => void savePendingFetches()}
-						disabled={savingFetches || !projectId}
-						className={`cursor-pointer px-2.5 py-1 text-xs ${PRIMARY_BTN}`}
-					>
-						{savingFetches ? 'Saving…' : 'Save fetches'}
-					</button>
-					<button
-						type="button"
-						onClick={() => setFetchToast(null)}
-						disabled={savingFetches}
-						className={`cursor-pointer px-2.5 py-1 text-xs ${CONTROL_BTN}`}
-					>
-						Dismiss
-					</button>
-				</section>
-			) : null}
-
-			<div className="flex min-h-0 flex-1 flex-col pt-2">
-				{chatPanel}
-			</div>
-
-			<div
-				className={`relative z-50 shrink-0 border-t px-4 pt-3 backdrop-blur ${PANEL_DIVIDER}`}
-				style={{
-					paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))',
-					background: 'var(--app-ask-bar-bg)',
-					boxShadow: 'var(--app-ask-bar-shadow)',
-				}}
-				{...askDropHandlers}
+			<header
+				className={`mx-auto flex w-full ${CHAT_MAX} shrink-0 items-center justify-between gap-2 px-4 pt-2.5 pb-1.5`}
 			>
+				<div className="flex min-w-0 items-center gap-2.5">
+					<span className="chat-term-titlebar-dot shrink-0" title="Active" aria-hidden />
+					<div className="min-w-0">
+						<p className="m-0 truncate font-mono text-[13px] font-semibold tracking-tight text-[#e8eeff]">
+							AI Research
+						</p>
+						<p className="m-0 truncate font-mono text-[10px] text-[#6b8499]">
+							{sessionReady
+								? history.length
+									? `${history.length} line${history.length === 1 ? '' : 's'} · / commands`
+									: 'local · / for commands'
+								: 'loading…'}
+						</p>
+					</div>
+				</div>
+				<div className="flex shrink-0 items-center gap-1.5">
+					<Link
+						href="/dashboard"
+						className="border border-[#2dd4bf]/30 bg-[#061018] px-2.5 py-1 font-mono text-[11px] text-[#99f6e4] no-underline hover:border-[#2dd4bf]/55 hover:bg-[#0a1824]"
+						title="Architecture, live health, and config knobs"
+					>
+						Dashboard
+					</Link>
+					{isPopup ? null : (
+						<Link
+							href="/profiles"
+							className="border border-[#2dd4bf]/30 bg-[#061018] px-2.5 py-1 font-mono text-[11px] text-[#99f6e4] no-underline hover:border-[#2dd4bf]/55 hover:bg-[#0a1824]"
+						>
+							Profiles
+							{status?.profiles?.totalProfiles != null
+								? ` (${status.profiles.totalProfiles.toLocaleString()})`
+								: ''}
+						</Link>
+					)}
+					<button
+						type="button"
+						onClick={() => void startNewSession()}
+						disabled={busy || !sessionReady}
+						title="New session"
+						className="cursor-pointer border border-[#2dd4bf]/30 bg-[#061018] px-2 py-1 font-mono text-[11px] text-[#99f6e4] hover:border-[#2dd4bf]/55 disabled:opacity-40"
+					>
+						New
+					</button>
+					<button
+						type="button"
+						aria-label={controlsOpen ? 'Hide options' : 'Open options'}
+						aria-expanded={controlsOpen}
+						aria-controls="research-chat-controls"
+						title="Knowledge + ASCII options"
+						onClick={toggleControls}
+						className={`flex h-7 w-7 cursor-pointer items-center justify-center border font-mono text-sm leading-none ${
+							controlsOpen
+								? 'border-[#F97316]/55 bg-[#F97316]/20 text-[#FFEDD5]'
+								: 'border-[#2dd4bf]/30 bg-[#061018] text-[#99f6e4] hover:border-[#2dd4bf]/55'
+						}`}
+					>
+						⚙
+					</button>
+					<ThemeToggle />
+				</div>
+			</header>
+
+			<main className={`relative mx-auto flex min-h-0 w-full ${CHAT_MAX} flex-1 flex-col px-3 ${PANEL_BG}`}>
+				{fetchToast ? (
+					<section className={`mb-2 flex flex-wrap items-center gap-3 px-3 py-2 font-mono text-sm ${NOTICE_STRIP}`}>
+						<span className="font-semibold">
+							Save {fetchToast.count} successful fetch{fetchToast.count === 1 ? '' : 'es'}?
+						</span>
+						<button
+							type="button"
+							onClick={() => void savePendingFetches()}
+							disabled={savingFetches || !projectId}
+							className={`cursor-pointer px-2.5 py-1 text-xs ${PRIMARY_BTN}`}
+						>
+							{savingFetches ? 'Saving…' : 'Save fetches'}
+						</button>
+						<button
+							type="button"
+							onClick={() => setFetchToast(null)}
+							disabled={savingFetches}
+							className={`cursor-pointer px-2.5 py-1 text-xs ${CONTROL_BTN}`}
+						>
+							Dismiss
+						</button>
+					</section>
+				) : null}
+
+				<div className="flex min-h-0 flex-1 flex-col">{chatPanel}</div>
+
 				{controlsOpen ? (
 					<div
 						id="research-chat-controls"
-						className={`absolute inset-x-0 bottom-full z-40 mx-auto mb-2 max-h-[min(62vh,720px)] w-full max-w-[920px] overflow-y-auto rounded-lg border px-3 py-3 shadow-2xl ${PANEL_OUTLINE} ${PANEL_BG}${isPopup ? ' chat-popup-scroll' : ''}`}
+						className={`absolute inset-x-3 bottom-[5.5rem] z-40 max-h-[min(58vh,680px)] overflow-y-auto border border-[#2dd4bf]/35 bg-[#02080f] px-3 py-3 text-[#c8d7e6] shadow-2xl${isPopup ? ' chat-popup-scroll' : ''}`}
 						style={{ boxShadow: 'var(--app-ask-bar-shadow)' }}
 					>
 						<div className="mb-2 flex items-center justify-between gap-2">
-							<p className="m-0 text-sm font-semibold text-[#e8eeff]">Control panel</p>
+							<pre className="m-0 font-mono text-[11px] text-[#99f6e4]">┌─ control panel ─┐</pre>
 							<button
 								type="button"
 								onClick={() => setControlsOpen(false)}
-								className={`cursor-pointer px-2 py-1 text-[11px] font-semibold ${CONTROL_BTN}`}
+								className={`cursor-pointer px-2 py-1 font-mono text-[11px] font-semibold ${CONTROL_BTN}`}
 							>
-								Close
+								[ close ]
 							</button>
 						</div>
 						<KnowledgePanel
@@ -1495,327 +1411,60 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 							refreshToken={knowledgeRefreshToken}
 							embedded
 						/>
-						<div className={`mt-3 space-y-3 border-t pt-3 ${PANEL_DIVIDER}`}>
-							<p className="m-0 text-sm font-semibold text-[#e8eeff]">Options &amp; suggested questions</p>
-
-					<section className={`space-y-2 px-3 py-2.5 ${NOTICE_STRIP}`}>
-						<p className="m-0 text-xs font-semibold text-[#e8eeff]">
-							Disk retention — toggles write research (including FINRA-related Q&amp;A) to local disk
-							under the active project
-							{status?.knowledge?.path ? (
-								<>
-									{' '}
-									(<code className="text-[0.95em]">{status.knowledge.path}</code>)
-								</>
-							) : null}
-							. Defaults stay off.
-						</p>
-						{!projectId ? (
-							<p className="m-0 text-xs opacity-80">
-								Select a project above to enable remember / save toggles.
-							</p>
-						) : null}
-						<div className="flex flex-wrap gap-x-4 gap-y-2">
-							<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
-								<input
-									type="checkbox"
-									checked={persistChat}
-									disabled={togglesDisabled}
-									onChange={(e) => {
-										const on = e.target.checked;
-										setPersistChat(on);
-										writeFlag(LS_REMEMBER, projectId, on);
-									}}
-									className="h-[15px] w-[15px]"
-								/>
-								<span>Remember answers</span>
-								<span className="font-normal opacity-70">save Q+A (+ tools) after each ask</span>
-							</label>
-							<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
-								<input
-									type="checkbox"
-									checked={persistFetches}
-									disabled={togglesDisabled}
-									onChange={(e) => {
-										const on = e.target.checked;
-										setPersistFetches(on);
-										writeFlag(LS_FETCHES, projectId, on);
-									}}
-									className="h-[15px] w-[15px]"
-								/>
-								<span>Save successful fetches</span>
-								<span className="font-normal opacity-70">index fetch_url bodies</span>
-							</label>
-							<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
-								<input
-									type="checkbox"
-									checked={ragAuto}
-									disabled={togglesDisabled}
-									onChange={(e) => {
-										const on = e.target.checked;
-										setRagAuto(on);
-										writeFlag(LS_RAG, projectId, on);
-									}}
-									className="h-[15px] w-[15px]"
-								/>
-								<span>Auto-retrieve</span>
-								<span className="font-normal opacity-70">inject local snippets before answering</span>
-							</label>
-						</div>
-					</section>
-
-					<label
-						className={`flex cursor-pointer select-none items-center gap-2.5 px-3 py-2.5 text-sm font-semibold ${
-							aboutNodeGraph ? 'border border-[#F97316]/45 bg-[#F97316]/15' : INNER_SURFACE
-						}`}
-					>
-						<input
-							type="checkbox"
-							checked={aboutNodeGraph}
-							onChange={(e) => setAboutNodeGraph(e.target.checked)}
-							disabled={busy}
-							className="h-4 w-4"
-						/>
-						<span>Question about node graph</span>
-						<span className="text-xs font-normal opacity-70">
-							{aboutNodeGraph
-								? 'Attaches live/pasted canvas · uses inspect_canvas_graph'
-								: 'Off · leave unchecked for CRD / firm roster / BrokerCheck'}
-						</span>
-					</label>
-
-					<section className={`flex flex-wrap items-center gap-3 p-3 ${INNER_SURFACE}`}>
-						<label className="flex cursor-pointer select-none items-center gap-2 text-[13px] font-semibold">
-							<input
-								type="checkbox"
-								checked={autoMode}
-								onChange={(e) => {
-									const on = e.target.checked;
+						<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
+							<AsciiOptionsPanel
+								persistChat={persistChat}
+								persistFetches={persistFetches}
+								ragAuto={ragAuto}
+								aboutNodeGraph={aboutNodeGraph}
+								autoMode={autoMode}
+								model={model}
+								preferredModels={preferredModels}
+								projectId={projectId}
+								busy={busy}
+								togglesDisabled={togglesDisabled}
+								showAdvancedModel={showAdvancedModel}
+								canvasInfo={canvasInfo}
+								ollamaLine={ollamaLine}
+								lastRouteLine={lastRouteLine}
+								showPaste={showPaste}
+								pastedJson={pastedJson}
+								onPersistChat={(on) => {
+									setPersistChat(on);
+									writeFlag(LS_REMEMBER, projectId, on);
+								}}
+								onPersistFetches={(on) => {
+									setPersistFetches(on);
+									writeFlag(LS_FETCHES, projectId, on);
+								}}
+								onRagAuto={(on) => {
+									setRagAuto(on);
+									writeFlag(LS_RAG, projectId, on);
+								}}
+								onAboutNodeGraph={setAboutNodeGraph}
+								onAutoMode={(on) => {
 									setAutoMode(on);
 									if (on) setShowAdvancedModel(false);
 								}}
-								disabled={busy}
-								className="h-[15px] w-[15px]"
-							/>
-							<span>Auto model</span>
-							<span className="font-normal opacity-70">
-								{autoMode ? 'one GPU-resident model, no planner swap' : 'manual override'}
-							</span>
-						</label>
-						{!autoMode || showAdvancedModel ? (
-							<label className="flex items-center gap-2">
-								<span className="text-[13px] opacity-80">Model</span>
-								<select
-									value={model}
-									onChange={(e) => {
-										setModel(e.target.value);
-										setAutoMode(false);
-									}}
-									disabled={busy}
-									className={`min-w-[180px] px-2 py-1.5 ${CONTROL_INPUT}`}
-								>
-									{preferredModels.map((m) => (
-										<option key={m} value={m}>
-											{m}
-										</option>
-									))}
-								</select>
-							</label>
-						) : (
-							<button
-								type="button"
-								onClick={() => {
-									setShowAdvancedModel(true);
+								onModel={(m) => {
+									setModel(m);
 									setAutoMode(false);
 								}}
-								disabled={busy}
-								className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
-							>
-								Advanced…
-							</button>
-						)}
-						<span className="text-[13px] opacity-75">
-							{status == null
-								? 'Checking Ollama…'
-								: status.ok
-									? `Ollama ok · ${status.models?.length || 0} free models`
-									: `Ollama unreachable: ${status.error || 'unknown error'}`}
-						</span>
-						<span className="text-[13px] opacity-75">{canvasInfo}</span>
-						{lastRoute?.model ? (
-							<span className="max-w-full text-xs opacity-85">
-								Last route:{' '}
-								{lastRoute.pipeline === 'multi'
-									? `Auto multi → ${(lastRoute.workers || []).map((w) => `${w.role}:${w.model}`).join(' + ')} → merge:${lastRoute.mergeModel || lastRoute.model}`
-									: lastRoute.mode === 'auto'
-										? `Auto → ${lastRoute.model}`
-										: lastRoute.model}
-								{lastRoute.reason ? ` · ${lastRoute.reason}` : ''}
-							</span>
-						) : null}
-						<button
-							type="button"
-							onClick={connectLiveGraph}
-							disabled={busy}
-							className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
-						>
-							Connect live graph
-						</button>
-						<button
-							type="button"
-							onClick={() => void refreshCanvasInfo()}
-							disabled={busy}
-							className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
-						>
-							Refresh canvas
-						</button>
-						<button
-							type="button"
-							onClick={() => setShowPaste((v) => !v)}
-							disabled={busy}
-							className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
-						>
-							{showPaste ? 'Hide paste' : 'Paste snapshot'}
-						</button>
-					</section>
-
-					{showPaste ? (
-						<section className={`p-3 ${INNER_SURFACE}`}>
-							<p className="mb-2 text-xs opacity-70">
-								Paste canvas snapshot JSON from the live app (Copy canvas for research), then Apply.
-							</p>
-							<textarea
-								value={pastedJson}
-								onChange={(e) => setPastedJson(e.target.value)}
-								rows={5}
-								placeholder='{"nodeCount":…,"nodes":[…],…}'
-								className={`mb-2 w-full resize-y p-2 font-mono text-xs ${CONTROL_INPUT}`}
+								onShowAdvancedModel={setShowAdvancedModel}
+								onConnectLiveGraph={connectLiveGraph}
+								onRefreshCanvas={() => void refreshCanvasInfo()}
+								onTogglePaste={() => setShowPaste((v) => !v)}
+								onPastedJson={setPastedJson}
+								onApplyPaste={applyPastedJson}
 							/>
-							<button
-								type="button"
-								onClick={applyPastedJson}
-								className={`cursor-pointer px-2.5 py-1.5 text-xs font-semibold ${CONTROL_BTN}`}
-							>
-								Apply pasted snapshot
-							</button>
-						</section>
-					) : null}
-
-					{!suggestedExamples ? (
-						<p
-							role={suggestedExamplesError ? 'alert' : 'status'}
-							className="m-0 px-3 py-3 text-xs opacity-70"
-						>
-							{suggestedExamplesError
-								? `Could not load suggested questions: ${suggestedExamplesError}`
-								: 'Loading suggested questions…'}
-						</p>
-					) : null}
-					<section className={`px-3 py-3 ${INNER_SURFACE}`}>
-						<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-							<p className="m-0 text-sm font-semibold text-[#e8eeff]">
-								Suggested research questions
-							</p>
-							<p className="m-0 text-[11px] opacity-70">
-								Click to ask · Auto-retrieve on · Bryan project · CRD chip also captures canvas
-							</p>
 						</div>
-						<div className="flex flex-wrap gap-2">
-							{suggestedExamples?.bryan.map((example) => (
-								<button
-									key={example.label}
-									type="button"
-									disabled={busy}
-									title={example.question}
-									onClick={() => void applyBryanExample(example)}
-									className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${
-										example.useCanvas ? CHIP_ACCENT : CHIP
-									}`}
-								>
-									{example.label}
-								</button>
-							))}
-						</div>
-						<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
-							<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-								<p className="m-0 text-sm font-semibold text-[#e8eeff]">
-									Oklahoma / Texas seismic (USGS)
-								</p>
-								<p className="m-0 text-[11px] opacity-70">
-									Select project <strong>OK TX Seismic</strong> · Auto-retrieve on · M≥2.5 since 2016
-								</p>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								{suggestedExamples?.seismic.map((example) => (
-									<button
-										key={example.label}
-										type="button"
-										disabled={busy}
-										title={example.question}
-										onClick={() => void applyBryanExample(example)}
-										className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
-									>
-										{example.label}
-									</button>
-								))}
-							</div>
-						</div>
-						<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
-							<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-								<p className="m-0 text-sm font-semibold text-[#e8eeff]">
-									Oklahoma / Texas tornadoes (SPC + NCEI)
-								</p>
-								<p className="m-0 text-[11px] opacity-70">
-									Select project <strong>OK TX Tornadoes</strong> · Auto-retrieve on · since 2016
-								</p>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								{suggestedExamples?.tornado.map((example) => (
-									<button
-										key={example.label}
-										type="button"
-										disabled={busy}
-										title={example.question}
-										onClick={() => void applyBryanExample(example)}
-										className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
-									>
-										{example.label}
-									</button>
-								))}
-							</div>
-						</div>
-						<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
-							<div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-								<p className="m-0 text-sm font-semibold text-[#e8eeff]">
-									Research Drive (OCR / family records)
-								</p>
-								<p className="m-0 text-[11px] opacity-70">
-									Selects project <strong>Research Drive</strong> · Auto-retrieve on · Ella Macek /
-									Fort Bend
-								</p>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								{suggestedExamples?.researchDrive.map((example) => (
-									<button
-										key={example.label}
-										type="button"
-										disabled={busy}
-										title={example.question}
-										onClick={() => void applyBryanExample(example)}
-										className={`max-w-full cursor-pointer px-2.5 py-1.5 text-left text-xs font-medium disabled:opacity-50 ${CHIP}`}
-									>
-										{example.label}
-									</button>
-								))}
-							</div>
-						</div>
-					</section>
-						</div>
-						<div className={`mt-3 space-y-2 border-t pt-3 ${PANEL_DIVIDER}`}>
+						<div className={`mt-3 space-y-2 border-t pt-3 font-mono text-[11px] ${PANEL_DIVIDER}`}>
 							{workerTraces && workerTraces.length > 0 ? (
-								<details className="mt-2">
-									<summary className="cursor-pointer">Worker traces ({workerTraces.length})</summary>
-									<pre className={`overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
+								<details>
+									<summary className="cursor-pointer text-[#99f6e4]">
+										worker traces ({workerTraces.length})
+									</summary>
+									<pre className={`mt-1 overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
 										{JSON.stringify(
 											(workerTraces as Array<Record<string, unknown>>).map((w) => ({
 												id: w.id,
@@ -1830,52 +1479,50 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 									</pre>
 								</details>
 							) : null}
-
 							{toolTrace && toolTrace.length > 0 ? (
-								<details className="mt-4">
-									<summary className="cursor-pointer">Tool trace ({toolTrace.length})</summary>
-									<pre className={`overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
+								<details>
+									<summary className="cursor-pointer text-[#99f6e4]">
+										tool trace ({toolTrace.length})
+									</summary>
+									<pre className={`mt-1 overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
 										{JSON.stringify(toolTrace, null, 2)}
 									</pre>
 								</details>
 							) : null}
-
-
 						</div>
 					</div>
 				) : null}
-				{uploadIndicator ? (
-					<div
-						role="status"
-						aria-live="polite"
-						className="mx-auto mb-2 flex w-full max-w-[920px] items-start justify-between gap-3 rounded-md border border-emerald-400/35 bg-emerald-950/60 px-3 py-2 text-xs text-emerald-100"
-					>
-						<div>
-							<p className="m-0 font-semibold">
-								Ready for this question: {uploadIndicator.title || `${uploadIndicator.count} file${uploadIndicator.count === 1 ? '' : 's'}`}
-								{uploadIndicator.count > 1 ? ` (+${uploadIndicator.count - 1} more)` : ''}
-							</p>
-							<p className="m-0 mt-0.5 opacity-85">
-								OCR / text extract is attached as context for your next Ask
-								{projectId ? ' (also saved to the knowledge project when selected)' : ''}.
-							</p>
-						</div>
-						<button
-							type="button"
-							aria-label="Dismiss upload confirmation"
-							onClick={() => setUploadIndicator(null)}
-							className="shrink-0 cursor-pointer rounded px-1 text-base leading-none opacity-75 hover:opacity-100"
+
+				<div
+					className="relative z-50 shrink-0 px-0 pt-2"
+					style={{ paddingBottom: 'calc(0.85rem + env(safe-area-inset-bottom))' }}
+				>
+					{uploadIndicator ? (
+						<div
+							role="status"
+							aria-live="polite"
+							className="mb-2 flex w-full items-start justify-between gap-3 border border-[#2dd4bf]/30 bg-[#02080f] px-3 py-2 font-mono text-[13px] text-[#c8d7e6]"
 						>
-							×
-						</button>
-					</div>
-				) : null}
-				{error ? (
-					<p className="mx-auto mb-2 max-w-[920px] text-sm text-rose-300">{error}</p>
-				) : null}
-				{askForm}
-			</div>
-		</main>
+							<div>
+								<p className="m-0">
+									ready: {uploadIndicator.title || `${uploadIndicator.count} file${uploadIndicator.count === 1 ? '' : 's'}`}
+								</p>
+								<p className="m-0 mt-0.5 text-[11px] text-[#6b8499]">attached for next prompt</p>
+							</div>
+							<button
+								type="button"
+								aria-label="Dismiss"
+								onClick={() => setUploadIndicator(null)}
+								className="shrink-0 cursor-pointer border-0 bg-transparent px-1 text-[13px] leading-none text-[#6b8499] hover:text-[#99f6e4]"
+							>
+								×
+							</button>
+						</div>
+					) : null}
+					{error ? <p className="mb-2 px-1 font-mono text-sm text-rose-300">{error}</p> : null}
+					{askForm}
+				</div>
+			</main>
 		</div>
 	);
 }

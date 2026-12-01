@@ -156,8 +156,13 @@ export default function KnowledgePanel({
 				projectId && list.some((p) => p.id === projectId)
 					? projectId
 					: list.find((p) => p.name === 'Default')?.id || list[0]?.id || null;
-			if (pid) await loadDocs(pid);
-			else {
+			if (embedded) {
+				setDocs([]);
+				const count = list.find((p) => p.id === pid)?.documentCount;
+				setTotal(typeof count === 'number' ? count : 0);
+			} else if (pid) {
+				await loadDocs(pid);
+			} else {
 				setDocs([]);
 				setTotal(0);
 			}
@@ -166,7 +171,7 @@ export default function KnowledgePanel({
 		} finally {
 			setLoading(false);
 		}
-	}, [loadDocs, loadProjects, projectId]);
+	}, [embedded, loadDocs, loadProjects, projectId]);
 
 	useEffect(() => {
 		const timer = window.setTimeout(() => {
@@ -182,6 +187,12 @@ export default function KnowledgePanel({
 		if (typeof window !== 'undefined') {
 			window.localStorage.setItem(LS_PROJECT_KEY, projectId);
 		}
+		// Control panel: project picker only — skip document list / note history fetch.
+		if (embedded) {
+			const fromProject = projects.find((p) => p.id === projectId)?.documentCount;
+			if (typeof fromProject === 'number') setTotal(fromProject);
+			return;
+		}
 		let cancelled = false;
 		(async () => {
 			try {
@@ -193,7 +204,7 @@ export default function KnowledgePanel({
 		return () => {
 			cancelled = true;
 		};
-	}, [loadDocs, projectId, refreshToken]);
+	}, [embedded, loadDocs, projectId, projects, refreshToken]);
 
 	const selectProject = (id: string) => {
 		onProjectIdChange(id);
@@ -482,89 +493,93 @@ export default function KnowledgePanel({
 						</div>
 					) : null}
 
-					<div className={`p-2 ${INNER_SURFACE}`}>
-						<p className="mb-1.5 text-xs font-semibold">Add note</p>
-						<input
-							type="text"
-							value={noteTitle}
-							onChange={(e) => setNoteTitle(e.target.value)}
-							placeholder="Title (optional)"
-							disabled={!projectId || savingNote}
-							className={`mb-1.5 w-full px-2 py-1.5 text-sm ${CONTROL_INPUT}`}
-						/>
-						<textarea
-							value={noteText}
-							onChange={(e) => setNoteText(e.target.value)}
-							placeholder="Note text (saved to local disk under this project)…"
-							rows={3}
-							disabled={!projectId || savingNote}
-							className={`mb-1.5 w-full resize-y px-2 py-1.5 text-sm ${CONTROL_INPUT}`}
-						/>
-						<button
-							type="button"
-							onClick={() => void addNote()}
-							disabled={!projectId || savingNote || !noteText.trim()}
-							className={`cursor-pointer px-2.5 py-1.5 text-xs disabled:cursor-wait ${PRIMARY_BTN}`}
-						>
-							{savingNote ? 'Saving…' : 'Save note'}
-						</button>
-						{!projectId ? (
-							<p className="mt-1.5 mb-0 text-xs opacity-70">Select a project to save notes.</p>
-						) : null}
-					</div>
-
-					{error ? <p className="m-0 text-sm text-rose-300">{error}</p> : null}
-
-					<ul className="m-0 max-h-64 list-none space-y-2 overflow-auto p-0">
-						{docs.length === 0 ? (
-							<li className="text-xs opacity-60">No documents in this project yet.</li>
-						) : (
-							docs.map((doc) => (
-								<li
-									key={doc.id}
-									className={`px-2.5 py-2 ${INNER_SURFACE}`}
+					{/* Chat control panel stays basic: project picker only (no add-note / doc history). */}
+					{!embedded ? (
+						<>
+							<div className={`p-2 ${INNER_SURFACE}`}>
+								<p className="mb-1.5 text-xs font-semibold">Add note</p>
+								<input
+									type="text"
+									value={noteTitle}
+									onChange={(e) => setNoteTitle(e.target.value)}
+									placeholder="Title (optional)"
+									disabled={!projectId || savingNote}
+									className={`mb-1.5 w-full px-2 py-1.5 text-sm ${CONTROL_INPUT}`}
+								/>
+								<textarea
+									value={noteText}
+									onChange={(e) => setNoteText(e.target.value)}
+									placeholder="Note text (saved to local disk under this project)…"
+									rows={3}
+									disabled={!projectId || savingNote}
+									className={`mb-1.5 w-full resize-y px-2 py-1.5 text-sm ${CONTROL_INPUT}`}
+								/>
+								<button
+									type="button"
+									onClick={() => void addNote()}
+									disabled={!projectId || savingNote || !noteText.trim()}
+									className={`cursor-pointer px-2.5 py-1.5 text-xs disabled:cursor-wait ${PRIMARY_BTN}`}
 								>
-									<div className="flex flex-wrap items-start justify-between gap-2">
-										<div className="min-w-0 flex-1">
-											<div className="flex flex-wrap items-center gap-2">
-												<span
-													className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${badgeClass(doc.sourceType)}`}
-												>
-													{doc.sourceType}
-												</span>
-												<span className="truncate text-sm font-medium">{doc.title}</span>
+									{savingNote ? 'Saving…' : 'Save note'}
+								</button>
+								{!projectId ? (
+									<p className="mt-1.5 mb-0 text-xs opacity-70">Select a project to save notes.</p>
+								) : null}
+							</div>
+
+							{error ? <p className="m-0 text-sm text-rose-300">{error}</p> : null}
+
+							<ul className="m-0 max-h-64 list-none space-y-2 overflow-auto p-0">
+								{docs.length === 0 ? (
+									<li className="text-xs opacity-60">No documents in this project yet.</li>
+								) : (
+									docs.map((doc) => (
+										<li key={doc.id} className={`px-2.5 py-2 ${INNER_SURFACE}`}>
+											<div className="flex flex-wrap items-start justify-between gap-2">
+												<div className="min-w-0 flex-1">
+													<div className="flex flex-wrap items-center gap-2">
+														<span
+															className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${badgeClass(doc.sourceType)}`}
+														>
+															{doc.sourceType}
+														</span>
+														<span className="truncate text-sm font-medium">{doc.title}</span>
+													</div>
+													<p className="m-0 mt-0.5 text-[11px] opacity-60">
+														{new Date(doc.createdAt).toLocaleString()}
+														{doc.url ? ` · ${doc.url}` : ''}
+													</p>
+												</div>
+												<div className="flex gap-1">
+													<button
+														type="button"
+														onClick={() => void previewDoc(doc.id)}
+														className={`cursor-pointer px-1.5 py-0.5 text-[11px] ${CONTROL_BTN}`}
+													>
+														{previewId === doc.id ? 'Hide' : 'Preview'}
+													</button>
+													<button
+														type="button"
+														onClick={() => void deleteDoc(doc.id, doc.title)}
+														className={`cursor-pointer px-1.5 py-0.5 text-[11px] ${CONTROL_BTN}`}
+													>
+														Delete
+													</button>
+												</div>
 											</div>
-											<p className="m-0 mt-0.5 text-[11px] opacity-60">
-												{new Date(doc.createdAt).toLocaleString()}
-												{doc.url ? ` · ${doc.url}` : ''}
-											</p>
-										</div>
-										<div className="flex gap-1">
-											<button
-												type="button"
-												onClick={() => void previewDoc(doc.id)}
-												className={`cursor-pointer px-1.5 py-0.5 text-[11px] ${CONTROL_BTN}`}
-											>
-												{previewId === doc.id ? 'Hide' : 'Preview'}
-											</button>
-											<button
-												type="button"
-												onClick={() => void deleteDoc(doc.id, doc.title)}
-												className={`cursor-pointer px-1.5 py-0.5 text-[11px] ${CONTROL_BTN}`}
-											>
-												Delete
-											</button>
-										</div>
-									</div>
-									{previewId === doc.id && previewText != null ? (
-										<pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded border border-[#3b82f6]/25 bg-black/25 p-2 text-[11px] leading-snug">
-											{previewText}
-										</pre>
-									) : null}
-								</li>
-							))
-						)}
-					</ul>
+											{previewId === doc.id && previewText != null ? (
+												<pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded border border-[#3b82f6]/25 bg-black/25 p-2 text-[11px] leading-snug">
+													{previewText}
+												</pre>
+											) : null}
+										</li>
+									))
+								)}
+							</ul>
+						</>
+					) : error ? (
+						<p className="m-0 text-sm text-rose-300">{error}</p>
+					) : null}
 				</div>
 			) : null}
 		</section>

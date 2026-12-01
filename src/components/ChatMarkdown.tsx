@@ -178,7 +178,7 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
 
 	return (
 		<div className="chat-md-table-wrap my-2 max-w-full overflow-x-auto">
-			<table className="chat-md-table w-max min-w-full border-collapse text-[12px] leading-snug">
+			<table className="chat-md-table w-max min-w-full border-collapse text-[length:var(--term-font-size,13px)] leading-snug">
 				<thead>
 					<tr>
 						{headers.map((h, i) => (
@@ -230,7 +230,7 @@ export default function ChatMarkdown({ content }: { content: string }) {
 	const blocks = parseBlocks(content);
 
 	return (
-		<div className="chat-md chat-term-md text-[12.5px] leading-[1.5]">
+		<div className="chat-md chat-term-md text-[length:var(--term-font-size,13px)] leading-[var(--term-line-height,1.45)]">
 			{blocks.map((block, i) => {
 				if (block.type === 'blank') {
 					return <div key={i} className="h-1.5" aria-hidden />;
