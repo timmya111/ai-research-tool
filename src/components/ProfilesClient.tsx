@@ -8478,6 +8478,12 @@ export default function ProfilesClient({
 							className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
 							AI Chat
 						</button>
+						<a
+							href='/dashboard'
+							title='Architecture, live health, and config knobs'
+							className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] no-underline hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
+							Dashboard
+						</a>
 						<button
 							type='button'
 							onClick={() => {

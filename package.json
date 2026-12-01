@@ -6,9 +6,10 @@
 		"node": ">=22.13.0"
 	},
 	"scripts": {
-		"dev": "next dev -p 3333",
+		"dev": "bash scripts/ensure-kiwix-serve.sh && next dev -p 3333",
 		"build": "next build",
-		"start": "next start -p 3333",
+		"start": "bash scripts/ensure-kiwix-serve.sh && next start -p 3333",
+		"wikipedia:ensure": "bash scripts/ensure-kiwix-serve.sh",
 		"lint": "eslint",
 		"knowledge:smoke": "node scripts/knowledge-smoke.mjs",
 		"bryan:monitor": "node scripts/bryan-realtime-monitor.mjs",

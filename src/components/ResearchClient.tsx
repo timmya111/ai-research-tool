@@ -1131,6 +1131,13 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						<p className="m-0 text-[13px] opacity-70">local only · Ollama</p>
 						<div className="flex items-center gap-2">
 							<Link
+								href="/dashboard"
+								className={`px-2.5 py-1 text-xs font-semibold no-underline ${CONTROL_BTN}`}
+								title="Architecture, live health, and config knobs"
+							>
+								Dashboard
+							</Link>
+							<Link
 								href="/profiles"
 								className={`px-2.5 py-1 text-xs font-semibold no-underline ${CONTROL_BTN}`}
 							>

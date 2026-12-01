@@ -1,7 +1,8 @@
-/* AI Research Tool service worker — app shell + retrieval cache + notifications.
+/* AI Research Tool service worker — app shell + notifications.
+ * Data/API GET cache is off (shouldCacheDataGet → false).
  * Ollama / chat / enrich POSTs are never cached (network-only).
  */
-const VERSION = 'art-sw-v10';
+const VERSION = 'art-sw-v11';
 const SHELL_CACHE = `${VERSION}-shell`;
 const DATA_CACHE = `${VERSION}-data`;
 
@@ -50,14 +51,8 @@ function isStaticAsset(url) {
 	);
 }
 
-/** GET paths safe to cache for faster repeat retrieval (network-first). */
-function shouldCacheDataGet(url) {
-	if (!isSameOrigin(url)) return false;
-	if (isNetworkOnly(url)) return false;
-	const p = url.pathname;
-	if (p === '/api/status' || p === '/api/ollama/activity') return true;
-	if (p === '/api/knowledge/search') return true;
-	if (p === '/api/profiles' || p.startsWith('/api/profiles/')) return true;
+/** GET data/API cache disabled — always hit the network for Profiles/status/search. */
+function shouldCacheDataGet(_url) {
 	return false;
 }
 

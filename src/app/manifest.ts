@@ -64,6 +64,13 @@ export default function manifest(): MetadataRoute.Manifest {
 				url: '/chat',
 				icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
 			},
+			{
+				name: 'Dashboard',
+				short_name: 'Dashboard',
+				description: 'Architecture, live health, and config knobs',
+				url: '/dashboard',
+				icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
+			},
 		],
 	};
 }
