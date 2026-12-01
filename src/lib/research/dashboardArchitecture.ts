@@ -274,8 +274,6 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 ];
 
 export const SURFACE_LINKS = [
-	{ href: '/', label: 'Research Chat', note: 'Ask + tools + RAG' },
+	{ href: '/chat', label: 'AI Chat', note: 'Open AI Chat in a resizable popup window' },
 	{ href: '/profiles', label: 'Profiles', note: 'Entities, enrich, align' },
-	{ href: '/chat', label: 'Chat popup', note: 'Chrome-light window' },
-	{ href: '/dashboard', label: 'Dashboard', note: 'This page' },
 ] as const;

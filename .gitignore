@@ -56,3 +56,4 @@ scripts/*
 scripts/hydrate-dallas-establishment.mjs
 .gitignore
 betty-mcdonald-flags.png
+notes.txt

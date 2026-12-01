@@ -53,6 +53,14 @@ import {
 	normalizePersonGender,
 	withInferredPersonGender,
 } from '@/lib/research/profiles/personGender';
+import { getActiveProfileAudit } from '@/lib/research/profiles/auditContext';
+import {
+	canonicalizeUrl,
+	datePrecisionFromStartDate,
+	mergeMetadataWithProvenance,
+	mergeTimelineMetadata,
+	normalizeUrlForDedupe as normalizeUrlForDedupeCanon,
+} from '@/lib/research/profiles/provenance';
 import {
 	PROFILE_TYPES,
 	type AliasKind,
@@ -404,12 +412,7 @@ function extractYear4(iso: string | null | undefined): number | null {
 }
 
 function normalizeUrlForDedupe(raw: string): string {
-	return String(raw || '')
-		.trim()
-		.toLowerCase()
-		.replace(/^https?:\/\//, '')
-		.replace(/^www\./, '')
-		.replace(/\/+$/, '');
+	return normalizeUrlForDedupeCanon(raw);
 }
 
 export type DuplicateProfileMatch = {
@@ -1000,13 +1003,25 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 
 	if (existing) {
 		const prevMeta = safeJsonParse<Record<string, unknown>>(existing.metadata_json, {});
-		let mergedMeta: Record<string, unknown> = { ...prevMeta, ...(input.metadata || {}) };
+		let mergedMeta: Record<string, unknown> = mergeMetadataWithProvenance(
+			prevMeta,
+			input.metadata || {},
+			{
+				prefer: 'incoming',
+				mergeCorpus: input.sourceCorpus || null,
+				keepProfileId: String(existing.id),
+			},
+		);
 		if (input.sourceCorpus) {
-			const prevCorpora = Array.isArray(prevMeta.corpora)
-				? (prevMeta.corpora as unknown[]).map(String)
-				: [];
+			const prevCorpora = Array.isArray(mergedMeta.corpora)
+				? (mergedMeta.corpora as unknown[]).map(String)
+				: Array.isArray(prevMeta.corpora)
+					? (prevMeta.corpora as unknown[]).map(String)
+					: [];
 			if (!prevCorpora.includes(input.sourceCorpus)) {
 				mergedMeta.corpora = [...prevCorpora, input.sourceCorpus];
+			} else {
+				mergedMeta.corpora = prevCorpora;
 			}
 		}
 
@@ -1033,6 +1048,12 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 		const displayName =
 			cleanName.length >= String(existing.name || '').length ? cleanName : String(existing.name);
 		const displayNormalized = normalizeText(displayName);
+		if (input.profileType === 'historic_event') {
+			mergedMeta.datePrecision = datePrecisionFromStartDate(nextStart);
+			if (typeof mergedMeta.sourceUrl === 'string' && mergedMeta.sourceUrl.trim()) {
+				mergedMeta.sourceUrl = canonicalizeUrl(mergedMeta.sourceUrl);
+			}
+		}
 		if (input.profileType === 'person') {
 			mergedMeta = withInferredPersonGender(displayName, mergedMeta);
 		}
@@ -1096,6 +1117,12 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 	const startDate = inputStart ?? null;
 	const endDate = inputEnd ?? null;
 	meta = syncLifeDateMetadata(input.profileType, meta, startDate, endDate);
+	if (input.profileType === 'historic_event') {
+		meta.datePrecision = datePrecisionFromStartDate(startDate);
+		if (typeof meta.sourceUrl === 'string' && meta.sourceUrl.trim()) {
+			meta.sourceUrl = canonicalizeUrl(meta.sourceUrl);
+		}
+	}
 	if (input.profileType === 'person') {
 		meta = withInferredPersonGender(cleanName, meta);
 	}
@@ -1168,6 +1195,186 @@ function allocateUniqueProfileSlug(
 	return `${profileType}:${bare}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
+export type ProfileFieldAuditContext = {
+	sourceCorpus?: string | null;
+	sourceRecordId?: string | null;
+	runId?: string | null;
+};
+
+export function appendProfileFieldAudit(
+	input: {
+		profileId: string;
+		fieldPath: string;
+		oldValue: unknown;
+		newValue: unknown;
+		sourceCorpus?: string | null;
+		sourceRecordId?: string | null;
+		runId?: string | null;
+		changedAt?: string;
+	},
+	dbOverride?: DatabaseSync,
+): string {
+	const db = dbOverride ?? getProfilesDb();
+	const id = crypto.randomUUID();
+	const changedAt = input.changedAt || new Date().toISOString();
+	db.prepare(
+		`INSERT INTO profile_field_audit(
+       id, profile_id, field_path, old_value_json, new_value_json,
+       source_corpus, source_record_id, run_id, changed_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	).run(
+		id,
+		input.profileId,
+		String(input.fieldPath || '').slice(0, 240),
+		input.oldValue === undefined ? null : JSON.stringify(input.oldValue),
+		input.newValue === undefined ? null : JSON.stringify(input.newValue),
+		input.sourceCorpus || null,
+		input.sourceRecordId || null,
+		input.runId || null,
+		changedAt,
+	);
+	return id;
+}
+
+export function listProfileFieldAudit(
+	profileId: string,
+	opts?: { limit?: number; runId?: string | null },
+	dbOverride?: DatabaseSync,
+): Array<{
+	id: string;
+	profileId: string;
+	fieldPath: string;
+	oldValue: unknown;
+	newValue: unknown;
+	sourceCorpus: string | null;
+	sourceRecordId: string | null;
+	runId: string | null;
+	changedAt: string;
+}> {
+	const db = dbOverride ?? getProfilesDb();
+	const limit = Math.max(1, Math.min(500, opts?.limit ?? 100));
+	const rows = opts?.runId
+		? (db
+				.prepare(
+					`SELECT * FROM profile_field_audit
+           WHERE profile_id = ? AND run_id = ?
+           ORDER BY changed_at DESC LIMIT ?`,
+				)
+				.all(profileId, opts.runId, limit) as Array<Record<string, unknown>>)
+		: (db
+				.prepare(
+					`SELECT * FROM profile_field_audit
+           WHERE profile_id = ?
+           ORDER BY changed_at DESC LIMIT ?`,
+				)
+				.all(profileId, limit) as Array<Record<string, unknown>>);
+	return rows.map((r) => ({
+		id: String(r.id),
+		profileId: String(r.profile_id),
+		fieldPath: String(r.field_path),
+		oldValue: safeJsonParse(r.old_value_json, null),
+		newValue: safeJsonParse(r.new_value_json, null),
+		sourceCorpus: r.source_corpus != null ? String(r.source_corpus) : null,
+		sourceRecordId: r.source_record_id != null ? String(r.source_record_id) : null,
+		runId: r.run_id != null ? String(r.run_id) : null,
+		changedAt: String(r.changed_at),
+	}));
+}
+
+/**
+ * Retention for profile_field_audit on a large store.
+ * Keeps the newest `keepPerField` rows per (profile_id, field_path); optionally
+ * also drops rows older than `maxAgeDays`. Returns deleted row count.
+ */
+export function pruneProfileFieldAudit(
+	opts?: {
+		keepPerField?: number;
+		maxAgeDays?: number | null;
+		profileId?: string | null;
+	},
+	dbOverride?: DatabaseSync,
+): { deleted: number; keepPerField: number; maxAgeDays: number | null } {
+	const db = dbOverride ?? getProfilesDb();
+	const keepPerField = Math.max(1, Math.min(200, Math.floor(opts?.keepPerField ?? 25)));
+	const maxAgeDays =
+		opts?.maxAgeDays == null || Number.isNaN(Number(opts.maxAgeDays))
+			? null
+			: Math.max(1, Math.floor(Number(opts.maxAgeDays)));
+	const profileId = opts?.profileId ? String(opts.profileId) : null;
+
+	let deleted = 0;
+
+	// Drop noop diffs (identical old/new) first — cheap wins during bulk enrich noise.
+	const noopSql = profileId
+		? `DELETE FROM profile_field_audit
+         WHERE profile_id = ?
+           AND old_value_json IS NOT NULL
+           AND new_value_json IS NOT NULL
+           AND old_value_json = new_value_json`
+		: `DELETE FROM profile_field_audit
+         WHERE old_value_json IS NOT NULL
+           AND new_value_json IS NOT NULL
+           AND old_value_json = new_value_json`;
+	const noopInfo = profileId ? db.prepare(noopSql).run(profileId) : db.prepare(noopSql).run();
+	deleted += Number(noopInfo.changes || 0);
+
+	if (maxAgeDays != null) {
+		const cutoff = new Date(Date.now() - maxAgeDays * 86_400_000).toISOString();
+		const ageSql = profileId
+			? `DELETE FROM profile_field_audit WHERE profile_id = ? AND changed_at < ?`
+			: `DELETE FROM profile_field_audit WHERE changed_at < ?`;
+		const ageInfo = profileId
+			? db.prepare(ageSql).run(profileId, cutoff)
+			: db.prepare(ageSql).run(cutoff);
+		deleted += Number(ageInfo.changes || 0);
+	}
+
+	// Keep newest N per (profile_id, field_path) via rowid window.
+	const rankSql = profileId
+		? `DELETE FROM profile_field_audit
+       WHERE profile_id = ?
+         AND id IN (
+           SELECT id FROM (
+             SELECT id,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY profile_id, field_path
+                      ORDER BY changed_at DESC, rowid DESC
+                    ) AS rn
+             FROM profile_field_audit
+             WHERE profile_id = ?
+           ) ranked
+           WHERE rn > ?
+         )`
+		: `DELETE FROM profile_field_audit
+       WHERE id IN (
+         SELECT id FROM (
+           SELECT id,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY profile_id, field_path
+                    ORDER BY changed_at DESC, rowid DESC
+                  ) AS rn
+           FROM profile_field_audit
+         ) ranked
+         WHERE rn > ?
+       )`;
+	const rankInfo = profileId
+		? db.prepare(rankSql).run(profileId, profileId, keepPerField)
+		: db.prepare(rankSql).run(keepPerField);
+	deleted += Number(rankInfo.changes || 0);
+
+	return { deleted, keepPerField, maxAgeDays };
+}
+
+function jsonStableEqual(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (a == null || b == null) return a == null && b == null;
+	try {
+		return JSON.stringify(a) === JSON.stringify(b);
+	} catch {
+		return false;
+	}
+}
+
 export function updateProfileFields(
 	idOrSlug: string,
 	patch: {
@@ -1180,10 +1387,26 @@ export function updateProfileFields(
 		metadata?: Record<string, unknown>;
 	},
 	dbOverride?: DatabaseSync,
+	audit?: ProfileFieldAuditContext,
 ): Profile | null {
 	const db = dbOverride || getProfilesDb();
 	const current = getProfile(idOrSlug, db);
 	if (!current) return null;
+	// Prefer explicit audit; fall back to enrichProfile / withActiveProfileAudit context.
+	const active = getActiveProfileAudit();
+	audit = audit
+		? {
+				sourceCorpus: audit.sourceCorpus ?? active?.sourceCorpus ?? null,
+				sourceRecordId: audit.sourceRecordId ?? active?.sourceRecordId ?? null,
+				runId: audit.runId ?? active?.runId ?? null,
+			}
+		: active
+			? {
+					sourceCorpus: active.sourceCorpus ?? null,
+					sourceRecordId: active.sourceRecordId ?? null,
+					runId: active.runId ?? null,
+				}
+			: undefined;
 
 	const nextName = patch.name != null && patch.name.trim() ? patch.name.trim() : current.name;
 	const nextType =
@@ -1204,14 +1427,25 @@ export function updateProfileFields(
 				? normalizeIsoDate(String(patch.endDate)).date
 				: null
 			: current.endDate;
-	let nextMeta = patch.metadata ? { ...current.metadata, ...patch.metadata } : { ...current.metadata };
+	const now = new Date().toISOString();
+	let nextMeta = patch.metadata
+		? mergeMetadataWithProvenance(current.metadata, patch.metadata, {
+				prefer: 'incoming',
+				mergeCorpus: audit?.sourceCorpus || null,
+				mergeSourceRecordId: audit?.sourceRecordId || null,
+				keepProfileId: current.id,
+				now,
+			})
+		: { ...current.metadata };
 	if (patch.startDate !== undefined || patch.endDate !== undefined) {
 		nextMeta = syncLifeDateMetadata(nextType, nextMeta, nextStart, nextEnd);
+	}
+	if (nextType === 'historic_event') {
+		nextMeta.datePrecision = datePrecisionFromStartDate(nextStart);
 	}
 	if (nextType === 'person') {
 		nextMeta = withInferredPersonGender(nextName, nextMeta);
 	}
-	const now = new Date().toISOString();
 
 	const nameOrTypeChanged =
 		nextName !== current.name || nextType !== current.profileType;
@@ -1238,6 +1472,48 @@ export function updateProfileFields(
 		now,
 		current.id,
 	);
+
+	// Append-only field audit for created/changed top-level + metadata keys
+	const auditCorpus = audit?.sourceCorpus || null;
+	const auditRun = audit?.runId || null;
+	const auditSrc = audit?.sourceRecordId || null;
+	const recordAudit = (fieldPath: string, oldValue: unknown, newValue: unknown) => {
+		if (jsonStableEqual(oldValue, newValue)) return;
+		appendProfileFieldAudit(
+			{
+				profileId: current.id,
+				fieldPath,
+				oldValue,
+				newValue,
+				sourceCorpus: auditCorpus,
+				sourceRecordId: auditSrc,
+				runId: auditRun,
+				changedAt: now,
+			},
+			db,
+		);
+	};
+	if (patch.name !== undefined) recordAudit('name', current.name, nextName);
+	if (patch.profileType !== undefined) recordAudit('profileType', current.profileType, nextType);
+	if (patch.status !== undefined) recordAudit('status', current.status, nextStatus);
+	if (patch.summary !== undefined) recordAudit('summary', current.summary, nextSummary);
+	if (patch.startDate !== undefined) recordAudit('startDate', current.startDate, nextStart);
+	if (patch.endDate !== undefined) recordAudit('endDate', current.endDate, nextEnd);
+	if (patch.metadata) {
+		const metaKeys = new Set([
+			...Object.keys(patch.metadata),
+			...Object.keys(current.metadata),
+		]);
+		for (const key of metaKeys) {
+			if (key === 'fieldSources') continue;
+			if (!(key in patch.metadata) && !(key in nextMeta)) continue;
+			const oldV = current.metadata[key];
+			const newV = nextMeta[key];
+			if (key in patch.metadata || !jsonStableEqual(oldV, newV)) {
+				recordAudit(`metadata.${key}`, oldV, newV);
+			}
+		}
+	}
 
 	// Keep old slug as alias so /profiles/{type}/{old-slug} still resolves.
 	if (nextSlug !== current.slug) {
@@ -1827,20 +2103,56 @@ export function upsertTimelineEntry(
 	]);
 
 	const existing = db
-		.prepare('SELECT id FROM timeline_entries WHERE dedupe_key = ?')
-		.get(dedupeKey) as { id?: string } | undefined;
+		.prepare(
+			`SELECT id, summary, metadata_json, source_record_id, source_corpus
+       FROM timeline_entries WHERE dedupe_key = ?`,
+		)
+		.get(dedupeKey) as
+		| {
+				id?: string;
+				summary?: string;
+				metadata_json?: string;
+				source_record_id?: string | null;
+				source_corpus?: string;
+		  }
+		| undefined;
 	if (existing?.id) {
+		const prevMeta = safeJsonParse<Record<string, unknown>>(existing.metadata_json, {});
+		const mergedMeta = mergeTimelineMetadata(prevMeta, input.metadata || {}, {
+			existingSourceRecordId: existing.source_record_id ?? null,
+			incomingSourceRecordId: input.sourceRecordId || null,
+			incomingCorpus: input.sourceCorpus,
+		});
+		const nextSourceRecordId =
+			input.sourceRecordId || existing.source_record_id || null;
+		if (
+			nextSourceRecordId &&
+			existing.source_record_id &&
+			nextSourceRecordId !== existing.source_record_id
+		) {
+			const alts = Array.isArray(mergedMeta.alternateSourceRecordIds)
+				? mergedMeta.alternateSourceRecordIds.map(String)
+				: [];
+			if (!alts.includes(String(existing.source_record_id))) {
+				alts.push(String(existing.source_record_id));
+			}
+			mergedMeta.alternateSourceRecordIds = [...new Set(alts)].slice(0, 16);
+		}
 		db.prepare(
 			`UPDATE timeline_entries
        SET summary = CASE WHEN length(?) > length(summary) THEN ? ELSE summary END,
            geo_key = COALESCE(geo_key, ?),
-           geo_label = COALESCE(geo_label, ?)
+           geo_label = COALESCE(geo_label, ?),
+           metadata_json = ?,
+           source_record_id = COALESCE(?, source_record_id)
        WHERE id = ?`,
 		).run(
 			String(input.summary || '').slice(0, 2000),
 			String(input.summary || '').slice(0, 2000),
 			input.geoKey || null,
 			input.geoLabel || null,
+			JSON.stringify(mergedMeta),
+			input.sourceRecordId || null,
 			String(existing.id),
 		);
 		return String(existing.id);
@@ -3979,19 +4291,28 @@ export function mergeProfiles(
 	const runMerge = (tx: DatabaseSync) => {
 		const now = new Date().toISOString();
 
-		// 1. Merge metadata (corpora, categoryTags), summary, status, dates
-		const keepCorpora = Array.isArray(keep.metadata.corpora) ? keep.metadata.corpora.map(String) : [];
-		const mergeCorpora = Array.isArray(merge.metadata.corpora) ? merge.metadata.corpora.map(String) : [];
-		const keepTags = Array.isArray(keep.metadata.categoryTags) ? keep.metadata.categoryTags.map(String) : [];
-		const mergeTags = Array.isArray(merge.metadata.categoryTags) ? merge.metadata.categoryTags.map(String) : [];
-
-		const mergedMeta: Record<string, unknown> = {
-			...merge.metadata,
-			...keep.metadata,
-			corpora: [...new Set([...keepCorpora, ...mergeCorpora])],
-		};
-		const combinedTags = [...new Set([...keepTags, ...mergeTags])];
-		if (combinedTags.length) mergedMeta.categoryTags = combinedTags;
+		// 1. Merge metadata with per-scalar provenance (losers → fieldSources[].alternates)
+		const keepCorpusHint =
+			(Array.isArray(keep.metadata.corpora) && keep.metadata.corpora[0]
+				? String(keep.metadata.corpora[0])
+				: null) || null;
+		const mergeCorpusHint =
+			(Array.isArray(merge.metadata.corpora) && merge.metadata.corpora[0]
+				? String(merge.metadata.corpora[0])
+				: null) || null;
+		const mergedMeta: Record<string, unknown> = mergeMetadataWithProvenance(
+			keep.metadata,
+			merge.metadata,
+			{
+				preferKeep: Boolean(opts?.preferKeep),
+				prefer: opts?.preferKeep ? 'keep' : undefined,
+				keepCorpus: keepCorpusHint,
+				mergeCorpus: mergeCorpusHint,
+				keepProfileId: keep.id,
+				mergeProfileId: merge.id,
+				now,
+			},
+		);
 
 		// Prefer an official company website as primary; secondary urls stay as identifiers.
 		const keepUrlRows = tx
@@ -4090,6 +4411,9 @@ export function mergeProfiles(
 			: keepOfficial !== mergeOfficial
 				? 'official_id'
 				: 'longest_name';
+		if (keep.profileType === 'historic_event' || merge.profileType === 'historic_event') {
+			mergedMeta.datePrecision = datePrecisionFromStartDate(nextStart);
+		}
 
 		tx.prepare(
 			`UPDATE profiles

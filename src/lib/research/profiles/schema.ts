@@ -127,6 +127,18 @@ CREATE TABLE IF NOT EXISTS alignment_candidates (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS profile_field_audit (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  field_path TEXT NOT NULL,
+  old_value_json TEXT,
+  new_value_json TEXT,
+  source_corpus TEXT,
+  source_record_id TEXT,
+  run_id TEXT,
+  changed_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_profiles_type ON profiles(profile_type);
 CREATE INDEX IF NOT EXISTS idx_profiles_norm_name ON profiles(normalized_name);
 CREATE INDEX IF NOT EXISTS idx_profiles_lower_name ON profiles(lower(name));
@@ -157,6 +169,9 @@ CREATE INDEX IF NOT EXISTS idx_align_left ON alignment_candidates(left_profile_i
 CREATE INDEX IF NOT EXISTS idx_align_right ON alignment_candidates(right_profile_id);
 CREATE INDEX IF NOT EXISTS idx_align_status_score ON alignment_candidates(status, score DESC);
 CREATE INDEX IF NOT EXISTS idx_align_kind ON alignment_candidates(alignment_kind);
+CREATE INDEX IF NOT EXISTS idx_field_audit_profile_time ON profile_field_audit(profile_id, changed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_field_audit_run ON profile_field_audit(run_id);
+CREATE INDEX IF NOT EXISTS idx_field_audit_path ON profile_field_audit(field_path);
 `;
 
 const PROFILES_FTS_SQL = `

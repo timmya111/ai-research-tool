@@ -1626,11 +1626,13 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 								: 'loading…'}
 						</p>
 					</div>
-					<ChatConvoStatusPill
-						phase={convoPhase}
-						elapsedMs={busy ? processElapsedMs : undefined}
-						label={processState?.label}
-					/>
+					{busy ? (
+						<ChatConvoStatusPill
+							phase={convoPhase}
+							elapsedMs={processElapsedMs}
+							label={processState?.label}
+						/>
+					) : null}
 				</div>
 				<div className="flex shrink-0 items-center gap-1.5">
 					<button
@@ -1638,7 +1640,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						onClick={() => void startNewSession()}
 						disabled={busy || !sessionReady}
 						title="New session"
-						className="cursor-pointer border border-[#2dd4bf]/30 bg-[#061018] px-2 py-1 font-mono text-[11px] text-[#99f6e4] hover:border-[#2dd4bf]/55 disabled:opacity-40"
+						className="cursor-pointer border-0 bg-transparent px-1.5 py-1 font-mono text-[11px] text-[#99f6e4] hover:text-[#ccfbf1] disabled:opacity-40"
 					>
 						New
 					</button>
@@ -1649,10 +1651,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						aria-controls="research-chat-controls"
 						title="Knowledge + ASCII options"
 						onClick={toggleControls}
-						className={`flex h-7 w-7 cursor-pointer items-center justify-center border font-mono text-sm leading-none ${
-							controlsOpen
-								? 'border-[#F97316]/55 bg-[#F97316]/20 text-[#FFEDD5]'
-								: 'border-[#2dd4bf]/30 bg-[#061018] text-[#99f6e4] hover:border-[#2dd4bf]/55'
+						className={`flex h-7 w-7 cursor-pointer items-center justify-center border-0 bg-transparent font-mono text-sm leading-none ${
+							controlsOpen ? 'text-[#FDBA74]' : 'text-[#99f6e4] hover:text-[#ccfbf1]'
 						}`}
 					>
 						⚙
@@ -1763,7 +1763,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						>
 							<div>
 								<p className="m-0">
-									ready: {uploadIndicator.title || `${uploadIndicator.count} file${uploadIndicator.count === 1 ? '' : 's'}`}
+									{uploadIndicator.title || `${uploadIndicator.count} file${uploadIndicator.count === 1 ? '' : 's'}`}
 								</p>
 								<p className="m-0 mt-0.5 text-[11px] text-[#6b8499]">attached for next prompt</p>
 							</div>

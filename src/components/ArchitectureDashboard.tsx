@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import ThemeToggle from '@/components/ThemeToggle';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
+import { openAppPopup } from '@/lib/research/openAppPopup';
 import {
 	CONTROL_BTN,
 	INNER_SURFACE,
@@ -183,14 +183,21 @@ export default function ArchitectureDashboard() {
 						</p>
 					</div>
 					<div className='flex flex-wrap items-center gap-2'>
-						{data?.surfaces.map((s) =>
-							s.href === '/dashboard' ? (
-								<span
+						{data?.surfaces
+							.filter((s) => s.href !== '/dashboard')
+							.map((s) =>
+							s.href === '/chat' || s.label === 'AI Chat' ? (
+								<button
 									key={s.href}
-									className={`px-2.5 py-1 text-xs font-semibold opacity-60 ${CONTROL_BTN}`}
+									type='button'
+									title={s.note || 'Open AI Chat in a resizable popup window'}
+									onClick={() => {
+										openAppPopup('/chat', 'ai-research-chat', { scrollbars: false });
+									}}
+									className={`cursor-pointer px-2.5 py-1 text-xs font-semibold ${CONTROL_BTN}`}
 								>
 									{s.label}
-								</span>
+								</button>
 							) : (
 								<Link
 									key={s.href}
@@ -217,7 +224,6 @@ export default function ArchitectureDashboard() {
 							/>
 							Auto 5s
 						</label>
-						<ThemeToggle />
 					</div>
 				</header>
 

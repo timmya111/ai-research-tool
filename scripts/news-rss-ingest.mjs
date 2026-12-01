@@ -180,17 +180,65 @@ function toIsoDate(raw) {
 	return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
 
+/** Strip RSS/syndication tracking params, lowercase host, drop trailing slash. */
+const TRACKING_QUERY_RE =
+	/^(utm_|fbclid|gclid|mc_|at_|icid$|ref$|referrer$|source$|campaign$|cmpid$|ncid$|sr_share$|share$|smid$|sref$|ocid$|ns_mchannel$|ns_campaign$|ns_source$|ns_linkname$)/i;
+
 function normalizeUrl(u) {
+	let s = String(u || '').trim();
+	if (!s) return '';
+	s = s
+		.replace(/&amp;/gi, '&')
+		.replace(/amp%3B/gi, '')
+		.replace(/%26amp%3B/gi, '&')
+		.replace(/[?&]amp;/gi, (m) => (m.startsWith('?') ? '?' : '&'));
 	try {
-		const url = new URL(u);
+		const withProto = /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`;
+		const url = new URL(withProto);
 		url.hash = '';
+		url.hostname = url.hostname.toLowerCase().replace(/^www\./, '');
 		for (const k of [...url.searchParams.keys()]) {
-			if (/^(utm_|fbclid|gclid|mc_)/i.test(k)) url.searchParams.delete(k);
+			const key = k.replace(/^amp;?/i, '');
+			if (TRACKING_QUERY_RE.test(k) || TRACKING_QUERY_RE.test(key)) url.searchParams.delete(k);
 		}
-		return url.toString().replace(/\/$/, '');
+		const q = url.searchParams.toString();
+		url.search = q ? `?${q}` : '';
+		let out = url.toString();
+		if (url.pathname.length > 1 && out.endsWith('/')) out = out.replace(/\/$/, '');
+		return out;
 	} catch {
-		return String(u || '').trim().replace(/\/$/, '');
+		return s.replace(/\/+$/, '');
 	}
+}
+
+/** Light stopwords for cross-feed grouping (never hard-drop). */
+const STORY_STOPWORDS = new Set([
+	'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'as', 'at', 'by',
+	'from', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'that', 'this', 'these', 'those',
+	'it', 'its', 'into', 'over', 'after', 'before', 'about', 'vs', 'via', 'new', 'says', 'say',
+	'report', 'reports', 'update',
+]);
+
+/** Secondary cross-feed key (normalized title + date bucket) — grouping only. */
+function storyClusterKey(title, eventDate) {
+	const rawDate = String(eventDate || '')
+		.trim()
+		.replace(/[^\d-]/g, '');
+	const dateBucket =
+		rawDate.length >= 10 ? rawDate.slice(0, 10)
+		: rawDate.length >= 7 ? rawDate.slice(0, 7)
+		: rawDate.length >= 4 ? rawDate.slice(0, 4)
+		: 'nodate';
+	const tokens = String(title || '')
+		.toLowerCase()
+		.replace(/['']/g, '')
+		.replace(/(\d)\.(\d)/g, '$1 $2')
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter((t) => (t.length > 1 || /^\d+$/.test(t)) && !STORY_STOPWORDS.has(t));
+	const normTitle = tokens.slice(0, 16).join(' ').slice(0, 120);
+	return `${dateBucket}|${normTitle || 'untitled'}`;
 }
 
 function slugify(title, link) {
@@ -509,7 +557,7 @@ async function createEvent({ feed, item, article, relatedProfileName = null }) {
 			newsFeedName: feed.name,
 			newsBucket: feed.bucket || null,
 			newsRegion: feed.region || null,
-			sourceUrl: item.link,
+			sourceUrl: normalizeUrl(item.link),
 			articleMethod: article.method || null,
 			articleChars: summary.length,
 			articleFullTextAt: ingestedAt,
@@ -522,6 +570,9 @@ async function createEvent({ feed, item, article, relatedProfileName = null }) {
 			categoryTags,
 			overviewStyle: 'lead_plus_timeline_rail',
 			formatMode: 'dated_expressive',
+			datePrecision: startDate && /^\d{4}-\d{2}-\d{2}/.test(startDate) ? 'day' : startDate ? 'unknown' : 'unknown',
+			// Cross-feed grouping key (same story, different URLs). Keep scheme:url for exact match.
+			storyClusterKey: storyClusterKey(item.title, startDate),
 		},
 		identifiers: [{ scheme: 'url', value: normalizeUrl(item.link) }],
 		categoryTags,

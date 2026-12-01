@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -42,11 +43,17 @@ import {
 	looksLikeSecuritiesJunk,
 } from '@/lib/research/profiles/freeOrgEnrich';
 import {
+	getActiveProfileAudit,
+	setActiveProfileAudit,
+	withActiveProfileAuditAsync,
+} from '@/lib/research/profiles/auditContext';
+import {
 	addAlias,
 	addIdentifier,
 	addLocation,
 	addPersonEmployment,
 	getProfileDetail,
+	pruneProfileFieldAudit,
 	updateProfileFields,
 	upsertAlignmentCandidate,
 	upsertProfile,
@@ -60,6 +67,20 @@ import type {
 	ProfileType,
 } from '@/lib/research/profiles/types';
 
+function updateProfileFieldsTracked(
+	idOrSlug: string,
+	patch: Parameters<typeof updateProfileFields>[1],
+	dbOverride?: Parameters<typeof updateProfileFields>[2],
+	corpus?: string | null,
+) {
+	const active = getActiveProfileAudit();
+	return updateProfileFields(idOrSlug, patch, dbOverride, {
+		sourceCorpus: corpus ?? active?.sourceCorpus ?? null,
+		sourceRecordId: active?.sourceRecordId ?? null,
+		runId: active?.runId ?? null,
+	});
+}
+
 export type EnrichProfileOptions = {
 	includeWikipedia?: boolean;
 	includeBrokercheck?: boolean;
@@ -68,6 +89,8 @@ export type EnrichProfileOptions = {
 	/** Free Wikidata + Nominatim + ProPublica address/date/status for org types. */
 	includeFreeOrgEnrich?: boolean;
 	kiwixBaseUrl?: string;
+	/** Optional durable audit run id (auto-generated when omitted). */
+	runId?: string;
 };
 
 export type EnrichBatchOptions = EnrichProfileOptions & {
@@ -909,12 +932,17 @@ function applyValidatedWikipediaEnrichment(
 	let locationsWithheld = false;
 
 	withProfilesTransaction((tx) => {
-		updateProfileFields(profileId, {
-			summary: nextSummary,
-			startDate: nextStartDate,
-			endDate: nextEndDate,
-			metadata: metaPatch,
-		});
+		updateProfileFieldsTracked(
+			profileId,
+			{
+				summary: nextSummary,
+				startDate: nextStartDate,
+				endDate: nextEndDate,
+				metadata: metaPatch,
+			},
+			undefined,
+			'wikipedia-local',
+		);
 
 		const srId = upsertSourceRecord(
 			{
@@ -1638,21 +1666,26 @@ async function enrichFromBrokercheck(ctx: ProfileIdentityContext): Promise<Enric
 					.slice(0, 15)
 			: [];
 
-		updateProfileFields(ctx.profileId, {
-			summary: nextSummary,
-			metadata: {
-				corpora: nextCorpora,
-				brokercheckUrl,
-				finraBcScope: bc.bcScope || null,
-				finraIaScope: bc.iaScope || null,
-				finraDaysInIndustry: bc.daysInIndustry ?? null,
-				finraDisclosureCount: bc.disclosureCount ?? 0,
-				finraExams: examLabels.length ? examLabels : undefined,
-				finraRegisteredStates: regStates.length ? regStates : undefined,
-				finraRegisteredSROs: regSros.length ? regSros : undefined,
-				lastBrokercheckEnrichedAt: new Date().toISOString(),
+		updateProfileFieldsTracked(
+			ctx.profileId,
+			{
+				summary: nextSummary,
+				metadata: {
+					corpora: nextCorpora,
+					brokercheckUrl,
+					finraBcScope: bc.bcScope || null,
+					finraIaScope: bc.iaScope || null,
+					finraDaysInIndustry: bc.daysInIndustry ?? null,
+					finraDisclosureCount: bc.disclosureCount ?? 0,
+					finraExams: examLabels.length ? examLabels : undefined,
+					finraRegisteredStates: regStates.length ? regStates : undefined,
+					finraRegisteredSROs: regSros.length ? regSros : undefined,
+					lastBrokercheckEnrichedAt: new Date().toISOString(),
+				},
 			},
-		});
+			undefined,
+			'finra-brokercheck',
+		);
 
 		const srId = upsertSourceRecord(
 			{
@@ -2623,7 +2656,7 @@ async function enrichFromFreeOrgSources(
 				fieldsUpdated.push('status');
 			}
 			if (Object.keys(patch).length) {
-				updateProfileFields(ctx.profileId, patch, tx);
+				updateProfileFieldsTracked(ctx.profileId, patch, tx, 'free-org');
 			}
 
 			if (hit.wikidataQid) {
@@ -2697,9 +2730,18 @@ export async function enrichProfile(
 
 	const kiwixBaseUrl = opts.kiwixBaseUrl || DEFAULT_KIWIX_BASE;
 	const outcomes: EnrichSourceOutcome[] = [];
+	const enrichRunId = opts.runId || crypto.randomUUID();
 
+	return withActiveProfileAuditAsync(
+		{
+			runId: enrichRunId,
+			sourceCorpus: 'enrich',
+		},
+		async () => {
+	// Nested writers (FINRA visualizer updateProfileFields, free-org, wiki) inherit runId via auditContext.
 	// Step 1: FINRA Visualizer (read-only local-first 24h cache) + BrokerCheck FIRST if profile has a FINRA CRD
 	if (opts.includeBrokercheck !== false) {
+		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'finra-visualizer' });
 		const ctx1 = buildProfileIdentityContext(detail);
 		const crdIdent = ctx1.identifiers.find((i) => i.scheme === 'finra_crd');
 		if (ctx1.profileType === 'person' && crdIdent) {
@@ -2738,6 +2780,7 @@ export async function enrichProfile(
 
 	// Step 2: Local Offline English Wikipedia (kiwix-serve)
 	if (opts.includeWikipedia !== false) {
+		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'wikipedia-local' });
 		outcomes.push(await enrichFromLocalWikipedia(ctxAfterBc, kiwixBaseUrl));
 	}
 
@@ -2747,6 +2790,7 @@ export async function enrichProfile(
 
 	// Step 2b: Free Wikidata / Nominatim / ProPublica for org street HQ + founding date
 	if (opts.includeFreeOrgEnrich !== false) {
+		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'free-org' });
 		outcomes.push(await enrichFromFreeOrgSources(ctxAfterWiki));
 	}
 
@@ -2755,6 +2799,7 @@ export async function enrichProfile(
 
 	// Step 3: Local knowledge.sqlite (County Deeds + Research Drive)
 	if (opts.includeKnowledge !== false) {
+		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'knowledge-sqlite' });
 		outcomes.push(enrichFromKnowledgeSqlite(ctxAfterFree));
 	}
 
@@ -2778,6 +2823,19 @@ export async function enrichProfile(
 		totalsAdded.notes += o.countsAdded.notes;
 	}
 
+	// Keep audit log bounded after each enrich (latest-N per field on this profile).
+	try {
+		pruneProfileFieldAudit({
+			profileId: detail.profile.id,
+			keepPerField: Number(process.env.PROFILE_FIELD_AUDIT_KEEP || 25),
+			maxAgeDays: process.env.PROFILE_FIELD_AUDIT_MAX_AGE_DAYS
+				? Number(process.env.PROFILE_FIELD_AUDIT_MAX_AGE_DAYS)
+				: null,
+		});
+	} catch {
+		/* pruning is best-effort */
+	}
+
 	return {
 		profileId: detail.profile.id,
 		profileSlug: detail.profile.slug,
@@ -2790,6 +2848,8 @@ export async function enrichProfile(
 		outcomes,
 		durationMs: Date.now() - t0,
 	};
+		},
+	);
 }
 
 /**

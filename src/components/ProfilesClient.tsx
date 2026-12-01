@@ -4,9 +4,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
 import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerView';
-import ThemeToggle from '@/components/ThemeToggle';
+
 import OllamaStatusBar from '@/components/OllamaStatusBar';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
+import { openAppPopup } from '@/lib/research/openAppPopup';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
 import { detectFirmActiveFinraScope, detectFirmActiveTicker, detectFirmLiveSourceUrl, detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate } from '@/lib/research/profiles/normalize';
@@ -154,33 +155,6 @@ function buildGoogleMapsSearchUrl(opts: { name?: string | null; address?: string
 	const query = buildGoogleMapsSearchQuery(opts);
 	if (!query) return null;
 	return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
-}
-
-/** Same chrome-less popup style as AI Chat (`popup=yes`, resizable, no toolbar/menubar). */
-function openAppPopup(url: string, name: string, opts?: { width?: number; height?: number; scrollbars?: boolean }): Window | null {
-	if (typeof window === 'undefined') return null;
-	const width = Math.min(opts?.width ?? 960, Math.max(640, window.screen.availWidth - 80));
-	const height = Math.min(opts?.height ?? 900, Math.max(560, window.screen.availHeight - 80));
-	const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
-	const top = Math.max(0, Math.round((window.screen.availHeight - height) / 2));
-	// location/toolbar/menubar=no requested for a chrome-less popup.
-	// Chromium still forces an address bar on web popups for security.
-	const features = [
-		'popup=yes',
-		`width=${width}`,
-		`height=${height}`,
-		`left=${left}`,
-		`top=${top}`,
-		'resizable=yes',
-		opts?.scrollbars === false ? 'scrollbars=no' : 'scrollbars=yes',
-		'location=no',
-		'toolbar=no',
-		'menubar=no',
-		'status=no',
-	].join(',');
-	const win = window.open(url, name, features);
-	win?.focus();
-	return win;
 }
 
 type GoogleMapsLaunchOpts = {
@@ -2210,15 +2184,49 @@ function sameProfileDate(a?: string | null, b?: string | null): boolean {
 }
 
 /** Responsive date: long form from `sm` up, compact MM-DD-YYYY on narrow viewports. */
-function ProfileDate({ iso, className }: { iso?: string | null; className?: string }) {
-	const short = formatDisplayDateShort(iso);
-	const long = formatDisplayDateLong(iso);
+function ProfileDate({
+	iso,
+	className,
+	precision,
+}: {
+	iso?: string | null;
+	className?: string;
+	/** When set (historic_event), truncate display to year/month so coarse dates do not look exact. */
+	precision?: string | null;
+}) {
+	const p = String(precision || '').toLowerCase();
+	const trimmed =
+		p === 'year' ? String(iso || '').trim().slice(0, 4)
+		: p === 'month' ?
+			String(iso || '').trim().length >= 7 ?
+				String(iso || '').trim().slice(0, 7)
+			:	String(iso || '').trim().slice(0, 4)
+		:	iso;
+	const short = formatDisplayDateShort(trimmed);
+	const long = formatDisplayDateLong(trimmed);
 	if (!short && !long) return null;
-	if (!long || long === short) return <span className={className}>{short || long}</span>;
+	const precisionLabel =
+		p === 'year' ? 'year'
+		: p === 'month' ? 'month'
+		: p === 'unknown' ? '~'
+		: null;
+	const body =
+		!long || long === short ?
+			<span className={className}>{short || long}</span>
+		:	<span className={className}>
+				<span className='sm:hidden'>{short}</span>
+				<span className='hidden sm:inline'>{long}</span>
+			</span>;
+	if (!precisionLabel || p === 'day') return body;
 	return (
-		<span className={className}>
-			<span className='sm:hidden'>{short}</span>
-			<span className='hidden sm:inline'>{long}</span>
+		<span className='inline-flex items-center gap-1'>
+			{body}
+			<span
+				className='rounded border border-[var(--app-border)] px-1 py-px text-[9px] uppercase tracking-wide opacity-60'
+				title={`Date precision: ${p}`}
+			>
+				{precisionLabel}
+			</span>
 		</span>
 	);
 }
@@ -8471,6 +8479,50 @@ export default function ProfilesClient({
 					<div className='flex flex-wrap items-center gap-2'>
 						<button
 							type='button'
+							title='Refresh list, stats, and open profile'
+							aria-label='Refresh'
+							disabled={loadingList || loadingDetail}
+							onClick={() => {
+								void (async () => {
+									try {
+										const statsRes = await fetch('/api/profiles?statsOnly=1', { cache: 'no-store' });
+										const statsData = await statsRes.json();
+										if (statsRes.ok && statsData?.ok && statsData.stats) {
+											setStats(statsData.stats as ProfileStats);
+										}
+									} catch {
+										/* non-fatal */
+									}
+									await loadList();
+									if (mainView === 'alignments') {
+										await loadGlobalAlignments();
+									} else if (selectedId) {
+										await loadDetail(selectedId);
+										if (profileTab === 'timeline') {
+											await loadTimeline(selectedId, {
+												includeLinkedEvents:
+													detail?.profile.profileType === 'historic_event' ? false : undefined,
+											});
+										}
+									}
+								})();
+							}}
+							className='inline-flex cursor-pointer items-center justify-center rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] p-1.5 text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)] disabled:cursor-wait disabled:opacity-50'>
+							<svg
+								className={`h-3.5 w-3.5 ${loadingList || loadingDetail ? 'animate-spin' : ''}`}
+								viewBox='0 0 24 24'
+								fill='none'
+								stroke='currentColor'
+								strokeWidth='2'
+								strokeLinecap='round'
+								strokeLinejoin='round'
+								aria-hidden='true'>
+								<path d='M21 12a9 9 0 1 1-2.1-5.7' />
+								<path d='M21 3v6h-6' />
+							</svg>
+						</button>
+						<button
+							type='button'
 							title='Open AI Chat in a resizable popup window'
 							onClick={() => {
 								openAppPopup('/chat', 'ai-research-chat', { scrollbars: false });
@@ -8646,7 +8698,6 @@ export default function ProfilesClient({
 								</ul>
 							:	null}
 						</div>
-						<ThemeToggle />
 					</div>
 				</header>
 
@@ -9169,14 +9220,10 @@ export default function ProfilesClient({
 				:	<div className='grid min-h-0 flex-1 grid-rows-[minmax(0,40vh)_minmax(0,1fr)] gap-4 lg:grid-rows-none lg:grid-cols-[360px_1fr]'>
 						{/* Left menu: pinned in the viewport shell; list scrolls inside */}
 						<aside className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-[#1e3a8a]/50 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
-							<div className={`flex shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 py-2 text-[11px] ${LEFT_PANEL_TOP_CONTROLS}`}>
-								<span className='opacity-80'>
-									{loadingList ?
-										'Loading…'
-									: query ?
-										`${totalProfiles.toLocaleString()} matching “${query}”`
-									:	`${totalProfiles.toLocaleString()} matching`}
-								</span>
+							<div className={`flex shrink-0 flex-wrap items-center justify-end gap-1.5 px-3 py-2 text-[11px] ${LEFT_PANEL_TOP_CONTROLS}`}>
+								{loadingList ?
+									<span className='mr-auto opacity-80'>Loading…</span>
+								:	null}
 								<div className='flex items-center gap-1.5'>
 									{typeFilter === 'historic_event' || typeFilter === 'narratives' ?
 										<select
@@ -9480,7 +9527,17 @@ export default function ProfilesClient({
 															{detail.profile.startDate || detail.profile.endDate ?
 																<span className='inline-flex flex-wrap items-center gap-1'>
 																	{detail.profile.startDate ?
-																		<ProfileDate iso={detail.profile.startDate} />
+																		<ProfileDate
+																			iso={detail.profile.startDate}
+																			precision={
+																				detail.profile.profileType === 'historic_event'
+																					? String(
+																							detail.profile.metadata?.datePrecision ||
+																								'',
+																						) || null
+																					: null
+																			}
+																		/>
 																	:	'—'}
 																	{detail.profile.endDate ?
 																		<>
