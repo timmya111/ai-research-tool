@@ -7,7 +7,7 @@ export default function manifest(): MetadataRoute.Manifest {
 		short_name: 'AI Research',
 		description:
 			'Local Ollama research assistant with adaptive multi-model routing, profiles, and URL fetch tools.',
-		start_url: '/',
+		start_url: '/profiles',
 		scope: '/',
 		display: 'standalone',
 		display_override: ['window-controls-overlay', 'standalone', 'minimal-ui'],

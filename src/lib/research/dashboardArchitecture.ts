@@ -274,6 +274,6 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 ];
 
 export const SURFACE_LINKS = [
-	{ href: '/chat', label: 'AI Chat', note: 'Open AI Chat in a resizable popup window' },
-	{ href: '/profiles', label: 'Profiles', note: 'Entities, enrich, align' },
+	{ href: '/chat', label: 'AI Chat', note: 'Full chat at /chat; Profiles/Dashboard open /chat?popup=1' },
+	{ href: '/profiles', label: 'Profiles', note: 'Entities, enrich, align (also the base-domain landing page)' },
 ] as const;

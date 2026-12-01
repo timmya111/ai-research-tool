@@ -72,7 +72,7 @@ export async function ensureNotificationPermission(): Promise<NotificationPermis
 export async function notifyJobComplete(input: JobNotificationInput): Promise<boolean> {
 	const title = input.title || 'AI Research Tool';
 	const body = input.body || '';
-	const url = input.url || '/';
+	const url = input.url || '/profiles';
 	const tag = input.tag || 'art-job';
 
 	const permission = await ensureNotificationPermission();

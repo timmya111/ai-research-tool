@@ -9,7 +9,11 @@ export const metadata: Metadata = {
 	title: 'AI Chat',
 };
 
-export default async function ChatPopupPage() {
+type ChatPageProps = {
+	searchParams?: Promise<{ popup?: string | string[] }>;
+};
+
+export default async function ChatPage({ searchParams }: ChatPageProps) {
 	const h = await headers();
 	const host = h.get('x-forwarded-host') || h.get('host');
 	if (!isLocalResearchHost(host) && process.env.ALLOW_LOCAL_AI !== '1') {
@@ -23,5 +27,10 @@ export default async function ChatPopupPage() {
 		);
 	}
 
-	return <ResearchClient variant="popup" />;
+	const sp = searchParams ? await searchParams : {};
+	const popupRaw = sp.popup;
+	const popupFlag = Array.isArray(popupRaw) ? popupRaw[0] : popupRaw;
+	const isPopup = popupFlag === '1' || popupFlag === 'true';
+
+	return <ResearchClient variant={isPopup ? 'popup' : 'page'} />;
 }

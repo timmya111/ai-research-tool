@@ -48,61 +48,62 @@ const DATE_INPUT_PLACEHOLDER = 'MM-DD-YYYY or MMDDYYYY';
 const DATE_INPUT_TITLE = 'Accepted: 11-26-2026, 11262026, or November 26, 2026';
 const DISPLAY_MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const;
 
+/** Badge text colors assume the navy shell (both light/dark themes use navy). */
 const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: string; group: 'actor' | 'narrative' }> = {
 	person: {
 		label: 'Person',
 		plural: 'People',
-		badge: 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/30',
+		badge: 'bg-sky-500/15 text-sky-200 border-sky-500/30',
 		group: 'actor',
 	},
 	firm: {
 		label: 'Firm',
 		plural: 'Firms',
-		badge: 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-500/30',
+		badge: 'bg-emerald-500/15 text-emerald-200 border-emerald-500/30',
 		group: 'actor',
 	},
 	education: {
 		label: 'Education',
 		plural: 'Education',
-		badge: 'bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 border-indigo-500/30',
+		badge: 'bg-indigo-500/15 text-indigo-200 border-indigo-500/30',
 		group: 'actor',
 	},
 	nonprofit: {
 		label: 'Non-Profit',
 		plural: 'Non-Profits',
-		badge: 'bg-violet-500/15 text-violet-800 dark:text-violet-200 border-violet-500/30',
+		badge: 'bg-violet-500/15 text-violet-200 border-violet-500/30',
 		group: 'actor',
 	},
 	medical_hospital: {
 		label: 'Hospital',
 		plural: 'Hospitals',
-		badge: 'bg-teal-500/15 text-teal-800 dark:text-teal-200 border-teal-500/30',
+		badge: 'bg-teal-500/15 text-teal-200 border-teal-500/30',
 		group: 'actor',
 	},
 	government: {
 		label: 'Government',
 		plural: 'Government',
-		badge: 'bg-amber-500/15 text-amber-900 dark:text-amber-200 border-amber-500/35',
+		badge: 'bg-amber-500/15 text-amber-200 border-amber-500/35',
 		group: 'actor',
 	},
 	region: {
 		label: 'Region',
 		plural: 'Regions',
-		badge: 'bg-lime-500/15 text-lime-900 dark:text-lime-200 border-lime-500/35',
+		badge: 'bg-lime-500/15 text-lime-200 border-lime-500/35',
 		group: 'actor',
 	},
 	historic_event: {
 		label: 'Historic Event',
 		plural: 'Historic Events',
-		badge: 'bg-rose-500/15 text-rose-800 dark:text-rose-200 border-rose-500/30',
+		badge: 'bg-rose-500/15 text-rose-200 border-rose-500/30',
 		group: 'narrative',
 	},
 };
 
 const CAUTION_BADGE: Record<CautionTier, string> = {
-	observation: 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border-sky-500/30',
-	closer_look: 'bg-amber-500/15 text-amber-900 dark:text-amber-200 border-amber-500/35',
-	stronger_indicator: 'bg-rose-500/15 text-rose-800 dark:text-rose-200 border-rose-500/35',
+	observation: 'bg-sky-500/15 text-sky-200 border-sky-500/30',
+	closer_look: 'bg-amber-500/15 text-amber-200 border-amber-500/35',
+	stronger_indicator: 'bg-rose-500/15 text-rose-200 border-rose-500/35',
 };
 
 function isValidCoordinatePair(lat: unknown, lon: unknown): boolean {
@@ -437,17 +438,22 @@ function firmTypeBadgeClass(
 }
 
 /** Flat mint chip (light); dark mode uses soft electric-blue wash. */
-const CURRENT_ACTOR_BADGE = 'bg-[#e7f6ef] text-[#3d6b55] border-[#b9d5cd] dark:bg-[lab(5_4.06_-17.11_/0.62)] dark:text-[#c5d4ff] dark:border-[lab(5_4.06_-17.11_/0.8)]';
+/** Current firm/person type chip — navy shell (both themes). */
+const CURRENT_ACTOR_BADGE = 'bg-[lab(5_4.06_-17.11_/0.62)] text-[#c5d4ff] border-[lab(5_4.06_-17.11_/0.8)]';
 /** Ended / inactive firm type chip (gray). */
-const INACTIVE_FIRM_BADGE = 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300 border-zinc-500/40';
-/** Active (unselected) left-list row: soft dark electric blue. */
-const CURRENT_ACTOR_ROW = 'bg-[#f3faf6] hover:bg-[#eaf6f0] dark:bg-[lab(5_4.06_-17.11_/0.62)] dark:hover:bg-[lab(5_4.06_-17.11_/0.75)]';
+const INACTIVE_FIRM_BADGE = 'bg-zinc-500/20 text-zinc-300 border-zinc-500/40';
+/**
+ * Active (unselected) left-list row: soft electric blue.
+ * Do not use mint/paper light-mode greens — both themes share the navy palette,
+ * and pale row fills wash out `#e8eeff` list text when `html` lacks `.dark`.
+ */
+const CURRENT_ACTOR_ROW = 'bg-[lab(5_4.06_-17.11_/0.55)] hover:bg-[lab(5_4.06_-17.11_/0.72)]';
 /** Selected current row only: brighter electric blue lab(32 45.99 -92.35 / 0.85). */
-const CURRENT_ACTOR_ROW_ACTIVE = 'border-l-2 border-l-[#F97316] bg-[#e7f6ef] dark:bg-[lab(32_45.99_-92.35_/0.85)]';
+const CURRENT_ACTOR_ROW_ACTIVE = 'border-l-2 border-l-[#F97316] bg-[lab(32_45.99_-92.35_/0.85)]';
 /** Selected inactive/gray row: full orange fill (not just left edge). */
-const INACTIVE_ROW_ACTIVE = 'border-l-2 border-l-[#F97316] bg-[#F97316]/35 text-[#fff7ed] dark:bg-[#F97316]/40 dark:text-[#fff7ed]';
+const INACTIVE_ROW_ACTIVE = 'border-l-2 border-l-[#F97316] bg-[#F97316]/40 text-[#fff7ed]';
 /** Shared very dark electric blue (main panel + left-panel chrome). */
-const CURRENT_ACTOR_PANEL_BG = 'bg-[#050a1c] text-[#e8eeff] dark:bg-[#040812] dark:text-[#e8eeff]';
+const CURRENT_ACTOR_PANEL_BG = 'bg-[#050a1c] text-[#e8eeff]';
 /**
  * Current employment / connection card —
  * bg lab(17 -16.7 1.95); border rgb(18 161 158 / 47%).
@@ -8528,7 +8534,7 @@ export default function ProfilesClient({
 							type='button'
 							title='Open AI Chat in a resizable popup window'
 							onClick={() => {
-								openAppPopup('/chat', 'ai-research-chat', { scrollbars: false });
+								openAppPopup('/chat?popup=1', 'ai-research-chat', { scrollbars: false });
 							}}
 							className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
 							AI Chat
@@ -9351,7 +9357,7 @@ export default function ProfilesClient({
 												active ? CURRENT_ACTOR_ROW_ACTIVE
 												:	CURRENT_ACTOR_ROW
 											: active ? INACTIVE_ROW_ACTIVE
-											: 'bg-zinc-500/15 hover:bg-zinc-500/25 dark:bg-zinc-500/20 dark:hover:bg-zinc-500/30';
+											: 'bg-zinc-500/20 hover:bg-zinc-500/30';
 										const badgeTone =
 											p.profileType === 'firm' ? firmTypeBadgeClass(p)
 											: current ? CURRENT_ACTOR_BADGE
@@ -9419,7 +9425,7 @@ export default function ProfilesClient({
 														bits.push({
 															key: 'crd',
 															node: (
-																<span className='not-italic font-medium tabular-nums text-[#0891b2] dark:text-[#67e8f9]'>
+																<span className='not-italic font-medium tabular-nums text-[#67e8f9]'>
 																	CRD {rowCrd}
 																</span>
 															),

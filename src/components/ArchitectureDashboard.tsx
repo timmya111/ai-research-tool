@@ -192,7 +192,7 @@ export default function ArchitectureDashboard() {
 									type='button'
 									title={s.note || 'Open AI Chat in a resizable popup window'}
 									onClick={() => {
-										openAppPopup('/chat', 'ai-research-chat', { scrollbars: false });
+										openAppPopup('/chat?popup=1', 'ai-research-chat', { scrollbars: false });
 									}}
 									className={`cursor-pointer px-2.5 py-1 text-xs font-semibold ${CONTROL_BTN}`}
 								>

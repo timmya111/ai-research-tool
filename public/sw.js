@@ -2,13 +2,12 @@
  * Data/API GET cache is off (shouldCacheDataGet → false).
  * Ollama / chat / enrich POSTs are never cached (network-only).
  */
-const VERSION = 'art-sw-v11';
+const VERSION = 'art-sw-v12';
 const SHELL_CACHE = `${VERSION}-shell`;
 const DATA_CACHE = `${VERSION}-data`;
 
 /** Precached navigations and static PWA assets. */
 const PRECACHE_URLS = [
-	'/',
 	'/profiles',
 	'/chat',
 	'/manifest.webmanifest',
@@ -135,7 +134,7 @@ self.addEventListener('fetch', (event) => {
 
 	// App navigations — network first, fall back to cached shell
 	if (request.mode === 'navigate') {
-		event.respondWith(networkFirst(request, SHELL_CACHE, { offlineFallback: '/' }));
+		event.respondWith(networkFirst(request, SHELL_CACHE, { offlineFallback: '/profiles' }));
 		return;
 	}
 
@@ -157,7 +156,7 @@ self.addEventListener('fetch', (event) => {
 
 /** Local / push notifications */
 self.addEventListener('push', (event) => {
-	let payload = { title: 'AI Research Tool', body: 'Update available', url: '/' };
+	let payload = { title: 'AI Research Tool', body: 'Update available', url: '/profiles' };
 	try {
 		if (event.data) {
 			const data = event.data.json();
@@ -175,7 +174,7 @@ self.addEventListener('push', (event) => {
 			body: payload.body,
 			icon: payload.icon || '/icons/icon-192.png',
 			badge: payload.badge || '/icons/icon-192.png',
-			data: { url: payload.url || '/' },
+			data: { url: payload.url || '/profiles' },
 			tag: payload.tag || 'art-job',
 			renotify: Boolean(payload.renotify),
 		}),
@@ -184,7 +183,7 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
 	event.notification.close();
-	const target = (event.notification.data && event.notification.data.url) || '/';
+	const target = (event.notification.data && event.notification.data.url) || '/profiles';
 	event.waitUntil(
 		(async () => {
 			const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -219,7 +218,7 @@ self.addEventListener('message', (event) => {
 	if (data.type === 'SHOW_NOTIFICATION') {
 		const title = String(data.title || 'AI Research Tool');
 		const body = String(data.body || '');
-		const url = String(data.url || '/');
+		const url = String(data.url || '/profiles');
 		const tag = String(data.tag || 'art-job');
 		event.waitUntil(
 			self.registration.showNotification(title, {
