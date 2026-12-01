@@ -3,7 +3,11 @@
  * (.data/profiles/profiles.sqlite).
  */
 import { ingestFirmDetailsFromVisualizer } from '@/lib/research/finraVisualizerMirror';
-import { listAlignments } from '@/lib/research/profiles/align';
+import { listAlignments, type AlignmentOrderMode, type AlignmentScoreSort } from '@/lib/research/profiles/align';
+import {
+	buildAlignmentScoringRulesBrief,
+	formatAlignmentForGeminiReview,
+} from '@/lib/research/profiles/alignmentGeminiExport';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import { makeProfileSlug, normalizeLocationRecord } from '@/lib/research/profiles/normalize';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
@@ -135,7 +139,18 @@ export type FindProfileAlignmentsToolArgs = {
 	status?: string;
 	cautionTier?: string;
 	minScore?: number;
+	/** Inclusive upper bound 0..1 — use with sort=score_asc for weakest / borderline review. */
+	maxScore?: number;
+	/** score_asc (weakest first) | score_desc (default when omitted: score_desc). */
+	sort?: string;
+	/** score_only | status_then_score (default status_then_score; Gemini review should pass score_only). */
+	orderMode?: string;
+	offset?: number;
 	limit?: number;
+	/** Include scoring / blocking rules brief in the result. */
+	includeRules?: boolean;
+	/** Shape rows with pct, matchingSignals, conflictOrPenaltyCues (default true). */
+	reviewFormat?: boolean;
 };
 
 export async function searchProfilesTool(args: SearchProfilesToolArgs): Promise<{
@@ -356,35 +371,76 @@ export async function findProfileAlignmentsTool(args: FindProfileAlignmentsToolA
 			}
 		}
 
-		const limit = Math.max(1, Math.min(40, Math.floor(Number(args.limit ?? 20))));
+		const limit = Math.max(1, Math.min(100, Math.floor(Number(args.limit ?? 20))));
+		const offset = Math.max(0, Math.floor(Number(args.offset ?? 0)));
+		const sort: AlignmentScoreSort =
+			String(args.sort || '').trim() === 'score_asc' ? 'score_asc' : 'score_desc';
+		const orderMode: AlignmentOrderMode =
+			String(args.orderMode || '').trim() === 'score_only' ? 'score_only' : 'status_then_score';
+		const includeRules = Boolean(args.includeRules);
+		const reviewFormat = args.reviewFormat !== false;
+
 		const res = listAlignments({
 			profileId,
 			alignmentKind: args.kind ? (String(args.kind) as AlignmentKind) : undefined,
 			status: args.status ? (String(args.status) as AlignmentStatus) : undefined,
 			cautionTier: args.cautionTier ? (String(args.cautionTier) as CautionTier) : undefined,
 			minScore: typeof args.minScore === 'number' ? args.minScore : undefined,
+			maxScore: typeof args.maxScore === 'number' ? args.maxScore : undefined,
+			sort,
+			orderMode,
 			limit,
+			offset,
 		});
+
+		const alignments = reviewFormat
+			? res.alignments.map((a) => formatAlignmentForGeminiReview(a, { includeEvidence: true }))
+			: res.alignments.map((a) => ({
+					id: a.id,
+					kind: a.alignmentKind,
+					score: a.score,
+					pct: Math.round(Math.max(0, Math.min(1, a.score)) * 100),
+					cautionTier: a.cautionTier,
+					status: a.status,
+					left: {
+						id: a.leftProfileId,
+						name: a.leftName,
+						slug: a.leftSlug,
+						type: a.leftType,
+					},
+					right: a.rightProfileId
+						? {
+								id: a.rightProfileId,
+								name: a.rightName,
+								slug: a.rightSlug,
+								type: a.rightType,
+							}
+						: null,
+					rationale: a.rationale,
+					evidence: a.evidence.slice(0, 8),
+				}));
 
 		return {
 			ok: true,
 			result: {
 				ok: true,
+				query: {
+					sort,
+					orderMode,
+					status: args.status || null,
+					kind: args.kind || null,
+					cautionTier: args.cautionTier || null,
+					minScore: typeof args.minScore === 'number' ? args.minScore : null,
+					maxScore: typeof args.maxScore === 'number' ? args.maxScore : null,
+					profileId: profileId || null,
+					limit,
+					offset,
+				},
 				total: res.total,
-				returned: res.alignments.length,
-				alignments: res.alignments.map((a) => ({
-					id: a.id,
-					kind: a.alignmentKind,
-					score: a.score,
-					cautionTier: a.cautionTier,
-					status: a.status,
-					left: { name: a.leftName, slug: a.leftSlug, type: a.leftType },
-					right: a.rightProfileId
-						? { name: a.rightName, slug: a.rightSlug, type: a.rightType }
-						: null,
-					rationale: a.rationale,
-					evidence: a.evidence.slice(0, 5),
-				})),
+				returned: alignments.length,
+				alignments,
+				...(includeRules ? { scoringRules: buildAlignmentScoringRulesBrief() } : {}),
+				hint: 'For cloud Gemini paste, curl GET /api/gemini/alignments (defaults lowest-% first). Local MCP can call this tool with sort=score_asc, orderMode=score_only, includeRules=true.',
 			},
 		};
 	} catch (error: unknown) {

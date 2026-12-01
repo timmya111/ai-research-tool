@@ -199,7 +199,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 		function: {
 			name: 'find_profile_alignments',
 			description:
-				'Query cross-source alignment candidates discovered across all corpora: shared identifiers (CRD/CIK/ticker), alias overlaps, multi-corpus mentions, shared affiliations, geo-temporal co-occurrences, same-building / same-block / same-city co-location (building/block trigger secondary name/role/firm queries; city uses density-penalized weak ties), multi-angle overlaps, and county-filing FTS matches from knowledge.sqlite. Results carry caution tiers (observation | closer_look | stronger_indicator) and user triage status (proposed | confirmed | dismissed).',
+				'Query cross-source alignment candidates across all corpora (shared IDs, aliases, geo co-location, county filings, knowledge hits, etc.). Returns score/pct, left/right entity id+name+type, rationale, evidence, matchingSignals, and conflictOrPenaltyCues. For Gemini lowest-% review: sort=score_asc, orderMode=score_only, status=proposed, limit=25, includeRules=true (optional maxScore=0.15). Also available as GET /api/gemini/alignments.',
 			parameters: {
 				type: 'object',
 				properties: {
@@ -212,7 +212,29 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					status: { type: 'string', description: 'Optional: proposed | confirmed | dismissed' },
 					cautionTier: { type: 'string', description: 'Optional: observation | closer_look | stronger_indicator' },
 					minScore: { type: 'number', description: 'Optional minimum confidence score 0..1' },
-					limit: { type: 'number', description: 'Max hits (default 20, max 40)' },
+					maxScore: {
+						type: 'number',
+						description: 'Optional maximum confidence score 0..1 (weak/borderline band, e.g. 0.15)',
+					},
+					sort: {
+						type: 'string',
+						description: 'score_asc (weakest first, for Gemini low-% review) | score_desc (default)',
+					},
+					orderMode: {
+						type: 'string',
+						description:
+							'score_only (pure score order; use with score_asc for Gemini) | status_then_score (default)',
+					},
+					offset: { type: 'number', description: 'Pagination offset (default 0)' },
+					limit: { type: 'number', description: 'Max hits (default 20, max 100)' },
+					includeRules: {
+						type: 'boolean',
+						description: 'Include scoring & candidate-blocking rules brief (default false)',
+					},
+					reviewFormat: {
+						type: 'boolean',
+						description: 'Rich review rows with pct/signals/cues (default true)',
+					},
 				},
 				required: [],
 			},
@@ -1818,7 +1840,13 @@ export async function runResearchTool(
 			status: args.status != null ? String(args.status) : undefined,
 			cautionTier: args.cautionTier != null ? String(args.cautionTier) : undefined,
 			minScore: args.minScore as number | undefined,
+			maxScore: args.maxScore as number | undefined,
+			sort: args.sort != null ? String(args.sort) : undefined,
+			orderMode: args.orderMode != null ? String(args.orderMode) : undefined,
+			offset: args.offset as number | undefined,
 			limit: args.limit as number | undefined,
+			includeRules: args.includeRules === undefined ? undefined : Boolean(args.includeRules),
+			reviewFormat: args.reviewFormat === undefined ? undefined : Boolean(args.reviewFormat),
 		});
 	}
 

@@ -4,6 +4,7 @@ import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/
 import {
 	alignmentKindForProximity,
 	cautionForCityWeight,
+	cityColocationNeedsSecondarySignal,
 	cityColocationWeight,
 	EDGE_WEIGHT_PROFILE_TYPES,
 	EDGE_WEIGHT_TIERS,
@@ -15,7 +16,7 @@ import {
 	sharedSignificantFirmTokens,
 	type GeoProximity,
 } from '@/lib/research/profiles/edgeWeights';
-import { normalizeText } from '@/lib/research/profiles/normalize';
+import { isMalformedCityGeoKey, normalizeText } from '@/lib/research/profiles/normalize';
 import {
 	buildProfileIdentityContext,
 	buildSearchPhrasesForProfile,
@@ -79,6 +80,10 @@ export type AlignmentPassReport = {
 	disjointCrdColocationDismissed: number;
 	/** Proposed geo colo demoted closer_look→observation: no matching same-kind CRD. */
 	geoColoDemotedNoCrd: number;
+	/** Proposed city_colocation dismissed: evidence/rationale uses state-as-city geoKey (us:ca:city:ca). */
+	malformedCityGeoDismissed: number;
+	/** Proposed city_colocation dismissed: dense hub (N>=25) with no secondary corroboration. */
+	denseCityNoSecondaryDismissed: number;
 	angleComparison: number;
 	countyFilingMatch: number;
 	knowledgeStoreMatch: number;
@@ -333,6 +338,8 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 		buildingColocation: 0,
 		disjointCrdColocationDismissed: 0,
 		geoColoDemotedNoCrd: 0,
+		malformedCityGeoDismissed: 0,
+		denseCityNoSecondaryDismissed: 0,
 		angleComparison: 0,
 		countyFilingMatch: 0,
 		knowledgeStoreMatch: 0,
@@ -1510,6 +1517,17 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 			});
 
 			const [left, right] = a.profileId < b.profileId ? [a, b] : [b, a];
+			// Never index state-as-city collapses (`us:ca:city:ca`) as city co-location.
+			if (
+				proximity === 'city' &&
+				(isMalformedCityGeoKey(clusterKey) ||
+					isMalformedCityGeoKey(left.geoKey) ||
+					isMalformedCityGeoKey(right.geoKey))
+			) {
+				coveredPairs.add(pk);
+				return false;
+			}
+
 			const evidence: AlignmentEvidenceItem[] = [
 				{
 					corpus: 'profiles',
@@ -1524,6 +1542,73 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 			];
 
 			let secondaryNote = '';
+			if (
+				proximity === 'city' &&
+				cityColocationNeedsSecondarySignal(nCluster, {
+					geoKey: clusterKey,
+					leftType: left.profileType,
+					rightType: right.profileType,
+				})
+			) {
+				const secondary = querySecondaryGeoSignals(
+					left.profileId,
+					right.profileId,
+					left.name,
+					right.name,
+				);
+				const brandTokens = sharedSignificantFirmTokens(left.name, right.name);
+				const hasSecondary =
+					matchingSameKindCrd ||
+					secondary.boost > 0 ||
+					secondary.sharedFirmNames.length > 0 ||
+					secondary.sharedRoles.length > 0 ||
+					secondary.nameTokenOverlap.length > 0 ||
+					brandTokens.length > 0;
+				if (!hasSecondary) {
+					// Dense-metro city overlap alone stays below the proposed board.
+					coveredPairs.add(pk);
+					return false;
+				}
+				wGeo = Number(
+					Math.min(
+						EDGE_WEIGHT_TIERS.sameCitySameSector.max,
+						wGeo + secondary.boost,
+					).toFixed(4),
+				);
+				if (secondary.sharedFirmNames.length) {
+					evidence.push({
+						corpus: 'profiles',
+						label: `Shared org peers: ${secondary.sharedFirmNames.slice(0, 4).join('; ')}`,
+						snippet: secondary.sharedFirmNames.slice(0, 6).join(', '),
+						geoKey: clusterKey,
+					});
+				}
+				if (secondary.sharedRoles.length) {
+					evidence.push({
+						corpus: 'profiles',
+						label: `Shared roles: ${secondary.sharedRoles.slice(0, 4).join('; ')}`,
+						snippet: secondary.sharedRoles.join(', '),
+						geoKey: clusterKey,
+					});
+				}
+				if (secondary.nameTokenOverlap.length) {
+					evidence.push({
+						corpus: 'profiles',
+						label: `Name/alias token overlap: ${secondary.nameTokenOverlap.slice(0, 6).join(', ')}`,
+						snippet: secondary.nameTokenOverlap.join(', '),
+						geoKey: clusterKey,
+					});
+				}
+				if (brandTokens.length) {
+					evidence.push({
+						corpus: 'profiles',
+						label: `Shared brand tokens: ${brandTokens.slice(0, 4).join(', ')}`,
+						snippet: brandTokens.join(', '),
+						geoKey: clusterKey,
+					});
+				}
+				secondaryNote = ` Dense-city secondary gate passed (N=${nCluster}, boost=${secondary.boost}).`;
+			}
 			if (proximity === 'building' || proximity === 'block') {
 				const secondary = querySecondaryGeoSignals(
 					left.profileId,
@@ -2100,6 +2185,104 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 		counts.geoColoDemotedNoCrd = Number(demote.changes || 0);
 	}
 
+	// Sweep: dismiss city_colocation rows built on collapsed state-as-city keys
+	// (e.g. us:ca:city:ca pairing Fresno with Orange). Mark needs_geo_fix in rationale.
+	{
+		const now = new Date().toISOString();
+		const badKeys = db
+			.prepare(
+				`SELECT DISTINCT geo_key AS gk
+         FROM profile_locations
+         WHERE geo_key GLOB 'us:??:city:??'
+           AND length(geo_key) = 13
+           AND substr(geo_key, 4, 2) = substr(geo_key, 12, 2)`,
+			)
+			.all() as Array<{ gk?: string }>;
+		// Also catch any already-known malformed patterns from evidence/rationale even if locations were fixed.
+		const patterns = [
+			...badKeys.map((r) => String(r.gk || '').trim()).filter(Boolean),
+			'us:ca:city:ca',
+			'us:tx:city:tx',
+			'us:ny:city:ny',
+			'us:dc:city:dc',
+		];
+		const uniq = [...new Set(patterns)];
+		let dismissed = 0;
+		for (const gk of uniq) {
+			if (!gk || !isMalformedCityGeoKey(gk)) continue;
+			const like = `%${gk}%`;
+			const res = db
+				.prepare(
+					`UPDATE alignment_candidates
+           SET status = 'dismissed',
+               rationale = CASE
+                 WHEN rationale LIKE '%needs_geo_fix%' THEN rationale
+                 ELSE substr(rationale || ' Auto-dismissed: malformed city geoKey (' || ? || ') — needs_geo_fix.', 1, 1000)
+               END,
+               updated_at = ?
+           WHERE status = 'proposed'
+             AND alignment_kind = 'city_colocation'
+             AND (rationale LIKE ? OR evidence_json LIKE ?)`,
+				)
+				.run(gk, now, like, like);
+			dismissed += Number(res.changes || 0);
+		}
+		counts.malformedCityGeoDismissed = dismissed;
+	}
+
+	// Sweep: dense-metro city_colocation without secondary corroboration.
+	{
+		const now = new Date().toISOString();
+		const rows = db
+			.prepare(
+				`SELECT id, rationale FROM alignment_candidates
+         WHERE status = 'proposed' AND alignment_kind = 'city_colocation'`,
+			)
+			.all() as Array<{ id: string; rationale: string }>;
+		const upd = db.prepare(
+			`UPDATE alignment_candidates
+       SET status = 'dismissed',
+           rationale = CASE
+             WHEN rationale LIKE '%dense_city_no_secondary%' THEN rationale
+             ELSE substr(rationale || ' Auto-dismissed: dense_city_no_secondary (N>=25, no peer/role/name/CRD corroboration).', 1, 1000)
+           END,
+           updated_at = ?
+       WHERE id = ?`,
+		);
+		let n = 0;
+		for (const r of rows) {
+			const rationale = String(r.rationale || '');
+			const m = rationale.match(/\bN(?:_city)?=(\d+)/i);
+			const density = m ? Number(m[1]) : 0;
+			const geoM = rationale.match(/Same-city co-location \(([^)]+)\)/i);
+			const geoKey = geoM ? geoM[1] : '';
+			const typeM = rationale.match(
+				/"[^"]+"\s*\(([a-z_]+)\/[^)]+\)\s+and\s+"[^"]+"\s*\(([a-z_]+)\//i,
+			);
+			const leftType = typeM?.[1] || '';
+			const rightType = typeM?.[2] || '';
+			if (
+				!cityColocationNeedsSecondarySignal(density, {
+					geoKey,
+					leftType,
+					rightType,
+				})
+			) {
+				continue;
+			}
+			if (
+				/Secondary signals boost|Dense-city secondary gate passed|Matching same-kind FINRA CRD|Shared org peers|Shared brand tokens|Name\/alias token overlap/i.test(
+					rationale,
+				)
+			) {
+				continue;
+			}
+			upd.run(now, r.id);
+			n += 1;
+		}
+		counts.denseCityNoSecondaryDismissed = n;
+	}
+
 	counts.totalUpserted =
 		counts.sharedIdentifier +
 		counts.sameEntityAlias +
@@ -2118,12 +2301,27 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 	return counts;
 }
 
+/** Board sort by match strength (alignment_candidates.score 0–1). */
+export type AlignmentScoreSort = 'score_desc' | 'score_asc';
+
+/** How to combine triage status with score when ordering. */
+export type AlignmentOrderMode = 'status_then_score' | 'score_only';
+
 export type ListAlignmentsFilter = {
 	profileId?: string;
 	alignmentKind?: AlignmentKind;
 	status?: AlignmentStatus;
 	cautionTier?: CautionTier;
 	minScore?: number;
+	/** Inclusive upper bound on score (0–1). Useful for weakest / borderline review. */
+	maxScore?: number;
+	/** Primary score order after status bucket (or alone when orderMode=score_only). Default score_desc. */
+	sort?: AlignmentScoreSort;
+	/**
+	 * status_then_score (default): confirmed → proposed → dismissed, then score.
+	 * score_only: pure score ASC/DESC (best for Gemini lowest-% review).
+	 */
+	orderMode?: AlignmentOrderMode;
 	limit?: number;
 	offset?: number;
 };
@@ -2135,6 +2333,9 @@ export function listAlignments(filter: ListAlignmentsFilter = {}): {
 	const db = getProfilesDb();
 	const limit = Math.max(1, Math.min(200, Math.floor(Number(filter.limit ?? 50))));
 	const offset = Math.max(0, Math.floor(Number(filter.offset ?? 0)));
+	const scoreDir = filter.sort === 'score_asc' ? 'ASC' : 'DESC';
+	const orderMode: AlignmentOrderMode =
+		filter.orderMode === 'score_only' ? 'score_only' : 'status_then_score';
 
 	const where: string[] = [];
 	const params: Array<string | number> = [];
@@ -2159,6 +2360,10 @@ export function listAlignments(filter: ListAlignmentsFilter = {}): {
 		where.push('ac.score >= ?');
 		params.push(filter.minScore);
 	}
+	if (typeof filter.maxScore === 'number' && Number.isFinite(filter.maxScore)) {
+		where.push('ac.score <= ?');
+		params.push(filter.maxScore);
+	}
 
 	const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 	const total = Number(
@@ -2169,6 +2374,14 @@ export function listAlignments(filter: ListAlignmentsFilter = {}): {
 		)?.c || 0,
 	);
 
+	const orderSql =
+		orderMode === 'score_only'
+			? `ORDER BY ac.score ${scoreDir}, ac.updated_at DESC`
+			: `ORDER BY
+         CASE ac.status WHEN 'confirmed' THEN 0 WHEN 'proposed' THEN 1 ELSE 2 END,
+         ac.score ${scoreDir},
+         ac.updated_at DESC`;
+
 	const rows = db
 		.prepare(
 			`SELECT ac.*,
@@ -2178,10 +2391,7 @@ export function listAlignments(filter: ListAlignmentsFilter = {}): {
        JOIN profiles lp ON lp.id = ac.left_profile_id
        LEFT JOIN profiles rp ON rp.id = ac.right_profile_id
        ${whereSql}
-       ORDER BY
-         CASE ac.status WHEN 'confirmed' THEN 0 WHEN 'proposed' THEN 1 ELSE 2 END,
-         ac.score DESC,
-         ac.updated_at DESC
+       ${orderSql}
        LIMIT ? OFFSET ?`,
 		)
 		.all(...params, limit, offset) as Array<Record<string, unknown>>;

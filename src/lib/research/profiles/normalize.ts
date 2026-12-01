@@ -311,9 +311,86 @@ export function normalizeUsState(input?: string | null): string | null {
 	return mapped || raw.toUpperCase().slice(0, 24);
 }
 
+const VALID_US_STATES = new Set(Object.values(US_STATE_ABBR));
+
+/**
+ * City names that collide with their own state's name but are real municipalities.
+ * ("New York, NY" stays a city; "California, CA" / "Texas, TX" do not.)
+ * Cross-state place names (Delaware OH, Washington PA, Indiana PA, Wyoming MI) are kept
+ * because their name maps to a *different* state code than the address state.
+ */
+const CITY_NAME_OK_WHEN_SAME_AS_STATE: ReadonlySet<string> = new Set(['new york']);
+
+/**
+ * True when a "city" token is actually a US state/region code (or the address's
+ * own state name collapsed into the city field). Prevents `us:ca:city:ca` /
+ * `us:tx:city:texas`. Short real places that are not state codes stay valid.
+ */
+export function cityTokenLooksLikeStateCode(
+	city?: string | null,
+	state?: string | null,
+): boolean {
+	const raw = String(city || '').trim();
+	if (!raw) return true;
+	const low = raw.toLowerCase();
+	const stateNorm = state ? normalizeUsState(state) : null;
+
+	// Bare 2-letter postal code as city is never a real city label for geo keys
+	// (rejects city=CA/TX/NY/DC; keeps Ada/Rye/Lee which are not state codes).
+	if (/^[A-Za-z]{2}$/.test(raw)) {
+		const mapped = normalizeUsState(raw);
+		return Boolean(mapped && VALID_US_STATES.has(mapped));
+	}
+
+	const nameAsState = US_STATE_ABBR[low];
+	if (!nameAsState) return false;
+
+	// "New York, NY" — city name equals state name but is a real city
+	if (CITY_NAME_OK_WHEN_SAME_AS_STATE.has(low)) {
+		if (!stateNorm || stateNorm === nameAsState) return false;
+	}
+
+	// Collapse only when the city token names *this* address's state
+	// ("California"+CA, "Texas"+TX, "Oklahoma"+OK). Cross-state towns stay.
+	if (stateNorm && nameAsState === stateNorm) return true;
+
+	// No state context + city is a canonical state name → treat as poisoned
+	if (!stateNorm) return true;
+
+	return false;
+}
+
+/**
+ * Detect collapsed state-as-city geo keys: `us:ca:city:ca`, `us:ny:city:ny`, `us:dc:city:dc`, …
+ * Also flags empty / 1-char city segments.
+ */
+export function isMalformedCityGeoKey(geoKey?: string | null): boolean {
+	const gk = String(geoKey || '').trim().toLowerCase();
+	if (!gk) return false;
+	const m =
+		gk.match(/^us:([a-z]{2}):city:([a-z0-9-]+)$/) ||
+		gk.match(/^([a-z]{2}):city:([a-z0-9-]+)$/);
+	if (!m) {
+		// Generic city:xx where xx is a US state code
+		const bare = gk.match(/^city:([a-z0-9-]+)$/);
+		if (bare) {
+			const token = bare[1].replace(/-/g, ' ');
+			return cityTokenLooksLikeStateCode(token, null) || bare[1].length <= 1;
+		}
+		return false;
+	}
+	const state = m[1];
+	const city = m[2];
+	if (!city || city.length <= 1) return true;
+	if (city === state) return true;
+	if (cityTokenLooksLikeStateCode(city.replace(/-/g, ' '), state.toUpperCase())) return true;
+	return false;
+}
+
 /**
  * Build a deterministic normalized geo key for fast geographic overlap joins.
  * Examples: `us:ok:county:bryan`, `us:tx:city:dallas`, `country:russia`, `raw:wuhan-china`
+ * Never emits state codes in the `:city:` slot (falls back to `us:st` / country).
  */
 export function normalizeGeoKey(input: {
 	raw?: string | null;
@@ -329,12 +406,14 @@ export function normalizeGeoKey(input: {
 			? 'us'
 			: countryRaw
 				? slugifyPart(countryRaw, 32)
-				: state && Object.values(US_STATE_ABBR).includes(state)
+				: state && VALID_US_STATES.has(state)
 					? 'us'
 					: '';
 
 	const county = input.county ? slugifyPart(String(input.county).replace(/\s+county$/i, ''), 32) : '';
-	const city = input.city ? slugifyPart(String(input.city), 32) : '';
+	const cityRaw = String(input.city || '').trim();
+	const cityOk = cityRaw && !cityTokenLooksLikeStateCode(cityRaw, state);
+	const city = cityOk ? slugifyPart(cityRaw, 32) : '';
 
 	if (country === 'us' && state) {
 		if (county) return `us:${state.toLowerCase()}:county:${county}`;
@@ -349,8 +428,6 @@ export function normalizeGeoKey(input: {
 	if (county) return `county:${county}`;
 	return `raw:${slugifyPart(input.raw || 'unknown', 48)}`;
 }
-
-const VALID_US_STATES = new Set(Object.values(US_STATE_ABBR));
 
 function toTitleCaseSegment(seg: string): string {
 	const s = seg.trim();
@@ -430,6 +507,11 @@ export function normalizeLocationRecord(input: {
 	let state = input.state ? normalizeUsState(input.state) : null;
 	let country = input.country ? String(input.country).trim() : null;
 
+	// Structured city accidentally set to the state code (common IRS/IPEDS ingest bug).
+	if (city && cityTokenLooksLikeStateCode(city, state)) {
+		city = null;
+	}
+
 	if (rawClean) {
 		// Split by commas and normalize parts
 		const parts = rawClean
@@ -443,6 +525,21 @@ export function normalizeLocationRecord(input: {
 			trailingIsUs = true;
 			parts.pop();
 			country = 'US';
+		}
+
+		// Fold ", CA, 93407" → ", CA 93407" so state+ZIP detection works
+		if (parts.length >= 2 && /^\d{5}(?:-\d{4})?$/.test(parts[parts.length - 1])) {
+			const prev = parts[parts.length - 2];
+			const prevState = normalizeUsState(prev);
+			if (
+				prevState &&
+				VALID_US_STATES.has(prevState) &&
+				/^[A-Za-z.\s]+$/.test(prev) &&
+				prev.replace(/\./g, '').trim().length <= 24
+			) {
+				const zip = parts.pop()!;
+				parts[parts.length - 1] = `${prevState} ${zip}`;
+			}
 		}
 
 		// Normalize "D.C." / "D.C. 20001" tokens to "DC" / "DC 20001" anywhere in the parts list.
@@ -533,7 +630,7 @@ export function normalizeLocationRecord(input: {
 			parts[i] = toTitleCaseSegment(p);
 		}
 
-		// Infer city / county from normalized parts when missing
+		// Infer city / county from normalized parts when missing OR when structured city was a state code
 		if (state && VALID_US_STATES.has(state)) {
 			country = 'US';
 			const beforeState = parts.length >= 2 ? parts[parts.length - 2] : '';
@@ -541,18 +638,20 @@ export function normalizeLocationRecord(input: {
 			if (countyM) {
 				county = county || countyM[1].trim();
 			} else if (
-				!city &&
 				beforeState &&
 				!/^\d/.test(beforeState) &&
-				!/^(?:suite|ste\.?|floor|fl\.?|apt\.?|unit|room|rm\.?)\b/i.test(beforeState)
+				!/^(?:suite|ste\.?|floor|fl\.?|apt\.?|unit|room|rm\.?)\b/i.test(beforeState) &&
+				!cityTokenLooksLikeStateCode(beforeState, state)
 			) {
-				city = beforeState;
+				// Prefer address-derived city over a bad structured city (already cleared above)
+				if (!city) city = beforeState;
 			}
 		}
 		// DC shorthand: if we know DC but city still empty, prefer Washington.
 		if (!city && state === 'DC') city = 'Washington';
 
 		if (city && /^new york city$/i.test(city)) city = 'New York';
+		if (city && cityTokenLooksLikeStateCode(city, state)) city = null;
 
 		const formattedRaw = parts.join(', ');
 		const geoKey = normalizeGeoKey({ raw: formattedRaw, city, county, state, country });
@@ -568,6 +667,7 @@ export function normalizeLocationRecord(input: {
 
 	// Fallback if only structured fields were provided
 	if (city && /^new york city$/i.test(city)) city = 'New York';
+	if (city && cityTokenLooksLikeStateCode(city, state)) city = null;
 	const fallbackParts: string[] = [];
 	if (county) fallbackParts.push(`${county} County`);
 	else if (city) fallbackParts.push(city);

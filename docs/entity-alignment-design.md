@@ -75,10 +75,11 @@ erDiagram
   - `GET/PATCH/DELETE /api/profiles/[id]`
   - `GET/POST /api/profiles/[id]/timeline`
   - `POST /api/profiles/links`
-  - `GET/PATCH /api/profiles/alignments`
+  - `GET/PATCH /api/profiles/alignments` (optional `format=review`, `maxScore`, `orderMode`)
+  - `GET /api/gemini/alignments` — Gemini/external review export (defaults lowest-% first + scoring rules; see `docs/gemini-alignments-api.md`)
   - `POST /api/profiles/sync`
 - **Agent Tools** (`src/lib/research/tools.ts`):
   - `search_profiles`
   - `get_profile_timeline`
-  - `find_profile_alignments`
+  - `find_profile_alignments` (supports `sort`, `orderMode`, `maxScore`, `includeRules`)
 - **UI**: `/profiles` (`src/app/profiles/page.tsx`, `src/components/ProfilesClient.tsx`), linked from the main header.

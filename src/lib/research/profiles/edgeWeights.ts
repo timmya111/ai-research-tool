@@ -9,6 +9,7 @@
  * and should trigger secondary querying of names, roles, and shared firms.
  */
 
+import { isMalformedCityGeoKey } from '@/lib/research/profiles/normalize';
 import type { ProfileRelationType, ProfileType } from '@/lib/research/profiles/types';
 
 /** Main actor + narrative categories the weighting model applies to. */
@@ -140,6 +141,54 @@ export function sectorMatch(a: EdgeWeightSector, b: EdgeWeightSector): number {
 export function cityDensityFactor(nCity: number): number {
 	const n = Math.max(0, Number(nCity) || 0);
 	return 1 / Math.log(1 + Math.max(1, n));
+}
+
+/**
+ * Dense hubs (Richardson telecom corridor, Houston, London, Tokyo, …): pure
+ * city_colocation without a secondary peer/role/name/CRD signal is metro noise.
+ * Require secondary corroboration before emitting a proposed city-level alignment
+ * when N is high, the geo key is a known megacity, or the pair is cross-type.
+ */
+export const CITY_COLOCATION_SECONDARY_SIGNAL_MIN_N = 25;
+
+/** Sparse ingest can leave megacity N low (e.g. tokyo N=9) — still require secondary. */
+export const MEGA_CITY_GEO_KEYS = new Set([
+	'us:tx:city:houston',
+	'us:tx:city:dallas',
+	'us:tx:city:richardson',
+	'us:tx:city:austin',
+	'us:ny:city:new-york',
+	'us:ny:city:nyc',
+	'us:ca:city:los-angeles',
+	'us:ca:city:san-francisco',
+	'us:ca:city:san-diego',
+	'us:il:city:chicago',
+	'us:dc:city:washington',
+	'united-kingdom:city:london',
+	'japan:city:tokyo',
+	'switzerland:city:zurich',
+	'france:city:paris',
+	'germany:city:berlin',
+	'germany:city:frankfurt',
+	'singapore:city:singapore',
+	'china:city:beijing',
+	'china:city:shanghai',
+	'hong-kong:city:hong-kong',
+]);
+
+export function cityColocationNeedsSecondarySignal(
+	nCity: number,
+	opts?: { geoKey?: string | null; leftType?: string | null; rightType?: string | null },
+): boolean {
+	if (Math.max(0, Number(nCity) || 0) >= CITY_COLOCATION_SECONDARY_SIGNAL_MIN_N) return true;
+	const gk = String(opts?.geoKey || '')
+		.trim()
+		.toLowerCase();
+	if (gk && MEGA_CITY_GEO_KEYS.has(gk)) return true;
+	const lt = String(opts?.leftType || '').trim();
+	const rt = String(opts?.rightType || '').trim();
+	if (lt && rt && lt !== rt) return true;
+	return false;
 }
 
 function tierForProximity(proximity: GeoProximity, sameSector: boolean) {
@@ -571,11 +620,15 @@ export function cautionForCityWeight(
 	return 'observation';
 }
 
-/** True when geo_key is city-level enough for co-location (not country-only / raw). */
+/** True when geo_key is city-level enough for co-location (not country-only / raw / state-as-city). */
 export function isCityLevelGeoKey(geoKey: string): boolean {
 	const gk = String(geoKey || '');
 	if (!gk || gk.startsWith('country:') || gk.startsWith('raw:')) return false;
-	return gk.includes(':city:') || gk.startsWith('city:');
+	// State-only US keys (`us:ca`) are not city co-location
+	if (/^us:[a-z]{2}$/i.test(gk)) return false;
+	if (!(gk.includes(':city:') || gk.startsWith('city:'))) return false;
+	if (isMalformedCityGeoKey(gk)) return false;
+	return true;
 }
 
 /** Alignment kind for a geo proximity grain. */

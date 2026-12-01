@@ -5230,6 +5230,8 @@ export default function ProfilesClient({
 	const [globalAlignTotal, setGlobalAlignTotal] = useState(0);
 	const [alignKindFilter, setAlignKindFilter] = useState<string>('');
 	const [alignStatusFilter, setAlignStatusFilter] = useState<string>('proposed');
+	/** Match-% board sort: highest first (default) or lowest first. */
+	const [alignScoreSort, setAlignScoreSort] = useState<'score_desc' | 'score_asc'>('score_desc');
 	const [alignOffset, setAlignOffset] = useState(0);
 	const [loadingGlobalAlign, setLoadingGlobalAlign] = useState(false);
 	const [bulkAlignBusy, setBulkAlignBusy] = useState(false);
@@ -6289,6 +6291,7 @@ export default function ProfilesClient({
 			const params = new URLSearchParams();
 			if (alignKindFilter) params.set('kind', alignKindFilter);
 			if (alignStatusFilter) params.set('status', alignStatusFilter);
+			params.set('sort', alignScoreSort);
 			params.set('limit', String(ALIGN_PAGE_SIZE));
 			params.set('offset', String(alignOffset));
 			const res = await fetch(`/api/profiles/alignments?${params.toString()}`, { cache: 'no-store' });
@@ -6301,7 +6304,7 @@ export default function ProfilesClient({
 		} finally {
 			setLoadingGlobalAlign(false);
 		}
-	}, [alignKindFilter, alignStatusFilter, alignOffset]);
+	}, [alignKindFilter, alignStatusFilter, alignScoreSort, alignOffset]);
 
 	// Client-only hydrate: do not clobber a persist merge that already ran in this tick.
 	useEffect(() => {
@@ -9040,6 +9043,19 @@ export default function ProfilesClient({
 									<option value='confirmed'>Confirmed</option>
 									<option value='dismissed'>Dismissed</option>
 								</select>
+								<select
+									aria-label='Sort by match percent'
+									title='Sort alignment leads by match strength'
+									value={alignScoreSort}
+									onChange={(e) => {
+										const next = e.target.value === 'score_asc' ? 'score_asc' : 'score_desc';
+										setAlignScoreSort(next);
+										setAlignOffset(0);
+									}}
+									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs'>
+									<option value='score_desc'>Match %: High → Low</option>
+									<option value='score_asc'>Match %: Low → High</option>
+								</select>
 								<button
 									type='button'
 									disabled={syncing}
@@ -9122,7 +9138,11 @@ export default function ProfilesClient({
 													}`}>
 													{al.alignmentKind === 'possible_match_name_only' ? 'Name-only match (NOT merged — needs validation)' : al.alignmentKind.replace(/_/g, ' ')}
 												</span>
-												<span className='text-[11px] opacity-70'>score {al.score.toFixed(2)}</span>
+												<span
+													className='text-[11px] font-semibold tabular-nums opacity-80'
+													title={`Match score ${al.score.toFixed(3)}`}>
+													{Math.round(Math.max(0, Math.min(1, al.score)) * 100)}% match
+												</span>
 												<span
 													className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
 														al.status === 'confirmed' ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
