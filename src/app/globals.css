@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 /* Class-based dark mode for the header toggle. */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -51,6 +51,13 @@
 	}
 }
 
+/* Profiles UI: no bold / semibold text anywhere on the page (chrome + dossier). */
+.profiles-ui,
+.profiles-ui * {
+	font-weight: normal !important;
+	letter-spacing: 0.2px;
+}
+
 /* Profile overview / timeline summary prose: no bold weight on **strong** / <b>. */
 .profile-summary strong,
 .profile-summary b {
@@ -97,4 +104,3 @@ html.chat-popup body.chat-popup {
 	width: 0;
 	height: 0;
 }
-

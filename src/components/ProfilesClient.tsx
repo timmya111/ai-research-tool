@@ -1,15 +1,6 @@
 'use client';
 
-import {
-	createContext,
-	useCallback,
-	useContext,
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-	type ReactNode,
-} from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
 import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerView';
@@ -17,12 +8,7 @@ import ThemeToggle from '@/components/ThemeToggle';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
-import {
-	detectFirmActiveFinraScope,
-	detectFirmActiveTicker,
-	detectFirmLiveSourceUrl,
-	detectFirmRecentActivity,
-} from '@/lib/research/profiles/liveListing';
+import { detectFirmActiveFinraScope, detectFirmActiveTicker, detectFirmLiveSourceUrl, detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate } from '@/lib/research/profiles/normalize';
 import { formatTickerListing } from '@/lib/research/profiles/tickerListing';
 import { summaryMarkdownToHtml } from '@/lib/research/profiles/summaryMarkdown';
@@ -36,11 +22,7 @@ import {
 	parseTimelineEntryBounds,
 	type RangeSpanChapter,
 } from '@/lib/research/profiles/timelineRangeNest';
-import {
-	formatFamilyPeerRoleLabel,
-	invertFamilyRoleForOutbound,
-	type PersonGender,
-} from '@/lib/research/profiles/personGender';
+import { formatFamilyPeerRoleLabel, invertFamilyRoleForOutbound, type PersonGender } from '@/lib/research/profiles/personGender';
 import type {
 	AliasKind,
 	AlignmentCandidate,
@@ -63,20 +45,7 @@ import { notifyJobComplete } from '@/lib/pwa/serviceWorker';
 /** Typed date inputs: preferred MM-DD-YYYY plus compact MMDDYYYY (also accepts Month D, YYYY). */
 const DATE_INPUT_PLACEHOLDER = 'MM-DD-YYYY or MMDDYYYY';
 const DATE_INPUT_TITLE = 'Accepted: 11-26-2026, 11262026, or November 26, 2026';
-const DISPLAY_MONTH_NAMES = [
-	'January',
-	'February',
-	'March',
-	'April',
-	'May',
-	'June',
-	'July',
-	'August',
-	'September',
-	'October',
-	'November',
-	'December',
-] as const;
+const DISPLAY_MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const;
 
 const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: string; group: 'actor' | 'narrative' }> = {
 	person: {
@@ -169,12 +138,7 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
  * Used for documented Maps search URLs and the local `/maps-popup` shell.
  * https://developers.google.com/maps/documentation/urls/get-started
  */
-function buildGoogleMapsSearchQuery(opts: {
-	name?: string | null;
-	address?: string | null;
-	lat?: number | null;
-	lon?: number | null;
-}): string | null {
+function buildGoogleMapsSearchQuery(opts: { name?: string | null; address?: string | null; lat?: number | null; lon?: number | null }): string | null {
 	const name = String(opts.name || '').trim();
 	const address = String(opts.address || '').trim();
 	if (name && address) {
@@ -186,23 +150,14 @@ function buildGoogleMapsSearchQuery(opts: {
 	return null;
 }
 
-function buildGoogleMapsSearchUrl(opts: {
-	name?: string | null;
-	address?: string | null;
-	lat?: number | null;
-	lon?: number | null;
-}): string | null {
+function buildGoogleMapsSearchUrl(opts: { name?: string | null; address?: string | null; lat?: number | null; lon?: number | null }): string | null {
 	const query = buildGoogleMapsSearchQuery(opts);
 	if (!query) return null;
 	return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
 }
 
 /** Same chrome-less popup style as AI Chat (`popup=yes`, resizable, no toolbar/menubar). */
-function openAppPopup(
-	url: string,
-	name: string,
-	opts?: { width?: number; height?: number; scrollbars?: boolean },
-): Window | null {
+function openAppPopup(url: string, name: string, opts?: { width?: number; height?: number; scrollbars?: boolean }): Window | null {
 	if (typeof window === 'undefined') return null;
 	const width = Math.min(opts?.width ?? 960, Math.max(640, window.screen.availWidth - 80));
 	const height = Math.min(opts?.height ?? 900, Math.max(560, window.screen.availHeight - 80));
@@ -261,19 +216,7 @@ async function openGoogleMapsApp(opts: GoogleMapsLaunchOpts): Promise<void> {
 	openAppPopup(mapsUrl, 'google-maps-popup', { width: 1100, height: 800, scrollbars: true });
 }
 
-function GoogleMapsLink({
-	opts,
-	href,
-	title,
-	className,
-	children,
-}: {
-	opts: GoogleMapsLaunchOpts;
-	href: string;
-	title?: string;
-	className?: string;
-	children: ReactNode;
-}) {
+function GoogleMapsLink({ opts, href, title, className, children }: { opts: GoogleMapsLaunchOpts; href: string; title?: string; className?: string; children: ReactNode }) {
 	const [launching, setLaunching] = useState(false);
 	const timerRef = useRef<number | null>(null);
 
@@ -359,10 +302,7 @@ function firmHasActiveFinraScope(p: Pick<Profile, 'metadata' | 'hasActiveFinraSc
 }
 
 /** Stock ticker on the firm (identifier or metadata) counts as currently listed. */
-function firmHasActiveTicker(
-	p: Pick<Profile, 'metadata' | 'hasActiveTicker'>,
-	identifiers?: Array<{ scheme: string; value: string }> | null,
-): boolean {
+function firmHasActiveTicker(p: Pick<Profile, 'metadata' | 'hasActiveTicker'>, identifiers?: Array<{ scheme: string; value: string }> | null): boolean {
 	if (p.hasActiveTicker === true) return true;
 	return detectFirmActiveTicker(p.metadata, identifiers);
 }
@@ -417,9 +357,7 @@ function orgHasClosedClues(p: Pick<Profile, 'status' | 'summary' | 'metadata'>):
  * scope(s) and EVERY recorded scope is inactive (e.g. both FINRA: INACTIVE & SEC: INACTIVE,
  * or FINRA: INACTIVE with SEC absent / NOT IN SCOPE).
  */
-function personHasInactiveFinraSecScopes(
-	p: Pick<Profile, 'profileType' | 'summary' | 'metadata' | 'hasActiveFinraScope'>,
-): boolean {
+function personHasInactiveFinraSecScopes(p: Pick<Profile, 'profileType' | 'summary' | 'metadata' | 'hasActiveFinraScope'>): boolean {
 	if (p.profileType !== 'person') return false;
 	if (p.hasActiveFinraScope === true) return false;
 	const meta = (p.metadata || {}) as Record<string, unknown>;
@@ -449,16 +387,7 @@ function personHasInactiveFinraSecScopes(
 function isCurrentPersonOrFirm(
 	p: Pick<
 		Profile,
-		| 'profileType'
-		| 'status'
-		| 'startDate'
-		| 'endDate'
-		| 'summary'
-		| 'metadata'
-		| 'hasLiveSourceUrl'
-		| 'hasActiveFinraScope'
-		| 'hasActiveTicker'
-		| 'hasRecentActivity'
+		'profileType' | 'status' | 'startDate' | 'endDate' | 'summary' | 'metadata' | 'hasLiveSourceUrl' | 'hasActiveFinraScope' | 'hasActiveTicker' | 'hasRecentActivity'
 	>,
 	identifiers?: Array<{ scheme: string; value: string }> | null,
 ): boolean {
@@ -466,13 +395,7 @@ function isCurrentPersonOrFirm(
 	if (profileHasEnded(p)) return false;
 	if (p.profileType === 'person') return !personHasInactiveFinraSecScopes(p);
 	if (p.profileType === 'firm') {
-		return (
-			profileHasStartDate(p) ||
-			firmHasLiveSourceUrl(p, identifiers) ||
-			firmHasActiveFinraScope(p) ||
-			firmHasActiveTicker(p, identifiers) ||
-			firmHasRecentActivity(p)
-		);
+		return profileHasStartDate(p) || firmHasLiveSourceUrl(p, identifiers) || firmHasActiveFinraScope(p) || firmHasActiveTicker(p, identifiers) || firmHasRecentActivity(p);
 	}
 	if (ORG_TYPES_DEFAULT_CURRENT.has(p.profileType)) {
 		return !orgHasClosedClues(p);
@@ -483,16 +406,7 @@ function isCurrentPersonOrFirm(
 function firmTypeBadgeLabel(
 	p: Pick<
 		Profile,
-		| 'profileType'
-		| 'status'
-		| 'startDate'
-		| 'endDate'
-		| 'summary'
-		| 'metadata'
-		| 'hasLiveSourceUrl'
-		| 'hasActiveFinraScope'
-		| 'hasActiveTicker'
-		| 'hasRecentActivity'
+		'profileType' | 'status' | 'startDate' | 'endDate' | 'summary' | 'metadata' | 'hasLiveSourceUrl' | 'hasActiveFinraScope' | 'hasActiveTicker' | 'hasRecentActivity'
 	>,
 	_identifiers?: Array<{ scheme: string; value: string }> | null,
 ): string {
@@ -504,16 +418,7 @@ function firmTypeBadgeLabel(
 function firmTypeBadgeClass(
 	p: Pick<
 		Profile,
-		| 'profileType'
-		| 'status'
-		| 'startDate'
-		| 'endDate'
-		| 'summary'
-		| 'metadata'
-		| 'hasLiveSourceUrl'
-		| 'hasActiveFinraScope'
-		| 'hasActiveTicker'
-		| 'hasRecentActivity'
+		'profileType' | 'status' | 'startDate' | 'endDate' | 'summary' | 'metadata' | 'hasLiveSourceUrl' | 'hasActiveFinraScope' | 'hasActiveTicker' | 'hasRecentActivity'
 	>,
 	identifiers?: Array<{ scheme: string; value: string }> | null,
 ): string {
@@ -552,16 +457,7 @@ const CURRENT_ACTOR_DETAIL_OUTLINE = `border-[#1e3a8a]/50 border-t-2 border-t-[#
 /** Left-list top controls (match count / Prev / Next). */
 const LEFT_PANEL_TOP_CONTROLS = `border-b border-[#1e3a8a]/50 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`;
 
-const ALL_TYPES: ProfileType[] = [
-	'historic_event',
-	'region',
-	'person',
-	'firm',
-	'education',
-	'nonprofit',
-	'medical_hospital',
-	'government',
-];
+const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
 const HISTORY_FILTER = 'history';
 const HISTORY_STORAGE_KEY = 'profiles.viewHistory.v1';
@@ -796,10 +692,7 @@ function resolveConnectedLinkEndpoints(
 	peer: { id: string; profileType: ProfileType },
 	relationType: ProfileRelationType,
 ): { fromProfileId: string; toProfileId: string } {
-	const personToOrg =
-		relationType === 'employed_by' ||
-		relationType === 'registered_at' ||
-		relationType === 'alumni_or_faculty';
+	const personToOrg = relationType === 'employed_by' || relationType === 'registered_at' || relationType === 'alumni_or_faculty';
 	if (personToOrg) {
 		if (subject.profileType === 'person' && peer.profileType !== 'person') {
 			return { fromProfileId: subject.id, toProfileId: peer.id };
@@ -956,11 +849,11 @@ function humanizeHistoricSourceLabel(raw: string): string {
 		'dod-covid-timeline': 'DoD COVID timeline',
 		'authority-timelines': 'Authority timelines',
 		'wikipedia-local': 'Local Wikipedia',
-		wikipedia: 'Wikipedia',
+		'wikipedia': 'Wikipedia',
 		'news-rss': 'News RSS',
-		news_rss: 'News RSS',
-		usgs: 'USGS',
-		enr: 'ENR',
+		'news_rss': 'News RSS',
+		'usgs': 'USGS',
+		'enr': 'ENR',
 		'ground-engineering': 'Ground Engineering',
 		'construction-dive': 'Construction Dive',
 		'construction-exec': 'Construction Executive',
@@ -994,6 +887,9 @@ function humanizeHistoricSourceLabel(raw: string): string {
 type HistoricSourceOrigin = 'local' | 'external';
 type HistoricSourceTag = { label: string; origin: HistoricSourceOrigin };
 
+/** When false, hide timeline / legal-doc "Source ↗" links (URLs stay in data). */
+const SHOW_PROFILE_SOURCE_LINKS = false;
+
 /** Local-only corpora / labels (orange). Everything else with web provenance is external (blue). */
 const HISTORIC_LOCAL_SOURCE_RE =
 	/^(?:local\s*wikipedia|wikipedia-local|entity-dossiers?|dallas-elite(?:-curated)?|dynasties?(?:-power-network)?(?:-curated)?|regional-history(?:-corpus)?|manual|curated|seed|dialog-curated|court-files|dialog(?:-curated)?)$/i;
@@ -1024,7 +920,11 @@ function classifyHistoricSourceOrigin(opts: {
 	hasExternalWikipedia?: boolean;
 	sourceUrl?: string | null;
 }): HistoricSourceOrigin {
-	const labelKey = opts.label.trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+	const labelKey = opts.label
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
 	const corpusKey = String(opts.corpus || '')
 		.trim()
 		.toLowerCase()
@@ -1072,10 +972,7 @@ function collectHistoricEventSourceTags(opts: {
 			return isHttpUrl(v) && !isLocalhostUrl(v) && /wikipedia\.org/i.test(v);
 		});
 
-	const push = (
-		label: string | null | undefined,
-		hint?: { corpus?: string | null; fromNewsFeed?: boolean; fromUrlHost?: boolean },
-	) => {
+	const push = (label: string | null | undefined, hint?: { corpus?: string | null; fromNewsFeed?: boolean; fromUrlHost?: boolean }) => {
 		const t = String(label || '').trim();
 		if (!t) return;
 		const k = t.toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -1128,13 +1025,7 @@ function collectHistoricEventSourceTags(opts: {
 	if (opts.sourceCorpus) {
 		const sc = String(opts.sourceCorpus).trim();
 		const low = sc.toLowerCase();
-		if (
-			sc &&
-			!low.startsWith('cluster:') &&
-			low !== 'topic_consolidated' &&
-			low !== 'news_rss' &&
-			!isHiddenInternalCorpus(low)
-		) {
+		if (sc && !low.startsWith('cluster:') && low !== 'topic_consolidated' && low !== 'news_rss' && !isHiddenInternalCorpus(low)) {
 			if (!(newsFeedName && (low.startsWith('news_rss:') || low.startsWith('news-rss:')))) {
 				push(humanizeHistoricSourceLabel(sc), { corpus: sc });
 			}
@@ -1461,9 +1352,7 @@ type FamilyRelativePeer = {
 	gender?: 'female' | 'male' | null;
 };
 
-type FamilyTreeRow =
-	| { kind: 'person'; prefix: string; peer: FamilyRelativePeer; gen: number | null }
-	| { kind: 'label'; prefix: string; text: string };
+type FamilyTreeRow = { kind: 'person'; prefix: string; peer: FamilyRelativePeer; gen: number | null } | { kind: 'label'; prefix: string; text: string };
 
 /** First 4-digit year in a date string, or null. */
 function treeYearOf(raw?: string | null): number | null {
@@ -1488,11 +1377,7 @@ function peerIsInactive(peer: { startDate?: string | null; endDate?: string | nu
 }
 
 /** Ended span or role labeled Former… (e.g. Former subsidiary) — Ownership / Group sorts these last. */
-function ownershipPeerIsFormer(peer: {
-	startDate?: string | null;
-	endDate?: string | null;
-	role?: string | null;
-}): boolean {
+function ownershipPeerIsFormer(peer: { startDate?: string | null; endDate?: string | null; role?: string | null }): boolean {
 	if (peerIsInactive(peer)) return true;
 	return /\bformer\b/i.test(String(peer.role || '').trim());
 }
@@ -1536,13 +1421,7 @@ function compareOwnershipPeers(
 }
 
 /** FY-style business-group buckets parsed from owned_by role labels (Emerson and similar). */
-const OWNERSHIP_SEGMENT_ORDER = [
-	'Software & Systems',
-	'Intelligent Devices',
-	'Safety & Productivity',
-	'Other units',
-	'Former / Divested',
-] as const;
+const OWNERSHIP_SEGMENT_ORDER = ['Software & Systems', 'Intelligent Devices', 'Safety & Productivity', 'Other units', 'Former / Divested'] as const;
 
 type OwnershipSegment = (typeof OWNERSHIP_SEGMENT_ORDER)[number];
 
@@ -1664,10 +1543,7 @@ function classifyFamilyKinship(role: string | null | undefined, peerName?: strin
 	}
 
 	// Subject-is-X-of-peer → invert (role mentions the peer, or classic "Son of …").
-	if (
-		aboutPeer ||
-		/^(?:great[- ]?)?(?:son|daughter|child|nephew|niece|grandson|granddaughter|grandchild)\s+of\b/i.test(raw)
-	) {
+	if (aboutPeer || /^(?:great[- ]?)?(?:son|daughter|child|nephew|niece|grandson|granddaughter|grandchild)\s+of\b/i.test(raw)) {
 		if (/^(?:great[- ]?)?grand(?:son|daughter|child)\s+of\b/i.test(raw)) {
 			return /great/i.test(raw) ? 'great_grandparent' : 'grandparent';
 		}
@@ -1713,8 +1589,7 @@ function buildFamilyRelativeTreeRows(peers: FamilyRelativePeer[]): FamilyTreeRow
 	/** Flat/grouped ASCII when dynasty structure is thin (< 2 generation labels). */
 	const buildKinshipAsciiRows = (): FamilyTreeRow[] => {
 		const rows: FamilyTreeRow[] = [];
-		const byName = (a: (typeof parsed)[number], b: (typeof parsed)[number]) =>
-			compareFamilyNames(a.peer.name, b.peer.name);
+		const byName = (a: (typeof parsed)[number], b: (typeof parsed)[number]) => compareFamilyNames(a.peer.name, b.peer.name);
 		const groups = FAMILY_KINSHIP_ORDER.map((g) => ({
 			g,
 			items: parsed.filter((p) => p.kinship === g).sort(byName),
@@ -1730,7 +1605,11 @@ function buildFamilyRelativeTreeRows(peers: FamilyRelativePeer[]): FamilyTreeRow
 					text: FAMILY_KINSHIP_LABEL[group.g],
 				});
 			}
-			const rail = multiGroup ? (groupLast ? '    ' : '│   ') : '';
+			const rail =
+				multiGroup ?
+					groupLast ? '    '
+					:	'│   '
+				:	'';
 			group.items.forEach((item, ii) => {
 				const last = ii === group.items.length - 1;
 				rows.push({
@@ -1845,9 +1724,7 @@ function buildFamilyRelativeTreeRows(peers: FamilyRelativePeer[]): FamilyTreeRow
 	}
 
 	// Orphans: generation labeled but unmatched branch, or no generation.
-	const placed = new Set(
-		rows.filter((r): r is Extract<FamilyTreeRow, { kind: 'person' }> => r.kind === 'person').map((r) => r.peer.id),
-	);
+	const placed = new Set(rows.filter((r): r is Extract<FamilyTreeRow, { kind: 'person' }> => r.kind === 'person').map((r) => r.peer.id));
 	const orphans = parsed.filter((p) => !placed.has(p.peer.id)).sort(byName);
 	if (orphans.length > 0) {
 		const needHeader = rows.length > 0;
@@ -1887,9 +1764,7 @@ function FamilyRelativesTree({
 							{peer.name}
 						</button>
 						{peer.role ?
-							<span className='text-[10px] opacity-70'>
-								({formatFamilyPeerRoleLabel(peer.role, peer.name, peer.gender) || peer.role})
-							</span>
+							<span className='text-[10px] opacity-70'>({formatFamilyPeerRoleLabel(peer.role, peer.name, peer.gender) || peer.role})</span>
 						:	null}
 					</span>
 				))}
@@ -1904,14 +1779,7 @@ function FamilyRelativesTree({
 		<div className='mt-1 min-w-0 overflow-hidden rounded border border-rose-500/20 bg-black/25 px-2.5 py-2 font-mono text-[11px] leading-snug'>
 			{subject ?
 				<div className={`mb-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 ${subjectInactive ? 'opacity-55' : ''}`}>
-					<span
-						className={
-							subjectInactive ?
-								'min-w-0 break-words font-semibold text-zinc-400'
-							:	'min-w-0 break-words font-semibold text-rose-100/90'
-						}>
-						{subject.name}
-					</span>
+					<span className={subjectInactive ? 'min-w-0 break-words font-semibold text-zinc-400' : 'min-w-0 break-words font-semibold text-rose-100/90'}>{subject.name}</span>
 					{subjectYears ?
 						<span className={`shrink-0 text-[10px] ${subjectInactive ? 'text-zinc-500' : 'text-rose-100/45'}`}>{subjectYears}</span>
 					:	null}
@@ -1929,10 +1797,7 @@ function FamilyRelativesTree({
 					);
 				}
 				const kinshipRole = formatFamilyPeerRoleLabel(row.peer.role, row.peer.name, row.peer.gender);
-				const shortRole =
-					row.gen != null ?
-						`Gen ${row.gen}${row.peer.role && row.gen <= 3 ? ` · ${parseFamilyRelativeRole(row.peer.role).branch}` : ''}`
-					:	kinshipRole;
+				const shortRole = row.gen != null ? `Gen ${row.gen}${row.peer.role && row.gen <= 3 ? ` · ${parseFamilyRelativeRole(row.peer.role).branch}` : ''}` : kinshipRole;
 				const years = formatTreeYearSpan(row.peer.startDate, row.peer.endDate);
 				const inactive = peerIsInactive(row.peer);
 				return (
@@ -1973,13 +1838,7 @@ function hasOwnershipRelations(group: FirmOwnershipGroup | null | undefined): gr
 	return group.root.id !== group.currentProfileId;
 }
 
-function FirmOwnershipTree({
-	group,
-	onJump,
-}: {
-	group: FirmOwnershipGroup;
-	onJump: (id: string) => void;
-}): ReactNode {
+function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJump: (id: string) => void }): ReactNode {
 	const subsidiaries = [...group.subsidiaries].sort(compareOwnershipPeers);
 	const segmentBuckets = OWNERSHIP_SEGMENT_ORDER.map((label) => ({
 		label,
@@ -2004,22 +1863,11 @@ function FirmOwnershipTree({
 					<span className='shrink-0 whitespace-pre text-sky-200/40'>{prefix}</span>
 					<span className='min-w-0'>
 						{isCurrent ?
-							<span
-								className={
-									inactive ?
-										'font-semibold text-zinc-300'
-									:	'font-semibold text-sky-100/90'
-								}>
-								{peer.name}
-							</span>
+							<span className={inactive ? 'font-semibold text-zinc-300' : 'font-semibold text-sky-100/90'}>{peer.name}</span>
 						:	<button
 								type='button'
 								onClick={() => onJump(peer.id)}
-								title={
-									years ?
-										`Ownership span ${years}${peer.role ? ` · ${peer.role}` : ''}`
-									:	peer.role || peer.name
-								}
+								title={years ? `Ownership span ${years}${peer.role ? ` · ${peer.role}` : ''}` : peer.role || peer.name}
 								className={
 									inactive ?
 										'inline cursor-pointer border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-zinc-400 underline decoration-zinc-500/60'
@@ -2036,9 +1884,7 @@ function FirmOwnershipTree({
 							</span>
 						:	null}
 						{peer.role ?
-							<span className={`ml-1.5 text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/50'}`}>
-								· {peer.role}
-							</span>
+							<span className={`ml-1.5 text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/50'}`}>· {peer.role}</span>
 						:	null}
 					</span>
 				</div>
@@ -2047,21 +1893,13 @@ function FirmOwnershipTree({
 		);
 	};
 
-	const renderFlat = (peers: FirmOwnershipGroupNode[]) =>
-		peers.map((peer, ii) => renderNode(peer, [], ii === peers.length - 1));
+	const renderFlat = (peers: FirmOwnershipGroupNode[]) => peers.map((peer, ii) => renderNode(peer, [], ii === peers.length - 1));
 
 	return (
 		<div className='mt-1 min-w-0 overflow-hidden rounded border border-sky-500/20 bg-black/25 px-2.5 py-2 font-mono text-[11px] leading-snug'>
 			<div className={`mb-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 ${rootInactive ? 'opacity-55' : ''}`}>
 				{rootIsCurrent ?
-					<span
-						className={
-							rootInactive ?
-								'min-w-0 break-words font-semibold text-zinc-400'
-							:	'min-w-0 break-words font-semibold text-sky-100/90'
-						}>
-						{group.root.name}
-					</span>
+					<span className={rootInactive ? 'min-w-0 break-words font-semibold text-zinc-400' : 'min-w-0 break-words font-semibold text-sky-100/90'}>{group.root.name}</span>
 				:	<button
 						type='button'
 						onClick={() => onJump(group.root.id)}
@@ -2082,9 +1920,7 @@ function FirmOwnershipTree({
 					<div
 						key={bucket.label}
 						className={bi === 0 ? 'mt-1' : 'mt-2'}>
-						<div className='mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-200/55'>
-							{bucket.label}
-						</div>
+						<div className='mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-200/55'>{bucket.label}</div>
 						{renderFlat(bucket.peers)}
 					</div>
 				))
@@ -2321,14 +2157,8 @@ function formatSummaryDatePart(part: string): string {
 
 function summaryDatePartHasMonth(part: string): boolean {
 	const s = String(part || '').trim();
-	const hasNamedMonth = SUMMARY_MONTH_NAMES.some((month) =>
-		new RegExp(`\\b${month.slice(0, 3)}(?:${month.slice(3)})?\\b`, 'i').test(s),
-	);
-	return (
-		hasNamedMonth ||
-		/\b(?:0?[1-9]|1[0-2])[-/](?:\d{1,2}[-/])?\d{2,4}\b/.test(s) ||
-		/\b(?:1[6-9]|20)\d{2}[-/](?:0?[1-9]|1[0-2])\b/.test(s)
-	);
+	const hasNamedMonth = SUMMARY_MONTH_NAMES.some((month) => new RegExp(`\\b${month.slice(0, 3)}(?:${month.slice(3)})?\\b`, 'i').test(s));
+	return hasNamedMonth || /\b(?:0?[1-9]|1[0-2])[-/](?:\d{1,2}[-/])?\d{2,4}\b/.test(s) || /\b(?:1[6-9]|20)\d{2}[-/](?:0?[1-9]|1[0-2])\b/.test(s);
 }
 
 function formatSummaryDateLabel(label: string): string {
@@ -2457,8 +2287,7 @@ function splitTrailingResearchDriveCitation(text: string): { body: string; citat
 function styleResearchDriveCitationsInHtml(html: string): string {
 	return String(html || '').replace(
 		/((?:Sources?):\s*research-drive\/[^<]+?)(\.?)/gi,
-		(_m, cite: string, _dot: string) =>
-			`<span class="italic text-teal-300/85">${cite.replace(/\.\s*$/, '').trim()}</span>`,
+		(_m, cite: string, _dot: string) => `<span class="italic text-teal-300/85">${cite.replace(/\.\s*$/, '').trim()}</span>`,
 	);
 }
 
@@ -2481,22 +2310,67 @@ type ProfileHighlightMatcher = {
 const ProfileHighlightContext = createContext<ProfileHighlightMatcher | null>(null);
 
 const HIGHLIGHT_STOP_TERMS = new Set([
-	'the', 'and', 'inc', 'llc', 'corp', 'ltd', 'bank', 'company', 'group', 'trust',
-	'partners', 'holdings', 'financial', 'capital', 'services', 'management', 'fund',
-	'state', 'united states', 'america', 'american', 'national', 'federal', 'general',
-	'first', 'public', 'us', 'uk', 'ok', 'tx', 'ca', 'ny', 'co', 'na', 'pc', 'lp', 'llp',
-	'hired', 'found', 'founded', 'known', 'media', 'network', 'global', 'world', 'union',
-	'energy', 'power', 'market', 'markets', 'ventures', 'technologies', 'technology',
+	'the',
+	'and',
+	'inc',
+	'llc',
+	'corp',
+	'ltd',
+	'bank',
+	'company',
+	'group',
+	'trust',
+	'partners',
+	'holdings',
+	'financial',
+	'capital',
+	'services',
+	'management',
+	'fund',
+	'state',
+	'united states',
+	'america',
+	'american',
+	'national',
+	'federal',
+	'general',
+	'first',
+	'public',
+	'us',
+	'uk',
+	'ok',
+	'tx',
+	'ca',
+	'ny',
+	'co',
+	'na',
+	'pc',
+	'lp',
+	'llp',
+	'hired',
+	'found',
+	'founded',
+	'known',
+	'media',
+	'network',
+	'global',
+	'world',
+	'union',
+	'energy',
+	'power',
+	'market',
+	'markets',
+	'ventures',
+	'technologies',
+	'technology',
 ]);
 
 const INFOBOX_BLEED_ALIAS_RE =
 	/\b(?:Type\s+(?:Public|Private)|Traded\s+as|Industry\s+[A-Z]|Founded\s+\d{4}|Headquarters\s+[A-Z]|Predecessor\s+[A-Z]|President\s+[A-Z]|Established\s+\d{4})\b/;
 
-const HIGHLIGHT_RECORD_CORPUS_RE =
-	/(?:okcr|deed|land|knowledge-sqlite|legal-docs|bryan-ucc|govinfo|oscn|cfpb|courtlistener|finra|sec|edgar|filing|ocr)/i;
+const HIGHLIGHT_RECORD_CORPUS_RE = /(?:okcr|deed|land|knowledge-sqlite|legal-docs|bryan-ucc|govinfo|oscn|cfpb|courtlistener|finra|sec|edgar|filing|ocr)/i;
 
-const RAW_URL_SPLIT_RE =
-	/(https?:\/\/[^\s<>"')]+|www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s<>"')]*|\b[A-Za-z0-9.-]+\.(?:com|org|gov|edu|net|io|us|co)\/[^\s<>"')]+)/gi;
+const RAW_URL_SPLIT_RE = /(https?:\/\/[^\s<>"')]+|www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s<>"')]*|\b[A-Za-z0-9.-]+\.(?:com|org|gov|edu|net|io|us|co)\/[^\s<>"')]+)/gi;
 const IS_RAW_URL_RE = /^(?:https?:\/\/|www\.|[A-Za-z0-9.-]+\.(?:com|org|gov|edu|net|io|us|co)\/)/i;
 
 function isStructuredRecordText(text: string): boolean {
@@ -2507,11 +2381,7 @@ function isStructuredRecordText(text: string): boolean {
 	return PLSS_LAND_AREA_RE.test(text);
 }
 
-function isHighlightableTimelineEntry(
-	entry: { angle?: string | null; entryKind?: string | null; sourceCorpus?: string | null },
-	title: string,
-	summary: string,
-): boolean {
+function isHighlightableTimelineEntry(entry: { angle?: string | null; entryKind?: string | null; sourceCorpus?: string | null }, title: string, summary: string): boolean {
 	if (entry.angle === 'land_records') return true;
 	if (entry.entryKind === 'filing') return true;
 	if (entry.sourceCorpus && HIGHLIGHT_RECORD_CORPUS_RE.test(entry.sourceCorpus)) return true;
@@ -2532,10 +2402,7 @@ const LOT_PREFIX_KW_SRC = '(?:(?:[Aa][Ll][Ll]\\s+[Oo][Ff]|[Pp][Aa][Rr][Tt]\\s+[O
 const LOT_AND_KW_SRC = '(?:[Aa][Nn][Dd]|&amp;|&)';
 const LOT_BLK_AREA_SRC = `(?<![A-Za-z0-9])${LOT_PREFIX_KW_SRC}?${LOT_KW_SRC}\\s+${LOT_LIST_SRC}(?:\\s+${LOT_AND_KW_SRC}\\s+${LOT_PREFIX_KW_SRC}?${LOT_KW_SRC}\\s+${LOT_LIST_SRC})*\\s+${BLK_KW_SRC}\\s*\\d+[A-Z]?\\s+(?:[A-Za-z0-9#][A-Za-z0-9'’./#-]{0,18}(?:\\s+[A-Za-z0-9#][A-Za-z0-9'’./#-]{0,18}){0,4})(?![A-Za-z0-9])`;
 const LOT_FIRST_AREA_SRC = `(?<![A-Za-z0-9])${LOT_PREFIX_KW_SRC}?${LOT_KW_SRC}\\s+${LOT_LIST_SRC}(?:\\s+${LOT_AND_KW_SRC}\\s+${LOT_PREFIX_KW_SRC}?${LOT_KW_SRC}\\s+${LOT_LIST_SRC})*(?:\\s+${BLK_KW_SRC}\\s*\\d+[A-Z]?)?\\s+(?:(?:[A-Z0-9#][A-Z0-9'’./#-]{0,18}(?:\\s+[A-Z0-9#][A-Z0-9'’./#-]{0,18}){0,4})|(?:(?:tsadd|tsa|fourche|osi)[a-z0-9'’./#-]{0,18}(?:\\s+[a-z0-9'’./#-]{1,18}){0,3}))(?![A-Za-z0-9])`;
-const PLSS_LAND_AREA_RE = new RegExp(
-	`(?:${PLSS_LAND_AREA_SRC}|${SUBDIV_LOT_AREA_SRC}|${LOT_BLK_AREA_SRC}|${LOT_FIRST_AREA_SRC})`,
-	'g',
-);
+const PLSS_LAND_AREA_RE = new RegExp(`(?:${PLSS_LAND_AREA_SRC}|${SUBDIV_LOT_AREA_SRC}|${LOT_BLK_AREA_SRC}|${LOT_FIRST_AREA_SRC})`, 'g');
 
 function escapeRegExpChars(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -2566,12 +2433,7 @@ function normalizePeerLookupKey(s: string): string {
 		.trim();
 }
 
-function contextualAcronymTarget(
-	matched: string,
-	matcher: ProfileHighlightMatcher,
-	contextText?: string,
-	matchStart?: number,
-): PeerHighlightTarget | null {
+function contextualAcronymTarget(matched: string, matcher: ProfileHighlightMatcher, contextText?: string, matchStart?: number): PeerHighlightTarget | null {
 	const key = normalizePeerLookupKey(matched);
 	const candidates = matcher.peerAcronymTargets.get(key);
 	if (!candidates?.length || contextText === undefined || matchStart === undefined) return null;
@@ -2591,12 +2453,7 @@ function contextualAcronymTarget(
 	return matches.size === 1 ? [...matches.values()][0]! : null;
 }
 
-function lookupPeerTarget(
-	matched: string,
-	matcher: ProfileHighlightMatcher,
-	contextText?: string,
-	matchStart?: number,
-): PeerHighlightTarget | null {
+function lookupPeerTarget(matched: string, matcher: ProfileHighlightMatcher, contextText?: string, matchStart?: number): PeerHighlightTarget | null {
 	const contextualAcronym = contextualAcronymTarget(matched, matcher, contextText, matchStart);
 	if (matcher.peerAcronymTargets.has(normalizePeerLookupKey(matched))) return contextualAcronym;
 
@@ -2665,10 +2522,7 @@ function buildProfileHighlightMatcher(
 
 	const addTerm = (raw: string, opts?: { exactCase?: boolean; suffixOptional?: boolean }) => addTermInto(terms, raw, opts);
 
-	const activeIsOrg =
-		detail.profile.profileType !== 'person' &&
-		detail.profile.profileType !== 'historic_event' &&
-		detail.profile.profileType !== 'region';
+	const activeIsOrg = detail.profile.profileType !== 'person' && detail.profile.profileType !== 'historic_event' && detail.profile.profileType !== 'region';
 	const rawActiveName = detail.profile.name.replace(/\s+/g, ' ').trim();
 	// Preserve full active title including optional leading "The " and parenthetical acronym
 	// (e.g. "The Housing Authority of the Choctaw Nation of Oklahoma (HACNO)") as the longest active span
@@ -2677,7 +2531,11 @@ function buildProfileHighlightMatcher(
 	if (activeParenM) {
 		const baseTitle = activeParenM[1]!.trim();
 		const parenAcro = activeParenM[2]!.trim();
-		const baseWords = baseTitle.split(/[\s,]+/).filter(Boolean).map((w) => (w === '&' || w.toLowerCase() === 'and' ? '(?:&|and)' : escapeRegExpChars(w))).join('[\\s,]+');
+		const baseWords = baseTitle
+			.split(/[\s,]+/)
+			.filter(Boolean)
+			.map((w) => (w === '&' || w.toLowerCase() === 'and' ? '(?:&|and)' : escapeRegExpChars(w)))
+			.join('[\\s,]+');
 		const fullPat = `(?:The\\s+)?${baseWords}\\s*\\(${escapeRegExpChars(parenAcro)}\\)`;
 		terms.set(`CI:${rawActiveName.toLowerCase()}`, {
 			pattern: fullPat,
@@ -2754,19 +2612,19 @@ function buildProfileHighlightMatcher(
 		},
 	) => {
 		const normK = normalizePeerLookupKey(variant);
-		const low = variant.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/[,;:\s]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+		const low = variant
+			.replace(/\s*\([^)]*\)\s*/g, ' ')
+			.replace(/[,;:\s]+$/g, '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.toLowerCase();
 		if (!low || !normK) return;
 		const words = low.split(' ').filter(Boolean);
 		const isSingleWord = words.length === 1;
 		const isAcronym = isSingleWord && /^[A-Z][A-Z0-9&-]{1,11}$/.test(variant.trim());
 		const contextName = opts?.contextName || info.name;
 		// Avoid ambiguous single-word matches unless they are exact-case names or context-validated acronyms.
-		if (
-			isSingleWord &&
-			(isAcronym
-				? !opts?.contextualAcronym || normalizePeerLookupKey(contextName).split(' ').length < 2
-				: low.length < 8 || !opts?.exactCase)
-		) {
+		if (isSingleWord && (isAcronym ? !opts?.contextualAcronym || normalizePeerLookupKey(contextName).split(' ').length < 2 : low.length < 8 || !opts?.exactCase)) {
 			return;
 		}
 		// Skip matching the active profile's own name/alias (unless it's a different resolved profile hit)
@@ -2789,7 +2647,9 @@ function buildProfileHighlightMatcher(
 		for (const m of String(raw || '').matchAll(/\(([A-Z][A-Z0-9&-]{1,11})\)/g)) {
 			const acro = m[1]?.trim();
 			if (acro && acro.length >= 2) {
-				const contextName = String(raw).replace(/\s*\([^)]+\)\s*$/, '').trim();
+				const contextName = String(raw)
+					.replace(/\s*\([^)]+\)\s*$/, '')
+					.trim();
 				registerPeerVariant(acro, info, {
 					exactCase: true,
 					minLen: 2,
@@ -2811,13 +2671,7 @@ function buildProfileHighlightMatcher(
 		}
 	};
 
-	const registerPeer = (
-		peerId: string,
-		peerSlug: string | null | undefined,
-		peerNameRaw: string | null | undefined,
-		peerType?: string | null,
-		peerAliases?: string[] | null,
-	) => {
+	const registerPeer = (peerId: string, peerSlug: string | null | undefined, peerNameRaw: string | null | undefined, peerType?: string | null, peerAliases?: string[] | null) => {
 		const peerName = String(peerNameRaw || '').trim();
 		if (!peerName || peerName.length < 3) return;
 		const targetKey = String(peerSlug || peerId || '').trim();
@@ -2830,8 +2684,7 @@ function buildProfileHighlightMatcher(
 		const isOrg = peerType !== 'person' && peerType !== 'historic_event' && peerType !== 'region';
 		const isShortAcronymName = /^[A-Z][A-Z0-9&-]{1,11}$/.test(peerName);
 		const peerNameWordCount = normalizePeerLookupKey(peerName).split(' ').filter(Boolean).length;
-		const isDistinctiveSingleWordName =
-			peerNameWordCount === 1 && !isShortAcronymName && peerName.length >= 8;
+		const isDistinctiveSingleWordName = peerNameWordCount === 1 && !isShortAcronymName && peerName.length >= 8;
 		registerPeerVariant(peerName, info, {
 			minLen: isShortAcronymName || isDistinctiveSingleWordName ? 2 : 5,
 			exactCase: isShortAcronymName || isDistinctiveSingleWordName,
@@ -2855,7 +2708,10 @@ function buildProfileHighlightMatcher(
 		}
 		// Former / alternate names hydrated from profile_aliases (e.g. "Sankaty Advisors", "Brookside Capital", "HUD", "DOI")
 		const registerPersonRecorderForms = (fullName: string) => {
-			const cleaned = fullName.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim();
+			const cleaned = fullName
+				.replace(/[\[\]]+/g, '')
+				.replace(/\s+/g, ' ')
+				.trim();
 			if (!cleaned || cleaned.includes(',')) return;
 			const toks = cleaned.split(/\s+/).filter(Boolean);
 			if (toks.length < 2) return;
@@ -2868,12 +2724,7 @@ function buildProfileHighlightMatcher(
 			const given = toks.join(' ');
 			const givenNoDot = given.replace(/\./g, '').replace(/\s+/g, ' ').trim();
 			if (surname.length < 2 || given.length < 2) return;
-			const variants = new Set<string>([
-				`${surname}, ${given}`,
-				`${surname} ${given}`,
-				`${surname}, ${givenNoDot}`,
-				`${surname} ${givenNoDot}`,
-			]);
+			const variants = new Set<string>([`${surname}, ${given}`, `${surname} ${given}`, `${surname}, ${givenNoDot}`, `${surname} ${givenNoDot}`]);
 			if (suffix) {
 				variants.add(`${surname}, ${given} ${suffix}`);
 				variants.add(`${surname} ${suffix}, ${given}`);
@@ -2994,22 +2845,16 @@ function textMatchesActiveProfile(text: string, matcher: ProfileHighlightMatcher
 	return false;
 }
 
-function renderPeerChipHtml(
-	peerHit: string,
-	matcher: ProfileHighlightMatcher,
-	variant: 'chip' | 'link' = 'chip',
-	contextText?: string,
-	matchStart?: number,
-): string {
+function renderPeerChipHtml(peerHit: string, matcher: ProfileHighlightMatcher, variant: 'chip' | 'link' = 'chip', contextText?: string, matchStart?: number): string {
 	const info = lookupPeerTarget(peerHit, matcher, contextText, matchStart);
 	if (info) {
 		const linkStyle =
-			'color:#7dd3fc;font-size:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(125,211,252,0.45);cursor:pointer';
+			'display:inline-block;max-width:100%;vertical-align:baseline;margin:0;background:rgb(23 33 27 / 0%);color: #d4ffd1;border-radius:3px;border-bottom:1px solid rgba(52,211,153,0.84);padding:0 0px;font-size:inherit;line-height:1.3';
 		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${linkStyle}">${peerHit}</a>`;
 	}
 	if (variant === 'link') return peerHit;
 	const plainChipStyle =
-		'display:inline-block;white-space:nowrap;vertical-align:baseline;margin:0 1px;background:rgba(56,189,248,0.16);color:#bae6fd;border:1px solid rgba(56,189,248,0.45);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:600';
+		'display:inline-block;white-space:nowrap;vertical-align:baseline;margin:0 1px;background:rgba(56,189,248,0.16);color:#fff;border:1px solid rgba(238,216,95,0.95);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:400';
 	return `<mark style="${plainChipStyle}">${peerHit}</mark>`;
 }
 
@@ -3062,10 +2907,7 @@ function collectHighlightSpans(
 				if (m.index === matcher.peerRegex.lastIndex) matcher.peerRegex.lastIndex += 1;
 				continue;
 			}
-			if (
-				matcher.peerAcronymTargets.has(normalizePeerLookupKey(hit)) &&
-				!contextualAcronymTarget(hit, matcher, text, m.index)
-			) {
+			if (matcher.peerAcronymTargets.has(normalizePeerLookupKey(hit)) && !contextualAcronymTarget(hit, matcher, text, m.index)) {
 				if (m.index === matcher.peerRegex.lastIndex) matcher.peerRegex.lastIndex += 1;
 				continue;
 			}
@@ -3091,10 +2933,7 @@ function collectHighlightSpans(
 			const hit = m[0];
 			const hitUpper = hit.toUpperCase();
 			const isExactActiveAcro = matcher.exactCaseTerms.has(hitUpper);
-			if (
-				(hit.length <= 3 || (hit.length <= 7 && isExactActiveAcro && !matcher.exactCaseTerms.has(hit))) &&
-				!matcher.exactCaseTerms.has(hit)
-			) {
+			if ((hit.length <= 3 || (hit.length <= 7 && isExactActiveAcro && !matcher.exactCaseTerms.has(hit))) && !matcher.exactCaseTerms.has(hit)) {
 				if (m.index === matcher.regex.lastIndex) matcher.regex.lastIndex += 1;
 				continue;
 			}
@@ -3112,10 +2951,13 @@ function collectHighlightSpans(
 	}
 
 	if (candidates.length === 0) return [];
-	const kindRank = (k: HighlightSpan['kind']) => (k === 'area' ? 0 : k === 'active' ? 1 : 2);
+	const kindRank = (k: HighlightSpan['kind']) =>
+		k === 'area' ? 0
+		: k === 'active' ? 1
+		: 2;
 	candidates.sort((a, b) => {
 		if (a.start !== b.start) return a.start - b.start;
-		const lenDiff = (b.end - b.start) - (a.end - a.start);
+		const lenDiff = b.end - b.start - (a.end - a.start);
 		if (lenDiff !== 0) return lenDiff;
 		return kindRank(a.kind) - kindRank(b.kind);
 	});
@@ -3130,21 +2972,16 @@ function collectHighlightSpans(
 	return selected;
 }
 
-function renderSpansToHtml(
-	plain: string,
-	spans: HighlightSpan[],
-	matcher: ProfileHighlightMatcher | null,
-	peerVariant: 'chip' | 'link',
-): string {
+function renderSpansToHtml(plain: string, spans: HighlightSpan[], matcher: ProfileHighlightMatcher | null, peerVariant: 'chip' | 'link'): string {
 	if (spans.length === 0) return plain;
 	let out = '';
 	let cursor = 0;
 	for (const sp of spans) {
 		if (sp.start > cursor) out += plain.slice(cursor, sp.start);
 		if (sp.kind === 'active') {
-			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0 1px;background:rgba(249,115,22,0.24);color:#fef3c7;border:1px solid rgba(251,191,36,0.58);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:700">${sp.text}</mark>`;
+			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0;background:rgb(23 33 27 / 0%);color: #ff8c00;border-radius:3px;padding:0 0px;font-size:inherit;line-height:1.3">${sp.text}</mark>`;
 		} else if (sp.kind === 'area') {
-			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0 1px;background:rgba(16,185,129,0.08);color:rgba(167,243,208,0.82);border:1px solid rgba(52,211,153,0.24);border-radius:3px;padding:0 4px;font-family:inherit;font-size:inherit;line-height:1.3;font-style:normal;font-weight:500">${sp.text}</mark>`;
+			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0 4px 0 0;background:rgba(16,185,129,0.08);color:rgba(167,243,208,0.82);border:1px solid rgba(52,211,153,0.24);border-radius:3px;padding:0 4px;font-family:inherit;font-size:inherit;line-height:1.3;font-style:normal">${sp.text}</mark>`;
 		} else if (sp.kind === 'peer' && matcher) {
 			out += renderPeerChipHtml(sp.text, matcher, peerVariant, plain, sp.start);
 		} else {
@@ -3257,11 +3094,13 @@ function HighlightProfileText({ text, className }: { text: string; className?: s
 
 	const urlParts = text.split(RAW_URL_SPLIT_RE);
 	const rendered: ReactNode =
-		urlParts.length === 1
-			? renderNonUrlSegment(text, 'u0')
-			: urlParts.map((seg, idx) =>
-					!seg ? null : IS_RAW_URL_RE.test(seg) ? <span key={`url-${idx}`}>{seg}</span> : <span key={`txt-${idx}`}>{renderNonUrlSegment(seg, `u${idx}`)}</span>,
-				);
+		urlParts.length === 1 ?
+			renderNonUrlSegment(text, 'u0')
+		:	urlParts.map((seg, idx) =>
+				!seg ? null
+				: IS_RAW_URL_RE.test(seg) ? <span key={`url-${idx}`}>{seg}</span>
+				: <span key={`txt-${idx}`}>{renderNonUrlSegment(seg, `u${idx}`)}</span>,
+			);
 	return className ? <span className={className}>{rendered}</span> : <>{rendered}</>;
 }
 
@@ -3313,11 +3152,10 @@ function SummaryMarkdown({
 	// Do not auto-bold year/date tokens inside summary prose — timeline rail date
 	// chips already carry the date styling via summaryTimelineDateLabel.
 	const rawHtml = styleResearchDriveCitationsInHtml(summaryMarkdownToHtml(String(text || ''), { inline }));
-	const html = disableAutoLinks
-		? rawHtml
-		: highlightMatches
-			? highlightProfileMatchesInHtml(rawHtml, highlightMatcher)
-			: highlightPeersAndLandAreasInHtml(rawHtml, highlightMatcher);
+	const html =
+		disableAutoLinks ? rawHtml
+		: highlightMatches ? highlightProfileMatchesInHtml(rawHtml, highlightMatcher)
+		: highlightPeersAndLandAreasInHtml(rawHtml, highlightMatcher);
 	if (!html) return null;
 	const handleClick = (e: React.MouseEvent<HTMLElement>) => {
 		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -3348,33 +3186,22 @@ function SummaryMarkdown({
 	);
 }
 
-function TimelineEntryMarkdown({
-	text,
-	className,
-}: {
-	text: string;
-	className?: string;
-}) {
+function TimelineEntryMarkdown({ text, className }: { text: string; className?: string }) {
 	const highlightMatcher = useContext(ProfileHighlightContext);
 	const { body, citation } = splitTrailingResearchDriveCitation(text);
 	const isDeedOrFilingLine = isStructuredRecordText(body || text);
 	const isMatchedRow = isDeedOrFilingLine && textMatchesActiveProfile(body || text, highlightMatcher);
 	return (
-		<div
-			className={
-				isMatchedRow
-					? `${className ? `${className} ` : ''}rounded border-l-2 border-[#F97316]/75 bg-[#F97316]/[0.07] px-2 py-1`
-					: className
-			}>
+		<div className={isMatchedRow ? `${className ? `${className} ` : ''}rounded border-l-2 border-[#F97316]/75 bg-[#F97316]/[0.07] px-2 py-1` : className}>
 			{body ?
 				<SummaryMarkdown
 					text={body}
 					inline
 					highlightMatches={isDeedOrFilingLine}
 					className={
-						isDeedOrFilingLine
-							? 'block text-[12px] leading-relaxed text-white/90 [&_a]:text-[12px] [&_code]:text-[12px] [&_em]:text-[12px] [&_mark]:text-[12px]'
-							: 'block text-[12px] leading-relaxed text-white/90'
+						isDeedOrFilingLine ?
+							'block text-[12px] leading-relaxed text-white/90 [&_a]:text-[12px] [&_code]:text-[12px] [&_em]:text-[12px] [&_mark]:text-[12px]'
+						:	'block text-[12px] leading-relaxed text-white/90'
 					}
 				/>
 			:	null}
@@ -3460,8 +3287,7 @@ type SummaryBlock =
 	| { kind: 'disclaimer'; text: string }
 	| { kind: 'citation'; text: string };
 
-const OVERVIEW_PRIORITY_SECTION_RE =
-	/^(timeline|chronolog|milestones?|key dates|history|linked region|dual-node|see also|related)\b/i;
+const OVERVIEW_PRIORITY_SECTION_RE = /^(timeline|chronolog|milestones?|key dates|history|linked region|dual-node|see also|related)\b/i;
 
 function isOverviewTimelineHeading(text: string | null | undefined): boolean {
 	return /^(timeline|chronolog|milestones?|key dates|history)\b/i.test(String(text || '').trim());
@@ -3564,14 +3390,7 @@ function promoteOverviewTimeline(items: SummaryBlock[]): SummaryBlock[] {
 	while (end < items.length) {
 		const b = items[end];
 		if (b.kind === 'heading' && (b.level ?? 2) <= 2) break;
-		if (
-			b.kind === 'timeline' ||
-			b.kind === 'prose' ||
-			b.kind === 'bullets' ||
-			b.kind === 'disclaimer' ||
-			b.kind === 'grid' ||
-			(b.kind === 'heading' && (b.level ?? 2) >= 3)
-		) {
+		if (b.kind === 'timeline' || b.kind === 'prose' || b.kind === 'bullets' || b.kind === 'disclaimer' || b.kind === 'grid' || (b.kind === 'heading' && (b.level ?? 2) >= 3)) {
 			end += 1;
 			continue;
 		}
@@ -3579,10 +3398,7 @@ function promoteOverviewTimeline(items: SummaryBlock[]): SummaryBlock[] {
 	}
 
 	let insertAt = 0;
-	while (
-		insertAt < items.length &&
-		(items[insertAt].kind === 'prose' || items[insertAt].kind === 'disclaimer')
-	) {
+	while (insertAt < items.length && (items[insertAt].kind === 'prose' || items[insertAt].kind === 'disclaimer')) {
 		insertAt += 1;
 	}
 	if (insertAt >= start) return items;
@@ -3647,12 +3463,7 @@ function sectionProseByYears(text: string): SummaryBlock[] {
 		const close = src.indexOf(')', y.index);
 		const afterClose = close >= 0 ? src.slice(close + 1).trim() : '';
 		const trailingOk = afterClose === '' || /^[.;,!?]["'\u201c\u201d]?$/.test(afterClose);
-		if (
-			open >= 0 &&
-			close > y.index &&
-			trailingOk &&
-			!src.slice(open + 1, y.index).includes(')')
-		) {
+		if (open >= 0 && close > y.index && trailingOk && !src.slice(open + 1, y.index).includes(')')) {
 			const lead = src
 				.slice(0, open)
 				.trim()
@@ -3721,10 +3532,7 @@ function normalizeSummaryMarkup(text: string): string {
 	return (
 		String(text || '')
 			// Turn `* **1945** adopted…` into `* 1945: adopted…` so bold-year bullets without punctuation stay dated timeline entries.
-			.replace(
-				new RegExp(`^([\\t ]*(?:[-*•]|\\d+[.)])\\s+)\\*\\*(${SUMMARY_YEAR_TOKEN})\\*\\*\\s+(?![—–:\\-])`, 'gm'),
-				'$1$2: ',
-			)
+			.replace(new RegExp(`^([\\t ]*(?:[-*•]|\\d+[.)])\\s+)\\*\\*(${SUMMARY_YEAR_TOKEN})\\*\\*\\s+(?![—–:\\-])`, 'gm'), '$1$2: ')
 			// Turn **1919**: / **1919–1920**: into plain year labels for sectioning.
 			.replace(new RegExp(`\\*\\*(${SUMMARY_YEAR_TOKEN})\\*\\*\\s*:`, 'g'), '$1:')
 			.replace(new RegExp(`\\*\\*(${SUMMARY_YEAR_TOKEN})\\*\\*`, 'g'), '$1')
@@ -3744,7 +3552,13 @@ function splitSourceTag(text: string): { body: string; sourceTag: string | null 
 function extractTrailingUrl(text: string): { body: string; href: string | null } {
 	const m = String(text || '').match(/^(.*?)(?:\((https?:\/\/[^)\s]+)\)|(https?:\/\/\S+))\s*$/i);
 	if (!m) return { body: String(text || '').trim(), href: null };
-	return { body: (m[1] || '').trim().replace(/[—–\-\s]+$/g, '').trim(), href: m[2] || m[3] || null };
+	return {
+		body: (m[1] || '')
+			.trim()
+			.replace(/[—–\-\s]+$/g, '')
+			.trim(),
+		href: m[2] || m[3] || null,
+	};
 }
 
 /** True when a timeline bold label is a real date (not a claim title like "SSA announces COLA"). */
@@ -3759,11 +3573,7 @@ function looksLikeSummaryDateLabel(raw: string | null | undefined): boolean {
 	// Decade / open-ended labels used on region synthesis rails (2020s, 2011+, 1980s–2000s).
 	if (/^(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s$/i.test(s)) return true;
 	if (/^(?:1[6-9]|20)\d{2}\+$/.test(s)) return true;
-	if (
-		/^(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?\s*[–—-]\s*(?:(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?|present|Present)$/i.test(
-			s,
-		)
-	) {
+	if (/^(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?\s*[–—-]\s*(?:(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?|present|Present)$/i.test(s)) {
 		return true;
 	}
 	if (/^\d{2}-\d{2}-(?:1[6-9]|20)\d{2}$/.test(s)) return true;
@@ -3800,10 +3610,7 @@ function looksLikeSummaryDateLabel(raw: string | null | undefined): boolean {
 }
 
 /** Prefer a date found in copy; otherwise use the source/publication date on the profile. */
-function resolveSummaryTimelineDate(
-	raw: string | null | undefined,
-	sourceDate: string | null | undefined,
-): string {
+function resolveSummaryTimelineDate(raw: string | null | undefined, sourceDate: string | null | undefined): string {
 	if (looksLikeSummaryDateLabel(raw)) return String(raw).replace(/\*\*/g, '').trim();
 	if (sourceDate && String(sourceDate).trim()) return String(sourceDate).trim();
 	return 'Undated';
@@ -3857,11 +3664,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 		}
 
 		// Markdown pipe table (e.g. ### Institutional & Operational Profile → | Attribute | Value |)
-		if (
-			/^\|.+\|$/.test(trimmedOpen) &&
-			li + 1 < rawLines.length &&
-			/^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/.test(rawLines[li + 1].trim())
-		) {
+		if (/^\|.+\|$/.test(trimmedOpen) && li + 1 < rawLines.length && /^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/.test(rawLines[li + 1].trim())) {
 			flushCollections();
 			const splitRow = (rowLine: string): string[] =>
 				rowLine
@@ -4124,7 +3927,11 @@ function summaryYearSortKey(yearLabel: string): number {
 	}
 	const seasonYear = raw.match(/\b(Spring|Summer|Fall|Autumn|Winter)\s+((?:1[6-9]|20)\d{2})\b/i);
 	if (seasonYear) {
-		const m = /spring/i.test(seasonYear[1]) ? 3 : /summer/i.test(seasonYear[1]) ? 6 : /winter/i.test(seasonYear[1]) ? 12 : 9;
+		const m =
+			/spring/i.test(seasonYear[1]) ? 3
+			: /summer/i.test(seasonYear[1]) ? 6
+			: /winter/i.test(seasonYear[1]) ? 12
+			: 9;
 		return Number(seasonYear[2]) * 10_000 + m * 100;
 	}
 	const yyyyMm = raw.match(/\b((?:1[6-9]|20)\d{2})-(\d{2})\b/);
@@ -4176,10 +3983,7 @@ function summaryTimelineDateLabel(date: string | null | undefined): string {
  * sticky year), and strip the trailing year from specific dates ("NOVEMBER 13, 2009"
  * → "NOVEMBER 13"). Ranges that span years keep their years.
  */
-function summaryTimelineDateLabelInYear(
-	date: string | null | undefined,
-	yearBucket: string,
-): string | null {
+function summaryTimelineDateLabelInYear(date: string | null | undefined, yearBucket: string): string | null {
 	const raw = String(date || '').trim();
 	const full = summaryTimelineDateLabel(date);
 	if (!full || full === 'Undated') return full === 'Undated' ? 'Undated' : null;
@@ -4197,19 +4001,13 @@ function summaryTimelineDateLabelInYear(
 	const range = fullNorm.match(/^(.+?)\s*[–—]\s*(.+)$/);
 	if (range) {
 		const bounds = parseSummaryDateBounds(raw);
-		const sameYearRange =
-			bounds?.isRange &&
-			bounds.startYear === Number(yearNum) &&
-			bounds.endYear === Number(yearNum);
+		const sameYearRange = bounds?.isRange && bounds.startYear === Number(yearNum) && bounds.endYear === Number(yearNum);
 		const start = range[1]!.trim();
 		const end = range[2]!.trim();
 		if (!summaryDatePartHasMonth(start) && summaryDatePartHasMonth(end) && sameYearRange) {
 			return end.replace(new RegExp(`,?\\s+${yearNum}\\b`, 'i'), '').trim();
 		}
-		const stripYearFromPart = (part: string) =>
-			summaryDatePartHasMonth(part)
-				? part.replace(new RegExp(`,?\\s+${yearNum}\\b`, 'i'), '').trim()
-				: part;
+		const stripYearFromPart = (part: string) => (summaryDatePartHasMonth(part) ? part.replace(new RegExp(`,?\\s+${yearNum}\\b`, 'i'), '').trim() : part);
 		return `${stripYearFromPart(start)} – ${stripYearFromPart(end)}`;
 	}
 
@@ -4256,19 +4054,22 @@ function summaryTimelineYearBucket(date: string | null | undefined): string {
 
 type OverviewEventLink = { id: string; slug: string; name: string };
 
-function resolveOverviewEventLink(
-	text: string,
-	links: Record<string, OverviewEventLink> | null | undefined,
-): OverviewEventLink | null {
+function resolveOverviewEventLink(text: string, links: Record<string, OverviewEventLink> | null | undefined): OverviewEventLink | null {
 	if (!links || !text) return null;
 	const direct = links[text];
 	if (direct) return direct;
 	const trimmed = text.replace(/\s+/g, ' ').trim();
 	if (links[trimmed]) return links[trimmed];
 	// Fall back: any stored query that loosely shares a long prefix / EO id with this claim.
-	const claim = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+	const claim = trimmed
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
 	for (const [query, hit] of Object.entries(links)) {
-		const q = query.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+		const q = query
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim();
 		if (!q || q.length < 8) continue;
 		if (claim === q || claim.startsWith(q) || q.startsWith(claim)) return hit;
 		let i = 0;
@@ -4405,7 +4206,12 @@ function SummaryTimelineRail({
 							<div className='relative ml-1.5 space-y-0 border-l-2 border-white/20 pl-3.5'>
 								{dateGroups.map((group) => {
 									const sourceTags = [
-										...new Set(group.entries.map((e) => e.sourceTag).filter(Boolean).map(String)),
+										...new Set(
+											group.entries
+												.map((e) => e.sourceTag)
+												.filter(Boolean)
+												.map(String),
+										),
 									];
 									return (
 										<article
@@ -4429,9 +4235,7 @@ function SummaryTimelineRail({
 													))}
 												</div>
 											:	null}
-											<div className={group.entries.length > 1 ? 'mt-1.5 space-y-2' : 'mt-1'}>
-												{group.entries.map((entry, ei) => renderEntryBody(entry, `${group.key}-${ei}`))}
-											</div>
+											<div className={group.entries.length > 1 ? 'mt-1.5 space-y-2' : 'mt-1'}>{group.entries.map((entry, ei) => renderEntryBody(entry, `${group.key}-${ei}`))}</div>
 										</article>
 									);
 								})}
@@ -4443,40 +4247,28 @@ function SummaryTimelineRail({
 		);
 	};
 
-	const renderSpanChapterCard = (
-		chapter: RangeSpanChapter<SummaryTimelineEntry>,
-		key: string,
-		depth = 0,
-	): ReactNode => {
-		const spanLabel =
-			summaryTimelineDateLabelInYear(
-				chapter.span.date,
-				summaryTimelineYearBucket(chapter.span.date),
-			) || summaryTimelineDateLabel(chapter.span.date);
+	const renderSpanChapterCard = (chapter: RangeSpanChapter<SummaryTimelineEntry>, key: string, depth = 0): ReactNode => {
+		const spanLabel = summaryTimelineDateLabelInYear(chapter.span.date, summaryTimelineYearBucket(chapter.span.date)) || summaryTimelineDateLabel(chapter.span.date);
 		const duration = formatRangeSpanDuration(chapter.bounds);
-		const innerItems: Array<
-			| { kind: 'child'; sortKey: number; chapter: RangeSpanChapter<SummaryTimelineEntry> }
-			| { kind: 'point'; sortKey: number; entry: SummaryTimelineEntry }
-		> = [
-			...chapter.children.map((child) => ({
-				kind: 'child' as const,
-				sortKey: child.sortKey,
-				chapter: child,
-			})),
-			...chapter.nested.map((n) => ({
-				kind: 'point' as const,
-				sortKey: n.sortKey,
-				entry: n.item,
-			})),
-		].sort((a, b) => {
-			if (a.sortKey !== b.sortKey) return b.sortKey - a.sortKey;
-			if (a.kind !== b.kind) return a.kind === 'child' ? -1 : 1;
-			return 0;
-		});
+		const innerItems: Array<{ kind: 'child'; sortKey: number; chapter: RangeSpanChapter<SummaryTimelineEntry> } | { kind: 'point'; sortKey: number; entry: SummaryTimelineEntry }> =
+			[
+				...chapter.children.map((child) => ({
+					kind: 'child' as const,
+					sortKey: child.sortKey,
+					chapter: child,
+				})),
+				...chapter.nested.map((n) => ({
+					kind: 'point' as const,
+					sortKey: n.sortKey,
+					entry: n.item,
+				})),
+			].sort((a, b) => {
+				if (a.sortKey !== b.sortKey) return b.sortKey - a.sortKey;
+				if (a.kind !== b.kind) return a.kind === 'child' ? -1 : 1;
+				return 0;
+			});
 
-		type InnerNode =
-			| { kind: 'child'; chapter: RangeSpanChapter<SummaryTimelineEntry> }
-			| { kind: 'dateGroup'; dateKey: string; label: string; entries: SummaryTimelineEntry[] };
+		type InnerNode = { kind: 'child'; chapter: RangeSpanChapter<SummaryTimelineEntry> } | { kind: 'dateGroup'; dateKey: string; label: string; entries: SummaryTimelineEntry[] };
 		const groupedInner: InnerNode[] = [];
 		for (const item of innerItems) {
 			if (item.kind === 'child') {
@@ -4501,23 +4293,17 @@ function SummaryTimelineRail({
 			<section
 				key={key}
 				className={
-					depth > 0 ?
-						'overflow-hidden rounded-lg border border-amber-300/30 bg-white/[0.03]'
-					:	'overflow-hidden rounded-lg border border-[#F97316]/35 bg-[#F97316]/[0.06]'
+					depth > 0 ? 'overflow-hidden rounded-lg border border-amber-300/30 bg-white/[0.03]' : 'overflow-hidden rounded-lg border border-[#F97316]/35 bg-[#F97316]/[0.06]'
 				}>
 				<header className='border-b border-white/10 px-3 py-2.5'>
 					<div className='flex flex-wrap items-center justify-between gap-2'>
 						<div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
-							<h4 className='m-0 font-mono text-sm font-bold tracking-wide text-[#F97316]'>
-								{spanLabel}
-							</h4>
+							<h4 className='m-0 font-mono text-sm font-bold tracking-wide text-[#F97316]'>{spanLabel}</h4>
 							{duration ?
 								<span className='text-[10px] font-medium opacity-65'>{duration}</span>
 							:	null}
 							{chapter.span.sourceTag ?
-								<span className='rounded border border-white/20 px-1 py-0.5 text-[10px] opacity-70'>
-									{chapter.span.sourceTag}
-								</span>
+								<span className='rounded border border-white/20 px-1 py-0.5 text-[10px] opacity-70'>{chapter.span.sourceTag}</span>
 							:	null}
 						</div>
 						<span className='rounded border border-[#F97316]/35 bg-[#F97316]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FDBA74]'>
@@ -4538,7 +4324,12 @@ function SummaryTimelineRail({
 							);
 						}
 						const sourceTags = [
-							...new Set(node.entries.map((e) => e.sourceTag).filter(Boolean).map(String)),
+							...new Set(
+								node.entries
+									.map((e) => e.sourceTag)
+									.filter(Boolean)
+									.map(String),
+							),
 						];
 						return (
 							<article
@@ -4558,11 +4349,7 @@ function SummaryTimelineRail({
 										</span>
 									))}
 								</div>
-								<div className={node.entries.length > 1 ? 'mt-1.5 space-y-2' : 'mt-1'}>
-									{node.entries.map((entry, ei) =>
-										renderEntryBody(entry, `${key}-pt-${ni}-${ei}`),
-									)}
-								</div>
+								<div className={node.entries.length > 1 ? 'mt-1.5 space-y-2' : 'mt-1'}>{node.entries.map((entry, ei) => renderEntryBody(entry, `${key}-pt-${ni}-${ei}`))}</div>
 							</article>
 						);
 					})}
@@ -4585,9 +4372,7 @@ function SummaryTimelineRail({
 	let pending: SummaryTimelineEntry[] = [];
 	const flushPending = (key: string) => {
 		if (!pending.length) return;
-		blocks.push(
-			<div key={key}>{renderYearBucketList(pending, `${key}-`)}</div>,
-		);
+		blocks.push(<div key={key}>{renderYearBucketList(pending, `${key}-`)}</div>);
 		pending = [];
 	};
 
@@ -4604,10 +4389,7 @@ function SummaryTimelineRail({
 	return <div className='space-y-4'>{blocks}</div>;
 }
 
-function lookupOutlineProfileLink(
-	raw: string | null | undefined,
-	links: Record<string, OverviewEventLink> | null | undefined,
-): OverviewEventLink | null {
+function lookupOutlineProfileLink(raw: string | null | undefined, links: Record<string, OverviewEventLink> | null | undefined): OverviewEventLink | null {
 	if (!links || !raw) return null;
 	const trimmed = String(raw).replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
 	if (!trimmed || trimmed.length > 90) return null;
@@ -4617,18 +4399,18 @@ function lookupOutlineProfileLink(
 	if (links[trimmed]) return links[trimmed];
 	const noParen = trimmed.replace(/\s*\([^)]*\)\s*$/, '').trim();
 	if (noParen && links[noParen]) return links[noParen];
-	const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+	const norm = (s: string) =>
+		s
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim();
 	const qNorm = norm(trimmed);
 	const qNoParen = norm(noParen);
 	for (const [key, hit] of Object.entries(links)) {
 		const kNorm = norm(key);
 		if (!kNorm || kNorm.length < 4) continue;
 		if (kNorm === qNorm || (qNoParen && kNorm === qNoParen)) return hit;
-		if (
-			qNorm.length >= 10 &&
-			Math.abs(qNorm.length - kNorm.length) <= 14 &&
-			(kNorm.startsWith(qNorm) || qNorm.startsWith(kNorm))
-		) {
+		if (qNorm.length >= 10 && Math.abs(qNorm.length - kNorm.length) <= 14 && (kNorm.startsWith(qNorm) || qNorm.startsWith(kNorm))) {
 			return hit;
 		}
 	}
@@ -4652,19 +4434,15 @@ function SummaryOutlineRail({
 				const textIsUrl = Boolean(href && entry.text && /^https?:\/\//i.test(entry.text.trim()));
 				const showUrlLink = Boolean(href && (!entry.title || textIsUrl || !entry.text.trim()));
 				const label = entry.title || (textIsUrl ? null : null);
-				const labelLink =
-					label && onOpenProfile && profileLinks ? lookupOutlineProfileLink(label, profileLinks) : null;
-				const fullTextLink =
-					!showUrlLink && entry.text && onOpenProfile && profileLinks
-						? lookupOutlineProfileLink(entry.text, profileLinks)
-						: null;
+				const labelLink = label && onOpenProfile && profileLinks ? lookupOutlineProfileLink(label, profileLinks) : null;
+				const fullTextLink = !showUrlLink && entry.text && onOpenProfile && profileLinks ? lookupOutlineProfileLink(entry.text, profileLinks) : null;
 				const dotSegments =
-					!showUrlLink && !fullTextLink && entry.text && entry.text.includes('·') && onOpenProfile && profileLinks
-						? entry.text.split(/\s*·\s*/).map((seg) => ({
-								seg,
-								hit: lookupOutlineProfileLink(seg, profileLinks),
-							}))
-						: null;
+					!showUrlLink && !fullTextLink && entry.text && entry.text.includes('·') && onOpenProfile && profileLinks ?
+						entry.text.split(/\s*·\s*/).map((seg) => ({
+							seg,
+							hit: lookupOutlineProfileLink(seg, profileLinks),
+						}))
+					:	null;
 				const hasDotLink = Boolean(dotSegments?.some((s) => s.hit));
 
 				return (
@@ -4690,6 +4468,7 @@ function SummaryOutlineRail({
 										inline
 									/>
 								</div>
+
 						:	null}
 						{showUrlLink && href ?
 							<a
@@ -4714,7 +4493,9 @@ function SummaryOutlineRail({
 									<span
 										key={`seg-${si}`}
 										className='inline-flex items-baseline gap-1.5'>
-										{si > 0 ? <span className='opacity-45'>·</span> : null}
+										{si > 0 ?
+											<span className='opacity-45'>·</span>
+										:	null}
 										{item.hit ?
 											<button
 												type='button'
@@ -4820,10 +4601,7 @@ function stripEmptyLocalWikiCrossCheck(blocks: SummaryBlock[]): SummaryBlock[] {
  * When a historic_event summary has no ## Timeline yet, inject a basic rail from
  * startDate + title/first sentence so Overview always shows timeline formatting.
  */
-function ensureHistoricEventTimelineBlocks(
-	blocks: SummaryBlock[],
-	opts: { sourceDate?: string | null; eventTitle?: string | null },
-): SummaryBlock[] {
+function ensureHistoricEventTimelineBlocks(blocks: SummaryBlock[], opts: { sourceDate?: string | null; eventTitle?: string | null }): SummaryBlock[] {
 	if (blocks.some((b) => b.kind === 'timeline')) return blocks;
 	const date = resolveSummaryTimelineDate(opts.sourceDate, opts.sourceDate);
 	let claim = String(opts.eventTitle || '').trim();
@@ -4949,233 +4727,226 @@ function ProfileSummaryText({
 	const collapseCatalogs = h2Count >= 5;
 
 	const renderBlock = (block: SummaryBlock, idx: string): ReactNode => {
-					if (block.kind === 'heading') {
-						const isSub = (block.level ?? 2) >= 3;
-						return (
-							<h3
-								key={`h-${idx}`}
-								className={
-									isSub ?
-										'm-0 pt-1 text-[10px] font-semibold uppercase tracking-wide text-[#FDBA74]/80'
-									:	'm-0 border-b border-white/10 pb-1 text-[11px] font-semibold uppercase tracking-wide text-[#FDBA74]'
-								}>
-								{block.text}
-							</h3>
-						);
-					}
-					if (block.kind === 'timeline') {
-						return (
-							<SummaryTimelineRail
-								key={`t-${idx}`}
-								entries={block.entries}
-								eventLinks={eventLinks}
-								onOpenProfile={onOpenProfile}
-							/>
-						);
-					}
-					if (block.kind === 'bullets') {
-						return (
-							<div key={`b-${idx}`}>
-								<SummaryOutlineRail
-									entries={block.entries}
-									profileLinks={relatedProfileLinks}
-									onOpenProfile={onOpenProfile}
-								/>
-							</div>
-						);
-					}
-					if (block.kind === 'year') {
+		if (block.kind === 'heading') {
+			const isSub = (block.level ?? 2) >= 3;
+			return (
+				<h3
+					key={`h-${idx}`}
+					className={
+						isSub ?
+							'm-0 pt-1 text-[10px] font-semibold uppercase tracking-wide text-[#FDBA74]/80'
+						:	'm-0 border-b border-white/10 pb-1 text-[11px] font-semibold uppercase tracking-wide text-[#FDBA74]'
+					}>
+					{block.text}
+				</h3>
+			);
+		}
+		if (block.kind === 'timeline') {
+			return (
+				<SummaryTimelineRail
+					key={`t-${idx}`}
+					entries={block.entries}
+					eventLinks={eventLinks}
+					onOpenProfile={onOpenProfile}
+				/>
+			);
+		}
+		if (block.kind === 'bullets') {
+			return (
+				<div key={`b-${idx}`}>
+					<SummaryOutlineRail
+						entries={block.entries}
+						profileLinks={relatedProfileLinks}
+						onOpenProfile={onOpenProfile}
+					/>
+				</div>
+			);
+		}
+		if (block.kind === 'year') {
+			return (
+				<SummarySectionCard
+					key={`y-${idx}`}
+					label={formatSummaryDateLabel(block.year)}
+					accent>
+					<SummaryMarkdown
+						text={block.text}
+						inline
+					/>
+				</SummarySectionCard>
+			);
+		}
+		if (block.kind === 'citation') {
+			return (
+				<div
+					key={`c-${idx}`}
+					className='text-[11px] italic leading-snug text-teal-300/85'>
+					{block.text.replace(/\.\s*$/, '')}
+				</div>
+			);
+		}
+		if (block.kind === 'table') {
+			const h0 = String(block.headers[0] || '')
+				.replace(/\*\*|__|\*|`/g, '')
+				.trim();
+			const h1 = String(block.headers[1] || '')
+				.replace(/\*\*|__|\*|`/g, '')
+				.trim();
+			const isKeyValueTable =
+				/^(?:attribute|field|property|parameter|metric|specification|spec|key|label|item|category|detail|metadata|legend|column|indicator|variable)s?$/i.test(h0) ||
+				(block.headers.length === 2 && /^(?:value|values|details?|description|data|info|information|reading|measurement)$/i.test(h1));
+			return (
+				<div
+					key={`tbl-${idx}`}
+					className='overflow-x-auto rounded border border-white/10 bg-black/20'>
+					<table className='w-full border-collapse text-left text-[12px]'>
+						{block.headers.some(Boolean) ?
+							<thead>
+								<tr className='border-b border-white/10 bg-white/[0.04]'>
+									{block.headers.map((h, hi) => (
+										<th
+											key={hi}
+											className='px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#FDBA74]/90'>
+											<SummaryMarkdown
+												text={h}
+												inline
+												disableAutoLinks
+											/>
+										</th>
+									))}
+								</tr>
+							</thead>
+						:	null}
+						<tbody className='divide-y divide-white/10'>
+							{block.rows.map((cells, ri) => (
+								<tr
+									key={ri}
+									className='align-top'>
+									{cells.map((cell, ci) => {
+										const coords = ci >= 1 ? parseCoordinatePairText(cell) : null;
+										return (
+											<td
+												key={ci}
+												className={ci === 0 ? 'w-[28%] min-w-[8.5rem] px-2.5 py-1.5 font-medium text-white/85' : 'px-2.5 py-1.5 leading-relaxed text-white/95'}>
+												{coords ?
+													(() => {
+														const mapsOpts = { lat: coords.lat, lon: coords.lon };
+														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+														if (!mapsUrl) return cell;
+														return (
+															<GoogleMapsLink
+																opts={mapsOpts}
+																href={mapsUrl}
+																title={`Open ${coords.lat}, ${coords.lon} in Google Maps`}
+																className='inline-flex items-center gap-1.5 font-medium text-sky-300 underline decoration-sky-400/50 underline-offset-2 transition hover:text-sky-200'>
+																<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
+																<span className='rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold no-underline text-sky-200'>
+																	Google Maps ↗
+																</span>
+															</GoogleMapsLink>
+														);
+													})()
+												:	<SummaryMarkdown
+														text={cell}
+														inline
+														disableAutoLinks={isKeyValueTable && ci === 0}
+													/>
+												}
+											</td>
+										);
+									})}
+								</tr>
+							))}
+						</tbody>
+					</table>
+				</div>
+			);
+		}
+		if (block.kind === 'grid') {
+			// Labels duplicate Title / role chips — hide from overview summary UI.
+			// research-drive Sources rows render as citation blocks instead.
+			const rows = block.rows.filter((row) => {
+				const lab = String(row.label || '').trim();
+				const val = String(row.value || '').trim();
+				if (/^labels$/i.test(lab)) return false;
+				if (/^sources?$/i.test(lab) && /^research-drive\//i.test(val)) return false;
+				return true;
+			});
+			if (rows.length === 0) return null;
+			return (
+				<div
+					key={`g-${idx}`}
+					className='grid grid-cols-1 gap-2 sm:grid-cols-2'>
+					{rows.map((row, ri) => {
+						const isCrossRefLabel = /^(?:see(?:\s+also)?|related(?:\s+profiles?)?|linked(?:\s+profiles?)?)$/i.test(String(row.label || '').trim());
+						const segments =
+							isCrossRefLabel && onOpenProfile && relatedProfileLinks ?
+								String(row.value || '')
+									.split(/\s*·\s*/)
+									.map((seg) => seg.replace(/\.\s*$/, '').trim())
+									.filter(Boolean)
+									.map((seg) => ({
+										seg,
+										hit: lookupOutlineProfileLink(seg, relatedProfileLinks),
+									}))
+							:	null;
+						const hasSegmentLink = Boolean(segments?.some((s) => s.hit));
 						return (
 							<SummarySectionCard
-								key={`y-${idx}`}
-								label={formatSummaryDateLabel(block.year)}
-								accent>
-								<SummaryMarkdown
-									text={block.text}
-									inline
-								/>
+								key={`r-${idx}-${ri}`}
+								label={row.label}>
+								{hasSegmentLink && segments && onOpenProfile ?
+									<div className='flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12px] leading-snug'>
+										{segments.map((item, si) => (
+											<span
+												key={`gseg-${si}`}
+												className='inline-flex items-baseline gap-1.5'>
+												{si > 0 ?
+													<span className='opacity-45'>·</span>
+												:	null}
+												{item.hit ?
+													<button
+														type='button'
+														onClick={() => onOpenProfile(item.hit!.slug || item.hit!.id)}
+														title={`Open profile: ${item.hit.name}`}
+														className='cursor-pointer text-left text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-100'>
+														{item.seg}
+													</button>
+												:	<span>{item.seg}</span>}
+											</span>
+										))}
+									</div>
+								:	<SummaryMarkdown
+										text={row.value}
+										inline
+									/>
+								}
 							</SummarySectionCard>
 						);
-					}
-					if (block.kind === 'citation') {
-						return (
-							<div
-								key={`c-${idx}`}
-								className='text-[11px] italic leading-snug text-teal-300/85'>
-								{block.text.replace(/\.\s*$/, '')}
-							</div>
-						);
-					}
-					if (block.kind === 'table') {
-						const h0 = String(block.headers[0] || '')
-							.replace(/\*\*|__|\*|`/g, '')
-							.trim();
-						const h1 = String(block.headers[1] || '')
-							.replace(/\*\*|__|\*|`/g, '')
-							.trim();
-						const isKeyValueTable =
-							/^(?:attribute|field|property|parameter|metric|specification|spec|key|label|item|category|detail|metadata|legend|column|indicator|variable)s?$/i.test(
-								h0,
-							) ||
-							(block.headers.length === 2 &&
-								/^(?:value|values|details?|description|data|info|information|reading|measurement)$/i.test(h1));
-						return (
-							<div
-								key={`tbl-${idx}`}
-								className='overflow-x-auto rounded border border-white/10 bg-black/20'>
-								<table className='w-full border-collapse text-left text-[12px]'>
-									{block.headers.some(Boolean) ?
-										<thead>
-											<tr className='border-b border-white/10 bg-white/[0.04]'>
-												{block.headers.map((h, hi) => (
-													<th
-														key={hi}
-														className='px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#FDBA74]/90'>
-														<SummaryMarkdown
-															text={h}
-															inline
-															disableAutoLinks
-														/>
-													</th>
-												))}
-											</tr>
-										</thead>
-									:	null}
-									<tbody className='divide-y divide-white/10'>
-										{block.rows.map((cells, ri) => (
-											<tr
-												key={ri}
-												className='align-top'>
-												{cells.map((cell, ci) => {
-													const coords = ci >= 1 ? parseCoordinatePairText(cell) : null;
-													return (
-														<td
-															key={ci}
-															className={
-																ci === 0 ?
-																	'w-[28%] min-w-[8.5rem] px-2.5 py-1.5 font-medium text-white/85'
-																:	'px-2.5 py-1.5 leading-relaxed text-white/95'
-															}>
-															{coords ?
-																(() => {
-																	const mapsOpts = { lat: coords.lat, lon: coords.lon };
-																	const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
-																	if (!mapsUrl) return cell;
-																	return (
-																<GoogleMapsLink
-																	opts={mapsOpts}
-																	href={mapsUrl}
-																	title={`Open ${coords.lat}, ${coords.lon} in Google Maps`}
-																	className='inline-flex items-center gap-1.5 font-medium text-sky-300 underline decoration-sky-400/50 underline-offset-2 transition hover:text-sky-200'>
-																	<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
-																	<span className='rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold no-underline text-sky-200'>
-																		Google Maps ↗
-																	</span>
-																</GoogleMapsLink>
-																	);
-																})()
-															:	<SummaryMarkdown
-																	text={cell}
-																	inline
-																	disableAutoLinks={isKeyValueTable && ci === 0}
-																/>
-															}
-														</td>
-													);
-												})}
-											</tr>
-										))}
-									</tbody>
-								</table>
-							</div>
-						);
-					}
-					if (block.kind === 'grid') {
-						// Labels duplicate Title / role chips — hide from overview summary UI.
-						// research-drive Sources rows render as citation blocks instead.
-						const rows = block.rows.filter((row) => {
-							const lab = String(row.label || '').trim();
-							const val = String(row.value || '').trim();
-							if (/^labels$/i.test(lab)) return false;
-							if (/^sources?$/i.test(lab) && /^research-drive\//i.test(val)) return false;
-							return true;
-						});
-						if (rows.length === 0) return null;
-						return (
-							<div
-								key={`g-${idx}`}
-								className='grid grid-cols-1 gap-2 sm:grid-cols-2'>
-								{rows.map((row, ri) => {
-									const isCrossRefLabel = /^(?:see(?:\s+also)?|related(?:\s+profiles?)?|linked(?:\s+profiles?)?)$/i.test(
-										String(row.label || '').trim(),
-									);
-									const segments =
-										isCrossRefLabel && onOpenProfile && relatedProfileLinks
-											? String(row.value || '')
-													.split(/\s*·\s*/)
-													.map((seg) => seg.replace(/\.\s*$/, '').trim())
-													.filter(Boolean)
-													.map((seg) => ({
-														seg,
-														hit: lookupOutlineProfileLink(seg, relatedProfileLinks),
-													}))
-											: null;
-									const hasSegmentLink = Boolean(segments?.some((s) => s.hit));
-									return (
-										<SummarySectionCard
-											key={`r-${idx}-${ri}`}
-											label={row.label}>
-											{hasSegmentLink && segments && onOpenProfile ?
-												<div className='flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12px] leading-snug'>
-													{segments.map((item, si) => (
-														<span
-															key={`gseg-${si}`}
-															className='inline-flex items-baseline gap-1.5'>
-															{si > 0 ? <span className='opacity-45'>·</span> : null}
-															{item.hit ?
-																<button
-																	type='button'
-																	onClick={() => onOpenProfile(item.hit!.slug || item.hit!.id)}
-																	title={`Open profile: ${item.hit.name}`}
-																	className='cursor-pointer text-left text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-100'>
-																	{item.seg}
-																</button>
-															:	<span>{item.seg}</span>}
-														</span>
-													))}
-												</div>
-											:	<SummaryMarkdown
-													text={row.value}
-													inline
-												/>
-											}
-										</SummarySectionCard>
-									);
-								})}
-							</div>
-						);
-					}
-					if (block.kind === 'pre') {
-						return (
-							<pre
-								key={`pre-${idx}`}
-								className='m-0 whitespace-pre rounded border border-white/10 bg-black/35 p-2.5 font-mono text-[11px] leading-snug text-sky-100/95'>
-								{block.text}
-							</pre>
-						);
-					}
-					if (block.kind === 'disclaimer') {
-						// Curated network disclaimers stay in source metadata / stored text for integrity,
-						// but are not shown in the overview (perspective flexibility).
-						return null;
-					}
-					return (
-						<SummaryMarkdown
-							key={`p-${idx}`}
-							text={block.text}
-							className='summary-md-prose'
-						/>
-					);
+					})}
+				</div>
+			);
+		}
+		if (block.kind === 'pre') {
+			return (
+				<pre
+					key={`pre-${idx}`}
+					className='m-0 whitespace-pre rounded border border-white/10 bg-black/35 p-2.5 font-mono text-[11px] leading-snug text-sky-100/95'>
+					{block.text}
+				</pre>
+			);
+		}
+		if (block.kind === 'disclaimer') {
+			// Curated network disclaimers stay in source metadata / stored text for integrity,
+			// but are not shown in the overview (perspective flexibility).
+			return null;
+		}
+		return (
+			<SummaryMarkdown
+				key={`p-${idx}`}
+				text={block.text}
+				className='summary-md-prose'
+			/>
+		);
 	};
 
 	return (
@@ -5184,10 +4955,7 @@ function ProfileSummaryText({
 				{leadBlocks.map((block, idx) => renderBlock(block, `lead-${idx}`))}
 				{sections.map((section, sIdx) => {
 					const title = section.heading.text;
-					const keepOpen =
-						!collapseCatalogs ||
-						OVERVIEW_PRIORITY_SECTION_RE.test(title) ||
-						section.body.some((b) => b.kind === 'timeline');
+					const keepOpen = !collapseCatalogs || OVERVIEW_PRIORITY_SECTION_RE.test(title) || section.body.some((b) => b.kind === 'timeline');
 					const bodyNodes = section.body.map((block, bIdx) => renderBlock(block, `s${sIdx}-${bIdx}`));
 					if (keepOpen) {
 						return (
@@ -5207,9 +4975,7 @@ function ProfileSummaryText({
 								<span className='inline-flex items-center gap-1.5'>
 									<span className='opacity-70'>▸</span>
 									{title}
-									<span className='font-normal normal-case tracking-normal opacity-50'>
-										· expand
-									</span>
+									<span className='font-normal normal-case tracking-normal opacity-50'>· expand</span>
 								</span>
 							</summary>
 							<div className='mt-2 space-y-3 border-t border-white/10 pt-2'>{bodyNodes}</div>
@@ -5345,42 +5111,11 @@ export default function ProfilesClient({
 	// Timeline state
 	const [timeline, setTimeline] = useState<ProfileTimelineResult | null>(null);
 	const [loadingTimeline, setLoadingTimeline] = useState(false);
-	const [overviewEventLinks, setOverviewEventLinks] = useState<Record<string, OverviewEventLink> | null>(
-		null,
-	);
-	const [overviewRelatedProfileLinks, setOverviewRelatedProfileLinks] = useState<Record<
-		string,
-		OverviewEventLink
-	> | null>(null);
+	const [overviewEventLinks, setOverviewEventLinks] = useState<Record<string, OverviewEventLink> | null>(null);
+	const [overviewRelatedProfileLinks, setOverviewRelatedProfileLinks] = useState<Record<string, OverviewEventLink> | null>(null);
 	const [finraDisclosures, setFinraDisclosures] = useState<ProfileFinraDisclosures | null>(null);
 	const [loadingFinraDisclosures, setLoadingFinraDisclosures] = useState(false);
 	const [finraDisclosuresError, setFinraDisclosuresError] = useState<string | null>(null);
-	const [finraLiveValidation, setFinraLiveValidation] = useState<{
-		crd: string;
-		crdKind: 'firm' | 'individual';
-		status: 'match' | 'mismatch' | 'redis_only' | 'live_only' | 'missing' | 'error';
-		redisName: string | null;
-		liveName: string | null;
-		nameMatch: boolean | null;
-		checkedAt: string;
-		error?: string;
-	} | null>(null);
-	const [loadingFinraLiveValidation, setLoadingFinraLiveValidation] = useState(false);
-	const finraLiveValidationCacheRef = useRef<
-		Map<
-			string,
-			{
-				crd: string;
-				crdKind: 'firm' | 'individual';
-				status: 'match' | 'mismatch' | 'redis_only' | 'live_only' | 'missing' | 'error';
-				redisName: string | null;
-				liveName: string | null;
-				nameMatch: boolean | null;
-				checkedAt: string;
-				error?: string;
-			}
-		>
-	>(new Map());
 
 	// Global alignments triage state
 	const [globalAlignments, setGlobalAlignments] = useState<AlignmentCandidate[]>([]);
@@ -5650,105 +5385,105 @@ export default function ProfilesClient({
 		return () => window.removeEventListener('popstate', onPop);
 	}, []);
 
-	const loadList = useCallback(async (opts?: { resetOffset?: boolean }) => {
-		listAbortRef.current?.abort();
-		const controller = new AbortController();
-		listAbortRef.current = controller;
-		setLoadingList(true);
-		setError(null);
-		try {
-			const shouldResetOffset =
-				Boolean(opts?.resetOffset) &&
-				typeFilter !== HISTORY_FILTER &&
-				typeFilter !== 'historic_event';
-			const effectiveOffset = shouldResetOffset ? 0 : offset;
-			if (shouldResetOffset && offset !== 0) setOffset(0);
-			if (typeFilter === HISTORY_FILTER) {
-				const q = query.trim().toLowerCase();
-				let entries = viewHistoryRef.current;
-				if (q) {
-					entries = entries
-						.filter(
-							(e) =>
-								e.name.toLowerCase().includes(q) ||
-								e.slug.toLowerCase().includes(q) ||
-								(e.alternateNames || []).some((a) => a.toLowerCase().includes(q)) ||
-								(e.primaryLocation || '').toLowerCase().includes(q),
-						)
-						.map((e) => {
-							const name = e.name.toLowerCase();
-							const slug = e.slug.toLowerCase();
-							const aliases = (e.alternateNames || []).map((a) => a.toLowerCase());
-							let rank = 8;
-							if (name === q) rank = 0;
-							else if (aliases.includes(q)) rank = 1;
-							else if (name.startsWith(q)) rank = 2;
-							else if (aliases.some((a) => a.startsWith(q))) rank = 3;
-							else if (name.includes(q)) rank = 4;
-							else if (aliases.some((a) => a.includes(q))) rank = 5;
-							else if (slug.includes(q)) rank = 6;
-							return { e, rank, len: name.length };
-						})
-						.sort((a, b) => a.rank - b.rank || a.len - b.len || a.e.name.localeCompare(b.e.name))
-						.map((x) => x.e);
-				}
-				if (countryCode) {
-					const cc = countryCode.toLowerCase();
-					entries = entries.filter((e) => (e.countryCodes || []).some((c) => c.toLowerCase() === cc));
-				}
-				const page = entries.slice(offset, offset + 60).map(historyEntryToProfile);
-				setProfiles(page);
-				setTotalProfiles(entries.length);
-				// Keep global stats fresh without changing the history list source
-				if (!statsLoadedRef.current) {
-					try {
-						const statsRes = await fetch('/api/profiles?statsOnly=1', {
-							cache: 'no-store',
-							signal: controller.signal,
-						});
-						const statsData = await statsRes.json();
-						if (statsRes.ok && statsData?.ok && statsData.stats) {
-							setStats(statsData.stats as ProfileStats);
-						}
-					} catch {
-						/* non-fatal */
+	const loadList = useCallback(
+		async (opts?: { resetOffset?: boolean }) => {
+			listAbortRef.current?.abort();
+			const controller = new AbortController();
+			listAbortRef.current = controller;
+			setLoadingList(true);
+			setError(null);
+			try {
+				const shouldResetOffset = Boolean(opts?.resetOffset) && typeFilter !== HISTORY_FILTER && typeFilter !== 'historic_event';
+				const effectiveOffset = shouldResetOffset ? 0 : offset;
+				if (shouldResetOffset && offset !== 0) setOffset(0);
+				if (typeFilter === HISTORY_FILTER) {
+					const q = query.trim().toLowerCase();
+					let entries = viewHistoryRef.current;
+					if (q) {
+						entries = entries
+							.filter(
+								(e) =>
+									e.name.toLowerCase().includes(q) ||
+									e.slug.toLowerCase().includes(q) ||
+									(e.alternateNames || []).some((a) => a.toLowerCase().includes(q)) ||
+									(e.primaryLocation || '').toLowerCase().includes(q),
+							)
+							.map((e) => {
+								const name = e.name.toLowerCase();
+								const slug = e.slug.toLowerCase();
+								const aliases = (e.alternateNames || []).map((a) => a.toLowerCase());
+								let rank = 8;
+								if (name === q) rank = 0;
+								else if (aliases.includes(q)) rank = 1;
+								else if (name.startsWith(q)) rank = 2;
+								else if (aliases.some((a) => a.startsWith(q))) rank = 3;
+								else if (name.includes(q)) rank = 4;
+								else if (aliases.some((a) => a.includes(q))) rank = 5;
+								else if (slug.includes(q)) rank = 6;
+								return { e, rank, len: name.length };
+							})
+							.sort((a, b) => a.rank - b.rank || a.len - b.len || a.e.name.localeCompare(b.e.name))
+							.map((x) => x.e);
 					}
+					if (countryCode) {
+						const cc = countryCode.toLowerCase();
+						entries = entries.filter((e) => (e.countryCodes || []).some((c) => c.toLowerCase() === cc));
+					}
+					const page = entries.slice(offset, offset + 60).map(historyEntryToProfile);
+					setProfiles(page);
+					setTotalProfiles(entries.length);
+					// Keep global stats fresh without changing the history list source
+					if (!statsLoadedRef.current) {
+						try {
+							const statsRes = await fetch('/api/profiles?statsOnly=1', {
+								cache: 'no-store',
+								signal: controller.signal,
+							});
+							const statsData = await statsRes.json();
+							if (statsRes.ok && statsData?.ok && statsData.stats) {
+								setStats(statsData.stats as ProfileStats);
+							}
+						} catch {
+							/* non-fatal */
+						}
+					}
+					return;
 				}
-				return;
-			}
 
-			const params = new URLSearchParams();
-			if (query.trim()) params.set('q', query.trim());
-			if (typeFilter && typeFilter !== 'all') params.set('type', typeFilter);
-			if ((typeFilter === 'historic_event' || typeFilter === 'narratives') && historicSort === 'newest') {
-				params.set('sort', 'newest');
-			}
-			if (countryCode) params.set('country', countryCode);
-			params.set('limit', '60');
-			params.set('offset', String(effectiveOffset));
-			params.set('stats', statsLoadedRef.current ? '0' : '1');
+				const params = new URLSearchParams();
+				if (query.trim()) params.set('q', query.trim());
+				if (typeFilter && typeFilter !== 'all') params.set('type', typeFilter);
+				if ((typeFilter === 'historic_event' || typeFilter === 'narratives') && historicSort === 'newest') {
+					params.set('sort', 'newest');
+				}
+				if (countryCode) params.set('country', countryCode);
+				params.set('limit', '60');
+				params.set('offset', String(effectiveOffset));
+				params.set('stats', statsLoadedRef.current ? '0' : '1');
 
-			const res = await fetch(`/api/profiles?${params.toString()}`, {
-				cache: 'no-store',
-				signal: controller.signal,
-			});
-			const data = await res.json();
-			if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
-			setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
-			setTotalProfiles(Number(data.total || 0));
-			if (data.stats) setStats(data.stats as ProfileStats);
-			const pathProfile = typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
-			if (!selectedIdRef.current && !pathProfile && Array.isArray(data.profiles) && data.profiles.length > 0) {
-				skipNextPushRef.current = true;
-				setSelectedId(String(data.profiles[0].slug || data.profiles[0].id));
+				const res = await fetch(`/api/profiles?${params.toString()}`, {
+					cache: 'no-store',
+					signal: controller.signal,
+				});
+				const data = await res.json();
+				if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
+				setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
+				setTotalProfiles(Number(data.total || 0));
+				if (data.stats) setStats(data.stats as ProfileStats);
+				const pathProfile = typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
+				if (!selectedIdRef.current && !pathProfile && Array.isArray(data.profiles) && data.profiles.length > 0) {
+					skipNextPushRef.current = true;
+					setSelectedId(String(data.profiles[0].slug || data.profiles[0].id));
+				}
+			} catch (e: unknown) {
+				if (e instanceof Error && e.name === 'AbortError') return;
+				setError(e instanceof Error ? e.message : String(e));
+			} finally {
+				if (listAbortRef.current === controller) setLoadingList(false);
 			}
-		} catch (e: unknown) {
-			if (e instanceof Error && e.name === 'AbortError') return;
-			setError(e instanceof Error ? e.message : String(e));
-		} finally {
-			if (listAbortRef.current === controller) setLoadingList(false);
-		}
-	}, [query, typeFilter, historicSort, countryCode, offset]);
+		},
+		[query, typeFilter, historicSort, countryCode, offset],
+	);
 
 	const loadDetail = useCallback(
 		async (id: string) => {
@@ -5891,9 +5626,7 @@ export default function ProfilesClient({
 			if (!res.ok || !data?.ok) throw new Error(data?.error || 'Failed to fetch court docs');
 			setLegalDocsReport(data);
 			if (selectedId) await loadDetail(selectedId);
-			setBanner(
-				`Fetched ${data.documents?.length || 0} legal document(s) & synced ${data.profileSync?.timelineEntriesUpserted || 0} filing milestones.`,
-			);
+			setBanner(`Fetched ${data.documents?.length || 0} legal document(s) & synced ${data.profileSync?.timelineEntriesUpserted || 0} filing milestones.`);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
@@ -5912,10 +5645,7 @@ export default function ProfilesClient({
 		if (!key) return;
 		setLoadingOcrDocId(docId);
 		try {
-			const res = await fetch(
-				`/api/profiles/${encodeURIComponent(key)}/legal-docs?docId=${encodeURIComponent(docId)}`,
-				{ cache: 'no-store' },
-			);
+			const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/legal-docs?docId=${encodeURIComponent(docId)}`, { cache: 'no-store' });
 			const data = await res.json();
 			if (res.ok && data?.ok && data.doc?.fullText) {
 				setOcrDocTextById((prev) => ({ ...prev, [docId]: String(data.doc.fullText) }));
@@ -5932,9 +5662,7 @@ export default function ProfilesClient({
 	const activeDetailProfileSlug = detail?.profile?.slug || null;
 	const activeDetailLocSig = detail ? detail.locations.map((l) => `${l.id}:${l.raw}`).join('|') : '';
 	const activeDetailLinkCount = detail?.links?.length ?? 0;
-	const activeDetailHasProximityLinks = Boolean(
-		detail?.links?.some((l) => classifyLinkProximityCue(l) !== null),
-	);
+	const activeDetailHasProximityLinks = Boolean(detail?.links?.some((l) => classifyLinkProximityCue(l) !== null));
 	useEffect(() => {
 		if (!activeDetailProfileId || (!activeDetailLocSig && !activeDetailHasProximityLinks)) {
 			setNearbyData(null);
@@ -5944,10 +5672,7 @@ export default function ProfilesClient({
 		const key = activeDetailProfileSlug || activeDetailProfileId;
 		void (async () => {
 			try {
-				const res = await fetch(
-					`/api/profiles/${encodeURIComponent(key)}/nearby?limit=120`,
-					{ cache: 'no-store' },
-				);
+				const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/nearby?limit=120`, { cache: 'no-store' });
 				const data = await res.json();
 				if (!cancelled && res.ok && data?.ok) {
 					setNearbyData({
@@ -5994,17 +5719,13 @@ export default function ProfilesClient({
 			const data = await res.json();
 			if (!res.ok || !data?.ok) throw new Error(data?.error || 'Failed to link profile');
 			setNearbyData((prev) =>
-				prev
-					? {
-							...prev,
-							sameBuildingItems: prev.sameBuildingItems.map((x) =>
-								x.profileId === item.profileId ? { ...x, alreadyConnected: true } : x,
-							),
-							nearbyItems: prev.nearbyItems.map((x) =>
-								x.profileId === item.profileId ? { ...x, alreadyConnected: true } : x,
-							),
-						}
-					: prev,
+				prev ?
+					{
+						...prev,
+						sameBuildingItems: prev.sameBuildingItems.map((x) => (x.profileId === item.profileId ? { ...x, alreadyConnected: true } : x)),
+						nearbyItems: prev.nearbyItems.map((x) => (x.profileId === item.profileId ? { ...x, alreadyConnected: true } : x)),
+					}
+				:	prev,
 			);
 			await loadDetail(selectedId);
 			setBanner(`Linked “${item.name}” (${item.proximityLabel}).`);
@@ -6041,9 +5762,7 @@ export default function ProfilesClient({
 							id: String(p.id || ''),
 							slug: String(p.slug || ''),
 							name: String(p.name || ''),
-							profileType: (String(p.profileType || 'firm') in TYPE_META ?
-								(p.profileType as ProfileType)
-							:	'firm'),
+							profileType: String(p.profileType || 'firm') in TYPE_META ? (p.profileType as ProfileType) : 'firm',
 						}))
 						.filter((h: ConnSearchHit) => h.id && h.name && h.id !== subjectId);
 					setConnHits(hits);
@@ -6094,9 +5813,7 @@ export default function ProfilesClient({
 							id: String(p.id || ''),
 							slug: String(p.slug || ''),
 							name: String(p.name || ''),
-							profileType: (String(p.profileType || 'firm') in TYPE_META ?
-								(p.profileType as ProfileType)
-							:	'firm'),
+							profileType: String(p.profileType || 'firm') in TYPE_META ? (p.profileType as ProfileType) : 'firm',
 							primaryLocation: p.primaryLocation ? String(p.primaryLocation) : null,
 						}))
 						.filter((h: ConnSearchHit) => h.id && h.name && h.id !== subjectId);
@@ -6113,13 +5830,13 @@ export default function ProfilesClient({
 	async function handleManualMergeSubmit() {
 		if (!detail || !mergeTarget || mergingProfiles) return;
 		const keep =
-			mergeDirection === 'absorb_into_current'
-				? { id: detail.profile.id, name: detail.profile.name, slug: detail.profile.slug }
-				: { id: mergeTarget.id, name: mergeTarget.name, slug: mergeTarget.slug };
+			mergeDirection === 'absorb_into_current' ?
+				{ id: detail.profile.id, name: detail.profile.name, slug: detail.profile.slug }
+			:	{ id: mergeTarget.id, name: mergeTarget.name, slug: mergeTarget.slug };
 		const absorb =
-			mergeDirection === 'absorb_into_current'
-				? { id: mergeTarget.id, name: mergeTarget.name, slug: mergeTarget.slug }
-				: { id: detail.profile.id, name: detail.profile.name, slug: detail.profile.slug };
+			mergeDirection === 'absorb_into_current' ?
+				{ id: mergeTarget.id, name: mergeTarget.name, slug: mergeTarget.slug }
+			:	{ id: detail.profile.id, name: detail.profile.name, slug: detail.profile.slug };
 
 		setMergingProfiles(true);
 		setError(null);
@@ -6138,8 +5855,7 @@ export default function ProfilesClient({
 			const data = await res.json();
 			if (res.status === 409) {
 				setMergeConflictWarning(
-					data?.error ||
-						'These two profiles have conflicting major IDs (CRD/CIK/ticker/EIN/CUSIP). Check "Force merge anyway" if you still want to combine them.',
+					data?.error || 'These two profiles have conflicting major IDs (CRD/CIK/ticker/EIN/CUSIP). Check "Force merge anyway" if you still want to combine them.',
 				);
 				return;
 			}
@@ -6193,18 +5909,10 @@ export default function ProfilesClient({
 
 	function guessProfileTypeFromSelection(raw: string): ProfileType {
 		const s = String(raw || '').trim();
-		if (
-			/\b(?:act\b|law\b|laws\b|treaty\b|treaties\b|statute\b|compact\b|litigation\b|lawsuit\b|settlement\b|water plan\b|doctrine\b|war\b|crisis\b|v\.|vs\.?)\b/i.test(
-				s,
-			)
-		) {
+		if (/\b(?:act\b|law\b|laws\b|treaty\b|treaties\b|statute\b|compact\b|litigation\b|lawsuit\b|settlement\b|water plan\b|doctrine\b|war\b|crisis\b|v\.|vs\.?)\b/i.test(s)) {
 			return 'historic_event';
 		}
-		if (
-			/\b(?:aquifer|lake|reservoir|dam|creek|river|basin|watershed|valley|canyon|fault|shale|reservation|corridor|national park|state park|trail|island)\b/i.test(
-				s,
-			)
-		) {
+		if (/\b(?:aquifer|lake|reservoir|dam|creek|river|basin|watershed|valley|canyon|fault|shale|reservation|corridor|national park|state park|trail|island)\b/i.test(s)) {
 			return 'region';
 		}
 		if (
@@ -6326,12 +6034,7 @@ export default function ProfilesClient({
 		};
 	}, [selectionMenu, selConnectQuery]);
 
-	async function handleSelectionConnectToProfile(target: {
-		id: string;
-		slug?: string;
-		name: string;
-		profileType?: string;
-	}) {
+	async function handleSelectionConnectToProfile(target: { id: string; slug?: string; name: string; profileType?: string }) {
 		if (!selectionMenu || selActionBusy) return;
 		const phrase = selectionMenu.text.trim();
 		if (!phrase) return;
@@ -6375,9 +6078,7 @@ export default function ProfilesClient({
 			if (detail?.profile?.id) {
 				await loadDetail(selectedId || detail.profile.slug || detail.profile.id);
 			}
-			setBanner(
-				`Added "${phrase}" to "${target.name}" Other names${linkedCurrent ? ' and connected to this profile' : ''}.`,
-			);
+			setBanner(`Added "${phrase}" to "${target.name}" Other names${linkedCurrent ? ' and connected to this profile' : ''}.`);
 		} catch (err: unknown) {
 			setSelActionError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -6412,9 +6113,7 @@ export default function ProfilesClient({
 			const createData = await createRes.json();
 			if (createRes.status === 409 && createData?.duplicate && createData?.existingProfile) {
 				setSelCreateConflict(createData.existingProfile);
-				setSelActionError(
-					String(createData.error || `A profile named "${createData.existingProfile.name}" already exists.`),
-				);
+				setSelActionError(String(createData.error || `A profile named "${createData.existingProfile.name}" already exists.`));
 				return;
 			}
 			if (!createRes.ok || !createData?.ok || !createData?.profile?.id) {
@@ -6472,12 +6171,7 @@ export default function ProfilesClient({
 		}
 	}
 	const profileHighlightMatcher = useMemo(
-		() =>
-			buildProfileHighlightMatcher(
-				detail,
-				(idOrSlug) => jumpToProfileRef.current(idOrSlug),
-				overviewRelatedProfileLinks,
-			),
+		() => buildProfileHighlightMatcher(detail, (idOrSlug) => jumpToProfileRef.current(idOrSlug), overviewRelatedProfileLinks),
 		[detail, overviewRelatedProfileLinks],
 	);
 
@@ -6681,9 +6375,7 @@ export default function ProfilesClient({
 				}
 				setFinraDisclosures(data as ProfileFinraDisclosures);
 				const added = Number(data.timeline?.added || 0);
-				const cleared = Number(
-					(data.timeline as { clearedStubs?: number } | null | undefined)?.clearedStubs || 0,
-				);
+				const cleared = Number((data.timeline as { clearedStubs?: number } | null | undefined)?.clearedStubs || 0);
 				if (added > 0 || cleared > 0) {
 					// New disclosure rows (or stub cleanup) — refresh Timeline tab counts/entries.
 					// Skip detail reload while Edit/Apply is open so we do not reset drafts or hang the UI.
@@ -6703,98 +6395,7 @@ export default function ProfilesClient({
 		return () => {
 			cancelled = true;
 		};
-	}, [
-		detail?.profile?.id,
-		detail?.profile?.slug,
-		detailFinraCrd,
-		mainView,
-		loadDetail,
-		loadTimeline,
-		profileTab,
-	]);
-
-	// On firm/person profile open: validate Redis CRD identity against live BrokerCheck/AdviserInfo.
-	useEffect(() => {
-		if (!detail?.profile?.id || mainView !== 'profile' || !detailFinraCrd) {
-			setFinraLiveValidation(null);
-			setLoadingFinraLiveValidation(false);
-			return;
-		}
-		const profileType = detail.profile.profileType;
-		if (profileType !== 'firm' && profileType !== 'person') {
-			setFinraLiveValidation(null);
-			return;
-		}
-		const crdKind = profileType === 'firm' ? 'firm' : 'individual';
-		const cacheKey = `${crdKind}:${detailFinraCrd}`;
-		const cached = finraLiveValidationCacheRef.current.get(cacheKey);
-		if (cached) {
-			setFinraLiveValidation(cached);
-			setLoadingFinraLiveValidation(false);
-			return;
-		}
-		let cancelled = false;
-		setLoadingFinraLiveValidation(true);
-		void (async () => {
-			try {
-				const body =
-					crdKind === 'firm' ? { firmCrd: detailFinraCrd } : { individualCrd: detailFinraCrd };
-				const res = await fetch('/api/profiles/finra-validate', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify(body),
-					cache: 'no-store',
-				});
-				const data = (await res.json()) as {
-					ok?: boolean;
-					error?: string;
-					validation?: {
-						crd: string;
-						crdKind: 'firm' | 'individual';
-						status: 'match' | 'mismatch' | 'redis_only' | 'live_only' | 'missing' | 'error';
-						redisName: string | null;
-						liveName: string | null;
-						nameMatch: boolean | null;
-						checkedAt: string;
-						error?: string;
-					};
-				};
-				if (cancelled) return;
-				if (!res.ok || !data.validation) {
-					setFinraLiveValidation({
-						crd: detailFinraCrd,
-						crdKind,
-						status: 'error',
-						redisName: null,
-						liveName: null,
-						nameMatch: null,
-						checkedAt: new Date().toISOString(),
-						error: data.error || `HTTP ${res.status}`,
-					});
-					return;
-				}
-				finraLiveValidationCacheRef.current.set(cacheKey, data.validation);
-				setFinraLiveValidation(data.validation);
-			} catch (err) {
-				if (cancelled) return;
-				setFinraLiveValidation({
-					crd: detailFinraCrd,
-					crdKind,
-					status: 'error',
-					redisName: null,
-					liveName: null,
-					nameMatch: null,
-					checkedAt: new Date().toISOString(),
-					error: err instanceof Error ? err.message : String(err),
-				});
-			} finally {
-				if (!cancelled) setLoadingFinraLiveValidation(false);
-			}
-		})();
-		return () => {
-			cancelled = true;
-		};
-	}, [detail?.profile?.id, detail?.profile?.profileType, detailFinraCrd, mainView]);
+	}, [detail?.profile?.id, detail?.profile?.slug, detailFinraCrd, mainView, loadDetail, loadTimeline, profileTab]);
 
 	// Browser tab: "Profile Name · Profiles" (or Alignments / Profiles browse).
 	useEffect(() => {
@@ -6894,7 +6495,8 @@ export default function ProfilesClient({
 		};
 		const extractInlineEntityCandidates = (rawText: string) => {
 			const src = String(rawText || '');
-			const TITLE_PREFIX_RE = /^(?:Chief\s+Justice|Associate\s+Justice|Justice|Judge|Principal\s+Chief|Chief|President|Vice\s+President|Governor|Senator|Secretary|Director|Executive\s+Director|Commissioner|Attorney\s+General)\s+/i;
+			const TITLE_PREFIX_RE =
+				/^(?:Chief\s+Justice|Associate\s+Justice|Justice|Judge|Principal\s+Chief|Chief|President|Vice\s+President|Governor|Senator|Secretary|Director|Executive\s+Director|Commissioner|Attorney\s+General)\s+/i;
 			// 1. Bolded phrases (**Bobby Yandell**, **White House**, **U.S. Supreme Court opinion by Justice Sonia Sotomayor**, etc.)
 			for (const m of src.matchAll(/\*\*([^*\n]{3,110})\*\*/g)) {
 				const inner = m[1]!.replace(/:$/, '').trim();
@@ -6948,9 +6550,15 @@ export default function ProfilesClient({
 					for (let ci = 1; ci < cells.length; ci++) {
 						const cell = cells[ci] || '';
 						extractInlineEntityCandidates(cell);
-						const plain = cell.replace(/\*\*|__|\*|`/g, '').replace(/\s+/g, ' ').trim();
+						const plain = cell
+							.replace(/\*\*|__|\*|`/g, '')
+							.replace(/\s+/g, ' ')
+							.trim();
 						if (plain.length >= 4 && plain.length <= 90) pushQ(plain);
-						const beforeParen = plain.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+						const beforeParen = plain
+							.replace(/\s*\([^)]*\)\s*/g, ' ')
+							.replace(/\s+/g, ' ')
+							.trim();
 						if (beforeParen.length >= 4 && beforeParen.length <= 90) pushQ(beforeParen);
 						for (const seg of plain.split(/\s*[;·]\s*/)) {
 							if (seg.length >= 4 && seg.length <= 80) pushQ(seg);
@@ -6964,7 +6572,9 @@ export default function ProfilesClient({
 					if (!/^(?:see(?:\s+also)?|related(?:\s+profiles?)?|linked(?:\s+profiles?)?)$/i.test(String(row.label || '').trim())) {
 						continue;
 					}
-					const cleanedVal = String(row.value || '').replace(/\.\s*$/, '').trim();
+					const cleanedVal = String(row.value || '')
+						.replace(/\.\s*$/, '')
+						.trim();
 					if (cleanedVal.includes('·')) {
 						for (const seg of cleanedVal.split(/\s*·\s*/)) pushQ(seg.replace(/\.\s*$/, ''));
 					} else {
@@ -7057,10 +6667,7 @@ export default function ProfilesClient({
 					params.set('detectGaps', '0');
 					params.set('includeLinkedEvents', '0');
 					params.set('limit', '200');
-					const tlRes = await fetch(
-						`/api/profiles/${encodeURIComponent(profileId)}/timeline?${params.toString()}`,
-						{ cache: 'no-store' },
-					);
+					const tlRes = await fetch(`/api/profiles/${encodeURIComponent(profileId)}/timeline?${params.toString()}`, { cache: 'no-store' });
 					const tlData = await tlRes.json();
 					if (tlData?.ok) {
 						if (!cancelled) setTimeline(tlData as ProfileTimelineResult);
@@ -7188,9 +6795,7 @@ export default function ProfilesClient({
 	async function handleCreateProfile(e?: React.FormEvent, opts?: { forceCreate?: boolean }) {
 		e?.preventDefault();
 		if (!newName.trim()) return;
-		const normalizedNewStart = newStartDate.trim()
-			? normalizeIsoDate(newStartDate.trim()).date || newStartDate.trim()
-			: null;
+		const normalizedNewStart = newStartDate.trim() ? normalizeIsoDate(newStartDate.trim()).date || newStartDate.trim() : null;
 		if (newType === 'historic_event') {
 			const hasFullStart = Boolean(normalizedNewStart && /^\d{4}-\d{2}-\d{2}$/.test(normalizedNewStart));
 			if ((normalizedNewStart && !hasFullStart) || (!normalizedNewStart && !newSummary.trim())) {
@@ -7225,12 +6830,8 @@ export default function ProfilesClient({
 					profileType: newType,
 					name: newName.trim(),
 					summary: newSummary.trim(),
-					startDate: newStartDate.trim()
-						? normalizeIsoDate(newStartDate.trim()).date || newStartDate.trim()
-						: null,
-					endDate: newEndDate.trim()
-						? normalizeIsoDate(newEndDate.trim()).date || newEndDate.trim()
-						: null,
+					startDate: newStartDate.trim() ? normalizeIsoDate(newStartDate.trim()).date || newStartDate.trim() : null,
+					endDate: newEndDate.trim() ? normalizeIsoDate(newEndDate.trim()).date || newEndDate.trim() : null,
 					aliases,
 					locations,
 					employmentHistory,
@@ -7265,9 +6866,7 @@ export default function ProfilesClient({
 			const autoQueued = Boolean(data?.autoResearch?.scheduled);
 			setBanner(
 				`${
-					syncedCount > 0
-						? `Created profile "${data.profile.name}" with ${syncedCount} timeline milestones.`
-						: `Created profile "${data.profile.name}".`
+					syncedCount > 0 ? `Created profile "${data.profile.name}" with ${syncedCount} timeline milestones.` : `Created profile "${data.profile.name}".`
 				}${autoQueued ? ' Auto-validation, API/RSS check, web/PDF/data-layer crawl & entity discovery running in background…' : ''}`,
 			);
 		} catch (e: unknown) {
@@ -7350,11 +6949,7 @@ export default function ProfilesClient({
 		setEditingLocationId(null);
 		setDeleteConfirmOpen(false);
 		setDeleteConfirmName('');
-		const empPeerIds = new Set(
-			detail.profile.profileType === 'person' ?
-				detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x))
-			:	[],
-		);
+		const empPeerIds = new Set(detail.profile.profileType === 'person' ? detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x)) : []);
 		setConnLinkDrafts(
 			detail.links
 				.filter((l) => {
@@ -7488,11 +7083,7 @@ export default function ProfilesClient({
 				profileType: latest.profile.profileType,
 				keepTab: true,
 			});
-			setBanner(
-				`Moved “${latest.profile.name}” from ${prevLabel} to ${nextLabel}${
-					nextSlug !== prevSlug ? ` — URL is now /profiles/${nextSlug.replace(':', '/')}` : ''
-				}.`,
-			);
+			setBanner(`Moved “${latest.profile.name}” from ${prevLabel} to ${nextLabel}${nextSlug !== prevSlug ? ` — URL is now /profiles/${nextSlug.replace(':', '/')}` : ''}.`);
 		} catch (e: unknown) {
 			const dupErr = e as Error & {
 				duplicate?: boolean;
@@ -7543,9 +7134,7 @@ export default function ProfilesClient({
 			const typeChanged = typeDraft !== detail.profile.profileType;
 			const originalFlagCodes = [...new Set((detail.profile.countryCodes || []).map((code) => code.toLowerCase()))].sort();
 			const nextFlagCodes = [...new Set(countryFlagCodesDraft.map((code) => code.toLowerCase()))].sort();
-			const countryFlagsChanged =
-				originalFlagCodes.length !== nextFlagCodes.length ||
-				originalFlagCodes.some((code, index) => code !== nextFlagCodes[index]);
+			const countryFlagsChanged = originalFlagCodes.length !== nextFlagCodes.length || originalFlagCodes.some((code, index) => code !== nextFlagCodes[index]);
 			const summaryChanged = summaryDraft !== (detail.profile.summary || '');
 			const startChanged = !sameProfileDate(lifeStartDraft, detail.profile.startDate);
 			const endChanged = !sameProfileDate(lifeEndDraft, detail.profile.endDate);
@@ -7711,12 +7300,8 @@ export default function ProfilesClient({
 					linksMutated = true;
 					continue;
 				}
-				const nextStart = row.startDate.trim()
-					? normalizeIsoDate(row.startDate.trim()).date || row.startDate.trim()
-					: '';
-				const nextEnd = row.endDate.trim()
-					? normalizeIsoDate(row.endDate.trim()).date || row.endDate.trim()
-					: '';
+				const nextStart = row.startDate.trim() ? normalizeIsoDate(row.startDate.trim()).date || row.startDate.trim() : '';
+				const nextEnd = row.endDate.trim() ? normalizeIsoDate(row.endDate.trim()).date || row.endDate.trim() : '';
 				const nextRole = row.roleLabel.trim();
 				const nextNote = row.evidenceNote.trim();
 				const changed =
@@ -7786,11 +7371,7 @@ export default function ProfilesClient({
 					}${reordered}.`,
 				);
 			} else if (summaryChanged && timelineSync?.reorder?.changed) {
-				setBanner(
-					`Applied profile edits. Overview Timeline reordered newest-first${
-						timelineSync.reorder.method === 'ollama' ? ' (Ollama)' : ''
-					}.`,
-				);
+				setBanner(`Applied profile edits. Overview Timeline reordered newest-first${timelineSync.reorder.method === 'ollama' ? ' (Ollama)' : ''}.`);
 			} else {
 				setBanner('Applied profile edits.');
 			}
@@ -7873,9 +7454,7 @@ export default function ProfilesClient({
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					eventDate: obsDate.trim()
-						? normalizeIsoDate(obsDate.trim()).date || obsDate.trim()
-						: null,
+					eventDate: obsDate.trim() ? normalizeIsoDate(obsDate.trim()).date || obsDate.trim() : null,
 					title: obsTitle.trim(),
 					summary: obsSummary.trim(),
 					angle: obsAngle,
@@ -8148,12 +7727,8 @@ export default function ProfilesClient({
 					orgName: empOrgName.trim(),
 					orgCategory: empOrgCategory,
 					role: empRole.trim() || null,
-					startDate: empStart.trim()
-						? normalizeIsoDate(empStart.trim()).date || empStart.trim()
-						: null,
-					endDate: empEnd.trim()
-						? normalizeIsoDate(empEnd.trim()).date || empEnd.trim()
-						: null,
+					startDate: empStart.trim() ? normalizeIsoDate(empStart.trim()).date || empStart.trim() : null,
+					endDate: empEnd.trim() ? normalizeIsoDate(empEnd.trim()).date || empEnd.trim() : null,
 					location: empLocation.trim() || null,
 				}),
 			});
@@ -8202,12 +7777,8 @@ export default function ProfilesClient({
 					toProfileId,
 					relationType: connRelation,
 					roleLabel: connRole.trim() || null,
-					startDate: connStart.trim()
-						? normalizeIsoDate(connStart.trim()).date || connStart.trim()
-						: null,
-					endDate: connEnd.trim()
-						? normalizeIsoDate(connEnd.trim()).date || connEnd.trim()
-						: null,
+					startDate: connStart.trim() ? normalizeIsoDate(connStart.trim()).date || connStart.trim() : null,
+					endDate: connEnd.trim() ? normalizeIsoDate(connEnd.trim()).date || connEnd.trim() : null,
 					evidenceNote: connNote.trim() || '',
 					sourceCorpus: 'manual-ui',
 					status: 'verified',
@@ -8612,13 +8183,8 @@ export default function ProfilesClient({
 				:	'No validated new fields merged.';
 			const noteMsg = report.heldNameOnlyNotes > 0 ? ` ${report.heldNameOnlyNotes} name-only match(es) held as review notes (NOT merged).` : '';
 			setBanner(`${summaryMsg}${noteMsg}`);
-			const profileName =
-				(data.detail as ProfileDetail | undefined)?.profile?.name ||
-				detail?.profile?.name ||
-				'Profile';
-			const rawSlug = String(
-				(data.detail as ProfileDetail | undefined)?.profile?.slug || selectedId,
-			);
+			const profileName = (data.detail as ProfileDetail | undefined)?.profile?.name || detail?.profile?.name || 'Profile';
+			const rawSlug = String((data.detail as ProfileDetail | undefined)?.profile?.slug || selectedId);
 			const profilePath = `/profiles/${rawSlug.replace(/^([^:]+):/, '$1/')}`;
 			void notifyJobComplete({
 				title: 'Enrichment complete',
@@ -8692,11 +8258,7 @@ export default function ProfilesClient({
 			const destLabel = String(opts?.label || '').trim();
 			const fromTitle = String(opts?.focusTimelineTitle || '').trim();
 			if (destLabel || fromTitle) {
-				setBanner(
-					fromTitle ?
-						`Opened ${destLabel || id} · jumped from “${fromTitle}”.`
-					:	`Opened ${destLabel || id}.`,
-				);
+				setBanner(fromTitle ? `Opened ${destLabel || id} · jumped from “${fromTitle}”.` : `Opened ${destLabel || id}.`);
 			}
 		},
 		[],
@@ -8726,7 +8288,7 @@ export default function ProfilesClient({
 	}, [timelineFocusTitle, profileTab, loadingTimeline, timeline]);
 
 	return (
-		<div className={`h-dvh overflow-hidden ${CURRENT_ACTOR_PANEL_BG}`}>
+		<div className={`profiles-ui h-dvh overflow-hidden ${CURRENT_ACTOR_PANEL_BG}`}>
 			<main className={`mx-auto flex h-full max-w-[1380px] flex-col overflow-hidden px-4 py-5 ${CURRENT_ACTOR_PANEL_BG}`}>
 				{/* Top Header — action row only */}
 				<header className='mb-4 shrink-0'>
@@ -9116,12 +8678,7 @@ export default function ProfilesClient({
 								<span className='opacity-75'>
 									{newType === 'person' ?
 										'Birth date (optional)'
-									: newType === 'firm' ||
-										  newType === 'education' ||
-										  newType === 'nonprofit' ||
-										  newType === 'medical_hospital' ||
-										  newType === 'government' ||
-										  newType === 'region' ?
+									: newType === 'firm' || newType === 'education' || newType === 'nonprofit' || newType === 'medical_hospital' || newType === 'government' || newType === 'region' ?
 										'Founded / start (optional)'
 									:	'Event date (YYYY-MM-DD required)'}
 								</span>
@@ -9139,12 +8696,7 @@ export default function ProfilesClient({
 								<span className='opacity-75'>
 									{newType === 'person' ?
 										'Death date (optional)'
-									: newType === 'firm' ||
-										  newType === 'education' ||
-										  newType === 'nonprofit' ||
-										  newType === 'medical_hospital' ||
-										  newType === 'government' ||
-										  newType === 'region' ?
+									: newType === 'firm' || newType === 'education' || newType === 'nonprofit' || newType === 'medical_hospital' || newType === 'government' || newType === 'region' ?
 										'Dissolved / end (optional)'
 									:	'End date (optional)'}
 								</span>
@@ -9434,8 +8986,7 @@ export default function ProfilesClient({
 					</section>
 				:	<div className='grid min-h-0 flex-1 grid-rows-[minmax(0,40vh)_minmax(0,1fr)] gap-4 lg:grid-rows-none lg:grid-cols-[360px_1fr]'>
 						{/* Left menu: pinned in the viewport shell; list scrolls inside */}
-						<aside
-							className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-[#1e3a8a]/50 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
+						<aside className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-[#1e3a8a]/50 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
 							<div className={`flex shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 py-2 text-[11px] ${LEFT_PANEL_TOP_CONTROLS}`}>
 								<span className='opacity-80'>
 									{loadingList ?
@@ -9565,21 +9116,15 @@ export default function ProfilesClient({
 												}
 												{(() => {
 													const hasAlts = Boolean(p.alternateNames && p.alternateNames.length > 0);
-													const hasCrd =
-														(p.profileType === 'person' || p.profileType === 'firm') && Boolean(p.finraCrd);
+													const hasCrd = (p.profileType === 'person' || p.profileType === 'firm') && Boolean(p.finraCrd);
 													const loc = p.primaryLocation ? p.primaryLocation : null;
-													const hasEventDate =
-														p.profileType === 'historic_event' && Boolean(p.startDate || p.endDate);
+													const hasEventDate = p.profileType === 'historic_event' && Boolean(p.startDate || p.endDate);
 													if (!hasCrd && !hasEventDate && !loc && !hasAlts) return null;
 													const bits: Array<{ key: string; node: ReactNode }> = [];
 													if (hasCrd) {
 														bits.push({
 															key: 'crd',
-															node: (
-																<span className='not-italic font-medium tabular-nums'>
-																	CRD {p.finraCrd}
-																</span>
-															),
+															node: <span className='not-italic font-medium tabular-nums'>CRD {p.finraCrd}</span>,
 														});
 													}
 													if (hasEventDate) {
@@ -9587,7 +9132,11 @@ export default function ProfilesClient({
 															key: 'date',
 															node: (
 																<span className='not-italic font-medium tabular-nums'>
-																	<ProfileDateSpanText startDate={p.startDate} endDate={p.endDate} isCurrent={false} />
+																	<ProfileDateSpanText
+																		startDate={p.startDate}
+																		endDate={p.endDate}
+																		isCurrent={false}
+																	/>
 																</span>
 															),
 														});
@@ -9608,7 +9157,9 @@ export default function ProfilesClient({
 														<div className='mt-0.5 truncate text-[10px] opacity-70'>
 															{bits.map((b, i) => (
 																<span key={b.key}>
-																	{i > 0 ? <span className='opacity-50'> · </span> : null}
+																	{i > 0 ?
+																		<span className='opacity-50'> · </span>
+																	:	null}
 																	{b.node}
 																</span>
 															))}
@@ -9633,1448 +9184,1340 @@ export default function ProfilesClient({
 							: !detail ?
 								<p className='text-xs opacity-70'>Select a profile on the left to inspect its dossier, timeline gaps, and alignments.</p>
 							:	<ProfileHighlightContext.Provider value={profileHighlightMatcher}>
-								<div ref={detailTopRef} onContextMenu={handleDetailContextMenu}>
-									{/* Profile Header */}
-									<div className='flex flex-wrap items-start justify-between gap-2 border-b border-[var(--app-border)] pb-3'>
-										<div>
-											<div className='flex flex-wrap items-center gap-1.5'>
-												{(() => {
-													const activeType = profileEditing ? typeDraft : detail.profile.profileType;
-													const detailCurrent = isCurrentPersonOrFirm(
-														{ ...detail.profile, profileType: activeType },
-														detail.identifiers,
-													);
-													const typeBadgeClass =
-														activeType === 'firm' ? firmTypeBadgeClass(detail.profile, detail.identifiers)
-														: detailCurrent ? CURRENT_ACTOR_BADGE
-														: TYPE_META[activeType].badge;
-													return (
-														<select
-															aria-label='Profile category'
-															title='Change profile category'
-															value={activeType}
-															disabled={savingCategory || savingCore}
-															onChange={(e) => {
-																const nextType = e.target.value as ProfileType;
-																if (profileEditing) {
-																	setTypeDraft(nextType);
-																} else {
-																	void handleQuickChangeProfileType(nextType);
-																}
-															}}
-															className={`cursor-pointer rounded border px-2 py-0.5 text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-[#F97316] disabled:cursor-wait disabled:opacity-60 ${typeBadgeClass}`}>
-															{ALL_TYPES.map((t) => (
-																<option
-																	key={t}
-																	value={t}
-																	className='bg-[var(--app-surface)] text-[var(--app-text)]'>
-																	{TYPE_META[t].label}
-																</option>
-															))}
-														</select>
-													);
-												})()}
-												<code className='rounded bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px] opacity-75'>{detail.profile.slug}</code>
-												{profileEditing ?
-													<span className='flex flex-wrap items-center gap-1.5 text-[11px]'>
-														<input
-															value={lifeStartDraft}
-															onChange={(e) => setLifeStartDraft(e.target.value)}
-															onBlur={() => setLifeStartDraft((v) => formatDateDraftOnBlur(v))}
-															placeholder={DATE_INPUT_PLACEHOLDER}
-															title={DATE_INPUT_TITLE}
-															className='w-[11.5rem] rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px]'
-														/>
-														<span className='opacity-50'>→</span>
-														<input
-															value={lifeEndDraft}
-															onChange={(e) => setLifeEndDraft(e.target.value)}
-															onBlur={() => setLifeEndDraft((v) => formatDateDraftOnBlur(v))}
-															placeholder={DATE_INPUT_PLACEHOLDER}
-															title={DATE_INPUT_TITLE}
-															className='w-[11.5rem] rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px]'
-														/>
-													</span>
-												:	<span className='inline-flex flex-wrap items-center gap-1.5 text-[11px] opacity-70'>
-														{detail.profile.startDate || detail.profile.endDate ?
-															<span className='inline-flex flex-wrap items-center gap-1'>
-																{detail.profile.startDate ? <ProfileDate iso={detail.profile.startDate} /> : '—'}
-																{detail.profile.endDate ?
-																	<>
-																		<span aria-hidden>→</span>
-																		<ProfileDate iso={detail.profile.endDate} />
-																	</>
-																: detail.profile.profileType === 'person' ?
-																	''
-																:	''}
-															</span>
-														: detail.profile.profileType === 'firm' ?
-															<span
-																className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide opacity-100 ${firmTypeBadgeClass(detail.profile, detail.identifiers)}`}
-																title={
-																	isCurrentPersonOrFirm(detail.profile, detail.identifiers) ?
-																		firmHasActiveFinraScope(detail.profile) ?
-																			'Active firm — FINRA BrokerCheck / SEC IA ACTIVE (visualizer API); no start/end dates set'
-																		: firmHasActiveTicker(detail.profile, detail.identifiers) ?
-																			'Active firm — stock ticker listing; no start/end dates set'
-																		: firmHasRecentActivity(detail.profile) ?
-																			'Active firm — recent contract / timeline activity; no start/end dates set'
-																		:	'Active firm — listed on a live external source with no start/end dates set'
-																	:	'Inactive / ended firm — no start/end dates set'
-																}>
-																Firm
-															</span>
-														:	<span className='italic opacity-60'>{detail.profile.profileType === 'person' ? 'No birth/death dates' : 'No start/end dates'}</span>}
-													</span>
-												}
-											</div>
-											{(() => {
-												const isPerson = detail.profile.profileType === 'person';
-												const meta = detail.profile.metadata || {};
-
-												// Current employment / active organization affiliation(s) to display right of person's name
-												const isFaculty = (r?: string | null) => /\b(?:professor|faculty|dean|chancellor|lecturer|instructor|researcher|provost|teacher)\b/i.test(r || '');
-												const nonAlumniWork = isPerson ? detail.employmentHistory.filter((e) => !(e.orgCategory === 'education' && !isFaculty(e.role))) : [];
-												const explicitCurrent = nonAlumniWork.filter((e) => e.isCurrent === true);
-												const activeOrgs = explicitCurrent.length > 0 ? explicitCurrent.slice(0, 2) : nonAlumniWork.filter((e) => e.isCurrent !== false && !e.endDate).slice(0, 2);
-
-												const fallbackTitle =
-													isPerson && activeOrgs.length === 0 ?
-														typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim()
-														: Array.isArray(meta.officesHeld) && meta.officesHeld[0] ? String(meta.officesHeld[0]).trim()
-														: null
-													:	null;
-
-												// Alternate names under the title — prefer explicit other_name
-												// (editable); fall back to former/name for display only.
-												const normAltKey = (s: string) =>
-													s
-														.toLowerCase()
-														.replace(/[^a-z0-9]+/g, ' ')
-														.trim();
-												const seenAlt = new Set<string>([normAltKey(detail.profile.name)]);
-												const pushUnique = (raw: string, into: string[]) => {
-													const base = raw
-														.replace(/[\[\]]+/g, '')
-														.replace(/\s+/g, ' ')
-														.trim();
-													const cleaned = isPerson ? formatPersonNameFirstLast(base) : base;
-													const key = normAltKey(cleaned);
-													if (!key || seenAlt.has(key)) return;
-													seenAlt.add(key);
-													into.push(cleaned);
-												};
-												const altNames: string[] = [];
-												for (const a of detail.aliases) {
-													if (a.aliasKind === 'other_name') pushUnique(a.alias, altNames);
-												}
-												if (altNames.length === 0) {
-													for (const a of detail.aliases) {
-														if (a.aliasKind !== 'former_name' && a.aliasKind !== 'name') {
-															continue;
-														}
-														pushUnique(a.alias, altNames);
-														if (altNames.length >= 4) break;
-													}
-												}
-
-												const headerCrd = resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers);
-												const crdHeaderTags =
-													headerCrd && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
-														buildFinraCrdHeaderTags({
-															profileType: detail.profile.profileType,
-															crd: headerCrd,
-															metadata: meta,
-														})
-													:	[];
-												const historicSourceTags =
-													detail.profile.profileType === 'historic_event' ?
-														collectHistoricEventSourceTags({
-															metadata: meta,
-															identifiers: detail.identifiers,
-															sourceCorpus: typeof meta.sourceCorpus === 'string' ? meta.sourceCorpus : null,
-														})
-													:	[];
-
-												const liveChip =
-													headerCrd && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
-														loadingFinraLiveValidation &&
-														(!finraLiveValidation || finraLiveValidation.crd !== headerCrd) ?
-															{
-																label: 'Live…',
-																title: 'Checking Redis CRD against live BrokerCheck / AdviserInfo',
-																className:
-																	'rounded border border-slate-500/35 bg-slate-500/10 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200',
-															}
-														: finraLiveValidation && finraLiveValidation.crd === headerCrd ?
-															(() => {
-																const st = finraLiveValidation.status;
-																const title = [
-																	`Redis: ${finraLiveValidation.redisName || '—'}`,
-																	`Live: ${finraLiveValidation.liveName || '—'}`,
-																	finraLiveValidation.error ? `Error: ${finraLiveValidation.error}` : null,
-																	`Checked ${finraLiveValidation.checkedAt}`,
-																]
-																	.filter(Boolean)
-																	.join('\n');
-																if (st === 'match') {
-																	return {
-																		label: 'Live ✓',
-																		title,
-																		className:
-																			'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
-																	};
-																}
-																if (st === 'mismatch') {
-																	return {
-																		label: 'Live ≠',
-																		title,
-																		className:
-																			'rounded border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-100',
-																	};
-																}
-																if (st === 'redis_only') {
-																	return {
-																		label: 'Live miss',
-																		title,
-																		className:
-																			'rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200',
-																	};
-																}
-																if (st === 'live_only') {
-																	return {
-																		label: 'Live only',
-																		title,
-																		className:
-																			'rounded border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:text-sky-200',
-																	};
-																}
-																if (st === 'error') {
-																	return {
-																		label: 'Live err',
-																		title,
-																		className:
-																			'rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200',
-																	};
-																}
-																return {
-																	label: 'Live ?',
-																	title,
-																	className:
-																		'rounded border border-slate-500/35 bg-slate-500/10 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200',
-																};
-															})()
-														:	null
-													:	null;
-
-												return (
-													<>
-														{crdHeaderTags.length > 0 || liveChip ?
-															<div className='mb-1.5 mt-1 flex flex-wrap items-center gap-1.5'>
-																{crdHeaderTags.map((tag, idx) =>
-																	tag.kind === 'fact' ?
-																		<span
-																			key={`${tag.label}-${idx}`}
-																			className={tag.className}>
-																			<span className='font-semibold uppercase tracking-wide opacity-65'>{tag.label}</span>
-																			<span className='font-semibold'>{tag.value}</span>
-																		</span>
-																	:	<span
-																			key={`${tag.kind}-${tag.label}-${idx}`}
-																			className={tag.className}
-																			title={'title' in tag ? tag.title : undefined}>
-																			{tag.label}
-																		</span>,
-																)}
-																{liveChip ?
-																	<span
-																		className={liveChip.className}
-																		title={liveChip.title}>
-																		{liveChip.label}
-																	</span>
-																:	null}
-															</div>
-														:	null}
-														<h2 className='mt-0.5 mb-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-lg font-semibold'>
-															{profileEditing ?
-																<span className='inline-flex flex-wrap items-center gap-1.5'>
-																	<input
-																		value={nameDraft}
-																		onChange={(e) => setNameDraft(e.target.value)}
-																		className='min-w-[14rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-base font-semibold'
-																		autoFocus
-																	/>
-																	<CountryFlags
-																		codes={countryFlagCodesDraft}
-																		size='md'
-																	/>
-																</span>
-															:	<span className='inline-flex flex-wrap items-center gap-2'>
-																	<span className='inline-flex items-center gap-2'>
-																		<span>{detail.profile.name}</span>
-																		<CountryFlags
-																			codes={detail.profile.countryCodes}
-																			size='md'
-																		/>
-																	</span>
-																	{activeOrgs.length > 0 ?
-																		<span className='text-xs font-normal opacity-80'>
-																			—{' '}
-																			{activeOrgs.map((org, idx) => (
-																				<span key={org.id}>
-																					{idx > 0 ? ' · ' : ''}
-																					{org.role ?
-																						<span>{org.role}, </span>
-																					:	null}
-																					{org.orgProfileId ?
-																						<button
-																							type='button'
-																							onClick={() => jumpToProfile(org.orgProfileId!)}
-																							className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
-																							{org.orgName}
-																						</button>
-																					:	<span className='font-semibold'>{org.orgName}</span>}
-																				</span>
-																			))}
-																		</span>
-																	: fallbackTitle ?
-																		<span className='text-xs font-normal opacity-80'>— {fallbackTitle}</span>
-																	:	null}
-																</span>
-															}
-														</h2>
-														{profileEditing ?
-															<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
-																<span className='opacity-75'>Flags</span>
-																{countryFlagCodesDraft.map((code) => (
-																	<span
-																		key={code}
-																		className='inline-flex items-center gap-1 rounded border border-[var(--app-border)] px-1.5 py-0.5'>
-																		<CountryFlags
-																			codes={[code]}
-																			size='sm'
-																		/>
-																		<span>{countryOptions.find((option) => option.code === code)?.name || getFlagLabel(code)}</span>
-																		<button
-																			type='button'
-																			aria-label={`Remove ${getFlagLabel(code)} flag`}
-																			onClick={() =>
-																				setCountryFlagCodesDraft((codes) => codes.filter((item) => item !== code))
-																			}
-																			className='cursor-pointer border-0 bg-transparent px-0.5 font-semibold opacity-70 hover:opacity-100'>
-																			×
-																		</button>
-																	</span>
-																))}
-																<select
-																	aria-label='Add country flag'
-																	value=''
-																	onChange={(event) => {
-																		const code = event.target.value;
-																		if (code) {
-																			setCountryFlagCodesDraft((codes) =>
-																				codes.length < 8 ? [...new Set([...codes, code])] : codes,
-																			);
-																		}
-																	}}
-																	disabled={countryFlagCodesDraft.length >= 8}
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
-																	<option value=''>Add flag…</option>
-																	{countryOptions
-																		.filter((option) => !countryFlagCodesDraft.includes(option.code))
-																		.map((option) => (
-																			<option
-																				key={option.code}
-																				value={option.code}>
-																				{option.name}
-																			</option>
-																		))}
-																</select>
-																<span className='opacity-60'>
-																	Automatic flags use confirmed locations and strong country evidence; up to 8 flags.
-																</span>
-															</div>
-														:	null}
-														{historicSourceTags.length > 0 ?
-															<div
-																className='mb-1.5 flex flex-wrap items-center gap-1.5'
-																aria-label='Content sources'>
-																{historicSourceTags.map((tag) => (
-																	<span
-																		key={tag.label}
-																		className={
-																			tag.origin === 'external' ? HISTORIC_SOURCE_TAG_EXTERNAL : HISTORIC_SOURCE_TAG_LOCAL
-																		}
-																		title={
-																			tag.origin === 'external' ?
-																				`External source: ${tag.label}`
-																			:	`Local source: ${tag.label}`
-																		}>
-																		{tag.label}
-																	</span>
-																))}
-															</div>
-														:	null}
-														{profileEditing ?
-															<div className='mb-1.5 flex flex-wrap items-center gap-1.5'>
-																<input
-																	value={altNamesDraft}
-																	onChange={(e) => setAltNamesDraft(e.target.value)}
-																	placeholder='Other names · separated by · or comma'
-																	className='min-w-[16rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs italic'
-																/>
-															</div>
-														:	<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
-																{altNames.length > 0 ?
-																	<span className='italic opacity-75'>{altNames.join(' · ')}</span>
-																:	<span className='italic opacity-50'>No other names</span>}
-															</div>
-														}
-													</>
-												);
-											})()}
-											{profileEditing ?
-												(() => {
-													const activeRows = locationRowsDraft.filter((r) => !r.deleted);
-													const primaryText = detail.profile.primaryLocation || '';
-													const origPrimaryLoc =
-														primaryText ?
-															detail.locations.find((l) => l.raw === primaryText) ||
-															detail.locations.find((l) => primaryText.includes(l.raw) || l.raw.includes(primaryText))
-														:	null;
-													const primaryRow =
-														(origPrimaryLoc ? activeRows.find((r) => r.id === origPrimaryLoc.id) : null) ||
-														activeRows.find((r) => r.role === 'hq' || r.role === 'residence') ||
-														activeRows[0] ||
-														null;
-													const defaultRole: LocationRole =
-														typeDraft === 'person' ? 'residence'
-														: typeDraft === 'historic_event' ? 'event_site'
-														: 'hq';
-													const ensureOrUpdatePrimary = (patch: Partial<{ raw: string; role: LocationRole; confirmed: boolean }>) => {
-														if (primaryRow) {
-															setLocationRowsDraft((rows) =>
-																rows.map((r) => (r.key === primaryRow.key ? { ...r, ...patch } : r)),
-															);
-														} else {
-															setLocationRowsDraft((rows) => [
-																{
-																	key: `new-${crypto.randomUUID()}`,
-																	id: null,
-																	raw: patch.raw ?? '',
-																	role: patch.role ?? defaultRole,
-																	confirmed: patch.confirmed ?? true,
-																	deleted: false,
-																},
-																...rows,
-															]);
-														}
-													};
-													return (
-														<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
-															<span
-																aria-hidden
-																className='opacity-75'>
-																📍
-															</span>
-															<input
-																aria-label='Primary location'
-																value={primaryRow ? primaryRow.raw : ''}
-																onChange={(e) => ensureOrUpdatePrimary({ raw: e.target.value })}
-																placeholder='Location (e.g. City, ST or street address)…'
-																className='min-w-[15rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs'
-															/>
+									<div
+										ref={detailTopRef}
+										onContextMenu={handleDetailContextMenu}>
+										{/* Profile Header */}
+										<div className='flex flex-wrap items-start justify-between gap-2 border-b border-[var(--app-border)] pb-3'>
+											<div>
+												<div className='flex flex-wrap items-center gap-1.5'>
+													{(() => {
+														const activeType = profileEditing ? typeDraft : detail.profile.profileType;
+														const detailCurrent = isCurrentPersonOrFirm({ ...detail.profile, profileType: activeType }, detail.identifiers);
+														const typeBadgeClass =
+															activeType === 'firm' ? firmTypeBadgeClass(detail.profile, detail.identifiers)
+															: detailCurrent ? CURRENT_ACTOR_BADGE
+															: TYPE_META[activeType].badge;
+														return (
 															<select
-																aria-label='Location role'
-																value={primaryRow ? primaryRow.role : defaultRole}
-																onChange={(e) => ensureOrUpdatePrimary({ role: e.target.value as LocationRole })}
-																className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
-																{LOCATION_ROLES.map((r) => (
+																aria-label='Profile category'
+																title='Change profile category'
+																value={activeType}
+																disabled={savingCategory || savingCore}
+																onChange={(e) => {
+																	const nextType = e.target.value as ProfileType;
+																	if (profileEditing) {
+																		setTypeDraft(nextType);
+																	} else {
+																		void handleQuickChangeProfileType(nextType);
+																	}
+																}}
+																className={`cursor-pointer rounded border px-2 py-0.5 text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-[#F97316] disabled:cursor-wait disabled:opacity-60 ${typeBadgeClass}`}>
+																{ALL_TYPES.map((t) => (
 																	<option
-																		key={r}
-																		value={r}>
-																		{r.replace(/_/g, ' ')}
+																		key={t}
+																		value={t}
+																		className='bg-[var(--app-surface)] text-[var(--app-text)]'>
+																		{TYPE_META[t].label}
 																	</option>
 																))}
 															</select>
-															<label className='flex items-center gap-1 text-[11px] opacity-85'>
-																<input
-																	type='checkbox'
-																	checked={primaryRow ? primaryRow.confirmed : true}
-																	onChange={(e) => ensureOrUpdatePrimary({ confirmed: e.target.checked })}
-																/>
-																Confirmed
-															</label>
-															{primaryRow ?
-																<button
-																	type='button'
-																	title='Remove this location'
-																	onClick={() =>
-																		setLocationRowsDraft((rows) =>
-																			rows.map((r) => (r.key === primaryRow.key ? { ...r, deleted: true } : r)),
-																		)
-																	}
-																	className='cursor-pointer rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'>
-																	Remove
-																</button>
-															:	null}
-															{activeRows.length > 1 ?
-																<span className='text-[11px] opacity-65'>
-																	(+{activeRows.length - 1} more below)
+														);
+													})()}
+													<code className='rounded bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px] opacity-75'>{detail.profile.slug}</code>
+													{profileEditing ?
+														<span className='flex flex-wrap items-center gap-1.5 text-[11px]'>
+															<input
+																value={lifeStartDraft}
+																onChange={(e) => setLifeStartDraft(e.target.value)}
+																onBlur={() => setLifeStartDraft((v) => formatDateDraftOnBlur(v))}
+																placeholder={DATE_INPUT_PLACEHOLDER}
+																title={DATE_INPUT_TITLE}
+																className='w-[11.5rem] rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px]'
+															/>
+															<span className='opacity-50'>→</span>
+															<input
+																value={lifeEndDraft}
+																onChange={(e) => setLifeEndDraft(e.target.value)}
+																onBlur={() => setLifeEndDraft((v) => formatDateDraftOnBlur(v))}
+																placeholder={DATE_INPUT_PLACEHOLDER}
+																title={DATE_INPUT_TITLE}
+																className='w-[11.5rem] rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px]'
+															/>
+														</span>
+													:	<span className='inline-flex flex-wrap items-center gap-1.5 text-[11px] opacity-70'>
+															{detail.profile.startDate || detail.profile.endDate ?
+																<span className='inline-flex flex-wrap items-center gap-1'>
+																	{detail.profile.startDate ?
+																		<ProfileDate iso={detail.profile.startDate} />
+																	:	'—'}
+																	{detail.profile.endDate ?
+																		<>
+																			<span aria-hidden>→</span>
+																			<ProfileDate iso={detail.profile.endDate} />
+																		</>
+																	: detail.profile.profileType === 'person' ?
+																		''
+																	:	''}
 																</span>
+															: detail.profile.profileType === 'firm' ?
+																<span
+																	className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide opacity-100 ${firmTypeBadgeClass(detail.profile, detail.identifiers)}`}
+																	title={
+																		isCurrentPersonOrFirm(detail.profile, detail.identifiers) ?
+																			firmHasActiveFinraScope(detail.profile) ?
+																				'Active firm — FINRA BrokerCheck / SEC IA ACTIVE (visualizer API); no start/end dates set'
+																			: firmHasActiveTicker(detail.profile, detail.identifiers) ?
+																				'Active firm — stock ticker listing; no start/end dates set'
+																			: firmHasRecentActivity(detail.profile) ?
+																				'Active firm — recent contract / timeline activity; no start/end dates set'
+																			:	'Active firm — listed on a live external source with no start/end dates set'
+																		:	'Inactive / ended firm — no start/end dates set'
+																	}>
+																	Firm
+																</span>
+															:	<span className='italic opacity-60'>{detail.profile.profileType === 'person' ? 'No birth/death dates' : 'No start/end dates'}</span>}
+														</span>
+													}
+												</div>
+												{(() => {
+													const isPerson = detail.profile.profileType === 'person';
+													const meta = detail.profile.metadata || {};
+
+													// Current employment / active organization affiliation(s) to display right of person's name
+													const isFaculty = (r?: string | null) => /\b(?:professor|faculty|dean|chancellor|lecturer|instructor|researcher|provost|teacher)\b/i.test(r || '');
+													const nonAlumniWork = isPerson ? detail.employmentHistory.filter((e) => !(e.orgCategory === 'education' && !isFaculty(e.role))) : [];
+													const explicitCurrent = nonAlumniWork.filter((e) => e.isCurrent === true);
+													const activeOrgs =
+														explicitCurrent.length > 0 ? explicitCurrent.slice(0, 2) : nonAlumniWork.filter((e) => e.isCurrent !== false && !e.endDate).slice(0, 2);
+
+													const fallbackTitle =
+														isPerson && activeOrgs.length === 0 ?
+															typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim()
+															: Array.isArray(meta.officesHeld) && meta.officesHeld[0] ? String(meta.officesHeld[0]).trim()
+															: null
+														:	null;
+
+													// Alternate names under the title — prefer explicit other_name
+													// (editable); fall back to former/name for display only.
+													const normAltKey = (s: string) =>
+														s
+															.toLowerCase()
+															.replace(/[^a-z0-9]+/g, ' ')
+															.trim();
+													const seenAlt = new Set<string>([normAltKey(detail.profile.name)]);
+													const pushUnique = (raw: string, into: string[]) => {
+														const base = raw
+															.replace(/[\[\]]+/g, '')
+															.replace(/\s+/g, ' ')
+															.trim();
+														const cleaned = isPerson ? formatPersonNameFirstLast(base) : base;
+														const key = normAltKey(cleaned);
+														if (!key || seenAlt.has(key)) return;
+														seenAlt.add(key);
+														into.push(cleaned);
+													};
+													const altNames: string[] = [];
+													for (const a of detail.aliases) {
+														if (a.aliasKind === 'other_name') pushUnique(a.alias, altNames);
+													}
+													if (altNames.length === 0) {
+														for (const a of detail.aliases) {
+															if (a.aliasKind !== 'former_name' && a.aliasKind !== 'name') {
+																continue;
+															}
+															pushUnique(a.alias, altNames);
+															if (altNames.length >= 4) break;
+														}
+													}
+
+													const headerCrd = resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers);
+													const crdHeaderTags =
+														headerCrd && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
+															buildFinraCrdHeaderTags({
+																profileType: detail.profile.profileType,
+																crd: headerCrd,
+																metadata: meta,
+															})
+														:	[];
+													const historicSourceTags =
+														detail.profile.profileType === 'historic_event' ?
+															collectHistoricEventSourceTags({
+																metadata: meta,
+																identifiers: detail.identifiers,
+																sourceCorpus: typeof meta.sourceCorpus === 'string' ? meta.sourceCorpus : null,
+															})
+														:	[];
+
+													return (
+														<>
+															{crdHeaderTags.length > 0 ?
+																<div className='mb-1.5 mt-1 flex flex-wrap items-center gap-1.5'>
+																	{crdHeaderTags.map((tag, idx) =>
+																		tag.kind === 'fact' ?
+																			<span
+																				key={`${tag.label}-${idx}`}
+																				className={tag.className}>
+																				<span className='font-semibold uppercase tracking-wide opacity-65'>{tag.label}</span>
+																				<span className='font-semibold'>{tag.value}</span>
+																			</span>
+																		:	<span
+																				key={`${tag.kind}-${tag.label}-${idx}`}
+																				className={tag.className}
+																				title={'title' in tag ? tag.title : undefined}>
+																				{tag.label}
+																			</span>,
+																	)}
+																</div>
+															:	null}
+															<h2 className='mt-0.5 mb-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-lg font-semibold'>
+																{profileEditing ?
+																	<span className='inline-flex flex-wrap items-center gap-1.5'>
+																		<input
+																			value={nameDraft}
+																			onChange={(e) => setNameDraft(e.target.value)}
+																			className='min-w-[14rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-base font-semibold'
+																			autoFocus
+																		/>
+																		<CountryFlags
+																			codes={countryFlagCodesDraft}
+																			size='md'
+																		/>
+																	</span>
+																:	<span className='inline-flex flex-wrap items-center gap-2'>
+																		<span className='inline-flex items-center gap-2'>
+																			<span>{detail.profile.name}</span>
+																			<CountryFlags
+																				codes={detail.profile.countryCodes}
+																				size='md'
+																			/>
+																		</span>
+																		{activeOrgs.length > 0 ?
+																			<span className='text-xs font-normal opacity-80'>
+																				—{' '}
+																				{activeOrgs.map((org, idx) => (
+																					<span key={org.id}>
+																						{idx > 0 ? ' · ' : ''}
+																						{org.role ?
+																							<span>{org.role}, </span>
+																						:	null}
+																						{org.orgProfileId ?
+																							<button
+																								type='button'
+																								onClick={() => jumpToProfile(org.orgProfileId!)}
+																								className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
+																								{org.orgName}
+																							</button>
+																						:	<span className='font-semibold'>{org.orgName}</span>}
+																					</span>
+																				))}
+																			</span>
+																		: fallbackTitle ?
+																			<span className='text-xs font-normal opacity-80'>— {fallbackTitle}</span>
+																		:	null}
+																	</span>
+																}
+															</h2>
+															{profileEditing ?
+																<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
+																	<span className='opacity-75'>Flags</span>
+																	{countryFlagCodesDraft.map((code) => (
+																		<span
+																			key={code}
+																			className='inline-flex items-center gap-1 rounded border border-[var(--app-border)] px-1.5 py-0.5'>
+																			<CountryFlags
+																				codes={[code]}
+																				size='sm'
+																			/>
+																			<span>{countryOptions.find((option) => option.code === code)?.name || getFlagLabel(code)}</span>
+																			<button
+																				type='button'
+																				aria-label={`Remove ${getFlagLabel(code)} flag`}
+																				onClick={() => setCountryFlagCodesDraft((codes) => codes.filter((item) => item !== code))}
+																				className='cursor-pointer border-0 bg-transparent px-0.5 font-semibold opacity-70 hover:opacity-100'>
+																				×
+																			</button>
+																		</span>
+																	))}
+																	<select
+																		aria-label='Add country flag'
+																		value=''
+																		onChange={(event) => {
+																			const code = event.target.value;
+																			if (code) {
+																				setCountryFlagCodesDraft((codes) => (codes.length < 8 ? [...new Set([...codes, code])] : codes));
+																			}
+																		}}
+																		disabled={countryFlagCodesDraft.length >= 8}
+																		className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																		<option value=''>Add flag…</option>
+																		{countryOptions
+																			.filter((option) => !countryFlagCodesDraft.includes(option.code))
+																			.map((option) => (
+																				<option
+																					key={option.code}
+																					value={option.code}>
+																					{option.name}
+																				</option>
+																			))}
+																	</select>
+																	<span className='opacity-60'>Automatic flags use confirmed locations and strong country evidence; up to 8 flags.</span>
+																</div>
+															:	null}
+															{historicSourceTags.length > 0 ?
+																<div
+																	className='mb-1.5 flex flex-wrap items-center gap-1.5'
+																	aria-label='Content sources'>
+																	{historicSourceTags.map((tag) => (
+																		<span
+																			key={tag.label}
+																			className={tag.origin === 'external' ? HISTORIC_SOURCE_TAG_EXTERNAL : HISTORIC_SOURCE_TAG_LOCAL}
+																			title={tag.origin === 'external' ? `External source: ${tag.label}` : `Local source: ${tag.label}`}>
+																			{tag.label}
+																		</span>
+																	))}
+																</div>
+															:	null}
+															{profileEditing ?
+																<div className='mb-1.5 flex flex-wrap items-center gap-1.5'>
+																	<input
+																		value={altNamesDraft}
+																		onChange={(e) => setAltNamesDraft(e.target.value)}
+																		placeholder='Other names · separated by · or comma'
+																		className='min-w-[16rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs italic'
+																	/>
+																</div>
+															:	<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
+																	{altNames.length > 0 ?
+																		<span className='italic opacity-75'>{altNames.join(' · ')}</span>
+																	:	<span className='italic opacity-50'>No other names</span>}
+																</div>
+															}
+														</>
+													);
+												})()}
+												{profileEditing ?
+													(() => {
+														const activeRows = locationRowsDraft.filter((r) => !r.deleted);
+														const primaryText = detail.profile.primaryLocation || '';
+														const origPrimaryLoc =
+															primaryText ?
+																detail.locations.find((l) => l.raw === primaryText) || detail.locations.find((l) => primaryText.includes(l.raw) || l.raw.includes(primaryText))
+															:	null;
+														const primaryRow =
+															(origPrimaryLoc ? activeRows.find((r) => r.id === origPrimaryLoc.id) : null) ||
+															activeRows.find((r) => r.role === 'hq' || r.role === 'residence') ||
+															activeRows[0] ||
+															null;
+														const defaultRole: LocationRole =
+															typeDraft === 'person' ? 'residence'
+															: typeDraft === 'historic_event' ? 'event_site'
+															: 'hq';
+														const ensureOrUpdatePrimary = (patch: Partial<{ raw: string; role: LocationRole; confirmed: boolean }>) => {
+															if (primaryRow) {
+																setLocationRowsDraft((rows) => rows.map((r) => (r.key === primaryRow.key ? { ...r, ...patch } : r)));
+															} else {
+																setLocationRowsDraft((rows) => [
+																	{
+																		key: `new-${crypto.randomUUID()}`,
+																		id: null,
+																		raw: patch.raw ?? '',
+																		role: patch.role ?? defaultRole,
+																		confirmed: patch.confirmed ?? true,
+																		deleted: false,
+																	},
+																	...rows,
+																]);
+															}
+														};
+														return (
+															<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
+																<span
+																	aria-hidden
+																	className='opacity-75'>
+																	📍
+																</span>
+																<input
+																	aria-label='Primary location'
+																	value={primaryRow ? primaryRow.raw : ''}
+																	onChange={(e) => ensureOrUpdatePrimary({ raw: e.target.value })}
+																	placeholder='Location (e.g. City, ST or street address)…'
+																	className='min-w-[15rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs'
+																/>
+																<select
+																	aria-label='Location role'
+																	value={primaryRow ? primaryRow.role : defaultRole}
+																	onChange={(e) => ensureOrUpdatePrimary({ role: e.target.value as LocationRole })}
+																	className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																	{LOCATION_ROLES.map((r) => (
+																		<option
+																			key={r}
+																			value={r}>
+																			{r.replace(/_/g, ' ')}
+																		</option>
+																	))}
+																</select>
+																<label className='flex items-center gap-1 text-[11px] opacity-85'>
+																	<input
+																		type='checkbox'
+																		checked={primaryRow ? primaryRow.confirmed : true}
+																		onChange={(e) => ensureOrUpdatePrimary({ confirmed: e.target.checked })}
+																	/>
+																	Confirmed
+																</label>
+																{primaryRow ?
+																	<button
+																		type='button'
+																		title='Remove this location'
+																		onClick={() => setLocationRowsDraft((rows) => rows.map((r) => (r.key === primaryRow.key ? { ...r, deleted: true } : r)))}
+																		className='cursor-pointer rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'>
+																		Remove
+																	</button>
+																:	null}
+																{activeRows.length > 1 ?
+																	<span className='text-[11px] opacity-65'>(+{activeRows.length - 1} more below)</span>
+																:	null}
+															</div>
+														);
+													})()
+												:	(() => {
+														const primary = detail.profile.primaryLocation;
+														const primaryCoords = getProfilePrimaryCoords(detail);
+														if (!primary && !primaryCoords) return null;
+														const match =
+															primary ? detail.locations.find((l) => l.raw === primary) || detail.locations.find((l) => primary.includes(l.raw) || l.raw.includes(primary)) : null;
+														const isConfirmedResidence = match?.role === 'residence' && Boolean(match.confirmed);
+														const isConfirmedHq = match?.role === 'hq' && Boolean(match.confirmed);
+														const mapsOpts = {
+															name: detail.profile.name,
+															address: primary || match?.raw || null,
+															lat: primaryCoords?.lat,
+															lon: primaryCoords?.lon,
+														};
+														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+														return (
+															<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs opacity-90'>
+																{primary ?
+																	<span className='opacity-90'>
+																		📍 <strong>{primary}</strong>
+																		{detail.locations.length > 1 ? ` (+${detail.locations.length - 1} more location${detail.locations.length === 2 ? '' : 's'})` : ''}
+																	</span>
+																:	null}
+																{isConfirmedResidence ?
+																	<span
+																		className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'
+																		title='Residence confirmed from strong evidence'>
+																		Residence · confirmed
+																	</span>
+																: isConfirmedHq ?
+																	<span className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'>
+																		HQ · confirmed
+																	</span>
+																: match?.role && match.role !== 'associated' ?
+																	<span className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[10px] uppercase opacity-70'>
+																		{match.role.replace(/_/g, ' ')}
+																	</span>
+																:	null}
+																{mapsUrl ?
+																	<GoogleMapsLink
+																		opts={mapsOpts}
+																		href={mapsUrl}
+																		title='Open in Google Maps'
+																		className='inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 transition hover:bg-sky-500/25 dark:text-sky-200'>
+																		<span>🗺️ Google Maps</span>
+																		{primaryCoords ?
+																			<span className='font-mono opacity-80'>
+																				({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
+																			</span>
+																		:	null}
+																		<span aria-hidden>↗</span>
+																	</GoogleMapsLink>
+																:	null}
+															</div>
+														);
+													})()
+												}
+												{(() => {
+													const ar = (
+														detail.profile.metadata as
+															| {
+																	autoResearch?: {
+																		status?: string;
+																		model?: string | null;
+																		currentStep?: string | null;
+																		stepNumber?: number | null;
+																		totalSteps?: number | null;
+																		stages?: {
+																			localValidation?: { rssEventsLinked?: number; duplicateAlignments?: number };
+																			internetCrawl?: { urlsCrawled?: number; pdfsExtracted?: number; dataLayersFound?: number; milestonesAdded?: number };
+																			entitiesDiscovered?: { matchedUpdated?: number; created?: number };
+																		};
+																		error?: string | null;
+																	};
+															  }
+															| undefined
+													)?.autoResearch;
+													if (!ar?.status) return null;
+													if (ar.status === 'running') {
+														return (
+															<div className='mt-1.5 flex flex-wrap items-center gap-2 rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200'>
+																<span className='inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400' />
+																{ar.stepNumber && ar.totalSteps ?
+																	<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-100'>
+																		Step {ar.stepNumber}/{ar.totalSteps}
+																	</span>
+																:	null}
+																<span>
+																	Auto-research running{ar.model ? ` (${ar.model})` : ' (auto)'}
+																	{ar.currentStep ? ` — ${ar.currentStep}…` : ' — local validation · APIs/RSS · web/PDF/data-layer crawl · entity discovery…'}
+																</span>
+															</div>
+														);
+													}
+													if (ar.status === 'completed' && ar.stages) {
+														const ic = ar.stages.internetCrawl;
+														const ed = ar.stages.entitiesDiscovered;
+														const lv = ar.stages.localValidation;
+														return (
+															<div className='mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-200/90'>
+																<span className='font-semibold'>Auto-research{ar.model ? ` (${ar.model})` : ''}:</span>
+																<span>{ic?.urlsCrawled ?? 0} web/data crawled</span>
+																{(ic?.pdfsExtracted ?? 0) > 0 ?
+																	<span>· {ic?.pdfsExtracted} PDFs</span>
+																:	null}
+																{(ic?.dataLayersFound ?? 0) > 0 ?
+																	<span>· {ic?.dataLayersFound} data layers</span>
+																:	null}
+																<span>· +{ic?.milestonesAdded ?? 0} milestones</span>
+																<span>
+																	· {ed?.created ?? 0} new / {ed?.matchedUpdated ?? 0} updated entities
+																</span>
+																{(lv?.rssEventsLinked ?? 0) > 0 ?
+																	<span>· {lv?.rssEventsLinked} RSS events linked</span>
+																:	null}
+															</div>
+														);
+													}
+													return null;
+												})()}
+												{profileEditing ?
+													<div className='mt-2'>
+														<textarea
+															value={summaryDraft}
+															onChange={(e) => setSummaryDraft(e.target.value)}
+															rows={10}
+															placeholder='Profile summary / research notes…'
+															className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-2 text-xs leading-relaxed'
+														/>
+													</div>
+												:	<div className='mt-1'>
+														{detail.profile.summary ?
+															<ProfileSummaryText
+																text={detail.profile.summary}
+																sourceDate={detail.profile.startDate}
+																eventTitle={detail.profile.name}
+																ensureEventTimeline={detail.profile.profileType === 'historic_event'}
+																eventLinks={detail.profile.profileType === 'historic_event' ? overviewEventLinks : null}
+																relatedProfileLinks={overviewRelatedProfileLinks}
+																onOpenProfile={jumpToProfile}
+															/>
+														:	<p className='m-0 text-xs italic opacity-60'>No summary yet.</p>}
+													</div>
+												}
+											</div>
+											<div className='flex flex-wrap items-center gap-2'>
+												{profileEditing ?
+													<>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile || !nameDraft.trim()}
+															onClick={() => void handleApplyProfileEdit()}
+															className='cursor-pointer rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-500/25 disabled:opacity-50 dark:text-emerald-200'>
+															{savingCore ? 'Applying…' : 'Apply'}
+														</button>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={cancelProfileEdit}
+															className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
+															Cancel
+														</button>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={() => {
+																setDeleteConfirmOpen((open) => !open);
+																setDeleteConfirmName('');
+																setError(null);
+															}}
+															className='cursor-pointer rounded-md border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300'
+															title='Permanently delete this profile and its linked rows'>
+															Delete…
+														</button>
+													</>
+												:	<>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={beginProfileEdit}
+															className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'
+															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
+															{savingCore ? 'Applying…' : 'Edit'}
+														</button>
+														<button
+															type='button'
+															onClick={() => {
+																setMergePanelOpen((open) => !open);
+																setMergeConflictWarning(null);
+																setMergeForce(false);
+																setError(null);
+															}}
+															className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-semibold ${
+																mergePanelOpen ?
+																	'border-[#F97316] bg-[#F97316]/15 text-[#F97316]'
+																:	'border-[var(--app-border)] bg-[var(--app-bg)] hover:bg-[var(--app-surface-hover)]'
+															}`}
+															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
+															Merge…
+														</button>
+													</>
+												}
+												<button
+													type='button'
+													disabled={enriching || profileEditing}
+													onClick={() => void handleEnrichProfile()}
+													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+													className='cursor-pointer rounded-md border border-[#F97316]/50 bg-[#F97316]/15 px-2.5 py-1.5 text-xs font-semibold text-[#F97316] hover:bg-[#F97316]/25 disabled:opacity-50'>
+													{enriching ? 'Researching…' : 'Research & Fill Details'}
+												</button>
+											</div>
+											{!profileEditing && mergePanelOpen ?
+												<div className='mt-2 w-full rounded-lg border border-[#F97316]/40 bg-[var(--app-bg)] p-3 text-xs'>
+													<div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
+														<p className='m-0 font-semibold'>Merge two profiles</p>
+														<button
+															type='button'
+															onClick={() => {
+																setMergePanelOpen(false);
+																setMergeTarget(null);
+																setMergeSearch('');
+																setMergeForce(false);
+																setMergeConflictWarning(null);
+															}}
+															className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-0.5 text-[11px] opacity-80 hover:opacity-100'>
+															Close
+														</button>
+													</div>
+													<div className='relative mb-2.5'>
+														<input
+															value={mergeSearch}
+															onChange={(e) => {
+																setMergeSearch(e.target.value);
+																if (mergeTarget && e.target.value !== mergeTarget.name) {
+																	setMergeTarget(null);
+																	setMergeConflictWarning(null);
+																	setMergeForce(false);
+																}
+																setMergeSearchOpen(true);
+															}}
+															onFocus={() => {
+																if (mergeHits.length > 0) setMergeSearchOpen(true);
+															}}
+															placeholder='Search for the second profile to merge (name or slug)…'
+															autoComplete='off'
+															disabled={mergingProfiles}
+															className='w-full rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs'
+														/>
+														{mergeSearchOpen && !mergeTarget && mergeHits.length > 0 ?
+															<ul className='absolute z-30 m-0 mt-1 max-h-56 w-full list-none overflow-auto rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] p-0 shadow-lg'>
+																{mergeHits.map((hit) => (
+																	<li key={hit.id}>
+																		<button
+																			type='button'
+																			onClick={() => {
+																				setMergeTarget(hit);
+																				setMergeSearch(hit.name);
+																				setMergeHits([]);
+																				setMergeSearchOpen(false);
+																				setMergeConflictWarning(null);
+																				setMergeForce(false);
+																			}}
+																			className='flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 border-0 border-b border-[var(--app-border)] bg-transparent px-2.5 py-1.5 text-left text-xs hover:bg-[var(--app-surface-hover)]'>
+																			<span className='min-w-0 flex-1'>
+																				<span className='font-semibold'>{hit.name}</span>
+																				<span className='ml-1.5 font-mono text-[10px] opacity-60'>{hit.slug}</span>
+																				{hit.primaryLocation ?
+																					<span className='ml-1.5 text-[10px] opacity-65'>📍 {hit.primaryLocation}</span>
+																				:	null}
+																			</span>
+																			<span className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[hit.profileType].badge}`}>
+																				{TYPE_META[hit.profileType].label}
+																			</span>
+																		</button>
+																	</li>
+																))}
+															</ul>
+														:	null}
+													</div>
+													{mergeTarget ?
+														(() => {
+															const keepCard =
+																mergeDirection === 'absorb_into_current' ?
+																	{ name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType }
+																:	{ name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType };
+															const absorbCard =
+																mergeDirection === 'absorb_into_current' ?
+																	{ name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType }
+																:	{ name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType };
+															return (
+																<div className='space-y-2.5'>
+																	<div className='grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-center'>
+																		<div className='rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2'>
+																			<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>Keep (surviving profile)</div>
+																			<div className='mt-0.5 flex flex-wrap items-center gap-1.5'>
+																				<span className='font-semibold'>{keepCard.name}</span>
+																				<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[keepCard.type].badge}`}>{TYPE_META[keepCard.type].label}</span>
+																			</div>
+																			<div className='mt-0.5 font-mono text-[10px] opacity-65'>{keepCard.slug}</div>
+																		</div>
+																		<button
+																			type='button'
+																			disabled={mergingProfiles}
+																			onClick={() => setMergeDirection((d) => (d === 'absorb_into_current' ? 'merge_current_into_target' : 'absorb_into_current'))}
+																			title='Swap which profile is kept and which is absorbed'
+																			className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'>
+																			Swap ⇄
+																		</button>
+																		<div className='rounded border border-rose-500/35 bg-rose-500/10 px-2.5 py-2'>
+																			<div className='text-[10px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300'>Absorb &amp; remove</div>
+																			<div className='mt-0.5 flex flex-wrap items-center gap-1.5'>
+																				<span className='font-semibold'>{absorbCard.name}</span>
+																				<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[absorbCard.type].badge}`}>{TYPE_META[absorbCard.type].label}</span>
+																			</div>
+																			<div className='mt-0.5 font-mono text-[10px] opacity-65'>{absorbCard.slug}</div>
+																		</div>
+																	</div>
+																	<p className='m-0 text-[11px] opacity-75'>
+																		All aliases, identifiers, locations, connected profiles, timeline entries, and unique overview text from <strong>{absorbCard.name}</strong> will
+																		be consolidated onto <strong>{keepCard.name}</strong>. This cannot be undone.
+																	</p>
+																	{mergeConflictWarning ?
+																		<div className='rounded border border-amber-500/50 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-200'>
+																			<p className='m-0 mb-1.5'>{mergeConflictWarning}</p>
+																			<label className='flex cursor-pointer items-center gap-1.5 font-semibold'>
+																				<input
+																					type='checkbox'
+																					checked={mergeForce}
+																					onChange={(e) => setMergeForce(e.target.checked)}
+																				/>
+																				Force merge anyway (keep both profiles&apos; identifiers on {keepCard.name})
+																			</label>
+																		</div>
+																	:	null}
+																	<div className='flex flex-wrap items-center gap-2'>
+																		<button
+																			type='button'
+																			disabled={mergingProfiles || (Boolean(mergeConflictWarning) && !mergeForce)}
+																			onClick={() => void handleManualMergeSubmit()}
+																			className='cursor-pointer rounded-md border-none bg-[#F97316] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ea6a0f] disabled:opacity-50'>
+																			{mergingProfiles ? 'Merging…' : `Merge "${absorbCard.name}" into "${keepCard.name}"`}
+																		</button>
+																		<button
+																			type='button'
+																			disabled={mergingProfiles}
+																			onClick={() => {
+																				setMergeTarget(null);
+																				setMergeSearch('');
+																				setMergeForce(false);
+																				setMergeConflictWarning(null);
+																			}}
+																			className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
+																			Pick another
+																		</button>
+																	</div>
+																</div>
+															);
+														})()
+													:	<p className='m-0 text-[11px] opacity-65'>
+															Type at least 2 characters to find another profile to combine with <strong>{detail.profile.name}</strong>.
+														</p>
+													}
+												</div>
+											:	null}
+											{profileEditing && deleteConfirmOpen ?
+												<div className='mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs'>
+													<p className='m-0 mb-1.5 font-semibold text-rose-800 dark:text-rose-200'>Delete “{detail.profile.name}”? This cannot be undone.</p>
+													<p className='m-0 mb-2 opacity-80'>
+														Removes the card and cascaded aliases, identifiers, locations, links, timeline rows, and alignments. Type the full name to confirm.
+													</p>
+													<div className='flex flex-wrap items-center gap-2'>
+														<input
+															value={deleteConfirmName}
+															onChange={(e) => setDeleteConfirmName(e.target.value)}
+															placeholder={detail.profile.name}
+															autoComplete='off'
+															disabled={deletingProfile}
+															className='min-w-[14rem] flex-1 rounded border border-rose-500/40 bg-[var(--app-bg)] px-2 py-1.5 text-xs'
+														/>
+														<button
+															type='button'
+															disabled={deletingProfile || deleteConfirmName.trim().toLowerCase() !== detail.profile.name.trim().toLowerCase()}
+															onClick={() => void handleDeleteProfile()}
+															className='cursor-pointer rounded-md border-none bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50'>
+															{deletingProfile ? 'Deleting…' : 'Delete permanently'}
+														</button>
+														<button
+															type='button'
+															disabled={deletingProfile}
+															onClick={() => {
+																setDeleteConfirmOpen(false);
+																setDeleteConfirmName('');
+															}}
+															className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
+															Keep
+														</button>
+													</div>
+												</div>
+											:	null}
+										</div>
+										{(
+											(detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') &&
+											resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers)
+										) ?
+											<FinraDisclosuresPanel
+												data={finraDisclosures}
+												loading={loadingFinraDisclosures}
+												error={finraDisclosuresError}
+											/>
+										:	null}
+										{lastEnrichReport && lastEnrichReport.profileId === detail.profile.id ?
+											<div className='mt-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-2.5 text-xs'>
+												<div className='flex flex-wrap items-center justify-between gap-2 font-semibold'>
+													<span>
+														Enrichment results ({lastEnrichReport.durationMs}ms): {lastEnrichReport.validatedSources} validated · {lastEnrichReport.heldNameOnlyNotes} name-only
+														note(s) held back
+													</span>
+													<button
+														type='button'
+														onClick={() => setLastEnrichReport(null)}
+														className='cursor-pointer border-0 bg-transparent text-[11px] opacity-65 hover:opacity-100'>
+														Dismiss
+													</button>
+												</div>
+												<div className='mt-1.5 space-y-1'>
+													{lastEnrichReport.outcomes.map((o, idx) => (
+														<div
+															key={idx}
+															className='flex flex-wrap items-center gap-1.5 text-[11px]'>
+															<span className='rounded bg-[var(--app-surface)] px-1.5 py-0.5 font-mono text-[10px]'>{o.source}</span>
+															<span
+																className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+																	o.status === 'merged' ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+																	: o.status === 'name_only_note' ? 'bg-amber-500/15 text-amber-900 dark:text-amber-200'
+																	: 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300'
+																}`}>
+																{o.status === 'name_only_note' ? 'held: name-only note' : o.status}
+															</span>
+															{o.candidateTitle ?
+																<span className='font-medium'>{o.candidateTitle}</span>
+															:	null}
+															{o.note ?
+																<span className='opacity-75'>— {o.note}</span>
 															:	null}
 														</div>
+													))}
+												</div>
+											</div>
+										:	null}
+
+										{/* Tabs — omit zero-count Timeline / Alignments */}
+										<div className='mt-3 mb-4 flex flex-wrap gap-2 border-b border-[var(--app-border)] pb-2'>
+											{(
+												[
+													{
+														id: 'overview' as const,
+														label: `Overview & Links (${detail.counts.links})`,
+														show: true,
+													},
+													{
+														id: 'timeline' as const,
+														label: `Timeline (${(timeline && timeline.profile.id === detail.profile.id ? timeline.totalEntries : detail.counts.timelineEntries).toLocaleString()})`,
+														show: detail.counts.timelineEntries > 0,
+													},
+													{
+														id: 'alignments' as const,
+														label: `Possible Alignments (${detail.counts.alignments})`,
+														show: detail.counts.alignments > 0,
+													},
+												] as const
+											)
+												.filter((t) => t.show)
+												.map((t) => (
+													<button
+														key={t.id}
+														type='button'
+														onClick={() => setProfileTab(t.id)}
+														className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-semibold ${
+															profileTab === t.id ? 'border-[#F97316] bg-[#F97316] text-white' : 'border-[var(--app-border)] bg-[var(--app-bg)] hover:bg-[var(--app-surface-hover)]'
+														}`}>
+														{t.label}
+													</button>
+												))}
+										</div>
+
+										{/* TAB 1: Overview & Links */}
+										{profileTab === 'overview' ?
+											<div className='space-y-4'>
+												{(() => {
+													const meta = detail.profile.metadata || {};
+													const detailRows = ENRICHED_DETAIL_FIELDS.map(({ key, label }) => {
+														// Net worth / unstructured family / political party hidden from UI.
+														if (key === 'netWorth' || key === 'familyAndRelatives' || key === 'politicalParty') return null;
+														const raw = meta[key];
+														if (raw == null || raw === '') return null;
+														const text = Array.isArray(raw) ? raw.map(String).filter(Boolean).join(' · ') : String(raw).trim();
+														if (!text) return null;
+														const currencyNote = getFinancialCurrencyNote(key, text);
+														return { key, label, text, currencyNote };
+													}).filter((x): x is { key: string; label: string; text: string; currencyNote: string | null } => x !== null);
+													const militaryRows = detailRows.filter((r) => MILITARY_DETAIL_KEYS.has(r.key));
+													const knownForRow = detailRows.find((r) => r.key === 'knownFor') || null;
+													const notableWorksRow = detailRows.find((r) => r.key === 'notableWorks') || null;
+													const titleRow = detailRows.find((r) => r.key === 'title') || null;
+													const occupationRow = detailRows.find((r) => r.key === 'occupation') || null;
+													const titleOccupationRow =
+														titleRow || occupationRow ?
+															{
+																key: 'titleOccupation',
+																title: titleRow?.text || null,
+																occupation: occupationRow?.text || null,
+															}
+														:	null;
+													const highlightParts = [knownForRow?.text, notableWorksRow?.text].filter(Boolean) as string[];
+													const highlightRow =
+														highlightParts.length > 0 ?
+															{
+																key: 'knownForNotableWorks',
+																label:
+																	knownForRow && notableWorksRow ? 'Known For / Notable Works'
+																	: knownForRow ? 'Known For'
+																	: 'Notable Works',
+																text: highlightParts.join(' · '),
+															}
+														:	null;
+													// Family only when linked profiles exist (clickable names) — never bare Wikipedia prose.
+													const familyPeers = detail.links
+														.map((l) => {
+															const outbound = l.fromProfileId === detail.profile.id;
+															const peerId = outbound ? l.toProfileId : l.fromProfileId;
+															const peerName = outbound ? l.toName : l.fromName;
+															const peerType = outbound ? l.toType : l.fromType;
+															if (l.relationType !== 'family_or_associate') return null;
+															if (peerType && peerType !== 'person') return null;
+															if (!peerId || !peerName) return null;
+															const peerGender: PersonGender | null = l.peerGender === 'female' || l.peerGender === 'male' ? l.peerGender : null;
+															const rawRole = l.roleLabel || null;
+															// Outbound links name the subject's kinship to the peer ("father of …");
+															// invert so the peer is labeled from the open profile's point of view.
+															const role = outbound && rawRole ? invertFamilyRoleForOutbound(rawRole, peerGender) || rawRole : rawRole;
+															const peer: FamilyRelativePeer = {
+																id: peerId,
+																name: peerName,
+																role,
+																startDate: l.peerStartDate ?? null,
+																endDate: l.peerEndDate ?? null,
+																gender: peerGender,
+															};
+															return peer;
+														})
+														.filter((x): x is FamilyRelativePeer => x !== null)
+														.filter((peer, i, arr) => arr.findIndex((p) => p.id === peer.id) === i);
+													// Ownership / Group ASCII: parent root + subsidiaries only (hide solo-root shells).
+													const ownershipGroup = hasOwnershipRelations(detail.ownershipGroup) ? detail.ownershipGroup : null;
+													const occupationOrgPeers = detail.links
+														.map((l) => {
+															if (!OCCUPATION_LINK_RELATIONS.has(l.relationType)) return null;
+															const outbound = l.fromProfileId === detail.profile.id;
+															const peerId = outbound ? l.toProfileId : l.fromProfileId;
+															const peerName = outbound ? l.toName : l.fromName;
+															const peerType = outbound ? l.toType : l.fromType;
+															if (!peerId || !peerName) return null;
+															if (
+																peerType &&
+																peerType !== 'firm' &&
+																peerType !== 'nonprofit' &&
+																peerType !== 'education' &&
+																peerType !== 'medical_hospital' &&
+																peerType !== 'government'
+															) {
+																return null;
+															}
+															return { id: peerId, name: peerName };
+														})
+														.filter((x): x is OccupationOrgPeer => x !== null)
+														.filter((peer, i, arr) => arr.findIndex((p) => p.id === peer.id) === i);
+													const generalRows = detailRows.filter(
+														(r) => !MILITARY_DETAIL_KEYS.has(r.key) && r.key !== 'knownFor' && r.key !== 'notableWorks' && r.key !== 'title' && r.key !== 'occupation',
 													);
-												})()
-											: (() => {
-													const primary = detail.profile.primaryLocation;
-													const primaryCoords = getProfilePrimaryCoords(detail);
-													if (!primary && !primaryCoords) return null;
-													const match = primary
-														? detail.locations.find((l) => l.raw === primary) ||
-															detail.locations.find((l) => primary.includes(l.raw) || l.raw.includes(primary))
-														: null;
-													const isConfirmedResidence = match?.role === 'residence' && Boolean(match.confirmed);
-													const isConfirmedHq = match?.role === 'hq' && Boolean(match.confirmed);
-													const mapsOpts = {
-														name: detail.profile.name,
-														address: primary || match?.raw || null,
-														lat: primaryCoords?.lat,
-														lon: primaryCoords?.lon,
-													};
-													const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+													// identifyingKeywords / citizenship / netWorth / familyAndRelatives stay in metadata
+													// FINRA/SEC/Wikipedia deep links live in the Sources & Identifiers card below.
+													if (!generalRows.length && !militaryRows.length && !highlightRow && !titleOccupationRow && !familyPeers.length && !ownershipGroup) {
+														return null;
+													}
 													return (
-														<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs opacity-90'>
-															{primary ?
-																<span className='opacity-90'>
-																	📍 <strong>{primary}</strong>
-																	{detail.locations.length > 1 ? ` (+${detail.locations.length - 1} more location${detail.locations.length === 2 ? '' : 's'})` : ''}
-																</span>
+														<div className='space-y-3'>
+															{generalRows.length > 0 || highlightRow || titleOccupationRow || familyPeers.length > 0 || ownershipGroup ?
+																(() => {
+																	const compactRows = generalRows.filter((r) => !isFullWidthDetailCard(r.key, r.text));
+																	const wideRows = generalRows.filter((r) => isFullWidthDetailCard(r.key, r.text));
+																	return (
+																		<div className='grid min-w-0 gap-2 text-[11px] sm:grid-cols-2 lg:grid-cols-3'>
+																			{titleOccupationRow ?
+																				<div className={`col-span-full min-w-0 rounded border px-2.5 py-2 ${enrichedDetailCardClass('title')}`}>
+																					{titleOccupationRow.title ?
+																						<div>
+																							<div className='text-[10px] font-semibold uppercase opacity-65'>Title</div>
+																							<div className='mt-0.5 break-words leading-snug'>{titleOccupationRow.title}</div>
+																						</div>
+																					:	null}
+																					{titleOccupationRow.occupation ?
+																						<div className={titleOccupationRow.title ? 'mt-2' : undefined}>
+																							<div className='text-[10px] font-semibold uppercase opacity-65'>Occupation</div>
+																							<div className='mt-0.5 break-words leading-snug'>
+																								{renderClickableOccupation(titleOccupationRow.occupation, occupationOrgPeers, jumpToProfile)}
+																							</div>
+																						</div>
+																					:	null}
+																				</div>
+																			:	null}
+																			{compactRows.map((row) => (
+																				<div
+																					key={row.key}
+																					className={`min-w-0 overflow-hidden rounded border px-2.5 py-1.5 ${enrichedDetailCardClass(row.key)}`}>
+																					<div className='text-[10px] font-semibold uppercase opacity-65'>{row.label}</div>
+																					<div className='mt-0.5 break-words [overflow-wrap:anywhere] leading-snug'>{row.text}</div>
+																					{row.currencyNote ?
+																						<div className='mt-0.5 text-[10px] opacity-70'>{row.currencyNote}</div>
+																					:	null}
+																				</div>
+																			))}
+																			{wideRows.map((row) => (
+																				<div
+																					key={row.key}
+																					className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass(row.key)}`}>
+																					<div className='text-[10px] font-semibold uppercase opacity-65'>{row.label}</div>
+																					<div className='mt-0.5 break-words [overflow-wrap:anywhere] leading-snug'>{row.text}</div>
+																					{row.currencyNote ?
+																						<div className='mt-0.5 text-[10px] opacity-70'>{row.currencyNote}</div>
+																					:	null}
+																				</div>
+																			))}
+																			{familyPeers.length > 0 ?
+																				<div className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass('familyAndRelatives')}`}>
+																					<div className='text-[10px] font-semibold uppercase opacity-65'>Family / Relatives</div>
+																					<FamilyRelativesTree
+																						peers={familyPeers}
+																						onJump={jumpToProfile}
+																						subject={{
+																							id: detail.profile.id,
+																							name: detail.profile.name,
+																							startDate: detail.profile.startDate,
+																							endDate: detail.profile.endDate,
+																						}}
+																					/>
+																				</div>
+																			:	null}
+																			{ownershipGroup ?
+																				<div className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass('ownershipHierarchy')}`}>
+																					<div className='text-[10px] font-semibold uppercase opacity-65'>Ownership / Group</div>
+																					<FirmOwnershipTree
+																						group={ownershipGroup}
+																						onJump={jumpToProfile}
+																					/>
+																				</div>
+																			:	null}
+																			{highlightRow ?
+																				<div
+																					key={highlightRow.key}
+																					className={`col-span-full rounded border px-2.5 py-2 ${enrichedDetailCardClass('knownFor')}`}>
+																					<div className='text-[10px] font-semibold uppercase opacity-65'>{highlightRow.label}</div>
+																					<div className='mt-0.5 break-words leading-snug'>{highlightRow.text}</div>
+																				</div>
+																			:	null}
+																		</div>
+																	);
+																})()
 															:	null}
-															{isConfirmedResidence ?
-																<span
-																	className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'
-																	title='Residence confirmed from strong evidence'>
-																	Residence · confirmed
-																</span>
-															: isConfirmedHq ?
-																<span className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'>
-																	HQ · confirmed
-																</span>
-															: match?.role && match.role !== 'associated' ?
-																<span className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[10px] uppercase opacity-70'>
-																	{match.role.replace(/_/g, ' ')}
-																</span>
-															:	null}
-															{mapsUrl ?
-																<GoogleMapsLink
-																	opts={mapsOpts}
-																	href={mapsUrl}
-																	title='Open in Google Maps'
-																	className='inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 transition hover:bg-sky-500/25 dark:text-sky-200'>
-																	<span>🗺️ Google Maps</span>
-																	{primaryCoords ?
-																		<span className='font-mono opacity-80'>
-																			({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
+
+															{militaryRows.length > 0 ?
+																<div className='rounded-lg border border-emerald-700/45 bg-gradient-to-br from-emerald-950/50 via-slate-900/40 to-emerald-900/30 p-4 shadow-sm'>
+																	<div className='mb-2.5 flex flex-wrap items-center gap-2'>
+																		<span className='rounded bg-emerald-600/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200'>Military Service</span>
+																		<span className='text-[10px] opacity-60'>
+																			{militaryRows.length} field{militaryRows.length === 1 ? '' : 's'}
 																		</span>
-																	:	null}
-																	<span aria-hidden>↗</span>
-																</GoogleMapsLink>
+																	</div>
+																	<div className='grid gap-2.5 text-[12px] sm:grid-cols-2 lg:grid-cols-3'>
+																		{militaryRows.map((row) => (
+																			<div
+																				key={row.key}
+																				className={`rounded-md border px-3 py-2.5 ${
+																					row.key === 'battlesWars' || row.key === 'militaryCommands' ? 'sm:col-span-2 lg:col-span-3' : ''
+																				} border-emerald-600/35 bg-emerald-950/40`}>
+																				<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-300/80'>{row.label}</div>
+																				<div className='mt-1 break-words leading-snug text-emerald-50'>{row.text}</div>
+																			</div>
+																		))}
+																	</div>
+																</div>
 															:	null}
 														</div>
 													);
 												})()}
-											{(() => {
-												const ar = (
-													detail.profile.metadata as {
-														autoResearch?: {
-															status?: string;
-															model?: string | null;
-															currentStep?: string | null;
-															stepNumber?: number | null;
-															totalSteps?: number | null;
-															stages?: {
-																localValidation?: { rssEventsLinked?: number; duplicateAlignments?: number };
-																internetCrawl?: { urlsCrawled?: number; pdfsExtracted?: number; dataLayersFound?: number; milestonesAdded?: number };
-																entitiesDiscovered?: { matchedUpdated?: number; created?: number };
-															};
-															error?: string | null;
-														};
-													} | undefined
-												)?.autoResearch;
-												if (!ar?.status) return null;
-												if (ar.status === 'running') {
-													return (
-														<div className='mt-1.5 flex flex-wrap items-center gap-2 rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200'>
-															<span className='inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400' />
-															{ar.stepNumber && ar.totalSteps ?
-																<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-100'>
-																	Step {ar.stepNumber}/{ar.totalSteps}
-																</span>
-															:	null}
-															<span>
-																Auto-research running{ar.model ? ` (${ar.model})` : ' (auto)'}
-																{ar.currentStep ? ` — ${ar.currentStep}…` : ' — local validation · APIs/RSS · web/PDF/data-layer crawl · entity discovery…'}
-															</span>
-														</div>
-													);
-												}
-												if (ar.status === 'completed' && ar.stages) {
-													const ic = ar.stages.internetCrawl;
-													const ed = ar.stages.entitiesDiscovered;
-													const lv = ar.stages.localValidation;
-													return (
-														<div className='mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-200/90'>
-															<span className='font-semibold'>Auto-research{ar.model ? ` (${ar.model})` : ''}:</span>
-															<span>{ic?.urlsCrawled ?? 0} web/data crawled</span>
-															{(ic?.pdfsExtracted ?? 0) > 0 ? <span>· {ic?.pdfsExtracted} PDFs</span> : null}
-															{(ic?.dataLayersFound ?? 0) > 0 ? <span>· {ic?.dataLayersFound} data layers</span> : null}
-															<span>· +{ic?.milestonesAdded ?? 0} milestones</span>
-															<span>· {ed?.created ?? 0} new / {ed?.matchedUpdated ?? 0} updated entities</span>
-															{(lv?.rssEventsLinked ?? 0) > 0 ? <span>· {lv?.rssEventsLinked} RSS events linked</span> : null}
-														</div>
-													);
-												}
-												return null;
-											})()}
-											{profileEditing ?
-												<div className='mt-2'>
-													<textarea
-														value={summaryDraft}
-														onChange={(e) => setSummaryDraft(e.target.value)}
-														rows={10}
-														placeholder='Profile summary / research notes…'
-														className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-2 text-xs leading-relaxed'
-													/>
-												</div>
-											:	<div className='mt-1'>
-													{detail.profile.summary ?
-														<ProfileSummaryText
-															text={detail.profile.summary}
-															sourceDate={detail.profile.startDate}
-															eventTitle={detail.profile.name}
-															ensureEventTimeline={detail.profile.profileType === 'historic_event'}
-															eventLinks={
-																detail.profile.profileType === 'historic_event' ? overviewEventLinks : null
-															}
-															relatedProfileLinks={overviewRelatedProfileLinks}
-															onOpenProfile={jumpToProfile}
-														/>
-													:	<p className='m-0 text-xs italic opacity-60'>No summary yet.</p>}
-												</div>
-											}
-										</div>
-										<div className='flex flex-wrap items-center gap-2'>
-											{profileEditing ?
-												<>
-													<button
-														type='button'
-														disabled={savingCore || deletingProfile || !nameDraft.trim()}
-														onClick={() => void handleApplyProfileEdit()}
-														className='cursor-pointer rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-500/25 disabled:opacity-50 dark:text-emerald-200'>
-														{savingCore ? 'Applying…' : 'Apply'}
-													</button>
-													<button
-														type='button'
-														disabled={savingCore || deletingProfile}
-														onClick={cancelProfileEdit}
-														className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
-														Cancel
-													</button>
-													<button
-														type='button'
-														disabled={savingCore || deletingProfile}
-														onClick={() => {
-															setDeleteConfirmOpen((open) => !open);
-															setDeleteConfirmName('');
-															setError(null);
-														}}
-														className='cursor-pointer rounded-md border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300'
-														title='Permanently delete this profile and its linked rows'>
-														Delete…
-													</button>
-												</>
-											:	<>
-													<button
-														type='button'
-														disabled={savingCore || deletingProfile}
-														onClick={beginProfileEdit}
-														className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'
-														title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
-														{savingCore ? 'Applying…' : 'Edit'}
-													</button>
-													<button
-														type='button'
-														onClick={() => {
-															setMergePanelOpen((open) => !open);
-															setMergeConflictWarning(null);
-															setMergeForce(false);
-															setError(null);
-														}}
-														className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-semibold ${
-															mergePanelOpen
-																? 'border-[#F97316] bg-[#F97316]/15 text-[#F97316]'
-																: 'border-[var(--app-border)] bg-[var(--app-bg)] hover:bg-[var(--app-surface-hover)]'
-														}`}
-														title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
-														Merge…
-													</button>
-												</>
-											}
-											<button
-												type='button'
-												disabled={enriching || profileEditing}
-												onClick={() => void handleEnrichProfile()}
-												title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
-												className='cursor-pointer rounded-md border border-[#F97316]/50 bg-[#F97316]/15 px-2.5 py-1.5 text-xs font-semibold text-[#F97316] hover:bg-[#F97316]/25 disabled:opacity-50'>
-												{enriching ? 'Researching…' : 'Research & Fill Details'}
-											</button>
-										</div>
-										{!profileEditing && mergePanelOpen ?
-											<div className='mt-2 w-full rounded-lg border border-[#F97316]/40 bg-[var(--app-bg)] p-3 text-xs'>
-												<div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
-													<p className='m-0 font-semibold'>Merge two profiles</p>
-													<button
-														type='button'
-														onClick={() => {
-															setMergePanelOpen(false);
-															setMergeTarget(null);
-															setMergeSearch('');
-															setMergeForce(false);
-															setMergeConflictWarning(null);
-														}}
-														className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-0.5 text-[11px] opacity-80 hover:opacity-100'>
-														Close
-													</button>
-												</div>
-												<div className='relative mb-2.5'>
-													<input
-														value={mergeSearch}
-														onChange={(e) => {
-															setMergeSearch(e.target.value);
-															if (mergeTarget && e.target.value !== mergeTarget.name) {
-																setMergeTarget(null);
-																setMergeConflictWarning(null);
-																setMergeForce(false);
-															}
-															setMergeSearchOpen(true);
-														}}
-														onFocus={() => {
-															if (mergeHits.length > 0) setMergeSearchOpen(true);
-														}}
-														placeholder='Search for the second profile to merge (name or slug)…'
-														autoComplete='off'
-														disabled={mergingProfiles}
-														className='w-full rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs'
-													/>
-													{mergeSearchOpen && !mergeTarget && mergeHits.length > 0 ?
-														<ul className='absolute z-30 m-0 mt-1 max-h-56 w-full list-none overflow-auto rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] p-0 shadow-lg'>
-															{mergeHits.map((hit) => (
-																<li key={hit.id}>
-																	<button
-																		type='button'
-																		onClick={() => {
-																			setMergeTarget(hit);
-																			setMergeSearch(hit.name);
-																			setMergeHits([]);
-																			setMergeSearchOpen(false);
-																			setMergeConflictWarning(null);
-																			setMergeForce(false);
-																		}}
-																		className='flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 border-0 border-b border-[var(--app-border)] bg-transparent px-2.5 py-1.5 text-left text-xs hover:bg-[var(--app-surface-hover)]'>
-																		<span className='min-w-0 flex-1'>
-																			<span className='font-semibold'>{hit.name}</span>
-																			<span className='ml-1.5 font-mono text-[10px] opacity-60'>{hit.slug}</span>
-																			{hit.primaryLocation ?
-																				<span className='ml-1.5 text-[10px] opacity-65'>📍 {hit.primaryLocation}</span>
-																			:	null}
-																		</span>
-																		<span className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[hit.profileType].badge}`}>
-																			{TYPE_META[hit.profileType].label}
-																		</span>
-																	</button>
-																</li>
-															))}
-														</ul>
-													:	null}
-												</div>
-												{mergeTarget ?
-													(() => {
-														const keepCard =
-															mergeDirection === 'absorb_into_current'
-																? { name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType }
-																: { name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType };
-														const absorbCard =
-															mergeDirection === 'absorb_into_current'
-																? { name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType }
-																: { name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType };
-														return (
-															<div className='space-y-2.5'>
-																<div className='grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-center'>
-																	<div className='rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2'>
-																		<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>
-																			Keep (surviving profile)
-																		</div>
-																		<div className='mt-0.5 flex flex-wrap items-center gap-1.5'>
-																			<span className='font-semibold'>{keepCard.name}</span>
-																			<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[keepCard.type].badge}`}>
-																				{TYPE_META[keepCard.type].label}
-																			</span>
-																		</div>
-																		<div className='mt-0.5 font-mono text-[10px] opacity-65'>{keepCard.slug}</div>
-																	</div>
-																	<button
-																		type='button'
-																		disabled={mergingProfiles}
-																		onClick={() =>
-																			setMergeDirection((d) =>
-																				d === 'absorb_into_current' ? 'merge_current_into_target' : 'absorb_into_current',
-																			)
-																		}
-																		title='Swap which profile is kept and which is absorbed'
-																		className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'>
-																		Swap ⇄
-																	</button>
-																	<div className='rounded border border-rose-500/35 bg-rose-500/10 px-2.5 py-2'>
-																		<div className='text-[10px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300'>
-																			Absorb &amp; remove
-																		</div>
-																		<div className='mt-0.5 flex flex-wrap items-center gap-1.5'>
-																			<span className='font-semibold'>{absorbCard.name}</span>
-																			<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[absorbCard.type].badge}`}>
-																				{TYPE_META[absorbCard.type].label}
-																			</span>
-																		</div>
-																		<div className='mt-0.5 font-mono text-[10px] opacity-65'>{absorbCard.slug}</div>
-																	</div>
-																</div>
-																<p className='m-0 text-[11px] opacity-75'>
-																	All aliases, identifiers, locations, connected profiles, timeline entries, and unique overview text from{' '}
-																	<strong>{absorbCard.name}</strong> will be consolidated onto <strong>{keepCard.name}</strong>. This cannot be undone.
-																</p>
-																{mergeConflictWarning ?
-																	<div className='rounded border border-amber-500/50 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-200'>
-																		<p className='m-0 mb-1.5'>{mergeConflictWarning}</p>
-																		<label className='flex cursor-pointer items-center gap-1.5 font-semibold'>
-																			<input
-																				type='checkbox'
-																				checked={mergeForce}
-																				onChange={(e) => setMergeForce(e.target.checked)}
-																			/>
-																			Force merge anyway (keep both profiles&apos; identifiers on {keepCard.name})
-																		</label>
-																	</div>
-																:	null}
-																<div className='flex flex-wrap items-center gap-2'>
-																	<button
-																		type='button'
-																		disabled={mergingProfiles || (Boolean(mergeConflictWarning) && !mergeForce)}
-																		onClick={() => void handleManualMergeSubmit()}
-																		className='cursor-pointer rounded-md border-none bg-[#F97316] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ea6a0f] disabled:opacity-50'>
-																		{mergingProfiles ? 'Merging…' : `Merge "${absorbCard.name}" into "${keepCard.name}"`}
-																	</button>
-																	<button
-																		type='button'
-																		disabled={mergingProfiles}
-																		onClick={() => {
-																			setMergeTarget(null);
-																			setMergeSearch('');
-																			setMergeForce(false);
-																			setMergeConflictWarning(null);
-																		}}
-																		className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
-																		Pick another
-																	</button>
-																</div>
-															</div>
-														);
-													})()
-												:	<p className='m-0 text-[11px] opacity-65'>
-														Type at least 2 characters to find another profile to combine with <strong>{detail.profile.name}</strong>.
-													</p>
-												}
-											</div>
-										:	null}
-										{profileEditing && deleteConfirmOpen ?
-											<div className='mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs'>
-												<p className='m-0 mb-1.5 font-semibold text-rose-800 dark:text-rose-200'>
-													Delete “{detail.profile.name}”? This cannot be undone.
-												</p>
-												<p className='m-0 mb-2 opacity-80'>
-													Removes the card and cascaded aliases, identifiers, locations, links, timeline rows, and
-													alignments. Type the full name to confirm.
-												</p>
-												<div className='flex flex-wrap items-center gap-2'>
-													<input
-														value={deleteConfirmName}
-														onChange={(e) => setDeleteConfirmName(e.target.value)}
-														placeholder={detail.profile.name}
-														autoComplete='off'
-														disabled={deletingProfile}
-														className='min-w-[14rem] flex-1 rounded border border-rose-500/40 bg-[var(--app-bg)] px-2 py-1.5 text-xs'
-													/>
-													<button
-														type='button'
-														disabled={
-															deletingProfile ||
-															deleteConfirmName.trim().toLowerCase() !== detail.profile.name.trim().toLowerCase()
+												{(() => {
+													const meta = detail.profile.metadata || {};
+													const finraCrd = resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers);
+													const wikiUrl = typeof meta.wikipediaUrl === 'string' ? meta.wikipediaUrl.trim().toLowerCase() : '';
+													const normalizeHref = (raw: string) => {
+														const t = String(raw || '').trim();
+														if (!t) return '';
+														const withProto = /^https?:\/\//i.test(t) ? t : `https://${t}`;
+														try {
+															const u = new URL(withProto);
+															u.hash = '';
+															return u.toString().replace(/\/$/, '').toLowerCase();
+														} catch {
+															return t.toLowerCase();
 														}
-														onClick={() => void handleDeleteProfile()}
-														className='cursor-pointer rounded-md border-none bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50'>
-														{deletingProfile ? 'Deleting…' : 'Delete permanently'}
-													</button>
-													<button
-														type='button'
-														disabled={deletingProfile}
-														onClick={() => {
-															setDeleteConfirmOpen(false);
-															setDeleteConfirmName('');
-														}}
-														className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
-														Keep
-													</button>
-												</div>
-											</div>
-										:	null}
-									</div>
-									{(detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') &&
-									resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers) ?
-										<FinraDisclosuresPanel
-											data={finraDisclosures}
-											loading={loadingFinraDisclosures}
-											error={finraDisclosuresError}
-										/>
-									:	null}
-									{lastEnrichReport && lastEnrichReport.profileId === detail.profile.id ?
-										<div className='mt-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-2.5 text-xs'>
-											<div className='flex flex-wrap items-center justify-between gap-2 font-semibold'>
-												<span>
-													Enrichment results ({lastEnrichReport.durationMs}ms): {lastEnrichReport.validatedSources} validated · {lastEnrichReport.heldNameOnlyNotes} name-only
-													note(s) held back
-												</span>
-												<button
-													type='button'
-													onClick={() => setLastEnrichReport(null)}
-													className='cursor-pointer border-0 bg-transparent text-[11px] opacity-65 hover:opacity-100'>
-													Dismiss
-												</button>
-											</div>
-											<div className='mt-1.5 space-y-1'>
-												{lastEnrichReport.outcomes.map((o, idx) => (
-													<div
-														key={idx}
-														className='flex flex-wrap items-center gap-1.5 text-[11px]'>
-														<span className='rounded bg-[var(--app-surface)] px-1.5 py-0.5 font-mono text-[10px]'>{o.source}</span>
-														<span
-															className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-																o.status === 'merged' ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
-																: o.status === 'name_only_note' ? 'bg-amber-500/15 text-amber-900 dark:text-amber-200'
-																: 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300'
-															}`}>
-															{o.status === 'name_only_note' ? 'held: name-only note' : o.status}
-														</span>
-														{o.candidateTitle ?
-															<span className='font-medium'>{o.candidateTitle}</span>
-														:	null}
-														{o.note ?
-															<span className='opacity-75'>— {o.note}</span>
-														:	null}
-													</div>
-												))}
-											</div>
-										</div>
-									:	null}
-
-									{/* Tabs — omit zero-count Timeline / Alignments */}
-									<div className='mt-3 mb-4 flex flex-wrap gap-2 border-b border-[var(--app-border)] pb-2'>
-										{(
-											[
-												{
-													id: 'overview' as const,
-													label: `Overview & Links (${detail.counts.links})`,
-													show: true,
-												},
-												{
-													id: 'timeline' as const,
-													label: `Timeline (${(timeline && timeline.profile.id === detail.profile.id ? timeline.totalEntries : detail.counts.timelineEntries).toLocaleString()})`,
-													show: detail.counts.timelineEntries > 0,
-												},
-												{
-													id: 'alignments' as const,
-													label: `Possible Alignments (${detail.counts.alignments})`,
-													show: detail.counts.alignments > 0,
-												},
-											] as const
-										)
-											.filter((t) => t.show)
-											.map((t) => (
-												<button
-													key={t.id}
-													type='button'
-													onClick={() => setProfileTab(t.id)}
-													className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-semibold ${
-														profileTab === t.id ? 'border-[#F97316] bg-[#F97316] text-white' : 'border-[var(--app-border)] bg-[var(--app-bg)] hover:bg-[var(--app-surface-hover)]'
-													}`}>
-													{t.label}
-												</button>
-											))}
-									</div>
-
-									{/* TAB 1: Overview & Links */}
-									{profileTab === 'overview' ?
-										<div className='space-y-4'>
-											{(() => {
-												const meta = detail.profile.metadata || {};
-												const detailRows = ENRICHED_DETAIL_FIELDS.map(({ key, label }) => {
-													// Net worth / unstructured family / political party hidden from UI.
-													if (key === 'netWorth' || key === 'familyAndRelatives' || key === 'politicalParty') return null;
-													const raw = meta[key];
-													if (raw == null || raw === '') return null;
-													const text = Array.isArray(raw) ? raw.map(String).filter(Boolean).join(' · ') : String(raw).trim();
-													if (!text) return null;
-													const currencyNote = getFinancialCurrencyNote(key, text);
-													return { key, label, text, currencyNote };
-												}).filter((x): x is { key: string; label: string; text: string; currencyNote: string | null } => x !== null);
-												const militaryRows = detailRows.filter((r) => MILITARY_DETAIL_KEYS.has(r.key));
-												const knownForRow = detailRows.find((r) => r.key === 'knownFor') || null;
-												const notableWorksRow = detailRows.find((r) => r.key === 'notableWorks') || null;
-												const titleRow = detailRows.find((r) => r.key === 'title') || null;
-												const occupationRow = detailRows.find((r) => r.key === 'occupation') || null;
-												const titleOccupationRow =
-													titleRow || occupationRow ?
-														{
-															key: 'titleOccupation',
-															title: titleRow?.text || null,
-															occupation: occupationRow?.text || null,
-														}
-													:	null;
-												const highlightParts = [knownForRow?.text, notableWorksRow?.text].filter(Boolean) as string[];
-												const highlightRow =
-													highlightParts.length > 0 ?
-														{
-															key: 'knownForNotableWorks',
-															label:
-																knownForRow && notableWorksRow ? 'Known For / Notable Works'
-																: knownForRow ? 'Known For'
-																: 'Notable Works',
-															text: highlightParts.join(' · '),
-														}
-													:	null;
-												// Family only when linked profiles exist (clickable names) — never bare Wikipedia prose.
-												const familyPeers = detail.links
-													.map((l) => {
-														const outbound = l.fromProfileId === detail.profile.id;
-														const peerId = outbound ? l.toProfileId : l.fromProfileId;
-														const peerName = outbound ? l.toName : l.fromName;
-														const peerType = outbound ? l.toType : l.fromType;
-														if (l.relationType !== 'family_or_associate') return null;
-														if (peerType && peerType !== 'person') return null;
-														if (!peerId || !peerName) return null;
-														const peerGender: PersonGender | null =
-															l.peerGender === 'female' || l.peerGender === 'male' ? l.peerGender : null;
-														const rawRole = l.roleLabel || null;
-														// Outbound links name the subject's kinship to the peer ("father of …");
-														// invert so the peer is labeled from the open profile's point of view.
-														const role =
-															outbound && rawRole ?
-																invertFamilyRoleForOutbound(rawRole, peerGender) || rawRole
-															:	rawRole;
-														const peer: FamilyRelativePeer = {
-															id: peerId,
-															name: peerName,
-															role,
-															startDate: l.peerStartDate ?? null,
-															endDate: l.peerEndDate ?? null,
-															gender: peerGender,
-														};
-														return peer;
-													})
-													.filter((x): x is FamilyRelativePeer => x !== null)
-													.filter((peer, i, arr) => arr.findIndex((p) => p.id === peer.id) === i);
-												// Ownership / Group ASCII: parent root + subsidiaries only (hide solo-root shells).
-												const ownershipGroup = hasOwnershipRelations(detail.ownershipGroup) ? detail.ownershipGroup : null;
-												const occupationOrgPeers = detail.links
-													.map((l) => {
-														if (!OCCUPATION_LINK_RELATIONS.has(l.relationType)) return null;
-														const outbound = l.fromProfileId === detail.profile.id;
-														const peerId = outbound ? l.toProfileId : l.fromProfileId;
-														const peerName = outbound ? l.toName : l.fromName;
-														const peerType = outbound ? l.toType : l.fromType;
-														if (!peerId || !peerName) return null;
-														if (
-															peerType &&
-															peerType !== 'firm' &&
-															peerType !== 'nonprofit' &&
-															peerType !== 'education' &&
-															peerType !== 'medical_hospital' &&
-															peerType !== 'government'
-														) {
-															return null;
-														}
-														return { id: peerId, name: peerName };
-													})
-													.filter((x): x is OccupationOrgPeer => x !== null)
-													.filter((peer, i, arr) => arr.findIndex((p) => p.id === peer.id) === i);
-												const generalRows = detailRows.filter(
-													(r) => !MILITARY_DETAIL_KEYS.has(r.key) && r.key !== 'knownFor' && r.key !== 'notableWorks' && r.key !== 'title' && r.key !== 'occupation',
-												);
-												// identifyingKeywords / citizenship / netWorth / familyAndRelatives stay in metadata
-												// FINRA/SEC/Wikipedia deep links live in the Sources & Identifiers card below.
-												if (
-													!generalRows.length &&
-													!militaryRows.length &&
-													!highlightRow &&
-													!titleOccupationRow &&
-													!familyPeers.length &&
-													!ownershipGroup
-												) {
-													return null;
-												}
-												return (
-													<div className='space-y-3'>
-														{generalRows.length > 0 ||
-														highlightRow ||
-														titleOccupationRow ||
-														familyPeers.length > 0 ||
-														ownershipGroup ?
-															(() => {
-																const compactRows = generalRows.filter((r) => !isFullWidthDetailCard(r.key, r.text));
-																const wideRows = generalRows.filter((r) => isFullWidthDetailCard(r.key, r.text));
-																return (
-																	<div className='grid min-w-0 gap-2 text-[11px] sm:grid-cols-2 lg:grid-cols-3'>
-																		{titleOccupationRow ?
-																			<div className={`col-span-full min-w-0 rounded border px-2.5 py-2 ${enrichedDetailCardClass('title')}`}>
-																				{titleOccupationRow.title ?
-																					<div>
-																						<div className='text-[10px] font-semibold uppercase opacity-65'>Title</div>
-																						<div className='mt-0.5 break-words leading-snug'>{titleOccupationRow.title}</div>
-																					</div>
-																				:	null}
-																				{titleOccupationRow.occupation ?
-																					<div className={titleOccupationRow.title ? 'mt-2' : undefined}>
-																						<div className='text-[10px] font-semibold uppercase opacity-65'>Occupation</div>
-																						<div className='mt-0.5 break-words leading-snug'>
-																							{renderClickableOccupation(titleOccupationRow.occupation, occupationOrgPeers, jumpToProfile)}
-																						</div>
-																					</div>
-																				:	null}
-																			</div>
-																		:	null}
-																		{compactRows.map((row) => (
-																			<div
-																				key={row.key}
-																				className={`min-w-0 overflow-hidden rounded border px-2.5 py-1.5 ${enrichedDetailCardClass(row.key)}`}>
-																				<div className='text-[10px] font-semibold uppercase opacity-65'>{row.label}</div>
-																				<div className='mt-0.5 break-words [overflow-wrap:anywhere] leading-snug'>{row.text}</div>
-																				{row.currencyNote ?
-																					<div className='mt-0.5 text-[10px] opacity-70'>{row.currencyNote}</div>
-																				:	null}
-																			</div>
-																		))}
-																		{wideRows.map((row) => (
-																			<div
-																				key={row.key}
-																				className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass(row.key)}`}>
-																				<div className='text-[10px] font-semibold uppercase opacity-65'>{row.label}</div>
-																				<div className='mt-0.5 break-words [overflow-wrap:anywhere] leading-snug'>{row.text}</div>
-																				{row.currencyNote ?
-																					<div className='mt-0.5 text-[10px] opacity-70'>{row.currencyNote}</div>
-																				:	null}
-																			</div>
-																		))}
-																		{familyPeers.length > 0 ?
-																			<div className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass('familyAndRelatives')}`}>
-																				<div className='text-[10px] font-semibold uppercase opacity-65'>Family / Relatives</div>
-																				<FamilyRelativesTree
-																					peers={familyPeers}
-																					onJump={jumpToProfile}
-																					subject={{
-																						id: detail.profile.id,
-																						name: detail.profile.name,
-																						startDate: detail.profile.startDate,
-																						endDate: detail.profile.endDate,
-																					}}
-																				/>
-																			</div>
-																		:	null}
-																		{ownershipGroup ?
-																			<div className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass('ownershipHierarchy')}`}>
-																				<div className='text-[10px] font-semibold uppercase opacity-65'>Ownership / Group</div>
-																				<FirmOwnershipTree
-																					group={ownershipGroup}
-																					onJump={jumpToProfile}
-																				/>
-																			</div>
-																		:	null}
-																		{highlightRow ?
-																			<div
-																				key={highlightRow.key}
-																				className={`col-span-full rounded border px-2.5 py-2 ${enrichedDetailCardClass('knownFor')}`}>
-																				<div className='text-[10px] font-semibold uppercase opacity-65'>{highlightRow.label}</div>
-																				<div className='mt-0.5 break-words leading-snug'>{highlightRow.text}</div>
-																			</div>
-																		:	null}
-																	</div>
-																);
-															})()
-														:	null}
-
-														{militaryRows.length > 0 ?
-															<div className='rounded-lg border border-emerald-700/45 bg-gradient-to-br from-emerald-950/50 via-slate-900/40 to-emerald-900/30 p-4 shadow-sm'>
-																<div className='mb-2.5 flex flex-wrap items-center gap-2'>
-																	<span className='rounded bg-emerald-600/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200'>Military Service</span>
-																	<span className='text-[10px] opacity-60'>
-																		{militaryRows.length} field{militaryRows.length === 1 ? '' : 's'}
-																	</span>
-																</div>
-																<div className='grid gap-2.5 text-[12px] sm:grid-cols-2 lg:grid-cols-3'>
-																	{militaryRows.map((row) => (
-																		<div
-																			key={row.key}
-																			className={`rounded-md border px-3 py-2.5 ${
-																				row.key === 'battlesWars' || row.key === 'militaryCommands' ? 'sm:col-span-2 lg:col-span-3' : ''
-																			} border-emerald-600/35 bg-emerald-950/40`}>
-																			<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-300/80'>{row.label}</div>
-																			<div className='mt-1 break-words leading-snug text-emerald-50'>{row.text}</div>
-																		</div>
-																	))}
-																</div>
-															</div>
-														:	null}
-													</div>
-												);
-											})()}
-											{(() => {
-												const meta = detail.profile.metadata || {};
-												const finraCrd = resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers);
-												const wikiUrl = typeof meta.wikipediaUrl === 'string' ? meta.wikipediaUrl.trim().toLowerCase() : '';
-												const normalizeHref = (raw: string) => {
-													const t = String(raw || '').trim();
-													if (!t) return '';
-													const withProto = /^https?:\/\//i.test(t) ? t : `https://${t}`;
-													try {
-														const u = new URL(withProto);
-														u.hash = '';
-														return u.toString().replace(/\/$/, '').toLowerCase();
-													} catch {
-														return t.toLowerCase();
-													}
-												};
-												const wikiNorm = wikiUrl ? normalizeHref(wikiUrl) : '';
-												const publicIds = detail.identifiers.filter((idItem) => {
-													const scheme = String(idItem.scheme || '').toLowerCase();
-													if (!PUBLIC_IDENTIFIER_SCHEMES.has(scheme)) return false;
-													if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) {
-														return false;
-													}
-													return true;
-												});
-												const hasMetaOnlyCrd = Boolean(
-													finraCrd &&
-														!publicIds.some(
-															(idItem) =>
-																String(idItem.scheme || '').toLowerCase() === 'finra_crd' &&
-																String(idItem.value || '').trim() === finraCrd,
-														),
-												);
-												const formatSecFileDisplay = (raw: string, kind: 'bd' | 'ia'): string => {
-													const t = String(raw || '').trim();
-													if (!t) return '';
-													if (/^(?:8|80[12])-/i.test(t)) return t;
-													if (kind === 'ia') return t;
-													return /^\d{4,8}$/.test(t) ? `8-${t}` : t;
-												};
-												const metaBdSecRaw =
-													meta.bdSecNumber != null && String(meta.bdSecNumber).trim()
-														? String(meta.bdSecNumber).trim()
-														: '';
-												const metaIaSecRaw =
-													meta.iaSecNumber != null && String(meta.iaSecNumber).trim()
-														? String(meta.iaSecNumber).trim()
-														: '';
-												const secFileFromSourceId = detail.identifiers
-													.filter((idItem) => String(idItem.scheme || '').toLowerCase() === 'source_id')
-													.map((idItem) => String(idItem.value || '').trim())
-													.filter((v) => /^sec:(?:8|80[12])-\d{3,8}$/i.test(v))
-													.map((v) => v.replace(/^sec:/i, ''));
-												const displayBdSec =
-													metaBdSecRaw ? formatSecFileDisplay(metaBdSecRaw, 'bd')
-													: secFileFromSourceId.find((v) => /^8-/i.test(v)) || '';
-												const displayIaSec =
-													metaIaSecRaw ? formatSecFileDisplay(metaIaSecRaw, 'ia')
-													: secFileFromSourceId.find((v) => /^80[12]-/i.test(v)) || '';
-												const hasMetaSecFile = Boolean(displayBdSec || displayIaSec);
-												const totalPublicIdCount =
-													publicIds.length + (hasMetaOnlyCrd ? 1 : 0) + (displayBdSec ? 1 : 0) + (displayIaSec ? 1 : 0);
-												const isNewsRssHistoric =
-													detail.profile.profileType === 'historic_event' && isNewsRssHistoricMetadata(meta);
-												const sourceLabels = collectProfileSourceLabels(detail.identifiers);
-												const wikiHost = typeof meta.wikipediaUrl === 'string' ? hostnameFromUrl(meta.wikipediaUrl) : null;
-												const preferredWebsiteRaw =
-													(typeof meta.website === 'string' && /^https?:\/\//i.test(meta.website) ? meta.website : null) ||
-													(typeof meta.companyUrl === 'string' && /^https?:\/\//i.test(meta.companyUrl) ? meta.companyUrl : null);
-												// News RSS citations are not org websites; don't duplicate Wikipedia as a separate website entry.
-												const preferredWebsiteHostRaw = preferredWebsiteRaw ? hostnameFromUrl(preferredWebsiteRaw) : null;
-												const isDupWikiWebsite =
-													Boolean(preferredWebsiteRaw) &&
-													((wikiNorm && normalizeHref(preferredWebsiteRaw!) === wikiNorm) ||
-														(wikiHost && preferredWebsiteHostRaw && preferredWebsiteHostRaw === wikiHost));
-												const preferredWebsite = isNewsRssHistoric || isDupWikiWebsite ? null : preferredWebsiteRaw;
-												const preferredWebsiteHost = preferredWebsite ? hostnameFromUrl(preferredWebsite) : null;
-												const preferredWebsiteNorm = preferredWebsite ? normalizeHref(preferredWebsite) : '';
-												// Drop URL chips already covered by the Wikipedia meta entry or the profile's own website.
-												// News RSS article URLs stay as plain domain Sources text.
-												const seenUrlHosts = new Set<string>([
-													...(preferredWebsiteHost ? [preferredWebsiteHost] : []),
-													...(wikiHost ? [wikiHost] : []),
-												]);
-												const urlIds = detail.identifiers.filter((idItem) => {
-													if (String(idItem.scheme || '').toLowerCase() !== 'url') return false;
-													if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) {
-														return false;
-													}
-													const href = String(idItem.value || '').trim();
-													if (!href) return false;
-													if (wikiNorm && normalizeHref(href) === wikiNorm) return false;
-													if (isNewsRssHistoric) return false;
-													if (preferredWebsiteNorm && normalizeHref(href) === preferredWebsiteNorm) return false;
-													const host = hostnameFromUrl(href);
-													if (host && seenUrlHosts.has(host)) return false;
-													if (host) seenUrlHosts.add(host);
-													return true;
-												});
-												const newsDomainLabels: string[] = [];
-												if (isNewsRssHistoric) {
-													const seenDomains = new Set<string>();
-													const pushDomain = (raw: string | null | undefined) => {
-														const host = hostnameFromUrl(String(raw || ''));
-														if (!host || seenDomains.has(host)) return;
-														seenDomains.add(host);
-														newsDomainLabels.push(host);
 													};
-													if (typeof meta.sourceUrl === 'string') pushDomain(meta.sourceUrl);
-													if (typeof meta.website === 'string') pushDomain(meta.website);
-													if (typeof meta.companyUrl === 'string') pushDomain(meta.companyUrl);
-													for (const idItem of detail.identifiers) {
-														if (String(idItem.scheme || '').toLowerCase() !== 'url') continue;
-														if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) continue;
-														pushDomain(idItem.value);
+													const wikiNorm = wikiUrl ? normalizeHref(wikiUrl) : '';
+													const publicIds = detail.identifiers.filter((idItem) => {
+														const scheme = String(idItem.scheme || '').toLowerCase();
+														if (!PUBLIC_IDENTIFIER_SCHEMES.has(scheme)) return false;
+														if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) {
+															return false;
+														}
+														return true;
+													});
+													const hasMetaOnlyCrd = Boolean(
+														finraCrd && !publicIds.some((idItem) => String(idItem.scheme || '').toLowerCase() === 'finra_crd' && String(idItem.value || '').trim() === finraCrd),
+													);
+													const formatSecFileDisplay = (raw: string, kind: 'bd' | 'ia'): string => {
+														const t = String(raw || '').trim();
+														if (!t) return '';
+														if (/^(?:8|80[12])-/i.test(t)) return t;
+														if (kind === 'ia') return t;
+														return /^\d{4,8}$/.test(t) ? `8-${t}` : t;
+													};
+													const metaBdSecRaw = meta.bdSecNumber != null && String(meta.bdSecNumber).trim() ? String(meta.bdSecNumber).trim() : '';
+													const metaIaSecRaw = meta.iaSecNumber != null && String(meta.iaSecNumber).trim() ? String(meta.iaSecNumber).trim() : '';
+													const secFileFromSourceId = detail.identifiers
+														.filter((idItem) => String(idItem.scheme || '').toLowerCase() === 'source_id')
+														.map((idItem) => String(idItem.value || '').trim())
+														.filter((v) => /^sec:(?:8|80[12])-\d{3,8}$/i.test(v))
+														.map((v) => v.replace(/^sec:/i, ''));
+													const displayBdSec = metaBdSecRaw ? formatSecFileDisplay(metaBdSecRaw, 'bd') : secFileFromSourceId.find((v) => /^8-/i.test(v)) || '';
+													const displayIaSec = metaIaSecRaw ? formatSecFileDisplay(metaIaSecRaw, 'ia') : secFileFromSourceId.find((v) => /^80[12]-/i.test(v)) || '';
+													const hasMetaSecFile = Boolean(displayBdSec || displayIaSec);
+													const totalPublicIdCount = publicIds.length + (hasMetaOnlyCrd ? 1 : 0) + (displayBdSec ? 1 : 0) + (displayIaSec ? 1 : 0);
+													const isNewsRssHistoric = detail.profile.profileType === 'historic_event' && isNewsRssHistoricMetadata(meta);
+													const sourceLabels = collectProfileSourceLabels(detail.identifiers);
+													const wikiHost = typeof meta.wikipediaUrl === 'string' ? hostnameFromUrl(meta.wikipediaUrl) : null;
+													const preferredWebsiteRaw =
+														(typeof meta.website === 'string' && /^https?:\/\//i.test(meta.website) ? meta.website : null) ||
+														(typeof meta.companyUrl === 'string' && /^https?:\/\//i.test(meta.companyUrl) ? meta.companyUrl : null);
+													// News RSS citations are not org websites; don't duplicate Wikipedia as a separate website entry.
+													const preferredWebsiteHostRaw = preferredWebsiteRaw ? hostnameFromUrl(preferredWebsiteRaw) : null;
+													const isDupWikiWebsite =
+														Boolean(preferredWebsiteRaw) &&
+														((wikiNorm && normalizeHref(preferredWebsiteRaw!) === wikiNorm) || (wikiHost && preferredWebsiteHostRaw && preferredWebsiteHostRaw === wikiHost));
+													const preferredWebsite = isNewsRssHistoric || isDupWikiWebsite ? null : preferredWebsiteRaw;
+													const preferredWebsiteHost = preferredWebsite ? hostnameFromUrl(preferredWebsite) : null;
+													const preferredWebsiteNorm = preferredWebsite ? normalizeHref(preferredWebsite) : '';
+													// Drop URL chips already covered by the Wikipedia meta entry or the profile's own website.
+													// News RSS article URLs stay as plain domain Sources text.
+													const seenUrlHosts = new Set<string>([...(preferredWebsiteHost ? [preferredWebsiteHost] : []), ...(wikiHost ? [wikiHost] : [])]);
+													const urlIds = detail.identifiers.filter((idItem) => {
+														if (String(idItem.scheme || '').toLowerCase() !== 'url') return false;
+														if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) {
+															return false;
+														}
+														const href = String(idItem.value || '').trim();
+														if (!href) return false;
+														if (wikiNorm && normalizeHref(href) === wikiNorm) return false;
+														if (isNewsRssHistoric) return false;
+														if (preferredWebsiteNorm && normalizeHref(href) === preferredWebsiteNorm) return false;
+														const host = hostnameFromUrl(href);
+														if (host && seenUrlHosts.has(host)) return false;
+														if (host) seenUrlHosts.add(host);
+														return true;
+													});
+													const newsDomainLabels: string[] = [];
+													if (isNewsRssHistoric) {
+														const seenDomains = new Set<string>();
+														const pushDomain = (raw: string | null | undefined) => {
+															const host = hostnameFromUrl(String(raw || ''));
+															if (!host || seenDomains.has(host)) return;
+															seenDomains.add(host);
+															newsDomainLabels.push(host);
+														};
+														if (typeof meta.sourceUrl === 'string') pushDomain(meta.sourceUrl);
+														if (typeof meta.website === 'string') pushDomain(meta.website);
+														if (typeof meta.companyUrl === 'string') pushDomain(meta.companyUrl);
+														for (const idItem of detail.identifiers) {
+															if (String(idItem.scheme || '').toLowerCase() !== 'url') continue;
+															if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) continue;
+															pushDomain(idItem.value);
+														}
 													}
-												}
-												const hasRegistryLinks =
-													typeof meta.wikipediaUrl === 'string' || Boolean(preferredWebsite);
-												const showAliases = true;
-												const hasSicMeta = (meta.sic != null && String(meta.sic).trim() !== '') || (typeof meta.sicDescription === 'string' && meta.sicDescription.trim() !== '');
-												const showCombinedSources = true;
-												const showLocations = true;
-												const cardCount = 3;
-												const gridCols = 'md:grid-cols-3';
-												const editableIdentSchemes = [
-													'ticker',
-													'finra_crd',
-													'sec_cik',
-													'parent_sec_cik',
-													'irs_ein',
-													'tx_sos_file',
-													'tx_taxpayer',
-													'ok_sos_file',
-													'cusip',
-													'url',
-													'orcid',
-													'ror',
-													'wikidata',
-													'us_passport',
-													'driver_license',
-												] as const;
-												return (
-													<div className={`grid gap-3 ${gridCols}`}>
-														{showAliases ?
-															<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
-																	Aliases / other names (
-																	{profileEditing ? aliasRowsDraft.filter((r) => !r.deleted).length : detail.aliases.filter((a) => a.aliasKind !== 'slug').length})
-																</h3>
-																<ul className='m-0 mb-2 list-none space-y-1.5 p-0'>
-																	{profileEditing ?
-																		aliasRowsDraft.filter((r) => !r.deleted).length === 0 ?
-																			<li className='text-[11px] italic opacity-60'>No other names yet.</li>
-																		:	aliasRowsDraft
-																				.filter((r) => !r.deleted)
-																				.slice(0, 32)
-																				.map((row) => (
-																					<li
-																						key={row.key}
-																						className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5 text-[11px]'>
-																						<div className='flex flex-wrap items-center gap-1.5'>
-																							<input
-																								value={row.alias}
-																								onChange={(e) => setAliasRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, alias: e.target.value } : r)))}
-																								className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-[11px]'
-																							/>
-																							<select
-																								value={row.aliasKind}
-																								onChange={(e) =>
-																									setAliasRowsDraft((rows) =>
-																										rows.map((r) =>
-																											r.key === row.key ?
-																												{
-																													...r,
-																													aliasKind: e.target.value as AliasKind,
-																												}
-																											:	r,
-																										),
-																									)
-																								}
-																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
-																								<option value='other_name'>Other name</option>
-																								<option value='name'>Alias</option>
-																								<option value='former_name'>Former name</option>
-																								<option value='acronym'>Acronym</option>
-																							</select>
-																							<button
-																								type='button'
-																								onClick={() => setAliasRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, deleted: true } : r)))}
-																								className='cursor-pointer rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px]'
-																								title={`Remove ${row.alias}`}>
-																								×
-																							</button>
-																						</div>
-																					</li>
-																				))
+													const hasRegistryLinks = typeof meta.wikipediaUrl === 'string' || Boolean(preferredWebsite);
+													const showAliases = true;
+													const hasSicMeta = (meta.sic != null && String(meta.sic).trim() !== '') || (typeof meta.sicDescription === 'string' && meta.sicDescription.trim() !== '');
+													const showCombinedSources = true;
+													const showLocations = true;
+													const cardCount = 3;
+													const gridCols = 'md:grid-cols-3';
+													const editableIdentSchemes = [
+														'ticker',
+														'finra_crd',
+														'sec_cik',
+														'parent_sec_cik',
+														'irs_ein',
+														'tx_sos_file',
+														'tx_taxpayer',
+														'ok_sos_file',
+														'cusip',
+														'url',
+														'orcid',
+														'ror',
+														'wikidata',
+														'us_passport',
+														'driver_license',
+													] as const;
+													return (
+														<div className={`grid gap-3 ${gridCols}`}>
+															{showAliases ?
+																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
+																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
+																		Aliases / other names (
+																		{profileEditing ? aliasRowsDraft.filter((r) => !r.deleted).length : detail.aliases.filter((a) => a.aliasKind !== 'slug').length})
+																	</h3>
+																	<ul className='m-0 mb-2 list-none space-y-1.5 p-0'>
+																		{profileEditing ?
+																			aliasRowsDraft.filter((r) => !r.deleted).length === 0 ?
+																				<li className='text-[11px] italic opacity-60'>No other names yet.</li>
+																			:	aliasRowsDraft
+																					.filter((r) => !r.deleted)
+																					.slice(0, 32)
+																					.map((row) => (
+																						<li
+																							key={row.key}
+																							className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5 text-[11px]'>
+																							<div className='flex flex-wrap items-center gap-1.5'>
+																								<input
+																									value={row.alias}
+																									onChange={(e) => setAliasRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, alias: e.target.value } : r)))}
+																									className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-[11px]'
+																								/>
+																								<select
+																									value={row.aliasKind}
+																									onChange={(e) =>
+																										setAliasRowsDraft((rows) =>
+																											rows.map((r) =>
+																												r.key === row.key ?
+																													{
+																														...r,
+																														aliasKind: e.target.value as AliasKind,
+																													}
+																												:	r,
+																											),
+																										)
+																									}
+																									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																									<option value='other_name'>Other name</option>
+																									<option value='name'>Alias</option>
+																									<option value='former_name'>Former name</option>
+																									<option value='acronym'>Acronym</option>
+																								</select>
+																								<button
+																									type='button'
+																									onClick={() => setAliasRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, deleted: true } : r)))}
+																									className='cursor-pointer rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px]'
+																									title={`Remove ${row.alias}`}>
+																									×
+																								</button>
+																							</div>
+																						</li>
+																					))
 
-																	: detail.aliases.filter((a) => a.aliasKind !== 'slug').length === 0 ?
-																		<li className='text-[11px] italic opacity-60'>No other names yet.</li>
-																	:	detail.aliases
-																			.filter((a) => a.aliasKind !== 'slug')
-																			.slice(0, 32)
-																			.map((a) => {
-																				const kindLabel =
-																					a.aliasKind === 'other_name' ? 'other'
-																					: a.aliasKind === 'former_name' ? 'former'
-																					: a.aliasKind === 'acronym' ? 'acronym'
-																					: 'alias';
-																				return (
-																					<li
-																						key={a.id}
-																						className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5 text-[11px]'>
-																						<span>
-																							{a.alias} <span className='text-[10px] opacity-55'>· {kindLabel}</span>
-																						</span>
-																					</li>
-																				);
-																			})
-																	}
-																</ul>
-																{profileEditing ?
-																	<div className='flex flex-wrap gap-1'>
-																		<input
-																			value={aliasDraft}
-																			onChange={(e) => setAliasDraft(e.target.value)}
-																			placeholder='Append other name…'
-																			className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
-																			onKeyDown={(e) => {
-																				if (e.key === 'Enter') {
-																					e.preventDefault();
+																		: detail.aliases.filter((a) => a.aliasKind !== 'slug').length === 0 ?
+																			<li className='text-[11px] italic opacity-60'>No other names yet.</li>
+																		:	detail.aliases
+																				.filter((a) => a.aliasKind !== 'slug')
+																				.slice(0, 32)
+																				.map((a) => {
+																					const kindLabel =
+																						a.aliasKind === 'other_name' ? 'other'
+																						: a.aliasKind === 'former_name' ? 'former'
+																						: a.aliasKind === 'acronym' ? 'acronym'
+																						: 'alias';
+																					return (
+																						<li
+																							key={a.id}
+																							className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5 text-[11px]'>
+																							<span>
+																								{a.alias} <span className='text-[10px] opacity-55'>· {kindLabel}</span>
+																							</span>
+																						</li>
+																					);
+																				})
+																		}
+																	</ul>
+																	{profileEditing ?
+																		<div className='flex flex-wrap gap-1'>
+																			<input
+																				value={aliasDraft}
+																				onChange={(e) => setAliasDraft(e.target.value)}
+																				placeholder='Append other name…'
+																				className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
+																				onKeyDown={(e) => {
+																					if (e.key === 'Enter') {
+																						e.preventDefault();
+																						if (!aliasDraft.trim()) return;
+																						const next = aliasDraft.trim();
+																						if (aliasKindDraft === 'other_name') {
+																							setAltNamesDraft((cur) => (cur.trim() ? `${cur.trim()} · ${next}` : next));
+																						} else {
+																							const key = `new-${crypto.randomUUID()}`;
+																							setAliasRowsDraft((rows) => [
+																								...rows,
+																								{
+																									key,
+																									id: null,
+																									alias: next,
+																									aliasKind: aliasKindDraft,
+																									deleted: false,
+																								},
+																							]);
+																						}
+																						setAliasDraft('');
+																					}
+																				}}
+																			/>
+																			<select
+																				value={aliasKindDraft}
+																				onChange={(e) => setAliasKindDraft(e.target.value as AliasKind)}
+																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'
+																				title='Name type'>
+																				<option value='other_name'>Other name</option>
+																				<option value='name'>Alias</option>
+																				<option value='former_name'>Former name</option>
+																				<option value='acronym'>Acronym</option>
+																			</select>
+																			<button
+																				type='button'
+																				disabled={!aliasDraft.trim()}
+																				onClick={() => {
 																					if (!aliasDraft.trim()) return;
 																					const next = aliasDraft.trim();
 																					if (aliasKindDraft === 'other_name') {
@@ -11093,180 +10536,159 @@ export default function ProfilesClient({
 																						]);
 																					}
 																					setAliasDraft('');
-																				}
-																			}}
-																		/>
-																		<select
-																			value={aliasKindDraft}
-																			onChange={(e) => setAliasKindDraft(e.target.value as AliasKind)}
-																			className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'
-																			title='Name type'>
-																			<option value='other_name'>Other name</option>
-																			<option value='name'>Alias</option>
-																			<option value='former_name'>Former name</option>
-																			<option value='acronym'>Acronym</option>
-																		</select>
-																		<button
-																			type='button'
-																			disabled={!aliasDraft.trim()}
-																			onClick={() => {
-																				if (!aliasDraft.trim()) return;
-																				const next = aliasDraft.trim();
-																				if (aliasKindDraft === 'other_name') {
-																					setAltNamesDraft((cur) => (cur.trim() ? `${cur.trim()} · ${next}` : next));
-																				} else {
-																					const key = `new-${crypto.randomUUID()}`;
-																					setAliasRowsDraft((rows) => [
-																						...rows,
-																						{
-																							key,
-																							id: null,
-																							alias: next,
-																							aliasKind: aliasKindDraft,
-																							deleted: false,
-																						},
-																					]);
-																				}
-																				setAliasDraft('');
-																			}}
-																			className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
-																			Add
-																		</button>
-																	</div>
-																:	null}
-															</div>
-														:	null}
+																				}}
+																				className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
+																				Add
+																			</button>
+																		</div>
+																	:	null}
+																</div>
+															:	null}
 
-														{showCombinedSources ?
-															<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
-																	Sources &amp; Identifiers
-																	{totalPublicIdCount > 0 ? ` (${totalPublicIdCount})` : ''}
-																</h3>
-																{hasRegistryLinks ?
-																	<div className='mb-2 flex flex-wrap items-center gap-2.5'>
-																		{typeof meta.wikipediaUrl === 'string' ?
-																			<span
-																				className='text-[11px] font-medium'
-																				title={meta.wikipediaUrl}>
-																				{wikiHost || 'en.wikipedia.org'}
-																			</span>
-																		:	null}
-																		{preferredWebsite ?
-																			<span
-																				className='text-[11px] font-medium'
-																				title={preferredWebsite}>
-																				{preferredWebsiteHost || preferredWebsite}
-																			</span>
-																		:	null}
-																	</div>
-																:	null}
-																{(
-																	publicIds.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id)).length > 0 ||
-																	hasMetaOnlyCrd ||
-																	hasMetaSecFile ||
-																	pendingNewIdents.length > 0 ||
-																	meta.sic != null ||
-																	meta.sicDescription != null
-																) ?
-																	<ul className='m-0 list-none space-y-1 p-0 text-[11px]'>
-																		{hasMetaOnlyCrd && finraCrd ?
-																			<li key='meta-finra-crd'>
-																				<span className='opacity-70'>CRD:</span> <strong>{finraCrd}</strong>
-																			</li>
-																		:	null}
-																		{displayBdSec ?
-																			<li key='meta-bd-sec-file'>
-																				<span className='opacity-70'>SEC File:</span> <strong>{displayBdSec}</strong>
-																			</li>
-																		:	null}
-																		{displayIaSec ?
-																			<li key='meta-ia-sec-file'>
-																				<span className='opacity-70'>IA SEC File:</span> <strong>{displayIaSec}</strong>
-																			</li>
-																		:	null}
-																		{publicIds
-																			.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id))
-																			.map((idItem) => {
-																				const scheme = String(idItem.scheme || '').toLowerCase();
-																				const label = IDENTIFIER_SCHEME_LABELS[scheme] || scheme.replace(/_/g, ' ');
-																				let display = scrubEpsteinSourceLabels(idItem.value);
-																				if (scheme === 'ticker') {
-																					display = formatTickerListing(
-																						display,
-																						typeof meta.exchange === 'string' ? meta.exchange : null,
-																					);
-																				}
-																				return (
-																					<li
-																						key={idItem.id}
-																						className='flex flex-wrap items-center gap-1.5'>
-																						<span>
-																							<span className='opacity-70'>{label}:</span> <strong>{display}</strong>
-																						</span>
-																						{profileEditing ?
-																							<button
-																								type='button'
-																								onClick={() => setPendingDeleteIdentIds((ids) => (ids.includes(idItem.id) ? ids : [...ids, idItem.id]))}
-																								className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px] opacity-70 hover:opacity-100'
-																								title={`Remove ${label}`}>
-																								Remove
-																							</button>
-																						:	null}
-																					</li>
-																				);
-																			})}
-																		{pendingNewIdents.map((ident) => (
-																			<li
-																				key={ident.key}
-																				className='flex flex-wrap items-center gap-1.5 opacity-80'>
-																				<span>
-																					<span className='opacity-70'>{IDENTIFIER_SCHEME_LABELS[ident.scheme] || ident.scheme}:</span> <strong>{ident.value}</strong>{' '}
-																					<span className='text-[10px] italic opacity-60'>(pending)</span>
+															{showCombinedSources ?
+																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
+																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
+																		Sources &amp; Identifiers
+																		{totalPublicIdCount > 0 ? ` (${totalPublicIdCount})` : ''}
+																	</h3>
+																	{hasRegistryLinks ?
+																		<div className='mb-2 flex flex-wrap items-center gap-2.5'>
+																			{typeof meta.wikipediaUrl === 'string' ?
+																				<span
+																					className='text-[11px] font-medium'
+																					title={meta.wikipediaUrl}>
+																					{wikiHost || 'en.wikipedia.org'}
 																				</span>
-																				<button
-																					type='button'
-																					onClick={() => setPendingNewIdents((rows) => rows.filter((r) => r.key !== ident.key))}
-																					className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px]'>
-																					Remove
-																				</button>
-																			</li>
-																		))}
-																		{meta.sic != null && String(meta.sic).trim() ?
-																			<li key='meta-sic'>
-																				<span className='opacity-70'>SIC:</span>{' '}
-																				<strong>
-																					{String(meta.sic).trim()}
-																					{typeof meta.sicDescription === 'string' && meta.sicDescription.trim() ? ` (${meta.sicDescription.trim()})` : ''}
-																				</strong>
-																			</li>
-																		:	null}
-																	</ul>
-																: !(hasRegistryLinks || finraCrd || sourceLabels.length > 0 || urlIds.length > 0 || newsDomainLabels.length > 0) ?
-																	<p className='m-0 mb-2 text-[11px] italic opacity-60'>No sources or identifiers yet.</p>
-																:	null}
-																{profileEditing ?
-																	<div className='mt-2 flex flex-wrap gap-1 border-t border-[var(--app-border)] pt-2'>
-																		<select
-																			value={identSchemeDraft}
-																			onChange={(e) => setIdentSchemeDraft(e.target.value)}
-																			className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'>
-																			{editableIdentSchemes.map((s) => (
-																				<option
-																					key={s}
-																					value={s}>
-																					{IDENTIFIER_SCHEME_LABELS[s] || s}
-																				</option>
+																			:	null}
+																			{preferredWebsite ?
+																				<span
+																					className='text-[11px] font-medium'
+																					title={preferredWebsite}>
+																					{preferredWebsiteHost || preferredWebsite}
+																				</span>
+																			:	null}
+																		</div>
+																	:	null}
+																	{(
+																		publicIds.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id)).length > 0 ||
+																		hasMetaOnlyCrd ||
+																		hasMetaSecFile ||
+																		pendingNewIdents.length > 0 ||
+																		meta.sic != null ||
+																		meta.sicDescription != null
+																	) ?
+																		<ul className='m-0 list-none space-y-1 p-0 text-[11px]'>
+																			{hasMetaOnlyCrd && finraCrd ?
+																				<li key='meta-finra-crd'>
+																					<span className='opacity-70'>CRD:</span> <strong>{finraCrd}</strong>
+																				</li>
+																			:	null}
+																			{displayBdSec ?
+																				<li key='meta-bd-sec-file'>
+																					<span className='opacity-70'>SEC File:</span> <strong>{displayBdSec}</strong>
+																				</li>
+																			:	null}
+																			{displayIaSec ?
+																				<li key='meta-ia-sec-file'>
+																					<span className='opacity-70'>IA SEC File:</span> <strong>{displayIaSec}</strong>
+																				</li>
+																			:	null}
+																			{publicIds
+																				.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id))
+																				.map((idItem) => {
+																					const scheme = String(idItem.scheme || '').toLowerCase();
+																					const label = IDENTIFIER_SCHEME_LABELS[scheme] || scheme.replace(/_/g, ' ');
+																					let display = scrubEpsteinSourceLabels(idItem.value);
+																					if (scheme === 'ticker') {
+																						display = formatTickerListing(display, typeof meta.exchange === 'string' ? meta.exchange : null);
+																					}
+																					return (
+																						<li
+																							key={idItem.id}
+																							className='flex flex-wrap items-center gap-1.5'>
+																							<span>
+																								<span className='opacity-70'>{label}:</span> <strong>{display}</strong>
+																							</span>
+																							{profileEditing ?
+																								<button
+																									type='button'
+																									onClick={() => setPendingDeleteIdentIds((ids) => (ids.includes(idItem.id) ? ids : [...ids, idItem.id]))}
+																									className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px] opacity-70 hover:opacity-100'
+																									title={`Remove ${label}`}>
+																									Remove
+																								</button>
+																							:	null}
+																						</li>
+																					);
+																				})}
+																			{pendingNewIdents.map((ident) => (
+																				<li
+																					key={ident.key}
+																					className='flex flex-wrap items-center gap-1.5 opacity-80'>
+																					<span>
+																						<span className='opacity-70'>{IDENTIFIER_SCHEME_LABELS[ident.scheme] || ident.scheme}:</span> <strong>{ident.value}</strong>{' '}
+																						<span className='text-[10px] italic opacity-60'>(pending)</span>
+																					</span>
+																					<button
+																						type='button'
+																						onClick={() => setPendingNewIdents((rows) => rows.filter((r) => r.key !== ident.key))}
+																						className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px]'>
+																						Remove
+																					</button>
+																				</li>
 																			))}
-																		</select>
-																		<input
-																			value={identValueDraft}
-																			onChange={(e) => setIdentValueDraft(e.target.value)}
-																			placeholder='Value…'
-																			className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
-																			onKeyDown={(e) => {
-																				if (e.key === 'Enter') {
-																					e.preventDefault();
+																			{meta.sic != null && String(meta.sic).trim() ?
+																				<li key='meta-sic'>
+																					<span className='opacity-70'>SIC:</span>{' '}
+																					<strong>
+																						{String(meta.sic).trim()}
+																						{typeof meta.sicDescription === 'string' && meta.sicDescription.trim() ? ` (${meta.sicDescription.trim()})` : ''}
+																					</strong>
+																				</li>
+																			:	null}
+																		</ul>
+																	: !(hasRegistryLinks || finraCrd || sourceLabels.length > 0 || urlIds.length > 0 || newsDomainLabels.length > 0) ?
+																		<p className='m-0 mb-2 text-[11px] italic opacity-60'>No sources or identifiers yet.</p>
+																	:	null}
+																	{profileEditing ?
+																		<div className='mt-2 flex flex-wrap gap-1 border-t border-[var(--app-border)] pt-2'>
+																			<select
+																				value={identSchemeDraft}
+																				onChange={(e) => setIdentSchemeDraft(e.target.value)}
+																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'>
+																				{editableIdentSchemes.map((s) => (
+																					<option
+																						key={s}
+																						value={s}>
+																						{IDENTIFIER_SCHEME_LABELS[s] || s}
+																					</option>
+																				))}
+																			</select>
+																			<input
+																				value={identValueDraft}
+																				onChange={(e) => setIdentValueDraft(e.target.value)}
+																				placeholder='Value…'
+																				className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
+																				onKeyDown={(e) => {
+																					if (e.key === 'Enter') {
+																						e.preventDefault();
+																						if (!identValueDraft.trim()) return;
+																						setPendingNewIdents((rows) => [
+																							...rows,
+																							{
+																								key: `new-${crypto.randomUUID()}`,
+																								scheme: identSchemeDraft,
+																								value: identValueDraft.trim(),
+																							},
+																						]);
+																						setIdentValueDraft('');
+																					}
+																				}}
+																			/>
+																			<button
+																				type='button'
+																				disabled={!identValueDraft.trim()}
+																				onClick={() => {
 																					if (!identValueDraft.trim()) return;
 																					setPendingNewIdents((rows) => [
 																						...rows,
@@ -11277,2120 +10699,1976 @@ export default function ProfilesClient({
 																						},
 																					]);
 																					setIdentValueDraft('');
-																				}
-																			}}
-																		/>
-																		<button
-																			type='button'
-																			disabled={!identValueDraft.trim()}
-																			onClick={() => {
-																				if (!identValueDraft.trim()) return;
-																				setPendingNewIdents((rows) => [
-																					...rows,
-																					{
-																						key: `new-${crypto.randomUUID()}`,
-																						scheme: identSchemeDraft,
-																						value: identValueDraft.trim(),
-																					},
-																				]);
-																				setIdentValueDraft('');
-																			}}
-																			className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
-																			Add
-																		</button>
-																	</div>
-																:	null}
-																{sourceLabels.length > 0 || urlIds.length > 0 || newsDomainLabels.length > 0 ?
-																	(() => {
-																		const coveredLabels = new Set<string>(urlIds.map((idItem) => sourceLabelFromUrl(String(idItem.value || ''))).filter(Boolean) as string[]);
-																		// Meta Wikipedia / FINRA / Website entries already cover these labels.
-																		if (preferredWebsiteHost) {
-																			coveredLabels.add(preferredWebsiteHost);
-																			const shortWeb = sourceLabelFromUrl(`https://${preferredWebsiteHost}`);
-																			if (shortWeb) coveredLabels.add(shortWeb);
-																		}
-																		if (wikiNorm) coveredLabels.add('wikipedia');
-																		if (typeof meta.finraVisualizerUrl === 'string') {
-																			coveredLabels.add('finra');
-																		}
-																		if (finraCrd) {
-																			coveredLabels.add('finra');
-																			if (hasValidSecIaScope(meta.finraIaScope)) coveredLabels.add('sec');
-																		}
-																		// Full domains already listed for news RSS (bbc.co.uk) cover short labels (bbc).
-																		for (const domain of newsDomainLabels) {
-																			coveredLabels.add(domain);
-																			const short = sourceLabelFromUrl(`https://${domain}`);
-																			if (short) coveredLabels.add(short);
-																		}
-																		const extraLabels = [
-																			...newsDomainLabels,
-																			...sourceLabels.filter((label) => !coveredLabels.has(label) && !newsDomainLabels.includes(label)),
-																		];
-																		return (
-																			<div
-																				className={`text-[11px] leading-relaxed ${
-																					publicIds.length > 0 || hasRegistryLinks || finraCrd ? 'mt-2 border-t border-[var(--app-border)] pt-2' : ''
-																				}`}>
-																				{extraLabels.length > 0 ?
-																					<p className='m-0'>
-																						<span className='opacity-70'>Sources:</span> {extraLabels.join(', ')}
-																					</p>
-																				:	null}
-																				{urlIds.length > 0 ?
-																					<ul className={`m-0 list-none space-y-1 p-0 ${extraLabels.length > 0 ? 'mt-1.5' : ''}`}>
-																						{urlIds
-																							.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id))
-																							.slice(0, 8)
-																							.map((idItem) => {
-																								const href = String(idItem.value || '').trim();
-																								const label = hostnameFromUrl(href) || href.slice(0, 48);
-																								return (
-																									<li
-																										key={idItem.id}
-																										className='flex flex-wrap items-center gap-1.5'>
-																										<span
-																											className='font-medium'
-																											title={href}>
-																											{label}
-																										</span>
-																										{profileEditing ?
-																											<button
-																												type='button'
-																												onClick={() => setPendingDeleteIdentIds((ids) => (ids.includes(idItem.id) ? ids : [...ids, idItem.id]))}
-																												className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px] opacity-70 hover:opacity-100'>
-																												Remove
-																											</button>
-																										:	null}
-																									</li>
-																								);
-																							})}
-																					</ul>
-																				:	null}
-																			</div>
-																		);
-																	})()
-																:	null}
-															</div>
-														:	null}
+																				}}
+																				className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
+																				Add
+																			</button>
+																		</div>
+																	:	null}
+																	{sourceLabels.length > 0 || urlIds.length > 0 || newsDomainLabels.length > 0 ?
+																		(() => {
+																			const coveredLabels = new Set<string>(urlIds.map((idItem) => sourceLabelFromUrl(String(idItem.value || ''))).filter(Boolean) as string[]);
+																			// Meta Wikipedia / FINRA / Website entries already cover these labels.
+																			if (preferredWebsiteHost) {
+																				coveredLabels.add(preferredWebsiteHost);
+																				const shortWeb = sourceLabelFromUrl(`https://${preferredWebsiteHost}`);
+																				if (shortWeb) coveredLabels.add(shortWeb);
+																			}
+																			if (wikiNorm) coveredLabels.add('wikipedia');
+																			if (typeof meta.finraVisualizerUrl === 'string') {
+																				coveredLabels.add('finra');
+																			}
+																			if (finraCrd) {
+																				coveredLabels.add('finra');
+																				if (hasValidSecIaScope(meta.finraIaScope)) coveredLabels.add('sec');
+																			}
+																			// Full domains already listed for news RSS (bbc.co.uk) cover short labels (bbc).
+																			for (const domain of newsDomainLabels) {
+																				coveredLabels.add(domain);
+																				const short = sourceLabelFromUrl(`https://${domain}`);
+																				if (short) coveredLabels.add(short);
+																			}
+																			const extraLabels = [...newsDomainLabels, ...sourceLabels.filter((label) => !coveredLabels.has(label) && !newsDomainLabels.includes(label))];
+																			return (
+																				<div
+																					className={`text-[11px] leading-relaxed ${
+																						publicIds.length > 0 || hasRegistryLinks || finraCrd ? 'mt-2 border-t border-[var(--app-border)] pt-2' : ''
+																					}`}>
+																					{extraLabels.length > 0 ?
+																						<p className='m-0'>
+																							<span className='opacity-70'>Sources:</span> {extraLabels.join(', ')}
+																						</p>
+																					:	null}
+																					{urlIds.length > 0 ?
+																						<ul className={`m-0 list-none space-y-1 p-0 ${extraLabels.length > 0 ? 'mt-1.5' : ''}`}>
+																							{urlIds
+																								.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id))
+																								.slice(0, 8)
+																								.map((idItem) => {
+																									const href = String(idItem.value || '').trim();
+																									const label = hostnameFromUrl(href) || href.slice(0, 48);
+																									return (
+																										<li
+																											key={idItem.id}
+																											className='flex flex-wrap items-center gap-1.5'>
+																											<span
+																												className='font-medium'
+																												title={href}>
+																												{label}
+																											</span>
+																											{profileEditing ?
+																												<button
+																													type='button'
+																													onClick={() => setPendingDeleteIdentIds((ids) => (ids.includes(idItem.id) ? ids : [...ids, idItem.id]))}
+																													className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px] opacity-70 hover:opacity-100'>
+																													Remove
+																												</button>
+																											:	null}
+																										</li>
+																									);
+																								})}
+																						</ul>
+																					:	null}
+																				</div>
+																			);
+																		})()
+																	:	null}
+																</div>
+															:	null}
 
-														{showLocations ?
-															<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
-																	Locations ({profileEditing ? locationRowsDraft.filter((r) => !r.deleted).length : detail.locations.length})
-																</h3>
-																{profileEditing ?
-																	locationRowsDraft.filter((r) => !r.deleted).length === 0 ?
-																		<p className='m-0 mb-2 text-[11px] italic opacity-60'>No locations yet.</p>
-																	:	null
-																: detail.locations.length === 0 ?
-																	<p className='m-0 mb-2 text-[11px] italic opacity-60'>No locations yet.</p>
-																:	null}
-																<ul className='m-0 mb-2 list-none space-y-2 p-0 text-[11px]'>
+															{showLocations ?
+																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
+																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
+																		Locations ({profileEditing ? locationRowsDraft.filter((r) => !r.deleted).length : detail.locations.length})
+																	</h3>
 																	{profileEditing ?
-																		locationRowsDraft
-																			.filter((r) => !r.deleted)
-																			.slice(0, 20)
-																			.map((row) => (
-																				<li
-																					key={row.key}
-																					className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5'>
-																					<div className='space-y-1.5'>
-																						<input
-																							value={row.raw}
-																							onChange={(e) => setLocationRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, raw: e.target.value } : r)))}
-																							className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-[11px]'
-																							placeholder='Address…'
-																						/>
-																						<div className='flex flex-wrap items-center gap-1.5'>
-																							<select
-																								value={row.role}
-																								onChange={(e) =>
-																									setLocationRowsDraft((rows) =>
-																										rows.map((r) =>
-																											r.key === row.key ?
-																												{
-																													...r,
-																													role: e.target.value as LocationRole,
-																												}
-																											:	r,
-																										),
-																									)
-																								}
-																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
-																								{LOCATION_ROLES.map((r) => (
-																									<option
-																										key={r}
-																										value={r}>
-																										{r.replace(/_/g, ' ')}
-																									</option>
-																								))}
-																							</select>
-																							<label className='flex items-center gap-1 text-[10px]'>
-																								<input
-																									type='checkbox'
-																									checked={row.confirmed}
+																		locationRowsDraft.filter((r) => !r.deleted).length === 0 ?
+																			<p className='m-0 mb-2 text-[11px] italic opacity-60'>No locations yet.</p>
+																		:	null
+																	: detail.locations.length === 0 ?
+																		<p className='m-0 mb-2 text-[11px] italic opacity-60'>No locations yet.</p>
+																	:	null}
+																	<ul className='m-0 mb-2 list-none space-y-2 p-0 text-[11px]'>
+																		{profileEditing ?
+																			locationRowsDraft
+																				.filter((r) => !r.deleted)
+																				.slice(0, 20)
+																				.map((row) => (
+																					<li
+																						key={row.key}
+																						className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5'>
+																						<div className='space-y-1.5'>
+																							<input
+																								value={row.raw}
+																								onChange={(e) => setLocationRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, raw: e.target.value } : r)))}
+																								className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-[11px]'
+																								placeholder='Address…'
+																							/>
+																							<div className='flex flex-wrap items-center gap-1.5'>
+																								<select
+																									value={row.role}
 																									onChange={(e) =>
 																										setLocationRowsDraft((rows) =>
 																											rows.map((r) =>
 																												r.key === row.key ?
 																													{
 																														...r,
-																														confirmed: e.target.checked,
+																														role: e.target.value as LocationRole,
 																													}
 																												:	r,
 																											),
 																										)
 																									}
-																								/>
-																								Confirmed
-																							</label>
-																							<button
-																								type='button'
-																								onClick={() => setLocationRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, deleted: true } : r)))}
-																								className='cursor-pointer rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'>
-																								Delete
-																							</button>
+																									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																									{LOCATION_ROLES.map((r) => (
+																										<option
+																											key={r}
+																											value={r}>
+																											{r.replace(/_/g, ' ')}
+																										</option>
+																									))}
+																								</select>
+																								<label className='flex items-center gap-1 text-[10px]'>
+																									<input
+																										type='checkbox'
+																										checked={row.confirmed}
+																										onChange={(e) =>
+																											setLocationRowsDraft((rows) =>
+																												rows.map((r) =>
+																													r.key === row.key ?
+																														{
+																															...r,
+																															confirmed: e.target.checked,
+																														}
+																													:	r,
+																												),
+																											)
+																										}
+																									/>
+																									Confirmed
+																								</label>
+																								<button
+																									type='button'
+																									onClick={() => setLocationRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, deleted: true } : r)))}
+																									className='cursor-pointer rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'>
+																									Delete
+																								</button>
+																							</div>
 																						</div>
+																					</li>
+																				))
+																		:	detail.locations.slice(0, 20).map((loc) => (
+																				<li
+																					key={loc.id}
+																					className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5'>
+																					<div className='flex flex-wrap items-center gap-1.5'>
+																						<span>
+																							📍 {loc.raw} <span className='text-[10px] opacity-60'>({loc.role.replace(/_/g, ' ')})</span>
+																						</span>
+																						{loc.confirmed ?
+																							<span className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-800 dark:text-emerald-200'>
+																								confirmed
+																							</span>
+																						: loc.role === 'residence' ?
+																							<span
+																								className='rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-800 dark:text-amber-200'
+																								title='Residence is not shown as primary until confirmed'>
+																								unconfirmed
+																							</span>
+																						:	null}
+																						{(() => {
+																							const mapsOpts = {
+																								name: detail.profile.name,
+																								address: loc.raw,
+																								lat: loc.lat,
+																								lon: loc.lon,
+																							};
+																							const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+																							if (!mapsUrl) return null;
+																							const hasCoords = isValidCoordinatePair(loc.lat, loc.lon);
+																							return (
+																								<GoogleMapsLink
+																									opts={mapsOpts}
+																									href={mapsUrl}
+																									title='Open in Google Maps'
+																									className='inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300'>
+																									<span>Google Maps</span>
+																									{hasCoords ?
+																										<span className='font-mono opacity-75'>
+																											({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
+																										</span>
+																									:	null}
+																									<span aria-hidden>↗</span>
+																								</GoogleMapsLink>
+																							);
+																						})()}
 																					</div>
 																				</li>
 																			))
-																	:	detail.locations.slice(0, 20).map((loc) => (
-																			<li
-																				key={loc.id}
-																				className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5'>
-																				<div className='flex flex-wrap items-center gap-1.5'>
-																					<span>
-																						📍 {loc.raw} <span className='text-[10px] opacity-60'>({loc.role.replace(/_/g, ' ')})</span>
-																					</span>
-																					{loc.confirmed ?
-																						<span className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-800 dark:text-emerald-200'>
-																							confirmed
-																						</span>
-																					: loc.role === 'residence' ?
-																						<span
-																							className='rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-800 dark:text-amber-200'
-																							title='Residence is not shown as primary until confirmed'>
-																							unconfirmed
-																						</span>
-																					:	null}
-																					{(() => {
-																						const mapsOpts = {
-																							name: detail.profile.name,
-																							address: loc.raw,
-																							lat: loc.lat,
-																							lon: loc.lon,
-																						};
-																						const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
-																						if (!mapsUrl) return null;
-																						const hasCoords = isValidCoordinatePair(loc.lat, loc.lon);
-																						return (
-																						<GoogleMapsLink
-																							opts={mapsOpts}
-																							href={mapsUrl}
-																							title='Open in Google Maps'
-																							className='inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300'>
-																							<span>Google Maps</span>
-																							{hasCoords ?
-																								<span className='font-mono opacity-75'>
-																									({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
-																								</span>
-																							:	null}
-																							<span aria-hidden>↗</span>
-																						</GoogleMapsLink>
-																						);
-																					})()}
-																				</div>
-																			</li>
-																		))
-																	}
-																</ul>
-																{profileEditing ?
-																	<div className='flex flex-wrap gap-1'>
-																		<input
-																			value={locationDraft}
-																			onChange={(e) => setLocationDraft(e.target.value)}
-																			placeholder='Add location (e.g. 123 Main St, Dallas, TX)…'
-																			className='min-w-[12rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
-																		/>
-																		<select
-																			value={locationRoleDraft}
-																			onChange={(e) => setLocationRoleDraft(e.target.value as LocationRole)}
-																			className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'>
-																			{LOCATION_ROLES.map((r) => (
-																				<option
-																					key={r}
-																					value={r}>
-																					{r.replace(/_/g, ' ')}
-																				</option>
-																			))}
-																		</select>
-																		<label className='flex items-center gap-1 px-1 text-[10px]'>
+																		}
+																	</ul>
+																	{profileEditing ?
+																		<div className='flex flex-wrap gap-1'>
 																			<input
-																				type='checkbox'
-																				checked={locationConfirmDraft}
-																				onChange={(e) => setLocationConfirmDraft(e.target.checked)}
+																				value={locationDraft}
+																				onChange={(e) => setLocationDraft(e.target.value)}
+																				placeholder='Add location (e.g. 123 Main St, Dallas, TX)…'
+																				className='min-w-[12rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
 																			/>
-																			Confirmed
-																		</label>
-																		<button
-																			type='button'
-																			disabled={!locationDraft.trim()}
-																			onClick={() => {
-																				if (!locationDraft.trim()) return;
-																				setLocationRowsDraft((rows) => [
-																					...rows,
-																					{
-																						key: `new-${crypto.randomUUID()}`,
-																						id: null,
-																						raw: locationDraft.trim(),
-																						role: locationRoleDraft,
-																						confirmed: locationConfirmDraft,
-																						deleted: false,
-																					},
-																				]);
-																				setLocationDraft('');
-																				setLocationConfirmDraft(false);
-																			}}
-																			className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
-																			Add
-																		</button>
-																	</div>
-																:	null}
-															</div>
-														:	null}
-													</div>
-												);
-											})()}
-
-											{/* Employment History & Education (Person profiles) */}
-											{detail.profile.profileType === 'person' ?
-												(() => {
-													const isFacultyRole = (role?: string | null) =>
-														/\b(?:professor|faculty|dean|chancellor|lecturer|instructor|researcher|provost|teacher)\b/i.test(role || '');
-													const educationEntries = detail.employmentHistory.filter((e) => e.orgCategory === 'education' && !isFacultyRole(e.role));
-													const workEntries = detail.employmentHistory.filter((e) => !(e.orgCategory === 'education' && !isFacultyRole(e.role)));
-
-													const currentWork = workEntries.filter((e) => e.isCurrent === true);
-													const previousWork = workEntries.filter((e) => e.isCurrent !== true);
-
-													const renderWorkRow = (emp: (typeof workEntries)[number]) => {
-														const hasSpan = Boolean(
-															formatEmploymentDateSpan(emp.startDate, emp.endDate, emp.isCurrent),
-														);
-														const cleanRole = emp.role && !/^(?:current|previous)\s+registration$/i.test(emp.role.trim()) ? emp.role.trim() : null;
-														const showFinraScope =
-															emp.firmFinraScope && !/^active$/i.test(emp.firmFinraScope.trim()) ?
-																emp.firmFinraScope.charAt(0).toUpperCase() + emp.firmFinraScope.slice(1).toLowerCase()
-															:	null;
-														const isCurrentEmp = emp.isCurrent === true;
-														return (
-															<div
-																key={emp.id}
-																className={isCurrentEmp ? EMP_CARD_CURRENT : EMP_CARD_PREVIOUS}>
-																<div className='flex flex-wrap items-center justify-between gap-2'>
-																	<div className='flex flex-wrap items-center gap-1.5'>
-																		{hasSpan ?
-																			<span className={isCurrentEmp ? EMP_CHIP_CURRENT : EMP_CHIP_PREVIOUS}>
-																				<ProfileDateSpanText
-																					startDate={emp.startDate}
-																					endDate={emp.endDate}
-																					isCurrent={emp.isCurrent}
-																					employedSince
+																			<select
+																				value={locationRoleDraft}
+																				onChange={(e) => setLocationRoleDraft(e.target.value as LocationRole)}
+																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'>
+																				{LOCATION_ROLES.map((r) => (
+																					<option
+																						key={r}
+																						value={r}>
+																						{r.replace(/_/g, ' ')}
+																					</option>
+																				))}
+																			</select>
+																			<label className='flex items-center gap-1 px-1 text-[10px]'>
+																				<input
+																					type='checkbox'
+																					checked={locationConfirmDraft}
+																					onChange={(e) => setLocationConfirmDraft(e.target.checked)}
 																				/>
-																			</span>
-																		:	null}
-																		{emp.orgProfileId ?
+																				Confirmed
+																			</label>
 																			<button
 																				type='button'
-																				onClick={() => jumpToProfile(emp.orgProfileId!)}
-																				className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
-																				{emp.orgName}
+																				disabled={!locationDraft.trim()}
+																				onClick={() => {
+																					if (!locationDraft.trim()) return;
+																					setLocationRowsDraft((rows) => [
+																						...rows,
+																						{
+																							key: `new-${crypto.randomUUID()}`,
+																							id: null,
+																							raw: locationDraft.trim(),
+																							role: locationRoleDraft,
+																							confirmed: locationConfirmDraft,
+																							deleted: false,
+																						},
+																					]);
+																					setLocationDraft('');
+																					setLocationConfirmDraft(false);
+																				}}
+																				className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
+																				Add
 																			</button>
-																		:	<span className='font-semibold'>{emp.orgName}</span>}
-																		<CountryFlags
-																			codes={emp.orgCountryCodes}
-																			size='sm'
-																		/>
-																		{emp.firmCrd ?
-																			<span
-																				className={
-																					isCurrentEmp ?
-																						'rounded border border-[rgb(18_161_158_/0.35)] bg-[lab(17_-16.7_1.95)] px-1.5 py-0.5 font-mono text-[10px] text-emerald-50 opacity-90'
-																					:	'rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] opacity-85'
-																				}>
-																				CRD# <strong>{emp.firmCrd}</strong>
-																			</span>
-																		:	null}
-																		{emp.secNumber ?
-																			<span
-																				className={
-																					isCurrentEmp ?
-																						'rounded border border-[rgb(18_161_158_/0.35)] bg-[lab(17_-16.7_1.95)] px-1.5 py-0.5 font-mono text-[10px] text-emerald-50 opacity-90'
-																					:	'rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] opacity-85'
-																				}>
-																				SEC# <strong>{emp.secNumber}</strong>
-																			</span>
-																		:	null}
-																		{!emp.firmCrd ?
-																			<span className={`rounded border px-1.5 py-0.2 text-[10px] font-semibold ${TYPE_META[emp.orgCategory].badge}`}>
-																				{TYPE_META[emp.orgCategory].label}
-																			</span>
-																		:	null}
-																		{cleanRole ?
-																			<span className='text-[11px] opacity-85'>— {cleanRole}</span>
-																		:	null}
-																	</div>
-																	{emp.isCurrent === false ?
-																		<div className='flex flex-wrap items-center gap-1.5 text-[10px]'>
-																			<span className='rounded bg-zinc-500/20 px-1.5 py-0.5 font-semibold opacity-80'>Old</span>
 																		</div>
 																	:	null}
 																</div>
-																{emp.location || emp.iaOnly || showFinraScope ?
-																	<div className='mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] opacity-75'>
-																		{emp.location ?
-																			<span>📍 {emp.location}</span>
+															:	null}
+														</div>
+													);
+												})()}
+
+												{/* Employment History & Education (Person profiles) */}
+												{detail.profile.profileType === 'person' ?
+													(() => {
+														const isFacultyRole = (role?: string | null) =>
+															/\b(?:professor|faculty|dean|chancellor|lecturer|instructor|researcher|provost|teacher)\b/i.test(role || '');
+														const educationEntries = detail.employmentHistory.filter((e) => e.orgCategory === 'education' && !isFacultyRole(e.role));
+														const workEntries = detail.employmentHistory.filter((e) => !(e.orgCategory === 'education' && !isFacultyRole(e.role)));
+
+														const currentWork = workEntries.filter((e) => e.isCurrent === true);
+														const previousWork = workEntries.filter((e) => e.isCurrent !== true);
+
+														const renderWorkRow = (emp: (typeof workEntries)[number]) => {
+															const hasSpan = Boolean(formatEmploymentDateSpan(emp.startDate, emp.endDate, emp.isCurrent));
+															const cleanRole = emp.role && !/^(?:current|previous)\s+registration$/i.test(emp.role.trim()) ? emp.role.trim() : null;
+															const showFinraScope =
+																emp.firmFinraScope && !/^active$/i.test(emp.firmFinraScope.trim()) ?
+																	emp.firmFinraScope.charAt(0).toUpperCase() + emp.firmFinraScope.slice(1).toLowerCase()
+																:	null;
+															const isCurrentEmp = emp.isCurrent === true;
+															return (
+																<div
+																	key={emp.id}
+																	className={isCurrentEmp ? EMP_CARD_CURRENT : EMP_CARD_PREVIOUS}>
+																	<div className='flex flex-wrap items-center justify-between gap-2'>
+																		<div className='flex flex-wrap items-center gap-1.5'>
+																			{hasSpan ?
+																				<span className={isCurrentEmp ? EMP_CHIP_CURRENT : EMP_CHIP_PREVIOUS}>
+																					<ProfileDateSpanText
+																						startDate={emp.startDate}
+																						endDate={emp.endDate}
+																						isCurrent={emp.isCurrent}
+																						employedSince
+																					/>
+																				</span>
+																			:	null}
+																			{emp.orgProfileId ?
+																				<button
+																					type='button'
+																					onClick={() => jumpToProfile(emp.orgProfileId!)}
+																					className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
+																					{emp.orgName}
+																				</button>
+																			:	<span className='font-semibold'>{emp.orgName}</span>}
+																			<CountryFlags
+																				codes={emp.orgCountryCodes}
+																				size='sm'
+																			/>
+																			{emp.firmCrd ?
+																				<span
+																					className={
+																						isCurrentEmp ?
+																							'rounded border border-[rgb(18_161_158_/0.35)] bg-[lab(17_-16.7_1.95)] px-1.5 py-0.5 font-mono text-[10px] text-emerald-50 opacity-90'
+																						:	'rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] opacity-85'
+																					}>
+																					CRD# <strong>{emp.firmCrd}</strong>
+																				</span>
+																			:	null}
+																			{emp.secNumber ?
+																				<span
+																					className={
+																						isCurrentEmp ?
+																							'rounded border border-[rgb(18_161_158_/0.35)] bg-[lab(17_-16.7_1.95)] px-1.5 py-0.5 font-mono text-[10px] text-emerald-50 opacity-90'
+																						:	'rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] opacity-85'
+																					}>
+																					SEC# <strong>{emp.secNumber}</strong>
+																				</span>
+																			:	null}
+																			{!emp.firmCrd ?
+																				<span className={`rounded border px-1.5 py-0.2 text-[10px] font-semibold ${TYPE_META[emp.orgCategory].badge}`}>
+																					{TYPE_META[emp.orgCategory].label}
+																				</span>
+																			:	null}
+																			{cleanRole ?
+																				<span className='text-[11px] opacity-85'>— {cleanRole}</span>
+																			:	null}
+																		</div>
+																		{emp.isCurrent === false ?
+																			<div className='flex flex-wrap items-center gap-1.5 text-[10px]'>
+																				<span className='rounded bg-zinc-500/20 px-1.5 py-0.5 font-semibold opacity-80'>Old</span>
+																			</div>
 																		:	null}
-																		{emp.iaOnly ?
-																			<span className='rounded bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>IA only</span>
-																		:	null}
-																		{showFinraScope ?
-																			<span className='text-[10px] opacity-85'>Firm FINRA: {showFinraScope}</span>
-																		:	null}
+																	</div>
+																	{emp.location || emp.iaOnly || showFinraScope ?
+																		<div className='mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] opacity-75'>
+																			{emp.location ?
+																				<span>📍 {emp.location}</span>
+																			:	null}
+																			{emp.iaOnly ?
+																				<span className='rounded bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>IA only</span>
+																			:	null}
+																			{showFinraScope ?
+																				<span className='text-[10px] opacity-85'>Firm FINRA: {showFinraScope}</span>
+																			:	null}
+																		</div>
+																	:	null}
+																</div>
+															);
+														};
+
+														return (
+															<>
+																{/* Employment History — hidden when empty */}
+																{workEntries.length > 0 ?
+																	<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
+																		<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>Employment History ({workEntries.length})</h3>
+																		<div className='mb-3 space-y-3'>
+																			{currentWork.length > 0 ?
+																				<div>
+																					<div className='mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>
+																						Current Employment ({currentWork.length})
+																					</div>
+																					<div className='space-y-1.5'>{currentWork.map(renderWorkRow)}</div>
+																				</div>
+																			:	null}
+																			{previousWork.length > 0 ?
+																				<div>
+																					<div className='mb-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-70'>Previous Employment ({previousWork.length})</div>
+																					<div className='space-y-1.5'>{previousWork.map(renderWorkRow)}</div>
+																				</div>
+																			:	null}
+																		</div>
+
+																		<form
+																			onSubmit={(e) => void handleAddEmployment(e)}
+																			className='grid gap-2 border-t border-[var(--app-border)] pt-2.5 sm:grid-cols-6'>
+																			<input
+																				required
+																				value={empOrgName}
+																				onChange={(e) => setEmpOrgName(e.target.value)}
+																				placeholder='Employer / School *'
+																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-2'
+																			/>
+																			<select
+																				value={empOrgCategory}
+																				onChange={(e) => setEmpOrgCategory(e.target.value as ProfileType)}
+																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
+																				{EMPLOYER_CATEGORY_TYPES.map((t) => (
+																					<option
+																						key={t}
+																						value={t}>
+																						{TYPE_META[t].label}
+																					</option>
+																				))}
+																			</select>
+																			<input
+																				value={empRole}
+																				onChange={(e) => setEmpRole(e.target.value)}
+																				placeholder='Role / Degree'
+																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																			/>
+																			<input
+																				value={empLocation}
+																				onChange={(e) => setEmpLocation(e.target.value)}
+																				placeholder='Location'
+																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																			/>
+																			<div className='flex gap-1'>
+																				<input
+																					value={empStart}
+																					onChange={(e) => setEmpStart(e.target.value)}
+																					onBlur={() => setEmpStart((v) => formatDateDraftOnBlur(v))}
+																					placeholder={DATE_INPUT_PLACEHOLDER}
+																					title={DATE_INPUT_TITLE}
+																					className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
+																				/>
+																				<input
+																					value={empEnd}
+																					onChange={(e) => setEmpEnd(e.target.value)}
+																					onBlur={() => setEmpEnd((v) => formatDateDraftOnBlur(v))}
+																					placeholder={DATE_INPUT_PLACEHOLDER}
+																					title={DATE_INPUT_TITLE}
+																					className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
+																				/>
+																			</div>
+																			<div className='flex justify-end sm:col-span-6'>
+																				<button
+																					type='submit'
+																					disabled={savingEmp}
+																					className='cursor-pointer rounded border-none bg-[#F97316] px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50'>
+																					{savingEmp ? 'Adding…' : '+ Add Entry'}
+																				</button>
+																			</div>
+																		</form>
 																	</div>
 																:	null}
-															</div>
+
+																{/* Education — hidden when empty */}
+																{educationEntries.length > 0 ?
+																	<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
+																		<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>Education ({educationEntries.length})</h3>
+																		<div className='space-y-1.5'>
+																			{educationEntries.map((edu) => {
+																				const hasEduSpan = Boolean(formatDateSpan(edu.startDate, edu.endDate, edu.isCurrent, true));
+																				return (
+																					<div
+																						key={edu.id}
+																						className='flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'>
+																						<div className='flex flex-wrap items-center gap-1.5'>
+																							{hasEduSpan ?
+																								<span className='shrink-0 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
+																									<ProfileDateSpanText
+																										startDate={edu.startDate}
+																										endDate={edu.endDate}
+																										isCurrent={edu.isCurrent}
+																										isEducation
+																									/>
+																								</span>
+																							:	null}
+																							{edu.orgProfileId ?
+																								<button
+																									type='button'
+																									onClick={() => jumpToProfile(edu.orgProfileId!)}
+																									className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
+																									{edu.orgName}
+																								</button>
+																							:	<span className='font-semibold'>{edu.orgName}</span>}
+																							<CountryFlags
+																								codes={edu.orgCountryCodes}
+																								size='sm'
+																							/>
+																							{edu.role ?
+																								<span className='text-[11px] opacity-85'>— {edu.role}</span>
+																							:	null}
+																						</div>
+																						<div className='flex flex-wrap items-center gap-2 text-[11px] opacity-75'>
+																							{edu.location ?
+																								<span>📍 {edu.location}</span>
+																							:	null}
+																						</div>
+																					</div>
+																				);
+																			})}
+																		</div>
+																	</div>
+																:	null}
+															</>
 														);
+													})()
+												:	null}
+
+												{/* Connected Historic Events (chronological cards) & Connected Profiles */}
+												{(() => {
+													const empPeerIds = new Set(
+														detail.profile.profileType === 'person' ? detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x)) : [],
+													);
+													const getConnStatus = (l: ProfileDetail['links'][number]): 'current' | 'old' | null => {
+														const role = (l.roleLabel || '').toLowerCase();
+														const note = (l.evidenceNote || '').toLowerCase();
+														if (/\bcurrent\b/.test(role) || note.includes('status=current')) return 'current';
+														if (/\b(?:previous|former|past|old)\b/.test(role) || note.includes('status=previous') || Boolean(l.endDate)) {
+															return 'old';
+														}
+														if ((l.relationType === 'employed_by' || l.relationType === 'registered_at') && l.startDate && !l.endDate) {
+															return 'current';
+														}
+														return null;
 													};
+													const nonEmpLinks = detail.links.filter((l) => {
+														const peerId = l.fromProfileId === detail.profile.id ? l.toProfileId : l.fromProfileId;
+														return !empPeerIds.has(peerId);
+													});
+
+													const historicEventAndRegionLinks = nonEmpLinks
+														.filter((l) => {
+															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
+															return peerType === 'historic_event' || peerType === 'region';
+														})
+														.sort((a, b) => {
+															const da = a.startDate || a.peerStartDate || a.endDate || a.peerEndDate || '';
+															const dbDate = b.startDate || b.peerStartDate || b.endDate || b.peerEndDate || '';
+															if (da && !dbDate) return -1;
+															if (!da && dbDate) return 1;
+															// Newest historic events and regions first on overview.
+															if (da !== dbDate) return dbDate.localeCompare(da);
+															const na = (a.fromProfileId === detail.profile.id ? a.toName : a.fromName) || '';
+															const nb = (b.fromProfileId === detail.profile.id ? b.toName : b.fromName) || '';
+															return na.localeCompare(nb);
+														});
+
+													const connectedLinks = nonEmpLinks
+														.filter((l) => {
+															if (l.relationType === 'family_or_associate') return false;
+															if (classifyLinkProximityCue(l) !== null) return false;
+															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
+															return peerType !== 'historic_event' && peerType !== 'region';
+														})
+														.map((l) => ({ link: l, connStatus: getConnStatus(l) }))
+														.sort((a, b) => {
+															const da = a.link.startDate || a.link.endDate || '';
+															const dbDate = b.link.startDate || b.link.endDate || '';
+															if (da && !dbDate) return -1;
+															if (!da && dbDate) return 1;
+															if (da !== dbDate) return dbDate.localeCompare(da);
+															const rank = (s: 'current' | 'old' | null) =>
+																s === 'current' ? 0
+																: s === 'old' ? 2
+																: 1;
+															const ra = rank(a.connStatus);
+															const rb = rank(b.connStatus);
+															if (ra !== rb) return ra - rb;
+															const na = (a.link.fromProfileId === detail.profile.id ? a.link.toName : a.link.fromName) || '';
+															const nb = (b.link.fromProfileId === detail.profile.id ? b.link.toName : b.link.fromName) || '';
+															return na.localeCompare(nb);
+														});
+
+													const draftById = new Map(connLinkDrafts.map((d) => [d.id, d]));
+													const pendingLinkDelete = new Set(connLinkDrafts.filter((d) => d.deleted).map((d) => d.id));
+													const activeConnectedCount = connectedLinks.filter((x) => !pendingLinkDelete.has(x.link.id)).length;
+													const currentCount = connectedLinks.filter((x) => x.connStatus === 'current' && !pendingLinkDelete.has(x.link.id)).length;
+													const oldCount = connectedLinks.filter((x) => x.connStatus === 'old' && !pendingLinkDelete.has(x.link.id)).length;
+													const undatedFinraCount =
+														detail.profile.profileType === 'firm' ?
+															connectedLinks.filter((x) => x.link.relationType === 'registered_at' && !x.link.startDate && !pendingLinkDelete.has(x.link.id)).length
+														:	0;
+													const filteredLinks = connStatusFilter === 'all' ? connectedLinks : connectedLinks.filter((x) => x.connStatus === connStatusFilter);
+
+													const profileHasCrd = Boolean(resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers));
+													const isFinraOrSecLink = (l: ProfileDetail['links'][number]): boolean => {
+														if (l.peerFinraCrd || l.peerSecCik || l.peerFinraBcScope) return true;
+														if (hasValidSecIaScope(l.peerFinraIaScope)) return true;
+														if (l.relationType === 'registered_at') return true;
+														if (/(?:finra|brokercheck|sec[-_]|iapd)/i.test(String(l.sourceCorpus || ''))) return true;
+														if ((l.sources || []).some((s) => /(?:finra|brokercheck|sec[-_]|iapd)/i.test(String(s || '')))) return true;
+														return false;
+													};
+													const isDisabledFinraOrSecLink = (l: ProfileDetail['links'][number], connStatus: 'current' | 'old' | null): boolean => {
+														if (connStatus === 'old' || Boolean(l.endDate) || Boolean(l.peerEndDate)) return true;
+														const bc = l.peerFinraBcScope ? formatFinraScopeLabel(l.peerFinraBcScope) : '';
+														const ia = l.peerFinraIaScope ? formatFinraScopeLabel(l.peerFinraIaScope) : '';
+														const bcInactive = Boolean(bc && scopeLooksInactive(bc));
+														const iaActive = Boolean(ia && !scopeLooksInactive(ia));
+														if (bcInactive && !iaActive) return true;
+														if (!bc && ia && scopeLooksInactive(ia)) return true;
+														return false;
+													};
+													const finraSecActiveLinks: typeof filteredLinks = [];
+													const finraSecDisabledLinks: typeof filteredLinks = [];
+													const otherConnectedLinks: typeof filteredLinks = [];
+													if (profileHasCrd) {
+														for (const item of filteredLinks) {
+															if (isFinraOrSecLink(item.link)) {
+																if (isDisabledFinraOrSecLink(item.link, item.connStatus)) {
+																	finraSecDisabledLinks.push(item);
+																} else {
+																	finraSecActiveLinks.push(item);
+																}
+															} else {
+																otherConnectedLinks.push(item);
+															}
+														}
+													}
+													const useCrdConnGrouping = profileHasCrd && (finraSecActiveLinks.length > 0 || finraSecDisabledLinks.length > 0);
+													const disabledSectionExpanded = disabledFinraOpen || connStatusFilter === 'old';
 
 													return (
-														<>
-															{/* Employment History — hidden when empty */}
-															{workEntries.length > 0 ?
+														<div className='space-y-4'>
+															{historicEventAndRegionLinks.length > 0 ?
 																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>Employment History ({workEntries.length})</h3>
-																	<div className='mb-3 space-y-3'>
-																		{currentWork.length > 0 ?
-																			<div>
-																				<div className='mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>
-																					Current Employment ({currentWork.length})
-																				</div>
-																				<div className='space-y-1.5'>{currentWork.map(renderWorkRow)}</div>
-																			</div>
-																		:	null}
-																		{previousWork.length > 0 ?
-																			<div>
-																				<div className='mb-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-70'>Previous Employment ({previousWork.length})</div>
-																				<div className='space-y-1.5'>{previousWork.map(renderWorkRow)}</div>
-																			</div>
-																		:	null}
-																	</div>
-
-																	<form
-																		onSubmit={(e) => void handleAddEmployment(e)}
-																		className='grid gap-2 border-t border-[var(--app-border)] pt-2.5 sm:grid-cols-6'>
-																		<input
-																			required
-																			value={empOrgName}
-																			onChange={(e) => setEmpOrgName(e.target.value)}
-																			placeholder='Employer / School *'
-																			className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-2'
-																		/>
-																		<select
-																			value={empOrgCategory}
-																			onChange={(e) => setEmpOrgCategory(e.target.value as ProfileType)}
-																			className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
-																			{EMPLOYER_CATEGORY_TYPES.map((t) => (
-																				<option
-																					key={t}
-																					value={t}>
-																					{TYPE_META[t].label}
-																				</option>
-																			))}
-																		</select>
-																		<input
-																			value={empRole}
-																			onChange={(e) => setEmpRole(e.target.value)}
-																			placeholder='Role / Degree'
-																			className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
-																		/>
-																		<input
-																			value={empLocation}
-																			onChange={(e) => setEmpLocation(e.target.value)}
-																			placeholder='Location'
-																			className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
-																		/>
-																		<div className='flex gap-1'>
-																			<input
-																				value={empStart}
-																				onChange={(e) => setEmpStart(e.target.value)}
-																				onBlur={() => setEmpStart((v) => formatDateDraftOnBlur(v))}
-																				placeholder={DATE_INPUT_PLACEHOLDER}
-																				title={DATE_INPUT_TITLE}
-																				className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
-																			/>
-																			<input
-																				value={empEnd}
-																				onChange={(e) => setEmpEnd(e.target.value)}
-																				onBlur={() => setEmpEnd((v) => formatDateDraftOnBlur(v))}
-																				placeholder={DATE_INPUT_PLACEHOLDER}
-																				title={DATE_INPUT_TITLE}
-																				className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
-																			/>
-																		</div>
-																		<div className='flex justify-end sm:col-span-6'>
-																			<button
-																				type='submit'
-																				disabled={savingEmp}
-																				className='cursor-pointer rounded border-none bg-[#F97316] px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50'>
-																				{savingEmp ? 'Adding…' : '+ Add Entry'}
-																			</button>
-																		</div>
-																	</form>
-																</div>
-															:	null}
-
-															{/* Education — hidden when empty */}
-															{educationEntries.length > 0 ?
-																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>Education ({educationEntries.length})</h3>
-																	<div className='space-y-1.5'>
-																		{educationEntries.map((edu) => {
-																			const hasEduSpan = Boolean(
-																				formatDateSpan(edu.startDate, edu.endDate, edu.isCurrent, true),
-																			);
+																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>Historic Events &amp; Regions ({historicEventAndRegionLinks.length})</h3>
+																	<div className='space-y-2'>
+																		{historicEventAndRegionLinks.map((l) => {
+																			const isOut = l.fromProfileId === detail.profile.id;
+																			const peerId = isOut ? l.toProfileId : l.fromProfileId;
+																			const peerName = isOut ? l.toName : l.fromName;
+																			const peerType = (isOut ? l.toType : l.fromType) || 'historic_event';
+																			const evStart = l.startDate || l.peerStartDate || null;
+																			const evEnd = l.endDate || l.peerEndDate || null;
+																			const hasDateSpan = Boolean(formatDateSpan(evStart, evEnd, false, false));
+																			const noteClean = scrubEvidenceNoteSourceTags(l.evidenceNote || '');
+																			const cardDesc = noteClean || l.peerSummary || '';
 																			return (
-																				<div
-																					key={edu.id}
-																					className='flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'>
-																					<div className='flex flex-wrap items-center gap-1.5'>
-																						{hasEduSpan ?
-																							<span className='shrink-0 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
+																				<button
+																					key={l.id}
+																					type='button'
+																					onClick={() => jumpToProfile(peerId)}
+																					className='block w-full cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2.5 text-left transition hover:border-[#F97316]/60 hover:bg-[var(--app-surface-hover)]'>
+																					<div className='flex flex-wrap items-center gap-2'>
+																						{hasDateSpan ?
+																							<span className='shrink-0 rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:text-amber-200'>
 																								<ProfileDateSpanText
-																									startDate={edu.startDate}
-																									endDate={edu.endDate}
-																									isCurrent={edu.isCurrent}
-																									isEducation
+																									startDate={evStart}
+																									endDate={evEnd}
+																									isCurrent={false}
 																								/>
 																							</span>
 																						:	null}
-																						{edu.orgProfileId ?
-																							<button
-																								type='button'
-																								onClick={() => jumpToProfile(edu.orgProfileId!)}
-																								className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
-																								{edu.orgName}
-																							</button>
-																						:	<span className='font-semibold'>{edu.orgName}</span>}
+																						<span className='text-xs font-semibold text-[#F97316] underline'>{peerName}</span>
 																						<CountryFlags
-																							codes={edu.orgCountryCodes}
+																							codes={l.peerCountryCodes}
 																							size='sm'
 																						/>
-																						{edu.role ?
-																							<span className='text-[11px] opacity-85'>— {edu.role}</span>
+																						<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[peerType].badge}`}>{TYPE_META[peerType].label}</span>
+																						{l.peerPrimaryLocation ?
+																							<span className='text-[11px] opacity-70'>📍 {l.peerPrimaryLocation}</span>
 																						:	null}
 																					</div>
-																					<div className='flex flex-wrap items-center gap-2 text-[11px] opacity-75'>
-																						{edu.location ?
-																							<span>📍 {edu.location}</span>
-																						:	null}
-																					</div>
-																				</div>
+																					{cardDesc ?
+																						<p className='mt-1 mb-0 line-clamp-2 text-[11px] leading-relaxed opacity-80'>
+																							{isStructuredRecordText(cardDesc) ?
+																								<HighlightProfileText text={cardDesc} />
+																							:	cardDesc}
+																						</p>
+																					:	null}
+																				</button>
 																			);
 																		})}
 																	</div>
 																</div>
 															:	null}
-														</>
-													);
-												})()
-											:	null}
 
-											{/* Connected Historic Events (chronological cards) & Connected Profiles */}
-											{(() => {
-												const empPeerIds = new Set(
-													detail.profile.profileType === 'person' ? detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x)) : [],
-												);
-												const getConnStatus = (l: ProfileDetail['links'][number]): 'current' | 'old' | null => {
-													const role = (l.roleLabel || '').toLowerCase();
-													const note = (l.evidenceNote || '').toLowerCase();
-													if (/\bcurrent\b/.test(role) || note.includes('status=current')) return 'current';
-													if (/\b(?:previous|former|past|old)\b/.test(role) || note.includes('status=previous') || Boolean(l.endDate)) {
-														return 'old';
-													}
-													if ((l.relationType === 'employed_by' || l.relationType === 'registered_at') && l.startDate && !l.endDate) {
-														return 'current';
-													}
-													return null;
-												};
-												const nonEmpLinks = detail.links.filter((l) => {
-													const peerId = l.fromProfileId === detail.profile.id ? l.toProfileId : l.fromProfileId;
-													return !empPeerIds.has(peerId);
-												});
+															{/* Court Filings, CFPB Complaints & OCR Documents */}
+															{detail.profile.profileType !== 'historic_event' ?
+																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
+																	<div className='flex flex-wrap items-center justify-between gap-2'>
+																		<h3 className='m-0 text-xs font-semibold uppercase opacity-75'>
+																			Court Filings, CFPB &amp; OCR Documents
+																			{legalDocsReport?.documents?.length ? ` (${legalDocsReport.documents.length})` : ''}
+																		</h3>
+																		<button
+																			type='button'
+																			disabled={fetchingLegalDocs}
+																			onClick={() => void handleFetchLegalDocs()}
+																			className='cursor-pointer rounded border border-[#F97316]/50 bg-[#F97316]/12 px-2 py-0.5 text-[10px] font-semibold text-[#F97316] hover:bg-[#F97316]/20 disabled:opacity-50'>
+																			{fetchingLegalDocs ?
+																				'Fetching & OCRing…'
+																			: legalDocsReport?.documents?.length ?
+																				'Refresh Court Docs & OCR'
+																			:	'Fetch Court Docs & OCR'}
+																		</button>
+																	</div>
 
-												const historicEventAndRegionLinks = nonEmpLinks
-													.filter((l) => {
-														const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
-														return peerType === 'historic_event' || peerType === 'region';
-													})
-													.sort((a, b) => {
-														const da = a.startDate || a.peerStartDate || a.endDate || a.peerEndDate || '';
-														const dbDate = b.startDate || b.peerStartDate || b.endDate || b.peerEndDate || '';
-														if (da && !dbDate) return -1;
-														if (!da && dbDate) return 1;
-														// Newest historic events and regions first on overview.
-														if (da !== dbDate) return dbDate.localeCompare(da);
-														const na = (a.fromProfileId === detail.profile.id ? a.toName : a.fromName) || '';
-														const nb = (b.fromProfileId === detail.profile.id ? b.toName : b.fromName) || '';
-														return na.localeCompare(nb);
-													});
-
-												const connectedLinks = nonEmpLinks
-													.filter((l) => {
-														if (l.relationType === 'family_or_associate') return false;
-														if (classifyLinkProximityCue(l) !== null) return false;
-														const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
-														return peerType !== 'historic_event' && peerType !== 'region';
-													})
-													.map((l) => ({ link: l, connStatus: getConnStatus(l) }))
-													.sort((a, b) => {
-														const da = a.link.startDate || a.link.endDate || '';
-														const dbDate = b.link.startDate || b.link.endDate || '';
-														if (da && !dbDate) return -1;
-														if (!da && dbDate) return 1;
-														if (da !== dbDate) return dbDate.localeCompare(da);
-														const rank = (s: 'current' | 'old' | null) =>
-															s === 'current' ? 0
-															: s === 'old' ? 2
-															: 1;
-														const ra = rank(a.connStatus);
-														const rb = rank(b.connStatus);
-														if (ra !== rb) return ra - rb;
-														const na = (a.link.fromProfileId === detail.profile.id ? a.link.toName : a.link.fromName) || '';
-														const nb = (b.link.fromProfileId === detail.profile.id ? b.link.toName : b.link.fromName) || '';
-														return na.localeCompare(nb);
-													});
-
-												const draftById = new Map(connLinkDrafts.map((d) => [d.id, d]));
-												const pendingLinkDelete = new Set(connLinkDrafts.filter((d) => d.deleted).map((d) => d.id));
-												const activeConnectedCount = connectedLinks.filter((x) => !pendingLinkDelete.has(x.link.id)).length;
-												const currentCount = connectedLinks.filter(
-													(x) => x.connStatus === 'current' && !pendingLinkDelete.has(x.link.id),
-												).length;
-												const oldCount = connectedLinks.filter(
-													(x) => x.connStatus === 'old' && !pendingLinkDelete.has(x.link.id),
-												).length;
-												const undatedFinraCount =
-													detail.profile.profileType === 'firm'
-														? connectedLinks.filter(
-																(x) =>
-																	x.link.relationType === 'registered_at' &&
-																	!x.link.startDate &&
-																	!pendingLinkDelete.has(x.link.id),
-															).length
-														: 0;
-												const filteredLinks =
-													connStatusFilter === 'all' ? connectedLinks : connectedLinks.filter((x) => x.connStatus === connStatusFilter);
-
-												const profileHasCrd = Boolean(
-													resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers),
-												);
-												const isFinraOrSecLink = (l: ProfileDetail['links'][number]): boolean => {
-													if (l.peerFinraCrd || l.peerSecCik || l.peerFinraBcScope) return true;
-													if (hasValidSecIaScope(l.peerFinraIaScope)) return true;
-													if (l.relationType === 'registered_at') return true;
-													if (/(?:finra|brokercheck|sec[-_]|iapd)/i.test(String(l.sourceCorpus || ''))) return true;
-													if ((l.sources || []).some((s) => /(?:finra|brokercheck|sec[-_]|iapd)/i.test(String(s || '')))) return true;
-													return false;
-												};
-												const isDisabledFinraOrSecLink = (
-													l: ProfileDetail['links'][number],
-													connStatus: 'current' | 'old' | null,
-												): boolean => {
-													if (connStatus === 'old' || Boolean(l.endDate) || Boolean(l.peerEndDate)) return true;
-													const bc = l.peerFinraBcScope ? formatFinraScopeLabel(l.peerFinraBcScope) : '';
-													const ia = l.peerFinraIaScope ? formatFinraScopeLabel(l.peerFinraIaScope) : '';
-													const bcInactive = Boolean(bc && scopeLooksInactive(bc));
-													const iaActive = Boolean(ia && !scopeLooksInactive(ia));
-													if (bcInactive && !iaActive) return true;
-													if (!bc && ia && scopeLooksInactive(ia)) return true;
-													return false;
-												};
-												const finraSecActiveLinks: typeof filteredLinks = [];
-												const finraSecDisabledLinks: typeof filteredLinks = [];
-												const otherConnectedLinks: typeof filteredLinks = [];
-												if (profileHasCrd) {
-													for (const item of filteredLinks) {
-														if (isFinraOrSecLink(item.link)) {
-															if (isDisabledFinraOrSecLink(item.link, item.connStatus)) {
-																finraSecDisabledLinks.push(item);
-															} else {
-																finraSecActiveLinks.push(item);
-															}
-														} else {
-															otherConnectedLinks.push(item);
-														}
-													}
-												}
-												const useCrdConnGrouping =
-													profileHasCrd && (finraSecActiveLinks.length > 0 || finraSecDisabledLinks.length > 0);
-												const disabledSectionExpanded = disabledFinraOpen || connStatusFilter === 'old';
-
-												return (
-													<div className='space-y-4'>
-														{historicEventAndRegionLinks.length > 0 ?
-															<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
-																	Historic Events &amp; Regions ({historicEventAndRegionLinks.length})
-																</h3>
-																<div className='space-y-2'>
-																	{historicEventAndRegionLinks.map((l) => {
-																		const isOut = l.fromProfileId === detail.profile.id;
-																		const peerId = isOut ? l.toProfileId : l.fromProfileId;
-																		const peerName = isOut ? l.toName : l.fromName;
-																		const peerType = (isOut ? l.toType : l.fromType) || 'historic_event';
-																		const evStart = l.startDate || l.peerStartDate || null;
-																		const evEnd = l.endDate || l.peerEndDate || null;
-																		const hasDateSpan = Boolean(formatDateSpan(evStart, evEnd, false, false));
-																		const noteClean = scrubEvidenceNoteSourceTags(l.evidenceNote || '');
-																		const cardDesc = noteClean || l.peerSummary || '';
-																		return (
-																			<button
-																				key={l.id}
-																				type='button'
-																				onClick={() => jumpToProfile(peerId)}
-																				className='block w-full cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2.5 text-left transition hover:border-[#F97316]/60 hover:bg-[var(--app-surface-hover)]'>
-																				<div className='flex flex-wrap items-center gap-2'>
-																					{hasDateSpan ?
-																						<span className='shrink-0 rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:text-amber-200'>
-																							<ProfileDateSpanText startDate={evStart} endDate={evEnd} isCurrent={false} />
-																						</span>
-																					:	null}
-																					<span className='text-xs font-semibold text-[#F97316] underline'>{peerName}</span>
-																					<CountryFlags
-																						codes={l.peerCountryCodes}
-																						size='sm'
-																					/>
-																					<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[peerType].badge}`}>
-																						{TYPE_META[peerType].label}
-																					</span>
-																					{l.peerPrimaryLocation ?
-																						<span className='text-[11px] opacity-70'>📍 {l.peerPrimaryLocation}</span>
-																					:	null}
-																				</div>
-																				{cardDesc ?
-																					<p className='mt-1 mb-0 line-clamp-2 text-[11px] leading-relaxed opacity-80'>
-																						{isStructuredRecordText(cardDesc) ? <HighlightProfileText text={cardDesc} /> : cardDesc}
-																					</p>
-																				:	null}
-																			</button>
-																		);
-																	})}
-																</div>
-															</div>
-														:	null}
-
-														{/* Court Filings, CFPB Complaints & OCR Documents */}
-														{detail.profile.profileType !== 'historic_event' ?
-															<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																<div className='flex flex-wrap items-center justify-between gap-2'>
-																	<h3 className='m-0 text-xs font-semibold uppercase opacity-75'>
-																		Court Filings, CFPB &amp; OCR Documents
-																		{legalDocsReport?.documents?.length ? ` (${legalDocsReport.documents.length})` : ''}
-																	</h3>
-																	<button
-																		type='button'
-																		disabled={fetchingLegalDocs}
-																		onClick={() => void handleFetchLegalDocs()}
-																		className='cursor-pointer rounded border border-[#F97316]/50 bg-[#F97316]/12 px-2 py-0.5 text-[10px] font-semibold text-[#F97316] hover:bg-[#F97316]/20 disabled:opacity-50'>
-																		{fetchingLegalDocs ? 'Fetching & OCRing…' : legalDocsReport?.documents?.length ? 'Refresh Court Docs & OCR' : 'Fetch Court Docs & OCR'}
-																	</button>
-																</div>
-
-																{legalDocsReport && legalDocsReport.documents.length > 0 ?
-																	<div className='mt-2.5 space-y-3'>
-																		{/* CFPB State & Issue Breakdown */}
-																		{legalDocsReport.cfpbSummary ?
-																			<div className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-[11px]'>
-																				<div className='flex flex-wrap items-center gap-1.5'>
-																					<span className='font-semibold'>
-																						CFPB Complaints: {legalDocsReport.cfpbSummary.totalMatching.toLocaleString()}
-																					</span>
-																					{Object.entries(legalDocsReport.cfpbSummary.byState)
-																						.sort((a, b) => b[1] - a[1])
-																						.slice(0, 8)
-																						.map(([st, cnt]) => (
-																							<span
-																								key={st}
-																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px]'>
-																								{st}: {cnt}
-																							</span>
-																						))}
-																				</div>
-																				{legalDocsReport.cfpbSummary.topIssues.length > 0 ?
-																					<div className='mt-1 text-[10px] opacity-75'>
-																						Top issues:{' '}
-																						{legalDocsReport.cfpbSummary.topIssues
-																							.slice(0, 4)
-																							.map((i) => `${i.issue} (${i.count})`)
-																							.join(' · ')}
-																					</div>
-																				:	null}
-																			</div>
-																		:	null}
-
-																		{/* Extracted Typed Litigation / Counterparty Edges */}
-																		{legalDocsReport.edges.filter((e) => e.edgeType !== 'CFPB_COMPLAINT_LINKED_STATE').length > 0 ?
-																			<div>
-																				<div className='mb-1 text-[10px] font-semibold uppercase opacity-65'>
-																					Extracted Filing Relationships
-																				</div>
-																				<div className='flex flex-wrap gap-1.5'>
-																					{legalDocsReport.edges
-																						.filter((e) => e.edgeType !== 'CFPB_COMPLAINT_LINKED_STATE')
-																						.slice(0, 16)
-																						.map((edge, idx) => (
-																							<span
-																								key={`${edge.targetEntity}-${edge.edgeType}-${idx}`}
-																								title={edge.evidenceSummary}
-																								className='inline-flex items-center gap-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-0.5 text-[10px]'>
-																								<span className='font-semibold'>{edge.targetEntity}</span>
-																								<span className='opacity-65'>
-																									· {edge.edgeType.toLowerCase().replace(/_/g, ' ')}
+																	{legalDocsReport && legalDocsReport.documents.length > 0 ?
+																		<div className='mt-2.5 space-y-3'>
+																			{/* CFPB State & Issue Breakdown */}
+																			{legalDocsReport.cfpbSummary ?
+																				<div className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-[11px]'>
+																					<div className='flex flex-wrap items-center gap-1.5'>
+																						<span className='font-semibold'>CFPB Complaints: {legalDocsReport.cfpbSummary.totalMatching.toLocaleString()}</span>
+																						{Object.entries(legalDocsReport.cfpbSummary.byState)
+																							.sort((a, b) => b[1] - a[1])
+																							.slice(0, 8)
+																							.map(([st, cnt]) => (
+																								<span
+																									key={st}
+																									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px]'>
+																									{st}: {cnt}
 																								</span>
-																								{edge.jurisdiction ?
-																									<span className='rounded bg-[var(--app-bg)] px-1 font-mono text-[9px] opacity-75'>
-																										{edge.jurisdiction}
-																									</span>
-																								:	null}
-																							</span>
-																						))}
+																							))}
+																					</div>
+																					{legalDocsReport.cfpbSummary.topIssues.length > 0 ?
+																						<div className='mt-1 text-[10px] opacity-75'>
+																							Top issues:{' '}
+																							{legalDocsReport.cfpbSummary.topIssues
+																								.slice(0, 4)
+																								.map((i) => `${i.issue} (${i.count})`)
+																								.join(' · ')}
+																						</div>
+																					:	null}
 																				</div>
+																			:	null}
+
+																			{/* Extracted Typed Litigation / Counterparty Edges */}
+																			{legalDocsReport.edges.filter((e) => e.edgeType !== 'CFPB_COMPLAINT_LINKED_STATE').length > 0 ?
+																				<div>
+																					<div className='mb-1 text-[10px] font-semibold uppercase opacity-65'>Extracted Filing Relationships</div>
+																					<div className='flex flex-wrap gap-1.5'>
+																						{legalDocsReport.edges
+																							.filter((e) => e.edgeType !== 'CFPB_COMPLAINT_LINKED_STATE')
+																							.slice(0, 16)
+																							.map((edge, idx) => (
+																								<span
+																									key={`${edge.targetEntity}-${edge.edgeType}-${idx}`}
+																									title={edge.evidenceSummary}
+																									className='inline-flex items-center gap-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-0.5 text-[10px]'>
+																									<span className='font-semibold'>{edge.targetEntity}</span>
+																									<span className='opacity-65'>· {edge.edgeType.toLowerCase().replace(/_/g, ' ')}</span>
+																									{edge.jurisdiction ?
+																										<span className='rounded bg-[var(--app-bg)] px-1 font-mono text-[9px] opacity-75'>{edge.jurisdiction}</span>
+																									:	null}
+																								</span>
+																							))}
+																					</div>
+																				</div>
+																			:	null}
+
+																			{/* Downloaded & OCR'd Court Documents */}
+																			<div className='space-y-1.5'>
+																				{legalDocsReport.documents.map((doc) => {
+																					const isOpen = expandedOcrDocId === doc.id;
+																					const fullText = ocrDocTextById[doc.id];
+																					return (
+																						<div
+																							key={doc.id}
+																							className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'>
+																							<div className='flex flex-wrap items-center justify-between gap-2'>
+																								<div className='min-w-0 flex-1'>
+																									<div className='flex flex-wrap items-center gap-1.5'>
+																										<span className='rounded border border-sky-500/40 bg-sky-500/12 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-sky-800 dark:text-sky-200'>
+																											{doc.source}
+																										</span>
+																										{doc.dateIssued ?
+																											<span className='font-mono text-[10px] opacity-70'>{doc.dateIssued}</span>
+																										:	null}
+																										<span className='font-semibold'>
+																											<HighlightProfileText text={doc.title} />
+																										</span>
+																									</div>
+																									<div className='mt-0.5 flex flex-wrap items-center gap-2 text-[10px] opacity-70'>
+																										<span>{doc.courtOrSource}</span>
+																										<span>· {doc.caseOrRecordId}</span>
+																										<span>
+																											· {doc.extractionMethod} ({doc.textChars.toLocaleString()} chars)
+																										</span>
+																										{doc.pdfPath ?
+																											<span className='rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0 text-[9px] font-semibold text-emerald-800 dark:text-emerald-200'>
+																												PDF cached
+																											</span>
+																										:	null}
+																										{doc.matchedVia ?
+																											<span className='rounded border border-amber-500/40 bg-amber-500/12 px-1 py-0 text-[9px] font-semibold text-amber-800 dark:text-amber-200'>
+																												{doc.matchedVia}
+																											</span>
+																										:	null}
+																									</div>
+																								</div>
+																								<div className='flex shrink-0 items-center gap-1.5'>
+																									<button
+																										type='button'
+																										onClick={() => void handleToggleOcrDoc(doc.id)}
+																										className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] font-semibold hover:bg-[var(--app-surface-hover)]'>
+																										{isOpen ? 'Hide text' : 'Read OCR text'}
+																									</button>
+																									{SHOW_PROFILE_SOURCE_LINKS && doc.sourceUrl ?
+																										<a
+																											href={doc.sourceUrl}
+																											target='_blank'
+																											rel='noreferrer'
+																											className='text-[10px] font-semibold text-[#F97316] underline'>
+																											Source ↗
+																										</a>
+																									:	null}
+																								</div>
+																							</div>
+																							{isOpen ?
+																								<pre className='mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded border border-[var(--app-border)] bg-[var(--app-bg)] p-2.5 font-mono text-[11px] leading-relaxed'>
+																									{loadingOcrDocId === doc.id && !fullText ?
+																										'Loading full extracted text…'
+																									:	<HighlightProfileText text={fullText || doc.textExcerpt || 'No text extracted.'} />}
+																								</pre>
+																							:	null}
+																						</div>
+																					);
+																				})}
+																			</div>
+
+																			{legalDocsReport.sources?.courtlistener?.status === 'auth_required' ?
+																				<p className='m-0 text-[10px] opacity-60'>CourtListener / RECAP: {legalDocsReport.sources.courtlistener.note}</p>
+																			:	null}
+																		</div>
+																	:	<p className='m-0 mt-1.5 text-[11px] opacity-65'>
+																			No cached court filings or CFPB documents yet. Click <strong>Fetch Court Docs &amp; OCR</strong> to query CFPB, GovInfo USCOURTS (PDFs), OSCN,
+																			and CourtListener/RECAP.
+																		</p>
+																	}
+																</div>
+															:	null}
+
+															<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
+																<div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
+																	<h3 className='m-0 text-xs font-semibold uppercase opacity-75'>
+																		Connected Profiles (
+																		{detail.counts.links > detail.links.length ?
+																			`showing ${activeConnectedCount.toLocaleString()} of ${detail.counts.links.toLocaleString()}`
+																		:	activeConnectedCount.toLocaleString()}
+																		{profileEditing && pendingLinkDelete.size > 0 ? ` · ${pendingLinkDelete.size} pending remove` : ''})
+																	</h3>
+																	<div className='flex flex-wrap items-center gap-1.5'>
+																		{currentCount > 0 || oldCount > 0 ?
+																			<div className='flex items-center gap-1'>
+																				{(
+																					[
+																						{
+																							id: 'all' as const,
+																							label: `All (${activeConnectedCount.toLocaleString()})`,
+																							show: true,
+																						},
+																						{
+																							id: 'current' as const,
+																							label: `Current (${currentCount.toLocaleString()})`,
+																							show: currentCount > 0,
+																						},
+																						{
+																							id: 'old' as const,
+																							label: `Old (${oldCount.toLocaleString()})`,
+																							show: oldCount > 0,
+																						},
+																					] as const
+																				)
+																					.filter((tab) => tab.show)
+																					.map((tab) => (
+																						<button
+																							key={tab.id}
+																							type='button'
+																							onClick={() => setConnStatusFilter(tab.id)}
+																							className={`cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+																								connStatusFilter === tab.id ?
+																									'border-[#F97316] bg-[#F97316] text-white'
+																								:	'border-[var(--app-border)] bg-[var(--app-surface)] hover:bg-[var(--app-surface-hover)]'
+																							}`}>
+																							{tab.label}
+																						</button>
+																					))}
 																			</div>
 																		:	null}
-
-																		{/* Downloaded & OCR'd Court Documents */}
-																		<div className='space-y-1.5'>
-																			{legalDocsReport.documents.map((doc) => {
-																				const isOpen = expandedOcrDocId === doc.id;
-																				const fullText = ocrDocTextById[doc.id];
-																				return (
-																					<div
-																						key={doc.id}
-																						className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'>
-																						<div className='flex flex-wrap items-center justify-between gap-2'>
-																							<div className='min-w-0 flex-1'>
-																								<div className='flex flex-wrap items-center gap-1.5'>
-																									<span className='rounded border border-sky-500/40 bg-sky-500/12 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-sky-800 dark:text-sky-200'>
-																										{doc.source}
-																									</span>
-																									{doc.dateIssued ?
-																										<span className='font-mono text-[10px] opacity-70'>{doc.dateIssued}</span>
-																									:	null}
-																									<span className='font-semibold'>
-																										<HighlightProfileText text={doc.title} />
-																									</span>
-																								</div>
-																								<div className='mt-0.5 flex flex-wrap items-center gap-2 text-[10px] opacity-70'>
-																									<span>{doc.courtOrSource}</span>
-																									<span>· {doc.caseOrRecordId}</span>
-																									<span>
-																										· {doc.extractionMethod} ({doc.textChars.toLocaleString()} chars)
-																									</span>
-																									{doc.pdfPath ?
-																										<span className='rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0 text-[9px] font-semibold text-emerald-800 dark:text-emerald-200'>
-																											PDF cached
-																										</span>
-																									:	null}
-																									{doc.matchedVia ?
-																										<span className='rounded border border-amber-500/40 bg-amber-500/12 px-1 py-0 text-[9px] font-semibold text-amber-800 dark:text-amber-200'>
-																											{doc.matchedVia}
-																										</span>
-																									:	null}
-																								</div>
-																							</div>
-																							<div className='flex shrink-0 items-center gap-1.5'>
-																								<button
-																									type='button'
-																									onClick={() => void handleToggleOcrDoc(doc.id)}
-																									className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] font-semibold hover:bg-[var(--app-surface-hover)]'>
-																									{isOpen ? 'Hide text' : 'Read OCR text'}
-																								</button>
-																								{doc.sourceUrl ?
-																									<a
-																										href={doc.sourceUrl}
-																										target='_blank'
-																										rel='noreferrer'
-																										className='text-[10px] font-semibold text-[#F97316] underline'>
-																										Source ↗
-																									</a>
-																								:	null}
-																							</div>
+																		{undatedFinraCount > 0 ?
+																			<button
+																				type='button'
+																				disabled={hydratingDates}
+																				onClick={() => void handleHydrateFirmDates()}
+																				className='cursor-pointer rounded border border-[#F97316]/50 bg-[#F97316]/12 px-2 py-0.5 text-[10px] font-semibold text-[#F97316] hover:bg-[#F97316]/20 disabled:opacity-50'
+																				title='Fetch FINRA BrokerCheck & SEC IAPD employment start/end dates for connected people'>
+																				{hydratingDates ? 'Fetching Hire Dates…' : `Fetch Hire Dates (${undatedFinraCount.toLocaleString()})`}
+																			</button>
+																		:	null}
+																	</div>
+																</div>
+																<p className='m-0 mb-2 text-[10px] leading-snug opacity-65'>
+																	Family members stay under Family / Relatives above. Link people, firms, schools, and events here with a typed relationship.
+																	{profileEditing ? ' Edit relation, role, dates, and note on each row — or Remove — then Apply.' : ''}
+																</p>
+																{filteredLinks.length === 0 ?
+																	<p className='text-xs opacity-70'>
+																		{activeConnectedCount > 0 ?
+																			`No ${connStatusFilter} connections recorded.`
+																		: detail.profile.profileType === 'person' && detail.employmentHistory.length > 0 ?
+																			'No extra connections yet — employment and schools are listed above. Add other links below.'
+																		:	'No connected profiles yet. Search an existing profile below to link it.'}
+																	</p>
+																:	(() => {
+																		const renderConnectedLinkRow = ({ link: l, connStatus }: (typeof filteredLinks)[number]) => {
+																			const isOut = l.fromProfileId === detail.profile.id;
+																			const peerId = isOut ? l.toProfileId : l.fromProfileId;
+																			const peerName = isOut ? l.toName : l.fromName;
+																			const peerType = (isOut ? l.toType : l.fromType) || 'firm';
+																			const draft = draftById.get(l.id);
+																			const markedRemove = Boolean(draft?.deleted);
+																			const showRow = profileEditing || !markedRemove;
+																			if (!showRow) return null;
+																			const displayRelation = draft?.relationType || l.relationType;
+																			const displayRole = draft ? draft.roleLabel : l.roleLabel || '';
+																			const displayStart = draft ? draft.startDate : l.startDate || '';
+																			const displayEnd = draft ? draft.endDate : l.endDate || '';
+																			const displayNote = draft ? draft.evidenceNote : scrubEvidenceNoteSourceTags(l.evidenceNote);
+																			const connIsCurrent =
+																				connStatus === 'current' ? true
+																				: connStatus === 'old' ? false
+																				: displayRelation === 'employed_by' || displayRelation === 'registered_at' ? null
+																				: false;
+																			const spanStart = draft ? normalizeIsoDate(displayStart.trim()).date || displayStart.trim() || null : l.startDate;
+																			const spanEnd = draft ? normalizeIsoDate(displayEnd.trim()).date || displayEnd.trim() || null : l.endDate;
+																			const hasConnDateSpan = Boolean(formatDateSpan(spanStart, spanEnd, connIsCurrent, peerType === 'education'));
+																			const roleClean = displayRole && !/^(?:current|previous)\s+registration$/i.test(displayRole.trim()) ? displayRole.trim() : null;
+																			const showRelNote =
+																				!profileEditing &&
+																				Boolean(displayNote) &&
+																				(!roleClean || displayNote.toLowerCase() !== roleClean.toLowerCase()) &&
+																				!/^seed relatedslugs$/i.test(displayNote) &&
+																				!/^role:/i.test(displayNote) &&
+																				!isRedundantConnectedEvidenceNote(displayNote, roleClean);
+																			const patchDraft = (
+																				patch: Partial<{
+																					relationType: ProfileRelationType;
+																					roleLabel: string;
+																					startDate: string;
+																					endDate: string;
+																					evidenceNote: string;
+																					deleted: boolean;
+																				}>,
+																			) => {
+																				setConnLinkDrafts((rows) => rows.map((r) => (r.id === l.id ? { ...r, ...patch } : r)));
+																			};
+																			return (
+																				<div
+																					key={l.id}
+																					className={`${markedRemove ? 'opacity-50 ' : ''}${
+																						connStatus === 'current' ? EMP_CARD_CURRENT
+																						: connStatus === 'old' ? EMP_CARD_PREVIOUS
+																						: 'rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'
+																					}`}>
+																					<div className='flex flex-wrap items-center justify-between gap-2'>
+																						<div className={`flex min-w-0 flex-wrap items-center gap-1.5 ${markedRemove ? 'line-through' : ''}`}>
+																							{!profileEditing && hasConnDateSpan ?
+																								<span
+																									className={
+																										connStatus === 'current' ? EMP_CHIP_CURRENT
+																										: connStatus === 'old' ?
+																											EMP_CHIP_PREVIOUS
+																										:	'shrink-0 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold'
+																									}>
+																									<ProfileDateSpanText
+																										startDate={spanStart}
+																										endDate={spanEnd}
+																										isCurrent={connIsCurrent}
+																										isEducation={peerType === 'education'}
+																									/>
+																								</span>
+																							:	null}
+																							{!profileEditing && connStatus === 'old' ?
+																								<span className='shrink-0 rounded bg-zinc-500/20 px-1.5 py-0.5 text-[10px] font-semibold opacity-80'>Old</span>
+																							:	null}
+																							{!profileEditing ?
+																								<span className='text-[10px] opacity-60'>
+																									{isOut ? '→' : '←'} {displayRelation.replace(/_/g, ' ')}
+																								</span>
+																							:	null}
+																							<button
+																								type='button'
+																								onClick={() => jumpToProfile(peerId)}
+																								className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
+																								{peerName}
+																							</button>
+																							<CountryFlags
+																								codes={l.peerCountryCodes}
+																								size='sm'
+																							/>
+																							<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[peerType].badge}`}>{TYPE_META[peerType].label}</span>
+																							{!profileEditing && roleClean ?
+																								<span className='text-[11px] opacity-75'>({roleClean})</span>
+																							:	null}
+																							{l.peerPrimaryLocation ?
+																								<span className='text-[11px] opacity-70'>📍 {l.peerPrimaryLocation}</span>
+																							:	null}
 																						</div>
-																						{isOpen ?
-																							<pre className='mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded border border-[var(--app-border)] bg-[var(--app-bg)] p-2.5 font-mono text-[11px] leading-relaxed'>
-																								{loadingOcrDocId === doc.id && !fullText ?
-																									'Loading full extracted text…'
-																								:	<HighlightProfileText text={fullText || doc.textExcerpt || 'No text extracted.'} />}
-																							</pre>
+																						{profileEditing ?
+																							<button
+																								type='button'
+																								onClick={() => patchDraft({ deleted: !markedRemove })}
+																								className='shrink-0 cursor-pointer rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px] font-semibold opacity-80 hover:opacity-100'>
+																								{markedRemove ? 'Undo' : 'Remove'}
+																							</button>
 																						:	null}
 																					</div>
-																				);
-																			})}
-																		</div>
+																					{profileEditing && draft && !markedRemove ?
+																						<div className='mt-2 grid gap-1.5 sm:grid-cols-6'>
+																							<select
+																								value={draft.relationType}
+																								onChange={(e) => patchDraft({ relationType: e.target.value as ProfileRelationType })}
+																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-2'>
+																								{(CONNECTED_ADD_RELATIONS.includes(draft.relationType) ? CONNECTED_ADD_RELATIONS : (
+																									([draft.relationType, ...CONNECTED_ADD_RELATIONS] as ProfileRelationType[])
+																								)
+																								).map((rel) => (
+																									<option
+																										key={rel}
+																										value={rel}>
+																										{rel.replace(/_/g, ' ')}
+																									</option>
+																								))}
+																							</select>
+																							<input
+																								value={draft.roleLabel}
+																								onChange={(e) => patchDraft({ roleLabel: e.target.value })}
+																								placeholder='Role / title'
+																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-2'
+																							/>
+																							<input
+																								value={draft.startDate}
+																								onChange={(e) => patchDraft({ startDate: e.target.value })}
+																								onBlur={(e) => patchDraft({ startDate: formatDateDraftOnBlur(e.target.value) })}
+																								placeholder={DATE_INPUT_PLACEHOLDER}
+																								title={DATE_INPUT_TITLE}
+																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'
+																							/>
+																							<input
+																								value={draft.endDate}
+																								onChange={(e) => patchDraft({ endDate: e.target.value })}
+																								onBlur={(e) => patchDraft({ endDate: formatDateDraftOnBlur(e.target.value) })}
+																								placeholder={DATE_INPUT_PLACEHOLDER}
+																								title={DATE_INPUT_TITLE}
+																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'
+																							/>
+																							<input
+																								value={draft.evidenceNote}
+																								onChange={(e) => patchDraft({ evidenceNote: e.target.value })}
+																								placeholder='Note'
+																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-6'
+																							/>
+																						</div>
+																					:	null}
+																					{showRelNote ?
+																						<p className='m-0 mt-1.5 text-[11px] leading-snug opacity-70'>
+																							{isStructuredRecordText(displayNote) ?
+																								<HighlightProfileText text={displayNote} />
+																							:	displayNote}
+																						</p>
+																					:	null}
+																				</div>
+																			);
+																		};
 
-																		{legalDocsReport.sources?.courtlistener?.status === 'auth_required' ?
-																			<p className='m-0 text-[10px] opacity-60'>
-																				CourtListener / RECAP: {legalDocsReport.sources.courtlistener.note}
+																		if (!useCrdConnGrouping) {
+																			return <div className='mb-3 space-y-1.5'>{filteredLinks.map(renderConnectedLinkRow)}</div>;
+																		}
+
+																		return (
+																			<div className='mb-3 space-y-3'>
+																				{finraSecActiveLinks.length > 0 ?
+																					<div className='space-y-1.5'>
+																						<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>
+																							FINRA / SEC Active ({finraSecActiveLinks.length.toLocaleString()})
+																						</div>
+																						{finraSecActiveLinks.map(renderConnectedLinkRow)}
+																					</div>
+																				:	null}
+
+																				{finraSecDisabledLinks.length > 0 ?
+																					<div className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)]/50'>
+																						<button
+																							type='button'
+																							onClick={() => setDisabledFinraOpen((v) => !v)}
+																							aria-expanded={disabledSectionExpanded}
+																							className='flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-2.5 py-2 text-left text-[11px] font-semibold opacity-80 hover:opacity-100'>
+																							<span>
+																								{disabledSectionExpanded ? '▾' : '▸'} Disabled / Inactive FINRA &amp; SEC ({finraSecDisabledLinks.length.toLocaleString()})
+																							</span>
+																							<span className='text-[10px] font-normal opacity-65'>{disabledSectionExpanded ? 'Hide' : 'Show'}</span>
+																						</button>
+																						{disabledSectionExpanded ?
+																							<div className='space-y-1.5 border-t border-[var(--app-border)] p-2'>{finraSecDisabledLinks.map(renderConnectedLinkRow)}</div>
+																						:	null}
+																					</div>
+																				:	null}
+
+																				{otherConnectedLinks.length > 0 ?
+																					<div className='space-y-1.5'>
+																						<div className='text-[10px] font-semibold uppercase tracking-wide opacity-65'>
+																							Other Connected Profiles ({otherConnectedLinks.length.toLocaleString()})
+																						</div>
+																						{otherConnectedLinks.map(renderConnectedLinkRow)}
+																					</div>
+																				:	null}
+																			</div>
+																		);
+																	})()
+																}
+
+																<form
+																	onSubmit={(e) => void handleAddConnection(e)}
+																	className='grid gap-2 border-t border-[var(--app-border)] pt-2.5 sm:grid-cols-6'>
+																	<div className='relative sm:col-span-2'>
+																		<input
+																			required
+																			value={connPeer ? connPeer.name : connSearch}
+																			onChange={(e) => {
+																				setConnPeer(null);
+																				setConnSearch(e.target.value);
+																				setConnSearchOpen(true);
+																			}}
+																			onFocus={() => {
+																				if (connHits.length > 0) setConnSearchOpen(true);
+																			}}
+																			placeholder='Search existing profile *'
+																			className='w-full rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																			autoComplete='off'
+																		/>
+																		{connSearchOpen && !connPeer && connHits.length > 0 ?
+																			<ul className='absolute z-20 m-0 mt-0.5 max-h-48 w-full list-none overflow-auto rounded border border-[var(--app-border)] bg-[var(--app-surface)] p-0 shadow-lg'>
+																				{connHits.map((hit) => (
+																					<li key={hit.id}>
+																						<button
+																							type='button'
+																							onClick={() => {
+																								setConnPeer(hit);
+																								setConnSearch(hit.name);
+																								setConnHits([]);
+																								setConnSearchOpen(false);
+																								if (
+																									hit.profileType === 'person' &&
+																									(detail.profile.profileType === 'firm' ||
+																										detail.profile.profileType === 'government' ||
+																										detail.profile.profileType === 'nonprofit' ||
+																										detail.profile.profileType === 'education' ||
+																										detail.profile.profileType === 'medical_hospital')
+																								) {
+																									setConnRelation('employed_by');
+																								}
+																							}}
+																							className='flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-2 py-1.5 text-left text-xs hover:bg-[var(--app-surface-hover)]'>
+																							<span className='min-w-0 flex-1 truncate font-medium'>{hit.name}</span>
+																							<span className={`shrink-0 rounded border px-1 py-0.5 text-[9px] ${TYPE_META[hit.profileType].badge}`}>
+																								{TYPE_META[hit.profileType].label}
+																							</span>
+																						</button>
+																					</li>
+																				))}
+																			</ul>
+																		:	null}
+																		{connPeer ?
+																			<p className='m-0 mt-0.5 text-[10px] opacity-70'>
+																				Selected: {connPeer.name}{' '}
+																				<span className={`rounded border px-1 py-0.5 ${TYPE_META[connPeer.profileType].badge}`}>{TYPE_META[connPeer.profileType].label}</span>{' '}
+																				<button
+																					type='button'
+																					className='cursor-pointer border-0 bg-transparent p-0 text-[10px] text-[#F97316] underline'
+																					onClick={() => {
+																						setConnPeer(null);
+																						setConnSearch('');
+																					}}>
+																					Clear
+																				</button>
 																			</p>
 																		:	null}
 																	</div>
-																:	<p className='m-0 mt-1.5 text-[11px] opacity-65'>
-																		No cached court filings or CFPB documents yet. Click <strong>Fetch Court Docs &amp; OCR</strong> to query CFPB, GovInfo USCOURTS (PDFs), OSCN, and CourtListener/RECAP.
-																	</p>
-																}
-															</div>
-														:	null}
-
-														<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-															<div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
-																<h3 className='m-0 text-xs font-semibold uppercase opacity-75'>
-																	Connected Profiles (
-																	{detail.counts.links > detail.links.length ?
-																		`showing ${activeConnectedCount.toLocaleString()} of ${detail.counts.links.toLocaleString()}`
-																	:	activeConnectedCount.toLocaleString()}
-																	{profileEditing && pendingLinkDelete.size > 0 ?
-																		` · ${pendingLinkDelete.size} pending remove`
-																	:	''}
-																	)
-																</h3>
-																<div className='flex flex-wrap items-center gap-1.5'>
-																	{currentCount > 0 || oldCount > 0 ?
-																		<div className='flex items-center gap-1'>
-																			{(
-																				[
-																					{
-																						id: 'all' as const,
-																						label: `All (${activeConnectedCount.toLocaleString()})`,
-																						show: true,
-																					},
-																					{
-																						id: 'current' as const,
-																						label: `Current (${currentCount.toLocaleString()})`,
-																						show: currentCount > 0,
-																					},
-																					{
-																						id: 'old' as const,
-																						label: `Old (${oldCount.toLocaleString()})`,
-																						show: oldCount > 0,
-																					},
-																				] as const
-																			)
-																				.filter((tab) => tab.show)
-																				.map((tab) => (
-																					<button
-																						key={tab.id}
-																						type='button'
-																						onClick={() => setConnStatusFilter(tab.id)}
-																						className={`cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-																							connStatusFilter === tab.id ?
-																								'border-[#F97316] bg-[#F97316] text-white'
-																							:	'border-[var(--app-border)] bg-[var(--app-surface)] hover:bg-[var(--app-surface-hover)]'
-																						}`}>
-																						{tab.label}
-																					</button>
-																				))}
-																		</div>
-																	:	null}
-																	{undatedFinraCount > 0 ?
+																	<select
+																		value={connRelation}
+																		onChange={(e) => setConnRelation(e.target.value as ProfileRelationType)}
+																		className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
+																		{CONNECTED_ADD_RELATIONS.map((rel) => (
+																			<option
+																				key={rel}
+																				value={rel}>
+																				{rel.replace(/_/g, ' ')}
+																			</option>
+																		))}
+																	</select>
+																	<input
+																		value={connRole}
+																		onChange={(e) => setConnRole(e.target.value)}
+																		placeholder='Role / title'
+																		className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																	/>
+																	<div className='flex gap-1'>
+																		<input
+																			value={connStart}
+																			onChange={(e) => setConnStart(e.target.value)}
+																			onBlur={() => setConnStart((v) => formatDateDraftOnBlur(v))}
+																			placeholder={DATE_INPUT_PLACEHOLDER}
+																			title={DATE_INPUT_TITLE}
+																			className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
+																		/>
+																		<input
+																			value={connEnd}
+																			onChange={(e) => setConnEnd(e.target.value)}
+																			onBlur={() => setConnEnd((v) => formatDateDraftOnBlur(v))}
+																			placeholder={DATE_INPUT_PLACEHOLDER}
+																			title={DATE_INPUT_TITLE}
+																			className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
+																		/>
+																	</div>
+																	<input
+																		value={connNote}
+																		onChange={(e) => setConnNote(e.target.value)}
+																		placeholder='Note (optional)'
+																		className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-5'
+																	/>
+																	<div className='flex justify-end sm:col-span-1'>
 																		<button
-																			type='button'
-																			disabled={hydratingDates}
-																			onClick={() => void handleHydrateFirmDates()}
-																			className='cursor-pointer rounded border border-[#F97316]/50 bg-[#F97316]/12 px-2 py-0.5 text-[10px] font-semibold text-[#F97316] hover:bg-[#F97316]/20 disabled:opacity-50'
-																			title='Fetch FINRA BrokerCheck & SEC IAPD employment start/end dates for connected people'>
-																			{hydratingDates ? 'Fetching Hire Dates…' : `Fetch Hire Dates (${undatedFinraCount.toLocaleString()})`}
+																			type='submit'
+																			disabled={savingConn || !connPeer}
+																			className='cursor-pointer rounded border-none bg-[#F97316] px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50'>
+																			{savingConn ? 'Linking…' : '+ Add'}
 																		</button>
-																	:	null}
-																</div>
-															</div>
-															<p className='m-0 mb-2 text-[10px] leading-snug opacity-65'>
-																Family members stay under Family / Relatives above. Link people, firms, schools, and events here with a typed
-																relationship.
-																{profileEditing ?
-																	' Edit relation, role, dates, and note on each row — or Remove — then Apply.'
-																:	''}
-															</p>
-															{filteredLinks.length === 0 ?
-																<p className='text-xs opacity-70'>
-																	{activeConnectedCount > 0 ?
-																		`No ${connStatusFilter} connections recorded.`
-																	: detail.profile.profileType === 'person' && detail.employmentHistory.length > 0 ?
-																		'No extra connections yet — employment and schools are listed above. Add other links below.'
-																	:	'No connected profiles yet. Search an existing profile below to link it.'}
-																</p>
-															: (() => {
-																const renderConnectedLinkRow = ({ link: l, connStatus }: (typeof filteredLinks)[number]) => {
-																	const isOut = l.fromProfileId === detail.profile.id;
-																	const peerId = isOut ? l.toProfileId : l.fromProfileId;
-																	const peerName = isOut ? l.toName : l.fromName;
-																	const peerType = (isOut ? l.toType : l.fromType) || 'firm';
-																	const draft = draftById.get(l.id);
-																	const markedRemove = Boolean(draft?.deleted);
-																	const showRow = profileEditing || !markedRemove;
-																	if (!showRow) return null;
-																	const displayRelation = draft?.relationType || l.relationType;
-																	const displayRole = draft ? draft.roleLabel : l.roleLabel || '';
-																	const displayStart = draft ? draft.startDate : l.startDate || '';
-																	const displayEnd = draft ? draft.endDate : l.endDate || '';
-																	const displayNote = draft ? draft.evidenceNote : scrubEvidenceNoteSourceTags(l.evidenceNote);
-																	const connIsCurrent =
-																		connStatus === 'current' ? true
-																		: connStatus === 'old' ? false
-																		: displayRelation === 'employed_by' || displayRelation === 'registered_at' ? null
-																		: false;
-																	const spanStart =
-																		draft ?
-																			normalizeIsoDate(displayStart.trim()).date || displayStart.trim() || null
-																		:	l.startDate;
-																	const spanEnd =
-																		draft ?
-																			normalizeIsoDate(displayEnd.trim()).date || displayEnd.trim() || null
-																		:	l.endDate;
-																	const hasConnDateSpan = Boolean(
-																		formatDateSpan(
-																			spanStart,
-																			spanEnd,
-																			connIsCurrent,
-																			peerType === 'education',
-																		),
-																	);
-																	const roleClean =
-																		displayRole && !/^(?:current|previous)\s+registration$/i.test(displayRole.trim()) ?
-																			displayRole.trim()
-																		:	null;
-																	const showRelNote =
-																		!profileEditing &&
-																		Boolean(displayNote) &&
-																		(!roleClean || displayNote.toLowerCase() !== roleClean.toLowerCase()) &&
-																		!/^seed relatedslugs$/i.test(displayNote) &&
-																		!/^role:/i.test(displayNote) &&
-																		!isRedundantConnectedEvidenceNote(displayNote, roleClean);
-																	const patchDraft = (
-																		patch: Partial<{
-																			relationType: ProfileRelationType;
-																			roleLabel: string;
-																			startDate: string;
-																			endDate: string;
-																			evidenceNote: string;
-																			deleted: boolean;
-																		}>,
-																	) => {
-																		setConnLinkDrafts((rows) =>
-																			rows.map((r) => (r.id === l.id ? { ...r, ...patch } : r)),
-																		);
-																	};
-																	return (
-																		<div
-																			key={l.id}
-																			className={
-																				`${
-																					markedRemove ? 'opacity-50 '
-																					: ''
-																				}${
-																					connStatus === 'current' ? EMP_CARD_CURRENT
-																					: connStatus === 'old' ?
-																						EMP_CARD_PREVIOUS
-																					:	'rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'
-																				}`
-																			}>
-																			<div className='flex flex-wrap items-center justify-between gap-2'>
-																				<div className={`flex min-w-0 flex-wrap items-center gap-1.5 ${markedRemove ? 'line-through' : ''}`}>
-																					{!profileEditing && hasConnDateSpan ?
+																	</div>
+																</form>
+
+																{/* Same Building Complex & Nearby sections (always expanded when non-empty; hidden when empty) */}
+																{(() => {
+																	const sameBldg = nearbyData?.sameBuildingItems || [];
+																	const nearList = nearbyData?.nearbyItems || [];
+																	if (sameBldg.length === 0 && nearList.length === 0) return null;
+																	const renderProximityRow = (item: NonNullable<typeof nearbyData>['nearbyItems'][number]) => {
+																		const linkedDraft = item.linkId ? draftById.get(item.linkId) : undefined;
+																		const markedRemove = Boolean(linkedDraft?.deleted);
+																		return (
+																			<div
+																				key={item.profileId}
+																				className={`flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs ${markedRemove ? 'opacity-50' : ''}`}>
+																				<div className={`min-w-0 flex-1 ${markedRemove ? 'line-through' : ''}`}>
+																					<div className='flex flex-wrap items-center gap-1.5'>
+																						<button
+																							type='button'
+																							onClick={() => jumpToProfile(item.slug || item.profileId)}
+																							className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
+																							{item.name}
+																						</button>
+																						<CountryFlags
+																							codes={item.countryCodes}
+																							size='sm'
+																						/>
+																						<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[item.profileType].badge}`}>
+																							{TYPE_META[item.profileType].label}
+																						</span>
 																						<span
-																							className={
-																								connStatus === 'current' ? EMP_CHIP_CURRENT
-																								: connStatus === 'old' ?
-																									EMP_CHIP_PREVIOUS
-																								:	'shrink-0 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold'
-																							}>
-																							<ProfileDateSpanText
-																								startDate={spanStart}
-																								endDate={spanEnd}
-																								isCurrent={connIsCurrent}
-																								isEducation={peerType === 'education'}
-																							/>
+																							className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+																								item.proximity === 'same_building' ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+																								: item.proximity === 'linked_nearby' || item.proximity === 'same_street' || item.proximity === 'nearby_coords' ?
+																									'border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200'
+																								:	'border-[var(--app-border)] bg-[var(--app-bg)] opacity-80'
+																							}`}>
+																							{item.proximityLabel}
 																						</span>
-																					:	null}
-																					{!profileEditing && connStatus === 'old' ?
-																						<span className='shrink-0 rounded bg-zinc-500/20 px-1.5 py-0.5 text-[10px] font-semibold opacity-80'>Old</span>
-																					:	null}
-																					{!profileEditing ?
-																						<span className='text-[10px] opacity-60'>
-																							{isOut ? '→' : '←'} {displayRelation.replace(/_/g, ' ')}
-																						</span>
-																					:	null}
-																					<button
-																						type='button'
-																						onClick={() => jumpToProfile(peerId)}
-																						className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
-																						{peerName}
-																					</button>
-																					<CountryFlags
-																						codes={l.peerCountryCodes}
-																						size='sm'
-																					/>
-																					<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[peerType].badge}`}>{TYPE_META[peerType].label}</span>
-																					{!profileEditing && roleClean ?
-																						<span className='text-[11px] opacity-75'>({roleClean})</span>
-																					:	null}
-																					{l.peerPrimaryLocation ?
-																						<span className='text-[11px] opacity-70'>📍 {l.peerPrimaryLocation}</span>
+																						{item.linkRoleLabel ?
+																							<span className='text-[11px] opacity-75'>({item.linkRoleLabel})</span>
+																						:	null}
+																					</div>
+																					{item.address ?
+																						<div className='mt-0.5 text-[11px] opacity-75'>📍 {item.address}</div>
 																					:	null}
 																				</div>
-																				{profileEditing ?
+																				{profileEditing && item.linkId && linkedDraft ?
 																					<button
 																						type='button'
-																						onClick={() => patchDraft({ deleted: !markedRemove })}
+																						onClick={() => setConnLinkDrafts((rows) => rows.map((r) => (r.id === item.linkId ? { ...r, deleted: !markedRemove } : r)))}
 																						className='shrink-0 cursor-pointer rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px] font-semibold opacity-80 hover:opacity-100'>
 																						{markedRemove ? 'Undo' : 'Remove'}
 																					</button>
-																				:	null}
+																				: item.alreadyConnected ?
+																					<span className='shrink-0 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200'>
+																						Connected
+																					</span>
+																				:	<button
+																						type='button'
+																						disabled={linkingNearbyId === item.profileId}
+																						onClick={() => void handleQuickLinkNearby(item)}
+																						className='shrink-0 cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'>
+																						{linkingNearbyId === item.profileId ? 'Linking…' : '+ Link'}
+																					</button>
+																				}
 																			</div>
-																			{profileEditing && draft && !markedRemove ?
-																				<div className='mt-2 grid gap-1.5 sm:grid-cols-6'>
-																					<select
-																						value={draft.relationType}
-																						onChange={(e) =>
-																							patchDraft({ relationType: e.target.value as ProfileRelationType })
-																						}
-																						className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-2'>
-																						{(
-																							CONNECTED_ADD_RELATIONS.includes(draft.relationType) ?
-																								CONNECTED_ADD_RELATIONS
-																							:	([draft.relationType, ...CONNECTED_ADD_RELATIONS] as ProfileRelationType[])
-																						).map((rel) => (
-																							<option
-																								key={rel}
-																								value={rel}>
-																								{rel.replace(/_/g, ' ')}
-																							</option>
-																						))}
-																					</select>
-																					<input
-																						value={draft.roleLabel}
-																						onChange={(e) => patchDraft({ roleLabel: e.target.value })}
-																						placeholder='Role / title'
-																						className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-2'
-																					/>
-																					<input
-																						value={draft.startDate}
-																						onChange={(e) => patchDraft({ startDate: e.target.value })}
-																						onBlur={(e) =>
-																							patchDraft({ startDate: formatDateDraftOnBlur(e.target.value) })
-																						}
-																						placeholder={DATE_INPUT_PLACEHOLDER}
-																						title={DATE_INPUT_TITLE}
-																						className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'
-																					/>
-																					<input
-																						value={draft.endDate}
-																						onChange={(e) => patchDraft({ endDate: e.target.value })}
-																						onBlur={(e) =>
-																							patchDraft({ endDate: formatDateDraftOnBlur(e.target.value) })
-																						}
-																						placeholder={DATE_INPUT_PLACEHOLDER}
-																						title={DATE_INPUT_TITLE}
-																						className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'
-																					/>
-																					<input
-																						value={draft.evidenceNote}
-																						onChange={(e) => patchDraft({ evidenceNote: e.target.value })}
-																						placeholder='Note'
-																						className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-6'
-																					/>
+																		);
+																	};
+																	return (
+																		<div className='mt-3 space-y-3 border-t border-[var(--app-border)] pt-3'>
+																			{sameBldg.length > 0 ?
+																				<div>
+																					<div className='mb-1.5 flex items-center justify-between gap-2'>
+																						<h4 className='m-0 text-xs font-semibold uppercase opacity-75'>
+																							Same Building Complex ({(nearbyData?.counts.sameBuilding ?? sameBldg.length).toLocaleString()})
+																						</h4>
+																						<span className='text-[10px] opacity-60'>Closest first</span>
+																					</div>
+																					<div className='space-y-1.5'>{sameBldg.map(renderProximityRow)}</div>
 																				</div>
 																			:	null}
-																			{showRelNote ?
-																				<p className='m-0 mt-1.5 text-[11px] leading-snug opacity-70'>
-																					{isStructuredRecordText(displayNote) ? <HighlightProfileText text={displayNote} /> : displayNote}
-																				</p>
+
+																			{nearList.length > 0 ?
+																				<div className={sameBldg.length > 0 ? 'border-t border-[var(--app-border)]/70 pt-2.5' : ''}>
+																					<div className='mb-1.5 flex items-center justify-between gap-2'>
+																						<h4 className='m-0 text-xs font-semibold uppercase opacity-75'>
+																							Nearby ({(nearbyData?.counts.nearby ?? nearList.length).toLocaleString()})
+																						</h4>
+																						<span className='text-[10px] opacity-60'>Closest first · street, corridor, ZIP &amp; distance</span>
+																					</div>
+																					<div className='space-y-1.5'>{nearList.map(renderProximityRow)}</div>
+																				</div>
 																			:	null}
+																		</div>
+																	);
+																})()}
+															</div>
+														</div>
+													);
+												})()}
+											</div>
+										:	null}
+
+										{/* TAB 2: Timeline (year sections) */}
+										{profileTab === 'timeline' ?
+											<div className='space-y-4'>
+												{loadingTimeline ?
+													<p className='text-xs opacity-70'>Loading timeline…</p>
+												: timeline ?
+													<>
+														{timeline.entries.length === 0 ?
+															<p className='text-xs opacity-70'>No timeline entries yet. Add one below or link dated historic events to this profile.</p>
+														:	(() => {
+																const sourceDate = detail?.profile?.startDate || null;
+																const profileName = String(detail?.profile?.name || '').trim();
+																const normTitle = (s: string) =>
+																	s
+																		.toLowerCase()
+																		.replace(/[^a-z0-9]+/g, ' ')
+																		.trim();
+																const profileNorm = normTitle(profileName);
+																const titleMatchesProfile = (title: string) => {
+																	if (!profileNorm) return false;
+																	const t = normTitle(title);
+																	if (!t) return false;
+																	return t === profileNorm || t.startsWith(profileNorm) || profileNorm.startsWith(t) || t.includes(profileNorm);
+																};
+																// Highlight only when this card’s title appears among other, different rows.
+																const matchCount = profileNorm ? timeline.entries.filter((e) => titleMatchesProfile(e.title || '')).length : 0;
+																const highlightCurrent = timeline.entries.length > 1 && matchCount > 0 && matchCount < timeline.entries.length;
+																const isCurrentArticle = (title: string) => Boolean(highlightCurrent && titleMatchesProfile(title));
+																const renderPlainYearSections = (entryList: typeof timeline.entries, prefix = '') => {
+																	const byYear = new Map<string, typeof timeline.entries>();
+																	for (const entry of entryList) {
+																		const resolved = resolveSummaryTimelineDate(entry.eventDate, sourceDate);
+																		const y =
+																			resolved && /^\d{4}/.test(resolved) ? resolved.slice(0, 4)
+																			: resolved && /\b((?:1[6-9]|20)\d{2})\b/.test(resolved) ? (resolved.match(/\b((?:1[6-9]|20)\d{2})\b/) || [])[1]
+																			: 'Undated';
+																		const list = byYear.get(y) || [];
+																		list.push({ ...entry, eventDate: resolved === 'Undated' ? entry.eventDate : resolved });
+																		byYear.set(y, list);
+																	}
+																	const years = [...byYear.keys()].sort((a, b) => {
+																		if (a === 'Undated') return 1;
+																		if (b === 'Undated') return -1;
+																		return b.localeCompare(a);
+																	});
+																	return (
+																		<div className='space-y-5'>
+																			{years.map((year) => {
+																				const yearEntries = byYear.get(year) || [];
+																				const dateGroups: Array<{
+																					key: string;
+																					label: string | null;
+																					entries: typeof yearEntries;
+																				}> = [];
+																				const dateIndex = new Map<string, number>();
+																				for (const entry of yearEntries) {
+																					const spanBounds = parseTimelineEntryBounds(entry);
+																					const resolved = resolveSummaryTimelineDate(entry.eventDate, sourceDate);
+																					const key = spanBounds?.isRange ? `range:${formatTimelineSpanHeaderLabel(entry)}` : summaryTimelineDateKey(resolved);
+																					const existing = dateIndex.get(key);
+																					if (existing != null) {
+																						dateGroups[existing].entries.push(entry);
+																						continue;
+																					}
+																					dateIndex.set(key, dateGroups.length);
+																					dateGroups.push({
+																						key,
+																						label: spanBounds?.isRange ? formatTimelineSpanHeaderLabel(entry) : summaryTimelineDateLabelInYear(resolved, year),
+																						entries: [entry],
+																					});
+																				}
+																				return (
+																					<section
+																						key={`${prefix}${year}`}
+																						className='space-y-2'>
+																						<div className='sticky top-0 z-[1] -mx-0.5 flex items-baseline gap-2 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-0.5 py-1.5'>
+																							<h3 className='m-0 text-sm font-bold tracking-wide text-[#F97316]'>{year}</h3>
+																							<span className='text-[10px] opacity-60'>
+																								{yearEntries.length} {yearEntries.length === 1 ? 'entry' : 'entries'}
+																								{dateGroups.length !== yearEntries.length ? ` · ${dateGroups.length} dates` : ''}
+																							</span>
+																						</div>
+																						<div className='relative ml-1.5 space-y-0 border-l-2 border-[var(--app-border)] pl-3.5'>
+																							{dateGroups.map((group) => {
+																								const geos = group.entries
+																									.map((e) => e.geoLabel)
+																									.filter(Boolean)
+																									.filter((g, i, arr) => arr.indexOf(g) === i);
+																								const urls = group.entries
+																									.map((e) => e.sourceUrl)
+																									.filter(Boolean)
+																									.filter((u, i, arr) => arr.indexOf(u) === i);
+																								const multiEntryGroup = group.entries.length > 1;
+																								const showMeta = Boolean(group.label) || (!multiEntryGroup && (geos.length > 0 || urls.length > 0));
+																								return (
+																									<article
+																										key={`${prefix}${year}-${group.key}`}
+																										className='relative pb-3.5 last:pb-1'>
+																										<span
+																											aria-hidden
+																											className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[var(--app-surface)]'
+																										/>
+																										{showMeta ?
+																											<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
+																												{group.label ?
+																													<span className='font-mono font-semibold opacity-90'>{group.label}</span>
+																												:	null}
+																												{!multiEntryGroup ?
+																													geos.map((geo) => (
+																														<span
+																															key={String(geo)}
+																															className='opacity-65'>
+																															📍 {geo}
+																														</span>
+																													))
+																												:	null}
+																												{SHOW_PROFILE_SOURCE_LINKS && !multiEntryGroup ?
+																													urls.map((url) => (
+																														<a
+																															key={String(url)}
+																															href={String(url)}
+																															target='_blank'
+																															rel='noreferrer'
+																															className='text-sky-600 underline dark:text-sky-300'>
+																															Source ↗
+																														</a>
+																													))
+																												:	null}
+																											</div>
+																										:	null}
+																										<div className={multiEntryGroup ? 'mt-1.5 space-y-2.5' : 'mt-0.5'}>
+																											{group.entries.map((entry) => renderPointCard(entry, multiEntryGroup))}
+																										</div>
+																									</article>
+																								);
+																							})}
+																						</div>
+																					</section>
+																				);
+																			})}
 																		</div>
 																	);
 																};
 
-																if (!useCrdConnGrouping) {
-																	return <div className='mb-3 space-y-1.5'>{filteredLinks.map(renderConnectedLinkRow)}</div>;
-																}
+																const renderTimelineSpanCard = (chapter: RangeSpanChapter<(typeof timeline.entries)[number]>, key: string, depth = 0): ReactNode => {
+																	const spanLabel = formatTimelineSpanHeaderLabel(chapter.span);
+																	const duration = formatRangeSpanDuration(chapter.bounds);
+																	const innerItems: Array<
+																		| { kind: 'child'; sortKey: number; chapter: RangeSpanChapter<(typeof timeline.entries)[number]> }
+																		| { kind: 'point'; sortKey: number; entry: (typeof timeline.entries)[number] }
+																	> = [
+																		...chapter.children.map((child) => ({
+																			kind: 'child' as const,
+																			sortKey: child.sortKey,
+																			chapter: child,
+																		})),
+																		...chapter.nested.map((n) => ({
+																			kind: 'point' as const,
+																			sortKey: n.sortKey,
+																			entry: n.item,
+																		})),
+																	].sort((a, b) => {
+																		if (a.sortKey !== b.sortKey) return b.sortKey - a.sortKey;
+																		if (a.kind !== b.kind) return a.kind === 'child' ? -1 : 1;
+																		return 0;
+																	});
 
-																return (
-																	<div className='mb-3 space-y-3'>
-																		{finraSecActiveLinks.length > 0 ?
-																			<div className='space-y-1.5'>
-																				<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>
-																					FINRA / SEC Active ({finraSecActiveLinks.length.toLocaleString()})
-																				</div>
-																				{finraSecActiveLinks.map(renderConnectedLinkRow)}
-																			</div>
-																		:	null}
+																	type InnerNode =
+																		| { kind: 'child'; chapter: RangeSpanChapter<(typeof timeline.entries)[number]> }
+																		| {
+																				kind: 'dateGroup';
+																				dateKey: string;
+																				label: string;
+																				entries: Array<(typeof timeline.entries)[number]>;
+																		  };
+																	const groupedInner: InnerNode[] = [];
+																	for (const item of innerItems) {
+																		if (item.kind === 'child') {
+																			groupedInner.push({ kind: 'child', chapter: item.chapter });
+																			continue;
+																		}
+																		const resolved = resolveSummaryTimelineDate(item.entry.eventDate, sourceDate);
+																		const dateKey = summaryTimelineDateKey(resolved);
+																		const prev = groupedInner[groupedInner.length - 1];
+																		if (prev && prev.kind === 'dateGroup' && prev.dateKey === dateKey) {
+																			prev.entries.push(item.entry);
+																		} else {
+																			groupedInner.push({
+																				kind: 'dateGroup',
+																				dateKey,
+																				label: summaryTimelineDateLabel(resolved),
+																				entries: [item.entry],
+																			});
+																		}
+																	}
 
-																		{finraSecDisabledLinks.length > 0 ?
-																			<div className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)]/50'>
-																				<button
-																					type='button'
-																					onClick={() => setDisabledFinraOpen((v) => !v)}
-																					aria-expanded={disabledSectionExpanded}
-																					className='flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-2.5 py-2 text-left text-[11px] font-semibold opacity-80 hover:opacity-100'>
-																					<span>
-																						{disabledSectionExpanded ? '▾' : '▸'} Disabled / Inactive FINRA &amp; SEC ({finraSecDisabledLinks.length.toLocaleString()})
-																					</span>
-																					<span className='text-[10px] font-normal opacity-65'>
-																						{disabledSectionExpanded ? 'Hide' : 'Show'}
-																					</span>
-																				</button>
-																				{disabledSectionExpanded ?
-																					<div className='space-y-1.5 border-t border-[var(--app-border)] p-2'>
-																						{finraSecDisabledLinks.map(renderConnectedLinkRow)}
+																	return (
+																		<section
+																			key={key}
+																			className={
+																				depth > 0 ?
+																					'overflow-hidden rounded-lg border border-amber-500/30 bg-amber-500/[0.04]'
+																				:	'overflow-hidden rounded-lg border border-[#F97316]/35 bg-[#F97316]/[0.05]'
+																			}>
+																			<header className='border-b border-[var(--app-border)] px-3 py-2.5'>
+																				<div className='mb-1.5 flex flex-wrap items-center justify-between gap-2'>
+																					<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5'>
+																						<span className='font-mono text-sm font-bold tracking-wide text-[#F97316]'>{spanLabel}</span>
+																						{duration ?
+																							<span className='text-[11px] font-medium opacity-65'>{duration}</span>
+																						:	null}
+																						{chapter.span.geoLabel ?
+																							<span className='text-[11px] opacity-65'>📍 {chapter.span.geoLabel}</span>
+																						:	null}
+																						{SHOW_PROFILE_SOURCE_LINKS && chapter.span.sourceUrl ?
+																							<a
+																								href={String(chapter.span.sourceUrl)}
+																								target='_blank'
+																								rel='noreferrer'
+																								className='text-[11px] text-sky-600 underline dark:text-sky-300'>
+																								Source ↗
+																							</a>
+																						:	null}
 																					</div>
-																				:	null}
-																			</div>
-																		:	null}
-
-																		{otherConnectedLinks.length > 0 ?
-																			<div className='space-y-1.5'>
-																				<div className='text-[10px] font-semibold uppercase tracking-wide opacity-65'>
-																					Other Connected Profiles ({otherConnectedLinks.length.toLocaleString()})
+																					<span className='rounded border border-[#F97316]/35 bg-[#F97316]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#F97316] dark:text-[#FDBA74]'>
+																						{chapter.totalNestedCount} {chapter.totalNestedCount === 1 ? 'milestone' : 'milestones'}
+																					</span>
 																				</div>
-																				{otherConnectedLinks.map(renderConnectedLinkRow)}
+																				{renderPointCard(chapter.span)}
+																			</header>
+																			<div className='relative ml-3.5 space-y-0 border-l-2 border-[#F97316]/45 py-2.5 pl-3.5 pr-3'>
+																				{groupedInner.map((node, ni) => {
+																					if (node.kind === 'child') {
+																						return (
+																							<div
+																								key={`${key}-child-${ni}`}
+																								className='pb-3 last:pb-1'>
+																								{renderTimelineSpanCard(node.chapter, `${key}-c-${ni}`, depth + 1)}
+																							</div>
+																						);
+																					}
+																					const geos = node.entries
+																						.map((e) => e.geoLabel)
+																						.filter(Boolean)
+																						.filter((g, i, arr) => arr.indexOf(g) === i);
+																					const urls = node.entries
+																						.map((e) => e.sourceUrl)
+																						.filter(Boolean)
+																						.filter((u, i, arr) => arr.indexOf(u) === i);
+																					return (
+																						<article
+																							key={`${key}-pt-${node.dateKey}-${ni}`}
+																							className='relative pb-3.5 last:pb-1'>
+																							<span
+																								aria-hidden
+																								className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[var(--app-surface)]'
+																							/>
+																							<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
+																								<span className='font-mono font-semibold text-[#F97316] dark:text-[#FDBA74]'>{node.label}</span>
+																								{node.entries.length <= 1 ?
+																									geos.map((geo) => (
+																										<span
+																											key={String(geo)}
+																											className='opacity-65'>
+																											📍 {geo}
+																										</span>
+																									))
+																								:	null}
+																								{SHOW_PROFILE_SOURCE_LINKS && node.entries.length <= 1 ?
+																									urls.map((url) => (
+																										<a
+																											key={String(url)}
+																											href={String(url)}
+																											target='_blank'
+																											rel='noreferrer'
+																											className='text-sky-600 underline dark:text-sky-300'>
+																											Source ↗
+																										</a>
+																									))
+																								:	null}
+																							</div>
+																							<div className={node.entries.length > 1 ? 'mt-1.5 space-y-2.5' : 'mt-0.5'}>
+																								{node.entries.map((entry) => renderPointCard(entry, node.entries.length > 1))}
+																							</div>
+																						</article>
+																					);
+																				})}
 																			</div>
-																		:	null}
-																	</div>
-																);
-															})()}
+																		</section>
+																	);
+																};
 
-															<form
-																onSubmit={(e) => void handleAddConnection(e)}
-																className='grid gap-2 border-t border-[var(--app-border)] pt-2.5 sm:grid-cols-6'>
-																<div className='relative sm:col-span-2'>
-																	<input
-																		required
-																		value={connPeer ? connPeer.name : connSearch}
-																		onChange={(e) => {
-																			setConnPeer(null);
-																			setConnSearch(e.target.value);
-																			setConnSearchOpen(true);
-																		}}
-																		onFocus={() => {
-																			if (connHits.length > 0) setConnSearchOpen(true);
-																		}}
-																		placeholder='Search existing profile *'
-																		className='w-full rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
-																		autoComplete='off'
-																	/>
-																	{connSearchOpen && !connPeer && connHits.length > 0 ?
-																		<ul className='absolute z-20 m-0 mt-0.5 max-h-48 w-full list-none overflow-auto rounded border border-[var(--app-border)] bg-[var(--app-surface)] p-0 shadow-lg'>
-																			{connHits.map((hit) => (
-																				<li key={hit.id}>
-																					<button
-																						type='button'
-																						onClick={() => {
-																							setConnPeer(hit);
-																							setConnSearch(hit.name);
-																							setConnHits([]);
-																							setConnSearchOpen(false);
-																							if (
-																								hit.profileType === 'person' &&
-																								(detail.profile.profileType === 'firm' ||
-																									detail.profile.profileType === 'government' ||
-																									detail.profile.profileType === 'nonprofit' ||
-																									detail.profile.profileType === 'education' ||
-																									detail.profile.profileType === 'medical_hospital')
-																							) {
-																								setConnRelation('employed_by');
-																							}
-																						}}
-																						className='flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-2 py-1.5 text-left text-xs hover:bg-[var(--app-surface-hover)]'>
-																						<span className='min-w-0 flex-1 truncate font-medium'>{hit.name}</span>
-																						<span className={`shrink-0 rounded border px-1 py-0.5 text-[9px] ${TYPE_META[hit.profileType].badge}`}>
-																							{TYPE_META[hit.profileType].label}
-																						</span>
-																					</button>
-																				</li>
-																			))}
-																		</ul>
-																	:	null}
-																	{connPeer ?
-																		<p className='m-0 mt-0.5 text-[10px] opacity-70'>
-																			Selected: {connPeer.name}{' '}
-																			<span className={`rounded border px-1 py-0.5 ${TYPE_META[connPeer.profileType].badge}`}>
-																				{TYPE_META[connPeer.profileType].label}
-																			</span>{' '}
-																			<button
-																				type='button'
-																				className='cursor-pointer border-0 bg-transparent p-0 text-[10px] text-[#F97316] underline'
-																				onClick={() => {
-																					setConnPeer(null);
-																					setConnSearch('');
-																				}}>
-																				Clear
-																			</button>
-																		</p>
-																	:	null}
-																</div>
-																<select
-																	value={connRelation}
-																	onChange={(e) => setConnRelation(e.target.value as ProfileRelationType)}
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
-																	{CONNECTED_ADD_RELATIONS.map((rel) => (
-																		<option
-																			key={rel}
-																			value={rel}>
-																			{rel.replace(/_/g, ' ')}
-																		</option>
-																	))}
-																</select>
-																<input
-																	value={connRole}
-																	onChange={(e) => setConnRole(e.target.value)}
-																	placeholder='Role / title'
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
-																/>
-																<div className='flex gap-1'>
-																	<input
-																		value={connStart}
-																		onChange={(e) => setConnStart(e.target.value)}
-																		onBlur={() => setConnStart((v) => formatDateDraftOnBlur(v))}
-																		placeholder={DATE_INPUT_PLACEHOLDER}
-																		title={DATE_INPUT_TITLE}
-																		className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
-																	/>
-																	<input
-																		value={connEnd}
-																		onChange={(e) => setConnEnd(e.target.value)}
-																		onBlur={() => setConnEnd((v) => formatDateDraftOnBlur(v))}
-																		placeholder={DATE_INPUT_PLACEHOLDER}
-																		title={DATE_INPUT_TITLE}
-																		className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
-																	/>
-																</div>
-																<input
-																	value={connNote}
-																	onChange={(e) => setConnNote(e.target.value)}
-																	placeholder='Note (optional)'
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-5'
-																/>
-																<div className='flex justify-end sm:col-span-1'>
-																	<button
-																		type='submit'
-																		disabled={savingConn || !connPeer}
-																		className='cursor-pointer rounded border-none bg-[#F97316] px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50'>
-																		{savingConn ? 'Linking…' : '+ Add'}
-																	</button>
-																</div>
-															</form>
+																const renderYearSections = (entryList: typeof timeline.entries) => {
+																	const { stream, hasActiveSpans } = nestTimelineItemsIntoRangeSpans(
+																		entryList,
+																		(e) => parseTimelineEntryBounds(e),
+																		(e) => summaryYearSortKey(resolveSummaryTimelineDate(e.eventDate, sourceDate)),
+																	);
+																	if (!hasActiveSpans) {
+																		return renderPlainYearSections(entryList);
+																	}
+																	const nodes: ReactNode[] = [];
+																	let pending: typeof timeline.entries = [];
+																	const flushPending = (key: string) => {
+																		if (!pending.length) return;
+																		nodes.push(<div key={key}>{renderPlainYearSections(pending, `${key}-`)}</div>);
+																		pending = [];
+																	};
+																	stream.forEach((item, idx) => {
+																		if (item.kind === 'point') {
+																			pending.push(item.item);
+																			return;
+																		}
+																		flushPending(`tl-pts-before-${idx}`);
+																		nodes.push(renderTimelineSpanCard(item.chapter, `tl-span-${idx}`));
+																	});
+																	flushPending('tl-pts-tail');
+																	return <div className='space-y-5'>{nodes}</div>;
+																};
 
-															{/* Same Building Complex & Nearby sections (always expanded when non-empty; hidden when empty) */}
-															{(() => {
-																const sameBldg = nearbyData?.sameBuildingItems || [];
-																const nearList = nearbyData?.nearbyItems || [];
-																if (sameBldg.length === 0 && nearList.length === 0) return null;
-																const renderProximityRow = (
-																	item: NonNullable<typeof nearbyData>['nearbyItems'][number],
-																) => {
-																	const linkedDraft = item.linkId ? draftById.get(item.linkId) : undefined;
-																	const markedRemove = Boolean(linkedDraft?.deleted);
+																const renderPointCard = (entry: (typeof timeline.entries)[number], showInlineMeta = false) => {
+																	const display = formatResearchDriveTimelineEntry({
+																		title: entry.title,
+																		summary: entry.summary,
+																		sourceCorpus: entry.sourceCorpus,
+																	});
+																	const displayTitle = display.title || entry.title || '';
+																	const displaySummary = display.summary || '';
+																	const current = isCurrentArticle(displayTitle) || isCurrentArticle(entry.title || '');
+																	const jumpKey =
+																		entry.linkedProfileSlug ||
+																		entry.linkedProfileId ||
+																		(entry.originProfileId && entry.originProfileId !== detail?.profile?.id && (entry.originProfileSlug || entry.originProfileId) ?
+																			entry.originProfileSlug || entry.originProfileId
+																		:	null);
+																	const canJump = Boolean(jumpKey) && jumpKey !== detail?.profile?.id && jumpKey !== detail?.profile?.slug;
+																	const focusMatch =
+																		Boolean(timelineFocusTitle) &&
+																		(normTitle(displayTitle) === normTitle(timelineFocusTitle || '') || normTitle(entry.title || '') === normTitle(timelineFocusTitle || ''));
+																	const titleClass = 'text-sm font-semibold leading-snug text-left';
+																	const isEmpSpan = entry.entryKind === 'employment' || String(entry.metadata?.kind || '') === 'employment_span';
+																	const highlightEntry = isHighlightableTimelineEntry(entry, displayTitle, displaySummary);
+																	const isMatchedDeedOrFirm =
+																		highlightEntry && (entry.angle === 'land_records' || textMatchesActiveProfile(`${displayTitle} ${displaySummary}`, profileHighlightMatcher));
 																	return (
 																		<div
-																			key={item.profileId}
-																			className={`flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs ${markedRemove ? 'opacity-50' : ''}`}>
-																			<div className={`min-w-0 flex-1 ${markedRemove ? 'line-through' : ''}`}>
-																				<div className='flex flex-wrap items-center gap-1.5'>
+																			key={entry.id}
+																			data-timeline-focus={focusMatch ? '1' : undefined}
+																			className={
+																				focusMatch ? 'rounded-md border border-sky-500/70 bg-sky-500/15 px-2 py-1.5 ring-1 ring-sky-400/40'
+																				: current ?
+																					'rounded-md border border-[#F97316]/60 bg-[#F97316]/10 px-2 py-1.5 ring-1 ring-[#F97316]/35'
+																				: isEmpSpan ?
+																					'rounded-md border border-emerald-500/35 bg-emerald-500/8 px-2 py-1.5'
+																				: isMatchedDeedOrFirm ?
+																					'rounded border-l-2 border-[#F97316]/75 bg-[#F97316]/[0.06] px-2 py-1'
+																				:	undefined
+																			}>
+																			<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5'>
+																				{canJump && jumpKey ?
 																					<button
 																						type='button'
-																						onClick={() => jumpToProfile(item.slug || item.profileId)}
-																						className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
-																						{item.name}
+																						onClick={() =>
+																							jumpToProfile(String(jumpKey), {
+																								tab: 'timeline',
+																								focusTimelineTitle: displayTitle,
+																								label: entry.linkedProfileName || entry.originProfileSlug || null,
+																							})
+																						}
+																						title={entry.linkedProfileName ? `Open profile: ${entry.linkedProfileName}` : 'Open related event profile'}
+																						className={`${titleClass} text-sky-700 underline decoration-sky-700/40 underline-offset-2 hover:text-sky-900 dark:text-sky-300 dark:decoration-sky-300/40 dark:hover:text-sky-200`}>
+																						{highlightEntry ?
+																							<HighlightProfileText text={displayTitle} />
+																						:	displayTitle}
 																					</button>
-																					<CountryFlags
-																						codes={item.countryCodes}
-																						size='sm'
-																					/>
-																					<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[item.profileType].badge}`}>
-																						{TYPE_META[item.profileType].label}
+																				:	<div className={titleClass}>
+																						{highlightEntry ?
+																							<HighlightProfileText text={displayTitle} />
+																						:	displayTitle}
+																					</div>
+																				}
+																				{entry.entryKind === 'employment' ?
+																					<span className='rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'>
+																						Employment
 																					</span>
-																					<span
-																						className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-																							item.proximity === 'same_building' ?
-																								'border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
-																							: item.proximity === 'linked_nearby' || item.proximity === 'same_street' || item.proximity === 'nearby_coords' ?
-																								'border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200'
-																							:	'border-[var(--app-border)] bg-[var(--app-bg)] opacity-80'
-																						}`}>
-																						{item.proximityLabel}
+																				: entry.entryKind === 'filing' ?
+																					<span className='rounded border border-amber-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-900 dark:text-amber-200'>
+																						Disclosure
 																					</span>
-																					{item.linkRoleLabel ?
-																						<span className='text-[11px] opacity-75'>({item.linkRoleLabel})</span>
-																					:	null}
-																				</div>
-																				{item.address ?
-																					<div className='mt-0.5 text-[11px] opacity-75'>📍 {item.address}</div>
+																				: entry.entryKind === 'milestone' ?
+																					<span className='rounded border border-violet-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-900 dark:text-violet-200'>
+																						Milestone
+																					</span>
+																				:	null}
+																				{display.isResearchDrive ?
+																					<span className='rounded border border-white/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide opacity-70'>
+																						Research Drive
+																					</span>
+																				:	null}
+																				{focusMatch ?
+																					<span className='rounded-full bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white'>Jumped here</span>
+																				: current ?
+																					<span className='rounded-full bg-[#F97316] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white'>This event</span>
+																				:	null}
+																				{showInlineMeta && entry.geoLabel ?
+																					<span className='text-[11px] opacity-65'>📍 {entry.geoLabel}</span>
+																				:	null}
+																				{SHOW_PROFILE_SOURCE_LINKS && showInlineMeta && entry.sourceUrl ?
+																					<a
+																						href={String(entry.sourceUrl)}
+																						target='_blank'
+																						rel='noreferrer'
+																						className='text-[11px] text-sky-600 underline dark:text-sky-300'>
+																						Source ↗
+																					</a>
 																				:	null}
 																			</div>
-																			{profileEditing && item.linkId && linkedDraft ?
-																				<button
-																					type='button'
-																					onClick={() =>
-																						setConnLinkDrafts((rows) =>
-																							rows.map((r) => (r.id === item.linkId ? { ...r, deleted: !markedRemove } : r)),
-																						)
-																					}
-																					className='shrink-0 cursor-pointer rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px] font-semibold opacity-80 hover:opacity-100'>
-																					{markedRemove ? 'Undo' : 'Remove'}
-																				</button>
-																			: item.alreadyConnected ?
-																				<span className='shrink-0 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200'>
-																					Connected
-																				</span>
-																			:	<button
-																					type='button'
-																					disabled={linkingNearbyId === item.profileId}
-																					onClick={() => void handleQuickLinkNearby(item)}
-																					className='shrink-0 cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'>
-																					{linkingNearbyId === item.profileId ? 'Linking…' : '+ Link'}
-																				</button>
-																			}
+																			{displaySummary && displaySummary !== displayTitle ?
+																				<p className='m-0 mt-1 whitespace-pre-wrap text-xs leading-relaxed opacity-80'>
+																					{highlightEntry ?
+																						<HighlightProfileText text={displaySummary.length > 900 ? `${displaySummary.slice(0, 900).trim()}…` : displaySummary} />
+																					: displaySummary.length > 900 ?
+																						`${displaySummary.slice(0, 900).trim()}…`
+																					:	displaySummary}
+																				</p>
+																			:	null}
+																			{isEmpSpan && entry.endDate ?
+																				<p className='m-0 mt-1 text-[11px] font-mono opacity-70'>Through {entry.endDate}</p>
+																			: isEmpSpan && entry.metadata?.isCurrent ?
+																				<p className='m-0 mt-1 text-[11px] font-mono opacity-70'>Through Present</p>
+																			:	null}
 																		</div>
 																	);
 																};
-																return (
-																	<div className='mt-3 space-y-3 border-t border-[var(--app-border)] pt-3'>
-																		{sameBldg.length > 0 ?
-																			<div>
-																				<div className='mb-1.5 flex items-center justify-between gap-2'>
-																					<h4 className='m-0 text-xs font-semibold uppercase opacity-75'>
-																						Same Building Complex ({(nearbyData?.counts.sameBuilding ?? sameBldg.length).toLocaleString()})
-																					</h4>
-																					<span className='text-[10px] opacity-60'>Closest first</span>
-																				</div>
-																				<div className='space-y-1.5'>
-																					{sameBldg.map(renderProximityRow)}
-																				</div>
-																			</div>
-																		:	null}
 
-																		{nearList.length > 0 ?
-																			<div className={sameBldg.length > 0 ? 'border-t border-[var(--app-border)]/70 pt-2.5' : ''}>
-																				<div className='mb-1.5 flex items-center justify-between gap-2'>
-																					<h4 className='m-0 text-xs font-semibold uppercase opacity-75'>
-																						Nearby ({(nearbyData?.counts.nearby ?? nearList.length).toLocaleString()})
-																					</h4>
-																					<span className='text-[10px] opacity-60'>Closest first · street, corridor, ZIP &amp; distance</span>
-																				</div>
-																				<div className='space-y-1.5'>
-																					{nearList.map(renderProximityRow)}
-																				</div>
-																			</div>
-																		:	null}
-																	</div>
-																);
-															})()}
-														</div>
-													</div>
-												);
-											})()}
-										</div>
-									:	null}
+																const useCareerChapters =
+																	detail?.profile?.profileType === 'person' &&
+																	timeline.entries.some((e) => e.entryKind === 'employment' || String(e.metadata?.kind || '') === 'employment_span');
 
-									{/* TAB 2: Timeline (year sections) */}
-									{profileTab === 'timeline' ?
-										<div className='space-y-4'>
-											{loadingTimeline ?
-												<p className='text-xs opacity-70'>Loading timeline…</p>
-											: timeline ?
-												<>
-													{timeline.entries.length === 0 ?
-														<p className='text-xs opacity-70'>No timeline entries yet. Add one below or link dated historic events to this profile.</p>
-													:	(() => {
-															const sourceDate = detail?.profile?.startDate || null;
-															const profileName = String(detail?.profile?.name || '').trim();
-															const normTitle = (s: string) =>
-																s
-																	.toLowerCase()
-																	.replace(/[^a-z0-9]+/g, ' ')
-																	.trim();
-															const profileNorm = normTitle(profileName);
-															const titleMatchesProfile = (title: string) => {
-																if (!profileNorm) return false;
-																const t = normTitle(title);
-																if (!t) return false;
-																return (
-																	t === profileNorm ||
-																	t.startsWith(profileNorm) ||
-																	profileNorm.startsWith(t) ||
-																	t.includes(profileNorm)
-																);
-															};
-															// Highlight only when this card’s title appears among other, different rows.
-															const matchCount = profileNorm
-																? timeline.entries.filter((e) => titleMatchesProfile(e.title || '')).length
-																: 0;
-															const highlightCurrent =
-																timeline.entries.length > 1 && matchCount > 0 && matchCount < timeline.entries.length;
-															const isCurrentArticle = (title: string) =>
-																Boolean(highlightCurrent && titleMatchesProfile(title));
-															const renderPlainYearSections = (entryList: typeof timeline.entries, prefix = '') => {
-															const byYear = new Map<string, typeof timeline.entries>();
-															for (const entry of entryList) {
-															const resolved = resolveSummaryTimelineDate(entry.eventDate, sourceDate);
-															const y =
-															resolved && /^\d{4}/.test(resolved) ? resolved.slice(0, 4)
-															: resolved && /\b((?:1[6-9]|20)\d{2})\b/.test(resolved) ?
-															(resolved.match(/\b((?:1[6-9]|20)\d{2})\b/) || [])[1]
-															:	'Undated';
-															const list = byYear.get(y) || [];
-															list.push({ ...entry, eventDate: resolved === 'Undated' ? entry.eventDate : resolved });
-															byYear.set(y, list);
-															}
-															const years = [...byYear.keys()].sort((a, b) => {
-															if (a === 'Undated') return 1;
-															if (b === 'Undated') return -1;
-															return b.localeCompare(a);
-															});
-															return (
-															<div className='space-y-5'>
-															{years.map((year) => {
-															const yearEntries = byYear.get(year) || [];
-															const dateGroups: Array<{
-															key: string;
-															label: string | null;
-															entries: typeof yearEntries;
-															}> = [];
-															const dateIndex = new Map<string, number>();
-															for (const entry of yearEntries) {
-															const spanBounds = parseTimelineEntryBounds(entry);
-															const resolved = resolveSummaryTimelineDate(entry.eventDate, sourceDate);
-															const key = spanBounds?.isRange
-															? `range:${formatTimelineSpanHeaderLabel(entry)}`
-															: summaryTimelineDateKey(resolved);
-															const existing = dateIndex.get(key);
-															if (existing != null) {
-															dateGroups[existing].entries.push(entry);
-															continue;
-															}
-															dateIndex.set(key, dateGroups.length);
-															dateGroups.push({
-															key,
-															label: spanBounds?.isRange
-															? formatTimelineSpanHeaderLabel(entry)
-															: summaryTimelineDateLabelInYear(resolved, year),
-															entries: [entry],
-															});
-															}
-															return (
-															<section
-															key={`${prefix}${year}`}
-															className='space-y-2'>
-															<div className='sticky top-0 z-[1] -mx-0.5 flex items-baseline gap-2 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-0.5 py-1.5'>
-															<h3 className='m-0 text-sm font-bold tracking-wide text-[#F97316]'>{year}</h3>
-															<span className='text-[10px] opacity-60'>
-															{yearEntries.length} {yearEntries.length === 1 ? 'entry' : 'entries'}
-															{dateGroups.length !== yearEntries.length ? ` · ${dateGroups.length} dates` : ''}
-															</span>
-															</div>
-															<div className='relative ml-1.5 space-y-0 border-l-2 border-[var(--app-border)] pl-3.5'>
-															{dateGroups.map((group) => {
-															const geos = group.entries
-															.map((e) => e.geoLabel)
-															.filter(Boolean)
-															.filter((g, i, arr) => arr.indexOf(g) === i);
-															const urls = group.entries
-															.map((e) => e.sourceUrl)
-															.filter(Boolean)
-															.filter((u, i, arr) => arr.indexOf(u) === i);
-															const multiEntryGroup = group.entries.length > 1;
-															const showMeta = Boolean(group.label) || (!multiEntryGroup && (geos.length > 0 || urls.length > 0));
-															return (
-															<article
-															key={`${prefix}${year}-${group.key}`}
-															className='relative pb-3.5 last:pb-1'>
-															<span
-															aria-hidden
-															className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[var(--app-surface)]'
-															/>
-															{showMeta ?
-															<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
-															{group.label ?
-															<span className='font-mono font-semibold opacity-90'>{group.label}</span>
-															:	null}
-															{!multiEntryGroup ?
-															geos.map((geo) => (
-															<span
-															key={String(geo)}
-															className='opacity-65'>
-															📍 {geo}
-															</span>
-															))
-															:	null}
-															{!multiEntryGroup ?
-															urls.map((url) => (
-															<a
-															key={String(url)}
-															href={String(url)}
-															target='_blank'
-															rel='noreferrer'
-															className='text-sky-600 underline dark:text-sky-300'>
-															Source ↗
-															</a>
-															))
-															:	null}
-															</div>
-															:	null}
-															<div className={multiEntryGroup ? 'mt-1.5 space-y-2.5' : 'mt-0.5'}>
-															{group.entries.map((entry) => renderPointCard(entry, multiEntryGroup))}
-															</div>
-															</article>
-															);
-															})}
-															</div>
-															</section>
-															);
-															})}
-															</div>
-															);
-															};
+																if (useCareerChapters) {
+																	return (
+																		<ProfileTimelineCareerView
+																			entries={timeline.entries}
+																			renderPointEntry={(entry) => renderPointCard(entry)}
+																			renderUnassignedYearSections={(list) => renderYearSections(list)}
+																		/>
+																	);
+																}
 
-															const renderTimelineSpanCard = (
-															chapter: RangeSpanChapter<(typeof timeline.entries)[number]>,
-															key: string,
-															depth = 0,
-															): ReactNode => {
-															const spanLabel = formatTimelineSpanHeaderLabel(chapter.span);
-															const duration = formatRangeSpanDuration(chapter.bounds);
-															const innerItems: Array<
-															| { kind: 'child'; sortKey: number; chapter: RangeSpanChapter<(typeof timeline.entries)[number]> }
-															| { kind: 'point'; sortKey: number; entry: (typeof timeline.entries)[number] }
-															> = [
-															...chapter.children.map((child) => ({
-															kind: 'child' as const,
-															sortKey: child.sortKey,
-															chapter: child,
-															})),
-															...chapter.nested.map((n) => ({
-															kind: 'point' as const,
-															sortKey: n.sortKey,
-															entry: n.item,
-															})),
-															].sort((a, b) => {
-															if (a.sortKey !== b.sortKey) return b.sortKey - a.sortKey;
-															if (a.kind !== b.kind) return a.kind === 'child' ? -1 : 1;
-															return 0;
-															});
+																return renderYearSections(timeline.entries);
+															})()
+														}
 
-															type InnerNode =
-															| { kind: 'child'; chapter: RangeSpanChapter<(typeof timeline.entries)[number]> }
-															| {
-															kind: 'dateGroup';
-															dateKey: string;
-															label: string;
-															entries: Array<(typeof timeline.entries)[number]>;
-															};
-															const groupedInner: InnerNode[] = [];
-															for (const item of innerItems) {
-															if (item.kind === 'child') {
-															groupedInner.push({ kind: 'child', chapter: item.chapter });
-															continue;
-															}
-															const resolved = resolveSummaryTimelineDate(item.entry.eventDate, sourceDate);
-															const dateKey = summaryTimelineDateKey(resolved);
-															const prev = groupedInner[groupedInner.length - 1];
-															if (prev && prev.kind === 'dateGroup' && prev.dateKey === dateKey) {
-															prev.entries.push(item.entry);
-															} else {
-															groupedInner.push({
-															kind: 'dateGroup',
-															dateKey,
-															label: summaryTimelineDateLabel(resolved),
-															entries: [item.entry],
-															});
-															}
-															}
-
-															return (
-															<section
-															key={key}
-															className={
-															depth > 0 ?
-															'overflow-hidden rounded-lg border border-amber-500/30 bg-amber-500/[0.04]'
-															:	'overflow-hidden rounded-lg border border-[#F97316]/35 bg-[#F97316]/[0.05]'
-															}>
-															<header className='border-b border-[var(--app-border)] px-3 py-2.5'>
-															<div className='mb-1.5 flex flex-wrap items-center justify-between gap-2'>
-															<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5'>
-															<span className='font-mono text-sm font-bold tracking-wide text-[#F97316]'>
-															{spanLabel}
-															</span>
-															{duration ?
-															<span className='text-[11px] font-medium opacity-65'>{duration}</span>
-															:	null}
-															{chapter.span.geoLabel ?
-															<span className='text-[11px] opacity-65'>📍 {chapter.span.geoLabel}</span>
-															:	null}
-															{chapter.span.sourceUrl ?
-															<a
-															href={String(chapter.span.sourceUrl)}
-															target='_blank'
-															rel='noreferrer'
-															className='text-[11px] text-sky-600 underline dark:text-sky-300'>
-															Source ↗
-															</a>
-															:	null}
-															</div>
-															<span className='rounded border border-[#F97316]/35 bg-[#F97316]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#F97316] dark:text-[#FDBA74]'>
-															{chapter.totalNestedCount}{' '}
-															{chapter.totalNestedCount === 1 ? 'milestone' : 'milestones'}
-															</span>
-															</div>
-															{renderPointCard(chapter.span)}
-															</header>
-															<div className='relative ml-3.5 space-y-0 border-l-2 border-[#F97316]/45 py-2.5 pl-3.5 pr-3'>
-															{groupedInner.map((node, ni) => {
-															if (node.kind === 'child') {
-															return (
-															<div
-															key={`${key}-child-${ni}`}
-															className='pb-3 last:pb-1'>
-															{renderTimelineSpanCard(node.chapter, `${key}-c-${ni}`, depth + 1)}
-															</div>
-															);
-															}
-															const geos = node.entries
-															.map((e) => e.geoLabel)
-															.filter(Boolean)
-															.filter((g, i, arr) => arr.indexOf(g) === i);
-															const urls = node.entries
-															.map((e) => e.sourceUrl)
-															.filter(Boolean)
-															.filter((u, i, arr) => arr.indexOf(u) === i);
-															return (
-															<article
-															key={`${key}-pt-${node.dateKey}-${ni}`}
-															className='relative pb-3.5 last:pb-1'>
-															<span
-															aria-hidden
-															className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[var(--app-surface)]'
-															/>
-															<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
-															<span className='font-mono font-semibold text-[#F97316] dark:text-[#FDBA74]'>
-															{node.label}
-															</span>
-															{node.entries.length <= 1 ?
-															geos.map((geo) => (
-															<span
-															key={String(geo)}
-															className='opacity-65'>
-															📍 {geo}
-															</span>
-															))
-															:	null}
-															{node.entries.length <= 1 ?
-															urls.map((url) => (
-															<a
-															key={String(url)}
-															href={String(url)}
-															target='_blank'
-															rel='noreferrer'
-															className='text-sky-600 underline dark:text-sky-300'>
-															Source ↗
-															</a>
-															))
-															:	null}
-															</div>
-															<div className={node.entries.length > 1 ? 'mt-1.5 space-y-2.5' : 'mt-0.5'}>
-															{node.entries.map((entry) => renderPointCard(entry, node.entries.length > 1))}
-															</div>
-															</article>
-															);
-															})}
-															</div>
-															</section>
-															);
-															};
-
-															const renderYearSections = (entryList: typeof timeline.entries) => {
-															const { stream, hasActiveSpans } = nestTimelineItemsIntoRangeSpans(
-															entryList,
-															(e) => parseTimelineEntryBounds(e),
-															(e) => summaryYearSortKey(resolveSummaryTimelineDate(e.eventDate, sourceDate)),
-															);
-															if (!hasActiveSpans) {
-															return renderPlainYearSections(entryList);
-															}
-															const nodes: ReactNode[] = [];
-															let pending: typeof timeline.entries = [];
-															const flushPending = (key: string) => {
-															if (!pending.length) return;
-															nodes.push(
-															<div key={key}>{renderPlainYearSections(pending, `${key}-`)}</div>,
-															);
-															pending = [];
-															};
-															stream.forEach((item, idx) => {
-															if (item.kind === 'point') {
-															pending.push(item.item);
-															return;
-															}
-															flushPending(`tl-pts-before-${idx}`);
-															nodes.push(renderTimelineSpanCard(item.chapter, `tl-span-${idx}`));
-															});
-															flushPending('tl-pts-tail');
-															return <div className='space-y-5'>{nodes}</div>;
-															};
-
-															const renderPointCard = (entry: (typeof timeline.entries)[number], showInlineMeta = false) => {
-															const display = formatResearchDriveTimelineEntry({
-															title: entry.title,
-															summary: entry.summary,
-															sourceCorpus: entry.sourceCorpus,
-															});
-															const displayTitle = display.title || entry.title || '';
-															const displaySummary = display.summary || '';
-															const current = isCurrentArticle(displayTitle) || isCurrentArticle(entry.title || '');
-															const jumpKey =
-															entry.linkedProfileSlug ||
-															entry.linkedProfileId ||
-															(entry.originProfileId &&
-															entry.originProfileId !== detail?.profile?.id &&
-															(entry.originProfileSlug || entry.originProfileId)
-															? entry.originProfileSlug || entry.originProfileId
-															: null);
-															const canJump =
-															Boolean(jumpKey) &&
-															jumpKey !== detail?.profile?.id &&
-															jumpKey !== detail?.profile?.slug;
-															const focusMatch =
-															Boolean(timelineFocusTitle) &&
-															(normTitle(displayTitle) === normTitle(timelineFocusTitle || '') ||
-															normTitle(entry.title || '') === normTitle(timelineFocusTitle || ''));
-															const titleClass = 'text-sm font-semibold leading-snug text-left';
-															const isEmpSpan =
-															entry.entryKind === 'employment' ||
-															String(entry.metadata?.kind || '') === 'employment_span';
-															const highlightEntry = isHighlightableTimelineEntry(
-															entry,
-															displayTitle,
-															displaySummary,
-															);
-															const isMatchedDeedOrFirm =
-															highlightEntry &&
-															(entry.angle === 'land_records' ||
-															textMatchesActiveProfile(`${displayTitle} ${displaySummary}`, profileHighlightMatcher));
-															return (
-															<div
-															key={entry.id}
-															data-timeline-focus={focusMatch ? '1' : undefined}
-															className={
-															focusMatch ?
-															'rounded-md border border-sky-500/70 bg-sky-500/15 px-2 py-1.5 ring-1 ring-sky-400/40'
-															: current ?
-															'rounded-md border border-[#F97316]/60 bg-[#F97316]/10 px-2 py-1.5 ring-1 ring-[#F97316]/35'
-															: isEmpSpan ?
-															'rounded-md border border-emerald-500/35 bg-emerald-500/8 px-2 py-1.5'
-															: isMatchedDeedOrFirm ?
-															'rounded border-l-2 border-[#F97316]/75 bg-[#F97316]/[0.06] px-2 py-1'
-															:	undefined
-															}>
-															<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5'>
-															{canJump && jumpKey ?
-															<button
-															type='button'
-															onClick={() =>
-															jumpToProfile(String(jumpKey), {
-															tab: 'timeline',
-															focusTimelineTitle: displayTitle,
-															label:
-															entry.linkedProfileName ||
-															entry.originProfileSlug ||
-															null,
-															})
-															}
-															title={
-															entry.linkedProfileName
-															? `Open profile: ${entry.linkedProfileName}`
-															: 'Open related event profile'
-															}
-															className={`${titleClass} text-sky-700 underline decoration-sky-700/40 underline-offset-2 hover:text-sky-900 dark:text-sky-300 dark:decoration-sky-300/40 dark:hover:text-sky-200`}>
-															{highlightEntry ? <HighlightProfileText text={displayTitle} /> : displayTitle}
-															</button>
-															:	<div className={titleClass}>{highlightEntry ? <HighlightProfileText text={displayTitle} /> : displayTitle}</div>}
-															{entry.entryKind === 'employment' ?
-															<span className='rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'>
-															Employment
-															</span>
-															: entry.entryKind === 'filing' ?
-															<span className='rounded border border-amber-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-900 dark:text-amber-200'>
-															Disclosure
-															</span>
-															: entry.entryKind === 'milestone' ?
-															<span className='rounded border border-violet-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-900 dark:text-violet-200'>
-															Milestone
-															</span>
-															:	null}
-															{display.isResearchDrive ?
-															<span className='rounded border border-white/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide opacity-70'>
-															Research Drive
-															</span>
-															:	null}
-															{focusMatch ?
-															<span className='rounded-full bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white'>
-															Jumped here
-															</span>
-															: current ?
-															<span className='rounded-full bg-[#F97316] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white'>
-															This event
-															</span>
-															:	null}
-															{showInlineMeta && entry.geoLabel ?
-															<span className='text-[11px] opacity-65'>📍 {entry.geoLabel}</span>
-															:	null}
-															{showInlineMeta && entry.sourceUrl ?
-															<a
-															href={String(entry.sourceUrl)}
-															target='_blank'
-															rel='noreferrer'
-															className='text-[11px] text-sky-600 underline dark:text-sky-300'>
-															Source ↗
-															</a>
-															:	null}
-															</div>
-															{displaySummary && displaySummary !== displayTitle ?
-															<p className='m-0 mt-1 whitespace-pre-wrap text-xs leading-relaxed opacity-80'>
-															{highlightEntry ?
-																<HighlightProfileText
-																text={displaySummary.length > 900 ? `${displaySummary.slice(0, 900).trim()}…` : displaySummary}
+														{/* Add Manual Timeline Observation */}
+														<form
+															onSubmit={(e) => void handleAddObservation(e)}
+															className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
+															<h4 className='m-0 mb-2 text-xs font-semibold'>+ Add Timeline Observation</h4>
+															<div className='grid gap-2 sm:grid-cols-3'>
+																<input
+																	value={obsDate}
+																	onChange={(e) => setObsDate(e.target.value)}
+																	placeholder={DATE_INPUT_PLACEHOLDER}
+																	title={DATE_INPUT_TITLE}
+																	onBlur={(e) => {
+																		const next = formatDateDraftOnBlur(e.target.value);
+																		if (next !== e.target.value) setObsDate(next);
+																	}}
+																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
 																/>
-															:	displaySummary.length > 900 ? `${displaySummary.slice(0, 900).trim()}…` : displaySummary}
-															</p>
-															:	null}
-															{isEmpSpan && entry.endDate ?
-															<p className='m-0 mt-1 text-[11px] font-mono opacity-70'>
-															Through {entry.endDate}
-															</p>
-															: isEmpSpan && entry.metadata?.isCurrent ?
-															<p className='m-0 mt-1 text-[11px] font-mono opacity-70'>Through Present</p>
-															:	null}
+																<select
+																	value={obsAngle}
+																	onChange={(e) => setObsAngle(e.target.value)}
+																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
+																	<option value='general'>General</option>
+																	<option value='civilian_health'>Civilian Health</option>
+																	<option value='defense_dod'>Defense / DoD</option>
+																	<option value='law_enforcement'>Law Enforcement</option>
+																	<option value='regulatory_finra'>Regulatory / FINRA</option>
+																	<option value='land_records'>Land Records / Deeds</option>
+																	<option value='academic_research'>Academic Research</option>
+																	<option value='financial'>Financial</option>
+																	<option value='geophysical'>Geophysical</option>
+																	<option value='corporate'>Corporate</option>
+																	<option value='policy'>Policy</option>
+																</select>
+																<input
+																	value={obsGeo}
+																	onChange={(e) => setObsGeo(e.target.value)}
+																	placeholder='Location (e.g. Dallas, TX)'
+																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																/>
+																<input
+																	required
+																	value={obsTitle}
+																	onChange={(e) => setObsTitle(e.target.value)}
+																	placeholder='Observation title *'
+																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-2'
+																/>
+																<input
+																	value={obsUrl}
+																	onChange={(e) => setObsUrl(e.target.value)}
+																	placeholder='Source URL (optional)'
+																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																/>
+																<textarea
+																	rows={2}
+																	value={obsSummary}
+																	onChange={(e) => setObsSummary(e.target.value)}
+																	placeholder='Details / evidence / alternative angle notes…'
+																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-3'
+																/>
 															</div>
-															);
-															};
+															<div className='mt-2 flex justify-end'>
+																<button
+																	type='submit'
+																	disabled={savingObs}
+																	className='cursor-pointer rounded border-none bg-[#F97316] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50'>
+																	{savingObs ? 'Saving…' : 'Add to Timeline'}
+																</button>
+															</div>
+														</form>
+													</>
+												:	null}
+											</div>
+										:	null}
 
-															const useCareerChapters =
-															detail?.profile?.profileType === 'person' &&
-															timeline.entries.some(
-															(e) =>
-															e.entryKind === 'employment' ||
-															String(e.metadata?.kind || '') === 'employment_span',
-															);
-
-															if (useCareerChapters) {
-															return (
-															<ProfileTimelineCareerView
-															entries={timeline.entries}
-															renderPointEntry={(entry) => renderPointCard(entry)}
-															renderUnassignedYearSections={(list) => renderYearSections(list)}
-															/>
-															);
-															}
-
-															return renderYearSections(timeline.entries);
-														})()
-													}
-
-													{/* Add Manual Timeline Observation */}
-													<form
-														onSubmit={(e) => void handleAddObservation(e)}
-														className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-														<h4 className='m-0 mb-2 text-xs font-semibold'>+ Add Timeline Observation</h4>
-														<div className='grid gap-2 sm:grid-cols-3'>
-															<input
-																value={obsDate}
-																onChange={(e) => setObsDate(e.target.value)}
-																placeholder={DATE_INPUT_PLACEHOLDER}
-																title={DATE_INPUT_TITLE}
-																onBlur={(e) => {
-																	const next = formatDateDraftOnBlur(e.target.value);
-																	if (next !== e.target.value) setObsDate(next);
-																}}
-																className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
-															/>
-															<select
-																value={obsAngle}
-																onChange={(e) => setObsAngle(e.target.value)}
-																className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
-																<option value='general'>General</option>
-																<option value='civilian_health'>Civilian Health</option>
-																<option value='defense_dod'>Defense / DoD</option>
-																<option value='law_enforcement'>Law Enforcement</option>
-																<option value='regulatory_finra'>Regulatory / FINRA</option>
-																<option value='land_records'>Land Records / Deeds</option>
-																<option value='academic_research'>Academic Research</option>
-																<option value='financial'>Financial</option>
-																<option value='geophysical'>Geophysical</option>
-																<option value='corporate'>Corporate</option>
-																<option value='policy'>Policy</option>
-															</select>
-															<input
-																value={obsGeo}
-																onChange={(e) => setObsGeo(e.target.value)}
-																placeholder='Location (e.g. Dallas, TX)'
-																className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
-															/>
-															<input
-																required
-																value={obsTitle}
-																onChange={(e) => setObsTitle(e.target.value)}
-																placeholder='Observation title *'
-																className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-2'
-															/>
-															<input
-																value={obsUrl}
-																onChange={(e) => setObsUrl(e.target.value)}
-																placeholder='Source URL (optional)'
-																className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
-															/>
-															<textarea
-																rows={2}
-																value={obsSummary}
-																onChange={(e) => setObsSummary(e.target.value)}
-																placeholder='Details / evidence / alternative angle notes…'
-																className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-3'
-															/>
-														</div>
-														<div className='mt-2 flex justify-end'>
-															<button
-																type='submit'
-																disabled={savingObs}
-																className='cursor-pointer rounded border-none bg-[#F97316] px-3 py-1 text-xs font-semibold text-white disabled:opacity-50'>
-																{savingObs ? 'Saving…' : 'Add to Timeline'}
-															</button>
-														</div>
-													</form>
-												</>
-											:	null}
-										</div>
-									:	null}
-
-									{/* TAB 3: Profile Alignments */}
-									{profileTab === 'alignments' ?
-										<div className='space-y-2.5'>
-											{detail.alignments.length === 0 ?
-												<p className='text-xs opacity-70'>
-													No alignment candidates recorded for this profile yet. Try clicking <strong>Sync &amp; Align All Data</strong> to scan all corpora.
-												</p>
-											:	<>
-													<p className='text-[11px] leading-relaxed opacity-70'>
-														<strong>Accept</strong> marks a candidate as reviewed/valid; <strong>Dismiss</strong> rejects it. Name-only Research Drive hits stay as notes until you
-														confirm addresses or other facts separately — Accept does not auto-merge document fields onto the dossier.
+										{/* TAB 3: Profile Alignments */}
+										{profileTab === 'alignments' ?
+											<div className='space-y-2.5'>
+												{detail.alignments.length === 0 ?
+													<p className='text-xs opacity-70'>
+														No alignment candidates recorded for this profile yet. Try clicking <strong>Sync &amp; Align All Data</strong> to scan all corpora.
 													</p>
-													{detail.alignments.map((al) => {
-														const peerId = al.leftProfileId === detail.profile.id ? al.rightProfileId : al.leftProfileId;
-														const peerName = al.leftProfileId === detail.profile.id ? al.rightName : al.leftName;
-														return (
-															<div
-																key={al.id}
-																className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3 text-xs'>
-																<div className='flex flex-wrap items-center justify-between gap-2'>
-																	<div className='flex flex-wrap items-center gap-1.5'>
-																		<span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${CAUTION_BADGE[al.cautionTier]}`}>
-																			{al.cautionTier.replace(/_/g, ' ')}
-																		</span>
-																		<span
-																			className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-																				al.alignmentKind === 'possible_match_name_only' ?
-																					'border border-amber-500/40 bg-amber-500/15 text-amber-900 dark:text-amber-200'
-																				:	'bg-[var(--app-surface-hover)]'
-																			}`}>
-																			{al.alignmentKind === 'possible_match_name_only' ? 'Name-only match' : al.alignmentKind.replace(/_/g, ' ')}
-																		</span>
-																		<span className='opacity-70'>score {al.score.toFixed(2)}</span>
-																		<span
-																			className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-																				al.status === 'confirmed' ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
-																				: al.status === 'dismissed' ? 'border border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200'
-																				: 'border border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200'
-																			}`}>
-																			{al.status === 'confirmed' ?
-																				'accepted'
-																			: al.status === 'dismissed' ?
-																				'dismissed'
-																			:	'needs review'}
-																		</span>
+												:	<>
+														<p className='text-[11px] leading-relaxed opacity-70'>
+															<strong>Accept</strong> marks a candidate as reviewed/valid; <strong>Dismiss</strong> rejects it. Name-only Research Drive hits stay as notes until
+															you confirm addresses or other facts separately — Accept does not auto-merge document fields onto the dossier.
+														</p>
+														{detail.alignments.map((al) => {
+															const peerId = al.leftProfileId === detail.profile.id ? al.rightProfileId : al.leftProfileId;
+															const peerName = al.leftProfileId === detail.profile.id ? al.rightName : al.leftName;
+															return (
+																<div
+																	key={al.id}
+																	className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3 text-xs'>
+																	<div className='flex flex-wrap items-center justify-between gap-2'>
+																		<div className='flex flex-wrap items-center gap-1.5'>
+																			<span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${CAUTION_BADGE[al.cautionTier]}`}>
+																				{al.cautionTier.replace(/_/g, ' ')}
+																			</span>
+																			<span
+																				className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+																					al.alignmentKind === 'possible_match_name_only' ?
+																						'border border-amber-500/40 bg-amber-500/15 text-amber-900 dark:text-amber-200'
+																					:	'bg-[var(--app-surface-hover)]'
+																				}`}>
+																				{al.alignmentKind === 'possible_match_name_only' ? 'Name-only match' : al.alignmentKind.replace(/_/g, ' ')}
+																			</span>
+																			<span className='opacity-70'>score {al.score.toFixed(2)}</span>
+																			<span
+																				className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+																					al.status === 'confirmed' ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+																					: al.status === 'dismissed' ? 'border border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+																					: 'border border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+																				}`}>
+																				{al.status === 'confirmed' ?
+																					'accepted'
+																				: al.status === 'dismissed' ?
+																					'dismissed'
+																				:	'needs review'}
+																			</span>
+																		</div>
+																		<div className='flex gap-1.5'>
+																			{(al.alignmentKind === 'same_entity_alias' || al.alignmentKind === 'shared_identifier') && peerId && peerName ?
+																				<button
+																					type='button'
+																					onClick={() => void handleMergeProfiles(detail.profile.id, peerId, detail.profile.name, peerName)}
+																					className='cursor-pointer rounded border border-[#F97316]/50 bg-[#F97316]/15 px-2 py-0.5 text-[11px] font-semibold text-[#F97316]'>
+																					Merge into this
+																				</button>
+																			:	null}
+																			{al.status !== 'confirmed' ?
+																				<button
+																					type='button'
+																					disabled={savingAlignmentId === al.id}
+																					onClick={() => void handleTriageAlignment(al.id, 'confirmed')}
+																					className='cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 disabled:opacity-50 dark:text-emerald-200'>
+																					{savingAlignmentId === al.id ? 'Saving…' : 'Accept'}
+																				</button>
+																			:	null}
+																			{al.status !== 'dismissed' ?
+																				<button
+																					type='button'
+																					disabled={savingAlignmentId === al.id}
+																					onClick={() => void handleTriageAlignment(al.id, 'dismissed')}
+																					className='cursor-pointer rounded border border-[var(--app-border)] bg-transparent px-2 py-0.5 text-[11px] opacity-75 disabled:opacity-50'>
+																					Dismiss
+																				</button>
+																			:	null}
+																		</div>
 																	</div>
-																	<div className='flex gap-1.5'>
-																		{(al.alignmentKind === 'same_entity_alias' || al.alignmentKind === 'shared_identifier') && peerId && peerName ?
+
+																	{peerId && peerName ?
+																		<div className='mt-1.5'>
+																			<span className='opacity-70'>Aligned with: </span>
 																			<button
 																				type='button'
-																				onClick={() => void handleMergeProfiles(detail.profile.id, peerId, detail.profile.name, peerName)}
-																				className='cursor-pointer rounded border border-[#F97316]/50 bg-[#F97316]/15 px-2 py-0.5 text-[11px] font-semibold text-[#F97316]'>
-																				Merge into this
+																				onClick={() => jumpToProfile(peerId)}
+																				className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
+																				{peerName}
 																			</button>
-																		:	null}
-																		{al.status !== 'confirmed' ?
-																			<button
-																				type='button'
-																				disabled={savingAlignmentId === al.id}
-																				onClick={() => void handleTriageAlignment(al.id, 'confirmed')}
-																				className='cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 disabled:opacity-50 dark:text-emerald-200'>
-																				{savingAlignmentId === al.id ? 'Saving…' : 'Accept'}
-																			</button>
-																		:	null}
-																		{al.status !== 'dismissed' ?
-																			<button
-																				type='button'
-																				disabled={savingAlignmentId === al.id}
-																				onClick={() => void handleTriageAlignment(al.id, 'dismissed')}
-																				className='cursor-pointer rounded border border-[var(--app-border)] bg-transparent px-2 py-0.5 text-[11px] opacity-75 disabled:opacity-50'>
-																				Dismiss
-																			</button>
-																		:	null}
-																	</div>
+																		</div>
+																	:	null}
+
+																	<p className='my-1.5 leading-relaxed opacity-85'>{scrubEpsteinSourceLabels(al.rationale)}</p>
+
+																	{al.evidence.length > 0 ?
+																		<AlignmentEvidenceList
+																			evidence={al.evidence}
+																			initialLimit={8}
+																			alignmentKind={al.alignmentKind}
+																			rationale={al.rationale}
+																			leftProfileId={al.leftProfileId}
+																			rightProfileId={al.rightProfileId}
+																			leftName={al.leftName || al.leftSlug}
+																			rightName={al.rightName || al.rightSlug}
+																			onOpenProfile={jumpToProfile}
+																		/>
+																	:	null}
 																</div>
-
-																{peerId && peerName ?
-																	<div className='mt-1.5'>
-																		<span className='opacity-70'>Aligned with: </span>
-																		<button
-																			type='button'
-																			onClick={() => jumpToProfile(peerId)}
-																			className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-[#F97316] underline'>
-																			{peerName}
-																		</button>
-																	</div>
-																:	null}
-
-																<p className='my-1.5 leading-relaxed opacity-85'>{scrubEpsteinSourceLabels(al.rationale)}</p>
-
-																{al.evidence.length > 0 ?
-																	<AlignmentEvidenceList
-																		evidence={al.evidence}
-																		initialLimit={8}
-																		alignmentKind={al.alignmentKind}
-																		rationale={al.rationale}
-																		leftProfileId={al.leftProfileId}
-																		rightProfileId={al.rightProfileId}
-																		leftName={al.leftName || al.leftSlug}
-																		rightName={al.rightName || al.rightSlug}
-																		onOpenProfile={jumpToProfile}
-																	/>
-																:	null}
-															</div>
-														);
-													})}
-												</>
-											}
-										</div>
-									:	null}
-								</div>
+															);
+														})}
+													</>
+												}
+											</div>
+										:	null}
+									</div>
 								</ProfileHighlightContext.Provider>
 							}
 						</section>
@@ -13409,7 +12687,9 @@ export default function ProfilesClient({
 					<div className='mb-2 flex items-start justify-between gap-2 border-b border-[var(--app-border)] pb-1.5'>
 						<div className='min-w-0'>
 							<div className='text-[10px] font-semibold uppercase tracking-wide opacity-60'>Selected text</div>
-							<div className='truncate font-semibold text-[#F97316]' title={selectionMenu.text}>
+							<div
+								className='truncate font-semibold text-[#F97316]'
+								title={selectionMenu.text}>
 								“{selectionMenu.text}”
 							</div>
 						</div>
@@ -13447,8 +12727,7 @@ export default function ProfilesClient({
 								<span className='text-[10px] opacity-65'>Add to Other names</span>
 							</button>
 
-							{detail?.profile &&
-							selectionMenu.text.toLowerCase() !== detail.profile.name.trim().toLowerCase() ?
+							{detail?.profile && selectionMenu.text.toLowerCase() !== detail.profile.name.trim().toLowerCase() ?
 								<button
 									type='button'
 									disabled={selActionBusy}
@@ -13481,9 +12760,7 @@ export default function ProfilesClient({
 					: selectionMenu.mode === 'create' ?
 						<div className='space-y-2'>
 							<div>
-								<label className='mb-0.5 block text-[10px] font-semibold uppercase tracking-wide opacity-65'>
-									Page title
-								</label>
+								<label className='mb-0.5 block text-[10px] font-semibold uppercase tracking-wide opacity-65'>Page title</label>
 								<input
 									type='text'
 									value={selCreateName}
@@ -13493,15 +12770,15 @@ export default function ProfilesClient({
 								/>
 							</div>
 							<div>
-								<label className='mb-0.5 block text-[10px] font-semibold uppercase tracking-wide opacity-65'>
-									Profile type
-								</label>
+								<label className='mb-0.5 block text-[10px] font-semibold uppercase tracking-wide opacity-65'>Profile type</label>
 								<select
 									value={selCreateType}
 									onChange={(e) => setSelCreateType(e.target.value as ProfileType)}
 									className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs focus:border-[#F97316] focus:outline-none'>
 									{ALL_TYPES.map((t) => (
-										<option key={t} value={t}>
+										<option
+											key={t}
+											value={t}>
 											{TYPE_META[t].label}
 										</option>
 									))}
@@ -13600,9 +12877,7 @@ export default function ProfilesClient({
 								</label>
 							:	null}
 							{selActionError ?
-								<div className='rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-700 dark:text-red-300'>
-									{selActionError}
-								</div>
+								<div className='rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-700 dark:text-red-300'>{selActionError}</div>
 							:	null}
 							<div className='max-h-52 space-y-1 overflow-y-auto rounded border border-[var(--app-border)] bg-[var(--app-bg)] p-1'>
 								{selConnectLoading ?
@@ -13631,9 +12906,7 @@ export default function ProfilesClient({
 													<div className='truncate text-xs font-semibold'>{hit.name}</div>
 													<div className='truncate text-[10px] opacity-65'>{hit.slug}</div>
 												</div>
-												<span className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-semibold ${tm?.badge || ''}`}>
-													{tm?.label || hit.profileType}
-												</span>
+												<span className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-semibold ${tm?.badge || ''}`}>{tm?.label || hit.profileType}</span>
 											</button>
 										);
 									})
