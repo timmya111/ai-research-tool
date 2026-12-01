@@ -57,11 +57,8 @@ import {
 } from '@/lib/research/slashCommands';
 import {
 	CONTROL_BTN,
-	INNER_SURFACE,
 	NOTICE_STRIP,
 	PANEL_BG,
-	PANEL_DIVIDER,
-	PANEL_OUTLINE,
 	PRIMARY_BTN,
 } from '@/lib/research/uiTheme';
 
@@ -235,6 +232,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	const [chatFont, setChatFont] = useState<ChatFontSelection>({
 		presetId: 'ibm-plex-mono',
 		customFamily: '',
+		userColor: '#f0b27a',
 	});
 	const [projectId, setProjectId] = useState<string | null>(null);
 	const [persistChat, setPersistChat] = useState(false);
@@ -260,6 +258,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	const [savingFetches, setSavingFetches] = useState(false);
 	/** Highlighted row in the `/` slash-command menu. */
 	const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+	const [copiedTurnIndex, setCopiedTurnIndex] = useState<number | null>(null);
 	const askTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 	const liveWindowRef = useRef<Window | null>(null);
 
@@ -1248,6 +1247,21 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		[history, projectId],
 	);
 
+	const copyTurn = useCallback(async (index: number) => {
+		const turn = history[index];
+		if (!turn || turn.role !== 'assistant') return;
+		const text = displayAnswerContent(turn.content, turn.chartUrls || []);
+		try {
+			await navigator.clipboard.writeText(text);
+			setCopiedTurnIndex(index);
+			window.setTimeout(() => {
+				setCopiedTurnIndex((cur) => (cur === index ? null : cur));
+			}, 1400);
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : String(e));
+		}
+	}, [history]);
+
 	const togglesDisabled = busy;
 
 	const ollamaLine =
@@ -1256,14 +1270,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			: status.ok
 				? `ollama ok · ${status.models?.length || 0} free models`
 				: `ollama unreachable · ${status.error || 'unknown'}`;
-
-	const lastRouteLine = lastRoute?.model
-		? lastRoute.pipeline === 'multi'
-			? `last · multi → ${(lastRoute.workers || []).map((w) => `${w.role}:${w.model}`).join(' + ')} → merge:${lastRoute.mergeModel || lastRoute.model}`
-			: lastRoute.mode === 'auto'
-				? `last · auto → ${lastRoute.model}${lastRoute.reason ? ` · ${lastRoute.reason}` : ''}`
-				: `last · ${lastRoute.model}${lastRoute.reason ? ` · ${lastRoute.reason}` : ''}`
-		: null;
 
 	useEffect(() => {
 		const el = chatScrollRef.current;
@@ -1454,7 +1460,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				<span className="chat-term-agent-label">agent</span>
 				<span className="chat-term-agent-name">{activeAgent.title}</span>
 				<span className="chat-term-agent-meta">
-					{lastRouteLine || activeAgent.detail}
+					{activeAgent.detail}
 					{' · '}
 					/model
 				</span>
@@ -1489,7 +1495,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			) : null}
 			<div
 				ref={chatScrollRef}
-				className={`chat-term-body flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-3${isPopup ? ' chat-popup-scroll' : ''}`}
+				className={`chat-term-body flex min-h-0 flex-1 flex-col gap-0 overflow-y-auto px-3 py-3${isPopup ? ' chat-popup-scroll' : ''}`}
 			>
 				{history.length === 0 ? (
 					<div className="flex flex-1 flex-col items-center justify-center px-4 py-10 text-center">
@@ -1512,28 +1518,14 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 								: turn.localOnly
 									? 'chat-term-line chat-term-line--assistant chat-term-line--local'
 									: 'chat-term-line chat-term-line--assistant';
+						const canSave =
+							turn.role === 'assistant' &&
+							!turn.localOnly &&
+							Boolean(turn.question) &&
+							!turn.saved &&
+							!persistChat;
 						return (
 							<div key={`${turn.role}-${index}`} className={lineClass}>
-								{turn.role === 'assistant' &&
-								(turn.saved || (turn.question && !persistChat)) ? (
-									<div className="chat-term-prompt">
-										{turn.saved ? (
-											<span className="chat-term-badge">
-												{persistChat ? 'remembered' : 'saved'}
-											</span>
-										) : null}
-										{turn.question && !turn.saved && !persistChat ? (
-											<button
-												type="button"
-												disabled={!projectId || turn.saving || busy}
-												onClick={() => void saveTurn(index)}
-												className={`cursor-pointer px-1.5 py-0.5 font-mono text-[10px] font-semibold disabled:opacity-40 ${CONTROL_BTN}`}
-											>
-												{turn.saving ? 'saving…' : 'save → knowledge'}
-											</button>
-										) : null}
-									</div>
-								) : null}
 								{turn.role === 'assistant' ? (
 									<ChatMarkdown
 										content={displayAnswerContent(turn.content, turn.chartUrls || [])}
@@ -1573,6 +1565,31 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 												/>
 											</a>
 										))}
+									</div>
+								) : null}
+								{turn.role === 'assistant' && !turn.localOnly ? (
+									<div className="chat-term-actions" aria-label="Answer actions">
+										{canSave || turn.saved ? (
+											<button
+												type="button"
+												className={`chat-term-action${turn.saved ? ' chat-term-action--done' : ''}`}
+												title={turn.saved ? 'Saved to knowledge' : 'Save to knowledge'}
+												aria-label={turn.saved ? 'Saved' : 'Save'}
+												disabled={turn.saved || turn.saving || busy}
+												onClick={() => void saveTurn(index)}
+											>
+												{turn.saving ? 'saving…' : turn.saved ? 'saved' : 'save'}
+											</button>
+										) : null}
+										<button
+											type="button"
+											className={`chat-term-action${copiedTurnIndex === index ? ' chat-term-action--done' : ''}`}
+											title={copiedTurnIndex === index ? 'Copied' : 'Copy answer'}
+											aria-label={copiedTurnIndex === index ? 'Copied' : 'Copy'}
+											onClick={() => void copyTurn(index)}
+										>
+											{copiedTurnIndex === index ? 'copied' : 'copy'}
+										</button>
 									</div>
 								) : null}
 							</div>
@@ -1644,6 +1661,70 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			</header>
 
 			<main className={`relative mx-auto flex min-h-0 w-full ${CHAT_MAX} flex-1 flex-col px-3 ${PANEL_BG}`}>
+				{controlsOpen ? (
+					<div
+						id="research-chat-controls"
+						className="relative z-40 mb-2 shrink-0 px-0 py-2 text-[#c8d7e6]"
+					>
+						<div className="mb-2 flex items-center justify-between gap-2">
+							<pre className="m-0 font-mono text-[11px] text-[#99f6e4]">┌─ control panel ─┐</pre>
+							<button
+								type="button"
+								onClick={() => setControlsOpen(false)}
+								className={`cursor-pointer px-2 py-1 font-mono text-[11px] font-semibold ${CONTROL_BTN}`}
+							>
+								[ close ]
+							</button>
+						</div>
+						<AsciiOptionsPanel
+							persistChat={persistChat}
+							persistFetches={persistFetches}
+							ragAuto={ragAuto}
+							aboutNodeGraph={aboutNodeGraph}
+							autoMode={autoMode}
+							model={model}
+							preferredModels={preferredModels}
+							projectId={projectId}
+							busy={busy}
+							togglesDisabled={togglesDisabled}
+							showAdvancedModel={showAdvancedModel}
+							canvasInfo={canvasInfo}
+							ollamaLine={ollamaLine}
+							showPaste={showPaste}
+							pastedJson={pastedJson}
+							chatFont={chatFont}
+							onPersistChat={(on) => {
+								setPersistChat(on);
+								writeFlag(LS_REMEMBER, projectId, on);
+							}}
+							onPersistFetches={(on) => {
+								setPersistFetches(on);
+								writeFlag(LS_FETCHES, projectId, on);
+							}}
+							onRagAuto={(on) => {
+								setRagAuto(on);
+								writeFlag(LS_RAG, projectId, on);
+							}}
+							onAboutNodeGraph={setAboutNodeGraph}
+							onAutoMode={(on) => {
+								setAutoMode(on);
+								if (on) setShowAdvancedModel(false);
+							}}
+							onModel={(m) => {
+								setModel(m);
+								setAutoMode(false);
+							}}
+							onShowAdvancedModel={setShowAdvancedModel}
+							onConnectLiveGraph={connectLiveGraph}
+							onRefreshCanvas={() => void refreshCanvasInfo()}
+							onTogglePaste={() => setShowPaste((v) => !v)}
+							onPastedJson={setPastedJson}
+							onApplyPaste={applyPastedJson}
+							onChatFontChange={onChatFontChange}
+						/>
+					</div>
+				) : null}
+
 				{fetchToast ? (
 					<section className={`mb-2 flex flex-wrap items-center gap-3 px-3 py-2 font-mono text-sm ${NOTICE_STRIP}`}>
 						<span className="font-semibold">
@@ -1669,106 +1750,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				) : null}
 
 				<div className="flex min-h-0 flex-1 flex-col">{chatPanel}</div>
-
-				{controlsOpen ? (
-					<div
-						id="research-chat-controls"
-						className={`absolute inset-x-3 bottom-[5.5rem] z-40 max-h-[min(58vh,680px)] overflow-y-auto border border-[#2dd4bf]/35 bg-[#02080f] px-3 py-3 text-[#c8d7e6] shadow-2xl${isPopup ? ' chat-popup-scroll' : ''}`}
-						style={{ boxShadow: 'var(--app-ask-bar-shadow)' }}
-					>
-						<div className="mb-2 flex items-center justify-between gap-2">
-							<pre className="m-0 font-mono text-[11px] text-[#99f6e4]">┌─ control panel ─┐</pre>
-							<button
-								type="button"
-								onClick={() => setControlsOpen(false)}
-								className={`cursor-pointer px-2 py-1 font-mono text-[11px] font-semibold ${CONTROL_BTN}`}
-							>
-								[ close ]
-							</button>
-						</div>
-						<div className={`mt-3 pt-0`}>
-							<AsciiOptionsPanel
-								persistChat={persistChat}
-								persistFetches={persistFetches}
-								ragAuto={ragAuto}
-								aboutNodeGraph={aboutNodeGraph}
-								autoMode={autoMode}
-								model={model}
-								preferredModels={preferredModels}
-								projectId={projectId}
-								busy={busy}
-								togglesDisabled={togglesDisabled}
-								showAdvancedModel={showAdvancedModel}
-								canvasInfo={canvasInfo}
-								ollamaLine={ollamaLine}
-								lastRouteLine={lastRouteLine}
-								showPaste={showPaste}
-								pastedJson={pastedJson}
-								chatFont={chatFont}
-								onPersistChat={(on) => {
-									setPersistChat(on);
-									writeFlag(LS_REMEMBER, projectId, on);
-								}}
-								onPersistFetches={(on) => {
-									setPersistFetches(on);
-									writeFlag(LS_FETCHES, projectId, on);
-								}}
-								onRagAuto={(on) => {
-									setRagAuto(on);
-									writeFlag(LS_RAG, projectId, on);
-								}}
-								onAboutNodeGraph={setAboutNodeGraph}
-								onAutoMode={(on) => {
-									setAutoMode(on);
-									if (on) setShowAdvancedModel(false);
-								}}
-								onModel={(m) => {
-									setModel(m);
-									setAutoMode(false);
-								}}
-								onShowAdvancedModel={setShowAdvancedModel}
-								onConnectLiveGraph={connectLiveGraph}
-								onRefreshCanvas={() => void refreshCanvasInfo()}
-								onTogglePaste={() => setShowPaste((v) => !v)}
-								onPastedJson={setPastedJson}
-								onApplyPaste={applyPastedJson}
-								onChatFontChange={onChatFontChange}
-							/>
-						</div>
-						<div className={`mt-3 space-y-2 border-t pt-3 font-mono text-[11px] ${PANEL_DIVIDER}`}>
-							{workerTraces && workerTraces.length > 0 ? (
-								<details>
-									<summary className="cursor-pointer text-[#99f6e4]">
-										worker traces ({workerTraces.length})
-									</summary>
-									<pre className={`mt-1 overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
-										{JSON.stringify(
-											(workerTraces as Array<Record<string, unknown>>).map((w) => ({
-												id: w.id,
-												role: w.role,
-												model: w.model,
-												answer: w.answer,
-												tools: Array.isArray(w.toolTrace) ? w.toolTrace.length : 0,
-											})),
-											null,
-											2,
-										)}
-									</pre>
-								</details>
-							) : null}
-							{toolTrace && toolTrace.length > 0 ? (
-								<details>
-									<summary className="cursor-pointer text-[#99f6e4]">
-										tool trace ({toolTrace.length})
-									</summary>
-									<pre className={`mt-1 overflow-auto p-3 text-xs leading-snug ${INNER_SURFACE}`}>
-										{JSON.stringify(toolTrace, null, 2)}
-									</pre>
-								</details>
-							) : null}
-						</div>
-					</div>
-				) : null}
 
 				<div
 					className="relative z-50 shrink-0 px-0 pt-2"

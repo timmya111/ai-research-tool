@@ -5,7 +5,7 @@ import {
 	CHAT_FONT_PRESETS,
 	type ChatFontSelection,
 } from '@/lib/research/chatFonts';
-import { CONTROL_BTN, CONTROL_INPUT, INNER_SURFACE, PANEL_DIVIDER } from '@/lib/research/uiTheme';
+import { CONTROL_BTN, CONTROL_INPUT, PANEL_DIVIDER } from '@/lib/research/uiTheme';
 
 type AsciiOptionsPanelProps = {
 	persistChat: boolean;
@@ -21,7 +21,6 @@ type AsciiOptionsPanelProps = {
 	showAdvancedModel: boolean;
 	canvasInfo: string;
 	ollamaLine: string;
-	lastRouteLine: string | null;
 	showPaste: boolean;
 	pastedJson: string;
 	chatFont: ChatFontSelection;
@@ -110,7 +109,6 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 		showAdvancedModel,
 		canvasInfo,
 		ollamaLine,
-		lastRouteLine,
 		showPaste,
 		pastedJson,
 		chatFont,
@@ -289,14 +287,14 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 			aria-activedescendant={optionIds[selectedIndex] ? `opt-${optionIds[selectedIndex]}` : undefined}
 			onKeyDown={onKeyDown}
 			onKeyUp={onKeyUp}
-			className={`overflow-hidden font-mono text-[12px] leading-relaxed outline-none focus-visible:ring-1 focus-visible:ring-[#3b82f6]/50 ${INNER_SURFACE}`}
+			className="overflow-visible font-mono text-[12px] leading-relaxed outline-none focus-visible:ring-1 focus-visible:ring-[#2dd4bf]/35"
 		>
-			<pre className="m-0 overflow-x-auto border-b border-[#1e3a8a]/45 px-3 py-2 text-[#6b8499]">
+			<pre className={`m-0 border-b px-0 py-2 text-[#6b8499] ${PANEL_DIVIDER}`}>
 {`┌─ options ─────────────────────────────────────────
 │  ↑↓ select · Enter/Space toggle · / for slash cmds
 └───────────────────────────────────────────────────`}
 			</pre>
-			<div className="space-y-0.5 px-3 py-2">
+			<div className="space-y-0.5 px-0 py-2">
 				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">knowledge</p>
 				<div id="opt-persistChat" ref={bindRef('persistChat')}>
 					<AsciiToggle
@@ -332,7 +330,7 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 					/>
 				</div>
 			</div>
-			<div className={`space-y-1 border-t px-3 py-2 ${PANEL_DIVIDER}`}>
+			<div className={`space-y-1 border-t px-0 py-2 ${PANEL_DIVIDER}`}>
 				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">chat font</p>
 				<label className="flex flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6]">
 					<span className="text-[#6b8499]">face</span>
@@ -340,8 +338,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						value={chatFont.presetId}
 						onChange={(e) =>
 							onChatFontChange({
+								...chatFont,
 								presetId: e.target.value,
-								customFamily: chatFont.customFamily,
 							})
 						}
 						className={`min-w-[200px] px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
@@ -363,6 +361,7 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 							placeholder='e.g. Space Mono'
 							onChange={(e) =>
 								onChatFontChange({
+									...chatFont,
 									presetId: 'custom',
 									customFamily: e.target.value,
 								})
@@ -371,9 +370,38 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						/>
 					</label>
 				) : null}
-				<p className="m-0 text-[10px] text-[#6b8499]">chat only · lighter weight · saved in this browser</p>
+				<label className="flex flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6]">
+					<span className="text-[#6b8499]">your color</span>
+					<input
+						type="color"
+						value={/^#[0-9a-fA-F]{6}$/.test(chatFont.userColor) ? chatFont.userColor : '#f0b27a'}
+						onChange={(e) =>
+							onChatFontChange({
+								...chatFont,
+								userColor: e.target.value,
+							})
+						}
+						className="h-7 w-10 cursor-pointer border border-[#2dd4bf]/30 bg-transparent p-0"
+						title="Your message color"
+					/>
+					<input
+						type="text"
+						value={chatFont.userColor}
+						onChange={(e) =>
+							onChatFontChange({
+								...chatFont,
+								userColor: e.target.value,
+							})
+						}
+						placeholder="#f0b27a"
+						className={`w-[7.5rem] px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
+					/>
+				</label>
+				<p className="m-0 text-[10px] text-[#6b8499]">
+					chat only · lighter weight · your prompts use “your color” · saved in this browser
+				</p>
 			</div>
-			<div className={`space-y-0.5 border-t px-3 py-2 ${PANEL_DIVIDER}`}>
+			<div className={`space-y-0.5 border-t px-0 py-2 ${PANEL_DIVIDER}`}>
 				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">session</p>
 				<div id="opt-aboutNodeGraph" ref={bindRef('aboutNodeGraph')}>
 					<AsciiToggle
@@ -431,10 +459,10 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 					</button>
 				)}
 			</div>
-			<div className={`space-y-1 border-t px-3 py-2 text-[11px] text-[#6b8499] ${PANEL_DIVIDER}`}>
+			<div className={`space-y-1 border-t px-0 py-2 text-[11px] text-[#6b8499] ${PANEL_DIVIDER}`}>
 				<p className="m-0 truncate text-[#99f6e4]">{ollamaLine}</p>
 				<p className="m-0 truncate">{canvasInfo}</p>
-				{lastRouteLine ? <p className="m-0 truncate text-[#c8d7e6]">{lastRouteLine}</p> : null}
+
 				<div className="flex flex-wrap gap-2 pt-1">
 					<button
 						id="opt-connectLive"

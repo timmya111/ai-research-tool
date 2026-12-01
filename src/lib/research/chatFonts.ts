@@ -59,36 +59,81 @@ export const CHAT_FONT_PRESETS: readonly ChatFontPreset[] = [
 ] as const;
 
 export const DEFAULT_CHAT_FONT_ID = 'ibm-plex-mono';
+/** Soft amber for your prompts — distinct from assistant teal/gray. */
+export const DEFAULT_CHAT_USER_COLOR = '#f0b27a';
 
 export type ChatFontSelection = {
 	presetId: string;
 	/** When presetId === 'custom', a Google Fonts family name e.g. "Space Mono". */
 	customFamily: string;
+	/** Hex color for your (user) messages in chat. */
+	userColor: string;
 };
+
+function normalizeHexColor(raw: string, fallback: string): string {
+	const s = String(raw || '').trim();
+	if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+	if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+		const r = s[1];
+		const g = s[2];
+		const b = s[3];
+		return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+	}
+	return fallback;
+}
 
 export function loadChatFontSelection(): ChatFontSelection {
 	if (typeof window === 'undefined') {
-		return { presetId: DEFAULT_CHAT_FONT_ID, customFamily: '' };
+		return {
+			presetId: DEFAULT_CHAT_FONT_ID,
+			customFamily: '',
+			userColor: DEFAULT_CHAT_USER_COLOR,
+		};
 	}
 	try {
 		const raw = window.localStorage.getItem(CHAT_FONT_LS_KEY);
-		if (!raw) return { presetId: DEFAULT_CHAT_FONT_ID, customFamily: '' };
+		if (!raw) {
+			return {
+				presetId: DEFAULT_CHAT_FONT_ID,
+				customFamily: '',
+				userColor: DEFAULT_CHAT_USER_COLOR,
+			};
+		}
 		const parsed = JSON.parse(raw) as Partial<ChatFontSelection>;
 		const presetId = String(parsed.presetId || DEFAULT_CHAT_FONT_ID);
 		const customFamily = String(parsed.customFamily || '').trim();
+		const userColor = normalizeHexColor(
+			String(parsed.userColor || ''),
+			DEFAULT_CHAT_USER_COLOR,
+		);
 		if (presetId === 'custom' || CHAT_FONT_PRESETS.some((p) => p.id === presetId)) {
-			return { presetId, customFamily };
+			return { presetId, customFamily, userColor };
 		}
+		return {
+			presetId: DEFAULT_CHAT_FONT_ID,
+			customFamily: '',
+			userColor,
+		};
 	} catch {
 		/* ignore */
 	}
-	return { presetId: DEFAULT_CHAT_FONT_ID, customFamily: '' };
+	return {
+		presetId: DEFAULT_CHAT_FONT_ID,
+		customFamily: '',
+		userColor: DEFAULT_CHAT_USER_COLOR,
+	};
 }
 
 export function saveChatFontSelection(sel: ChatFontSelection): void {
 	if (typeof window === 'undefined') return;
 	try {
-		window.localStorage.setItem(CHAT_FONT_LS_KEY, JSON.stringify(sel));
+		window.localStorage.setItem(
+			CHAT_FONT_LS_KEY,
+			JSON.stringify({
+				...sel,
+				userColor: normalizeHexColor(sel.userColor, DEFAULT_CHAT_USER_COLOR),
+			}),
+		);
 	} catch {
 		/* ignore */
 	}
@@ -114,6 +159,8 @@ function ensureStylesheet(id: string, href: string): void {
 export function applyChatFont(sel: ChatFontSelection): void {
 	if (typeof document === 'undefined') return;
 	const root = document.documentElement;
+	const userColor = normalizeHexColor(sel.userColor, DEFAULT_CHAT_USER_COLOR);
+	root.style.setProperty('--chat-term-user-color', userColor);
 
 	if (sel.presetId === 'custom' && sel.customFamily.trim()) {
 		const name = sel.customFamily.trim().replace(/["']/g, '');
