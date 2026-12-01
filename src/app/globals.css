@@ -81,25 +81,25 @@
 /* ── Research chat terminal panel (Q&A window only; shell stays navy) ── */
 .chat-term {
 	--term-bg: #02080f;
-	--term-bg-elev: #061018;
+	--term-bg-elev: transparent;
 	--term-line: rgba(94, 234, 212, 0.22);
 	--term-line-strong: rgba(94, 234, 212, 0.45);
-	--term-fg: #c8d7e6;
-	--term-muted: #6b8499;
+	--term-fg: #d5dee8;
+	--term-muted: #7a8fa3;
 	--term-user: #fb923c;
 	--term-asst: #2dd4bf;
 	--term-sys: #7dd3fc;
-	--term-font: var(--font-spline-sans-mono), ui-monospace, monospace;
+	/* Overridable via --chat-term-font from chat font picker (localStorage). */
+	--term-font: var(--chat-term-font, 'IBM Plex Mono', ui-monospace, monospace);
+	--term-font-weight: var(--chat-term-font-weight, 300);
 	--term-font-size: 13px;
-	--term-line-height: 1.45;
+	--term-line-height: 1.5;
 	font-family: var(--term-font);
+	font-weight: var(--term-font-weight);
 	font-size: var(--term-font-size);
 	line-height: var(--term-line-height);
-	background:
-		linear-gradient(180deg, rgba(6, 16, 32, 0.92) 0%, rgba(2, 8, 15, 0.98) 100%);
-	box-shadow:
-		inset 0 0 0 1px rgba(59, 130, 246, 0.28),
-		inset 0 1px 0 rgba(94, 234, 212, 0.12);
+	background: transparent;
+	box-shadow: none;
 	color: var(--term-fg);
 	border-radius: 0;
 }
@@ -119,50 +119,46 @@
 }
 
 .chat-term-body {
-	background-color: var(--term-bg);
-	background-image:
-		linear-gradient(rgba(45, 212, 191, 0.035) 1px, transparent 1px);
-	background-size: 100% 1.25rem;
-	background-attachment: local;
+	background-color: transparent;
+	background-image: none;
 }
 
 .chat-term-empty {
 	font-family: var(--term-font);
+	font-weight: var(--term-font-weight);
 	font-size: var(--term-font-size);
 	line-height: var(--term-line-height);
 	color: var(--term-muted);
-	border: 1px dashed var(--term-line);
+	border: 0;
 	border-radius: 0;
-	padding: 0.75rem 0.9rem;
+	padding: 0.5rem 0;
 }
 
 .chat-term-line {
 	font-family: var(--term-font);
+	font-weight: var(--term-font-weight);
 	font-size: var(--term-font-size);
 	line-height: var(--term-line-height);
-	border: 1px solid var(--term-line);
+	border: 0;
 	border-radius: 0;
-	background: var(--term-bg-elev);
-	padding: 0.55rem 0.7rem 0.65rem;
+	background: transparent;
+	padding: 0.35rem 0;
 	max-width: 100%;
 }
 
 .chat-term-line--user {
-	border-color: rgba(249, 115, 22, 0.45);
-	border-left: 2px solid var(--term-user);
+	color: #e8eeff;
 	align-self: stretch;
 }
 
 .chat-term-line--assistant {
-	border-color: rgba(45, 212, 191, 0.28);
-	border-left: 2px solid var(--term-asst);
+	color: var(--term-fg);
 	align-self: stretch;
 }
 
 .chat-term-line--local {
-	border-style: dashed;
-	border-left-color: var(--term-sys);
-	border-color: rgba(125, 211, 252, 0.35);
+	color: var(--term-sys);
+	opacity: 0.95;
 }
 
 .chat-term-prompt {
@@ -170,10 +166,10 @@
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.4rem 0.55rem;
-	margin-bottom: 0.35rem;
+	margin-bottom: 0.25rem;
 	font-size: 10px;
-	letter-spacing: 0.04em;
-	text-transform: uppercase;
+	letter-spacing: 0.02em;
+	text-transform: none;
 	color: var(--term-muted);
 }
 
@@ -344,12 +340,14 @@
 	--term-bg-elev: #061018;
 	--term-line: rgba(94, 234, 212, 0.22);
 	--term-line-strong: rgba(94, 234, 212, 0.45);
-	--term-fg: #c8d7e6;
-	--term-muted: #6b8499;
-	--term-font: var(--font-spline-sans-mono), ui-monospace, monospace;
+	--term-fg: #d5dee8;
+	--term-muted: #7a8fa3;
+	--term-font: var(--chat-term-font, 'IBM Plex Mono', ui-monospace, monospace);
+	--term-font-weight: var(--chat-term-font-weight, 300);
 	--term-font-size: 13px;
-	--term-line-height: 1.45;
+	--term-line-height: 1.5;
 	font-family: var(--term-font);
+	font-weight: var(--term-font-weight);
 	font-size: var(--term-font-size);
 	line-height: var(--term-line-height);
 	color: var(--term-fg);
@@ -389,6 +387,7 @@
 .chat-term-composer-input {
 	field-sizing: content;
 	font-family: var(--term-font) !important;
+	font-weight: var(--term-font-weight) !important;
 	font-size: var(--term-font-size) !important;
 	line-height: var(--term-line-height) !important;
 	letter-spacing: inherit;

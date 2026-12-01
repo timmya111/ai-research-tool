@@ -30,7 +30,7 @@ import {
 	upsertProfileTool,
 } from '@/lib/research/profileAlignmentTools';
 import { verifyPersonIdentityTool } from '@/lib/research/profiles/ollamaIdentityVerify';
-import { ensureDefaultProject, listProjectsLite } from '@/lib/research/knowledge/projects';
+import { resolveKnowledgeProjectId } from '@/lib/research/knowledge/projects';
 import { retrieve } from '@/lib/research/knowledge/retrieve';
 import type { KnowledgeSourceType } from '@/lib/research/knowledge/types';
 
@@ -1403,42 +1403,10 @@ async function fetchUrlForResearch(
 }
 
 function resolveProjectId(args: Record<string, unknown>, context: ResearchToolContext): string {
-	const candidates = [
-		String(args.projectId || '').trim(),
-		String(context.projectId || '').trim(),
-	].filter(Boolean);
-
-	const projects = listProjectsLite();
-	for (const raw of candidates) {
-		const byId = projects.find((p) => p.id === raw);
-		if (byId) return byId.id;
-		const byName = projects.find((p) => p.name.toLowerCase() === raw.toLowerCase());
-		if (byName) return byName.id;
-		// Tolerate "BryanCounty" / "bryan_county" style labels from the model
-		const compact = raw.toLowerCase().replace(/[\s_-]+/g, '');
-		const byCompact = projects.find((p) => p.name.toLowerCase().replace(/[\s_-]+/g, '') === compact);
-		if (byCompact) return byCompact.id;
-	}
-
-	const queryHint = String(args.query || args.q || '').toLowerCase();
-	const tornado = projects.find((p) => /tornado/i.test(p.name));
-	if (
-		tornado &&
-		/\b(tornado|tornadoes|tornadic|ef[0-5]|efu|spc|ncei|storm events)\b/i.test(queryHint)
-	) {
-		return tornado.id;
-	}
-	const seismic = projects.find((p) => /seismic/i.test(p.name));
-	if (
-		seismic &&
-		/\b(seismic|earthquake|earthquakes|comcat|usgs|magnitude|quake)\b/i.test(queryHint)
-	) {
-		return seismic.id;
-	}
-
-	const bryan = projects.find((p) => p.name.toLowerCase() === 'bryan county');
-	if (bryan) return bryan.id;
-	return ensureDefaultProject().id;
+	return resolveKnowledgeProjectId({
+		candidates: [String(args.projectId || '').trim(), String(context.projectId || '').trim()],
+		queryHint: String(args.query || args.q || ''),
+	});
 }
 
 async function runSearchKnowledge(

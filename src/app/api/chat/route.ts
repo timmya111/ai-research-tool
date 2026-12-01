@@ -78,18 +78,26 @@ export async function POST(request: Request) {
 						availableModels,
 						aboutNodeGraph,
 						canvasSnapshot,
-						projectId: projectId || null,
+						projectId: null,
 						ragAuto,
 						knowledgeFocus,
 						attachmentContext: attachmentContext || undefined,
 						stream: true,
 						onEvent: (ev) => send(ev.type, ev),
 					});
-					const persistScheduled = Boolean(result.ok && projectId && (persistChat || persistFetches));
-					if (persistScheduled) {
+					const resolvedProjectId =
+						(result.knowledge && typeof result.knowledge === 'object'
+							? String(result.knowledge.projectId || '').trim()
+							: '') ||
+						projectId ||
+						null;
+					const persistScheduled = Boolean(
+						result.ok && resolvedProjectId && (persistChat || persistFetches),
+					);
+					if (persistScheduled && resolvedProjectId) {
 						const trace = result.toolTrace;
 						const answer = result.answer;
-						const pid = projectId;
+						const pid = resolvedProjectId;
 						after(async () => {
 							try {
 								if (persistChat) {
@@ -113,7 +121,7 @@ export async function POST(request: Request) {
 						knowledge: {
 							...(result.knowledge && typeof result.knowledge === 'object' ? result.knowledge : {}),
 							retrieved: result.knowledge?.retrieved ?? 0,
-							projectId: projectId || result.knowledge?.projectId || null,
+							projectId: resolvedProjectId,
 							persistScheduled,
 							persistChat: persistScheduled ? persistChat : false,
 							persistFetches: persistScheduled ? persistFetches : false,
@@ -142,17 +150,23 @@ export async function POST(request: Request) {
 		availableModels,
 		aboutNodeGraph,
 		canvasSnapshot,
-		projectId: projectId || null,
+		projectId: null,
 		ragAuto,
 		knowledgeFocus,
 		attachmentContext: attachmentContext || undefined,
 	});
 
-	const persistScheduled = Boolean(result.ok && projectId && (persistChat || persistFetches));
-	if (persistScheduled) {
+	const resolvedProjectId =
+		(result.knowledge && typeof result.knowledge === 'object'
+			? String(result.knowledge.projectId || '').trim()
+			: '') ||
+		projectId ||
+		null;
+	const persistScheduled = Boolean(result.ok && resolvedProjectId && (persistChat || persistFetches));
+	if (persistScheduled && resolvedProjectId) {
 		const trace = result.toolTrace;
 		const answer = result.answer;
-		const pid = projectId;
+		const pid = resolvedProjectId;
 		after(async () => {
 			try {
 				if (persistChat) {
@@ -178,7 +192,7 @@ export async function POST(request: Request) {
 			knowledge: {
 				...(result.knowledge && typeof result.knowledge === 'object' ? result.knowledge : {}),
 				retrieved: result.knowledge?.retrieved ?? 0,
-				projectId: projectId || result.knowledge?.projectId || null,
+				projectId: resolvedProjectId,
 				persistScheduled,
 				persistChat: persistScheduled ? persistChat : false,
 				persistFetches: persistScheduled ? persistFetches : false,

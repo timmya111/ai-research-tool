@@ -13,7 +13,7 @@ import {
 	updateOllamaActivity,
 } from '@/lib/research/ollamaActivity';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
-import { ensureDefaultProject } from '@/lib/research/knowledge/projects';
+import { ensureDefaultProject, resolveKnowledgeProjectId } from '@/lib/research/knowledge/projects';
 import { formatSnippetsForPrompt, retrieve } from '@/lib/research/knowledge/retrieve';
 import {
 	runResearchTool,
@@ -680,8 +680,12 @@ export async function runResearchAgent(options: {
 		model: requested === RESEARCH_AUTO_MODEL ? null : requested,
 	});
 	try {
-	let projectId = options.projectId ? String(options.projectId).trim() : null;
-	if (!projectId) {
+	// Chat has no project picker — RAG resolves seismic / tornado / Research Drive /
+	// Bryan County (etc.) from the question text. Tool calls can still pass an explicit id.
+	let projectId: string | null = null;
+	try {
+		projectId = resolveKnowledgeProjectId({ queryHint: followUpQuery });
+	} catch {
 		try {
 			projectId = ensureDefaultProject().id;
 		} catch {

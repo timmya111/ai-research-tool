@@ -1,6 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+	CHAT_FONT_PRESETS,
+	type ChatFontSelection,
+} from '@/lib/research/chatFonts';
 import { CONTROL_BTN, CONTROL_INPUT, INNER_SURFACE, PANEL_DIVIDER } from '@/lib/research/uiTheme';
 
 type AsciiOptionsPanelProps = {
@@ -20,6 +24,7 @@ type AsciiOptionsPanelProps = {
 	lastRouteLine: string | null;
 	showPaste: boolean;
 	pastedJson: string;
+	chatFont: ChatFontSelection;
 	onPersistChat: (on: boolean) => void;
 	onPersistFetches: (on: boolean) => void;
 	onRagAuto: (on: boolean) => void;
@@ -32,6 +37,7 @@ type AsciiOptionsPanelProps = {
 	onTogglePaste: () => void;
 	onPastedJson: (v: string) => void;
 	onApplyPaste: () => void;
+	onChatFontChange: (sel: ChatFontSelection) => void;
 };
 
 type OptionId =
@@ -107,6 +113,7 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 		lastRouteLine,
 		showPaste,
 		pastedJson,
+		chatFont,
 		onPersistChat,
 		onPersistFetches,
 		onRagAuto,
@@ -119,6 +126,7 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 		onTogglePaste,
 		onPastedJson,
 		onApplyPaste,
+		onChatFontChange,
 	} = props;
 
 	const rootRef = useRef<HTMLDivElement | null>(null);
@@ -296,7 +304,7 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						disabled={togglesDisabled}
 						selected={isSelected('persistChat')}
 						label="remember answers"
-						hint={projectId ? 'save Q+A to project' : 'select a project first'}
+						hint="save Q+A to auto-resolved project"
 						onToggle={() => activate('persistChat')}
 						onFocusItem={() => focusItem('persistChat')}
 					/>
@@ -323,6 +331,47 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						onFocusItem={() => focusItem('ragAuto')}
 					/>
 				</div>
+			</div>
+			<div className={`space-y-1 border-t px-3 py-2 ${PANEL_DIVIDER}`}>
+				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">chat font</p>
+				<label className="flex flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6]">
+					<span className="text-[#6b8499]">face</span>
+					<select
+						value={chatFont.presetId}
+						onChange={(e) =>
+							onChatFontChange({
+								presetId: e.target.value,
+								customFamily: chatFont.customFamily,
+							})
+						}
+						className={`min-w-[200px] px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
+					>
+						{CHAT_FONT_PRESETS.map((p) => (
+							<option key={p.id} value={p.id}>
+								{p.label}
+							</option>
+						))}
+						<option value="custom">Custom Google Font…</option>
+					</select>
+				</label>
+				{chatFont.presetId === 'custom' ? (
+					<label className="flex w-full flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6]">
+						<span className="text-[#6b8499]">family</span>
+						<input
+							type="text"
+							value={chatFont.customFamily}
+							placeholder='e.g. Space Mono'
+							onChange={(e) =>
+								onChatFontChange({
+									presetId: 'custom',
+									customFamily: e.target.value,
+								})
+							}
+							className={`min-w-[200px] flex-1 px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
+						/>
+					</label>
+				) : null}
+				<p className="m-0 text-[10px] text-[#6b8499]">chat only · lighter weight · saved in this browser</p>
 			</div>
 			<div className={`space-y-0.5 border-t px-3 py-2 ${PANEL_DIVIDER}`}>
 				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">session</p>

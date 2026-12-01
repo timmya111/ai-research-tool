@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import {
 	useCallback,
@@ -11,12 +10,17 @@ import {
 	type DragEvent as ReactDragEvent,
 } from 'react';
 import {
+	applyChatFont,
+	loadChatFontSelection,
+	saveChatFontSelection,
+	type ChatFontSelection,
+} from '@/lib/research/chatFonts';
+import {
 	ComposerAttach,
 	MAX_UPLOAD_LABEL,
 	type ChatAttachmentResult,
 	type ComposerAttachHandle,
 } from '@/components/ComposerAttach';
-import KnowledgePanel from '@/components/KnowledgePanel';
 import AsciiOptionsPanel from '@/components/AsciiOptionsPanel';
 import ChatProcessStatus, {
 	ChatConvoStatusPill,
@@ -26,7 +30,6 @@ import ChatProcessStatus, {
 	type ChatProcessStep,
 } from '@/components/ChatProcessStatus';
 import SlashCommandMenu from '@/components/SlashCommandMenu';
-import ThemeToggle from '@/components/ThemeToggle';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { parseCanvasSnapshotJson } from '@/lib/research/canvasSnapshot';
 import {
@@ -167,19 +170,21 @@ function countSuccessfulFetches(toolTrace: unknown): number {
 	return n;
 }
 
-function readFlag(key: string, projectId: string | null): boolean {
-	if (!projectId || typeof window === 'undefined') return false;
+const FLAG_SCOPE = 'auto';
+
+function readFlag(key: string, _projectId: string | null): boolean {
+	if (typeof window === 'undefined') return false;
 	try {
-		return window.localStorage.getItem(`${key}.${projectId}`) === '1';
+		return window.localStorage.getItem(`${key}.${FLAG_SCOPE}`) === '1';
 	} catch {
 		return false;
 	}
 }
 
-function writeFlag(key: string, projectId: string | null, value: boolean) {
-	if (!projectId || typeof window === 'undefined') return;
+function writeFlag(key: string, _projectId: string | null, value: boolean) {
+	if (typeof window === 'undefined') return;
 	try {
-		window.localStorage.setItem(`${key}.${projectId}`, value ? '1' : '0');
+		window.localStorage.setItem(`${key}.${FLAG_SCOPE}`, value ? '1' : '0');
 	} catch {
 		/* ignore */
 	}
@@ -227,11 +232,15 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	const [canvasSnapshot, setCanvasSnapshot] = useState<CanvasSnapshot | null>(null);
 	const [pastedJson, setPastedJson] = useState('');
 	const [showPaste, setShowPaste] = useState(false);
+	const [chatFont, setChatFont] = useState<ChatFontSelection>({
+		presetId: 'ibm-plex-mono',
+		customFamily: '',
+	});
 	const [projectId, setProjectId] = useState<string | null>(null);
 	const [persistChat, setPersistChat] = useState(false);
 	const [persistFetches, setPersistFetches] = useState(false);
 	const [ragAuto, setRagAuto] = useState(false);
-	const [knowledgeRefreshToken, setKnowledgeRefreshToken] = useState(0);
+
 	const [uploadIndicator, setUploadIndicator] = useState<{ title?: string; count: number } | null>(null);
 	const [uploadFocus, setUploadFocus] = useState<{ projectId: string; titles: string[] } | null>(null);
 	/** Files dropped on the ask box — OCR/extract is bound to the next question. */
@@ -326,6 +335,42 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		}, 0);
 		return () => window.clearTimeout(timer);
 	}, [projectId]);
+
+	/** Silent default project for manual save/fetch APIs — not shown in the control panel. */
+	useEffect(() => {
+		let cancelled = false;
+		(async () => {
+			try {
+				const res = await fetch('/api/knowledge/projects', { cache: 'no-store' });
+				const data = await res.json();
+				if (!res.ok || !data?.ok || cancelled) return;
+				const list = Array.isArray(data.projects) ? data.projects : [];
+				const preferred =
+					list.find((p: { name?: string }) => p.name === 'Bryan County')?.id ||
+					list.find((p: { name?: string }) => p.name === 'Default')?.id ||
+					list[0]?.id ||
+					null;
+				if (preferred) setProjectId(String(preferred));
+			} catch {
+				/* ignore — chat RAG resolves server-side */
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
+	useEffect(() => {
+		const sel = loadChatFontSelection();
+		setChatFont(sel);
+		applyChatFont(sel);
+	}, []);
+
+	const onChatFontChange = useCallback((sel: ChatFontSelection) => {
+		setChatFont(sel);
+		saveChatFontSelection(sel);
+		applyChatFont(sel);
+	}, []);
 
 	useEffect(() => {
 		const prev = document.title;
@@ -581,14 +626,9 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					pushLocalNotice(`Manual model **${model}**.`);
 					break;
 				case 'rag-on':
-					if (!projectId) {
-						setError('Select a knowledge project before enabling Auto-retrieve.');
-						setControlsOpen(true);
-						break;
-					}
 					setRagAuto(true);
 					writeFlag(LS_RAG, projectId, true);
-					pushLocalNotice('Auto-retrieve **on** for the active project.');
+					pushLocalNotice('Auto-retrieve **on** — project chosen automatically from the question.');
 					break;
 				case 'rag-off':
 					setRagAuto(false);
@@ -596,14 +636,9 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					pushLocalNotice('Auto-retrieve **off**.');
 					break;
 				case 'remember-on':
-					if (!projectId) {
-						setError('Select a knowledge project before enabling Remember answers.');
-						setControlsOpen(true);
-						break;
-					}
 					setPersistChat(true);
 					writeFlag(LS_REMEMBER, projectId, true);
-					pushLocalNotice('Remember answers **on**.');
+					pushLocalNotice('Remember answers **on** — saved into the auto-resolved knowledge project.');
 					break;
 				case 'remember-off':
 					setPersistChat(false);
@@ -691,10 +726,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		setShowPaste(false);
 	}, [pastedJson]);
 
-	const bumpKnowledge = useCallback(() => {
-		window.setTimeout(() => setKnowledgeRefreshToken((n) => n + 1), 2500);
-	}, []);
-
 	const formatPendingAttachmentContext = useCallback((items: ChatAttachmentResult[]) => {
 		if (!items.length) return '';
 		const parts = items.map((a, i) => {
@@ -730,14 +761,13 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			if (next.length) {
 				setPendingAttachments((prev) => [...prev, ...next].slice(0, 8));
 			}
-			setKnowledgeRefreshToken((n) => n + 1);
 			setUploadIndicator({
 				title: info.title,
 				count: info.count || next.length || 1,
 			});
-			if (projectId && (info.titles?.length || next.length)) {
+			if (info.titles?.length || next.length) {
 				setUploadFocus({
-					projectId,
+					projectId: projectId || 'auto',
 					titles: info.titles?.length
 						? info.titles
 						: next.map((a) => a.title).filter(Boolean),
@@ -899,9 +929,12 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			const requestedModel = autoMode ? RESEARCH_AUTO_MODEL : model;
 			const activeProjectId = opts?.projectId !== undefined ? opts.projectId : projectId;
 			const activeRag = opts?.ragAuto !== undefined ? opts.ragAuto : ragAuto;
-			const canPersist = Boolean(activeProjectId);
+			// Persist/RAG no longer require a UI-selected project — server resolves from the question.
+			const canPersist = true;
 			const activeUploadFocus =
-				uploadFocus?.projectId === activeProjectId ? uploadFocus.titles : [];
+				uploadFocus && (!activeProjectId || uploadFocus.projectId === activeProjectId || uploadFocus.projectId === 'auto')
+					? uploadFocus.titles
+					: [];
 			const focusTitles = [
 				...activeUploadFocus,
 				...attachmentsForAsk.map((a) => a.title).filter(Boolean),
@@ -924,7 +957,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					availableModels: status?.models || preferredModels,
 					aboutNodeGraph: useGraph,
 					canvasSnapshot: snap,
-					projectId: activeProjectId || undefined,
+					// Knowledge project is resolved server-side from the question (no picker).
+					projectId: undefined,
 					knowledgeFocus: focusTitles,
 					attachmentContext: attachmentContext || undefined,
 					persistChat: canPersist && persistChat,
@@ -1102,7 +1136,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			]);
 			setToolTrace(trace);
 			setWorkerTraces(Array.isArray(data.workerTraces) ? data.workerTraces : null);
-			if (knowledge?.persistScheduled) bumpKnowledge();
 
 			const fetchCount = countSuccessfulFetches(trace);
 			if (canPersist && !persistFetches && fetchCount > 0) {
@@ -1144,7 +1177,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		aboutNodeGraph,
 		attachBusy,
 		autoMode,
-		bumpKnowledge,
 		busy,
 		formatPendingAttachmentContext,
 		model,
@@ -1178,7 +1210,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			const data = await res.json();
 			if (!res.ok || !data?.ok) throw new Error(data?.error || `save fetches failed (${res.status})`);
 			setFetchToast(null);
-			setKnowledgeRefreshToken((n) => n + 1);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
@@ -1190,10 +1221,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		async (index: number) => {
 			const turn = history[index];
 			if (!turn || turn.role !== 'assistant' || !turn.question || turn.saved || turn.saving) return;
-			if (!projectId) {
-				setError('Select a project before saving to the knowledge store.');
-				return;
-			}
 			setHistory((prev) => prev.map((t, i) => (i === index ? { ...t, saving: true } : t)));
 			setError(null);
 			try {
@@ -1201,7 +1228,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({
-						projectId,
+						projectId: projectId || undefined,
 						question: turn.question,
 						answer: turn.content,
 						toolTrace: turn.toolTrace || [],
@@ -1212,7 +1239,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				setHistory((prev) =>
 					prev.map((t, i) => (i === index ? { ...t, saving: false, saved: true } : t)),
 				);
-				setKnowledgeRefreshToken((n) => n + 1);
 			} catch (e: unknown) {
 				const message = e instanceof Error ? e.message : String(e);
 				setError(message);
@@ -1222,7 +1248,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		[history, projectId],
 	);
 
-	const togglesDisabled = !projectId || busy;
+	const togglesDisabled = busy;
 
 	const ollamaLine =
 		status == null
@@ -1472,7 +1498,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						</p>
 						<pre className="chat-term-empty mt-3 max-w-md whitespace-pre-wrap text-left">
 							{sessionReady
-								? `# type below · / for commands\n# drop PDF/image (max ${MAX_UPLOAD_LABEL})\n# ⚙ opens ASCII options + knowledge`
+								? `# type below · / for commands\n# drop PDF/image (max ${MAX_UPLOAD_LABEL})\n# ⚙ opens ASCII options · knowledge project is auto`
 								: '# loading saved chat session…'}
 						</pre>
 					</div>
@@ -1480,12 +1506,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					history.map((turn, index) => {
 						const userParts =
 							turn.role === 'user' ? splitUserAttachments(turn.content) : null;
-						const promptClass =
-							turn.role === 'user'
-								? 'chat-term-prompt-user'
-								: turn.localOnly
-									? 'chat-term-prompt-local'
-									: 'chat-term-prompt-asst';
 						const lineClass =
 							turn.role === 'user'
 								? 'chat-term-line chat-term-line--user'
@@ -1494,26 +1514,26 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 									: 'chat-term-line chat-term-line--assistant';
 						return (
 							<div key={`${turn.role}-${index}`} className={lineClass}>
-								<div className="chat-term-prompt">
-									<span className={promptClass}>
-										{turn.role === 'user' ? '❯ you' : turn.localOnly ? '◇ sys' : '◆ asst'}
-									</span>
-									{turn.role === 'assistant' && turn.saved ? (
-										<span className="chat-term-badge">
-											{persistChat ? 'remembered' : 'saved'}
-										</span>
-									) : null}
-									{turn.role === 'assistant' && turn.question && !turn.saved && !persistChat ? (
-										<button
-											type="button"
-											disabled={!projectId || turn.saving || busy}
-											onClick={() => void saveTurn(index)}
-											className={`cursor-pointer px-1.5 py-0.5 font-mono text-[10px] font-semibold disabled:opacity-40 ${CONTROL_BTN}`}
-										>
-											{turn.saving ? 'saving…' : 'save → knowledge'}
-										</button>
-									) : null}
-								</div>
+								{turn.role === 'assistant' &&
+								(turn.saved || (turn.question && !persistChat)) ? (
+									<div className="chat-term-prompt">
+										{turn.saved ? (
+											<span className="chat-term-badge">
+												{persistChat ? 'remembered' : 'saved'}
+											</span>
+										) : null}
+										{turn.question && !turn.saved && !persistChat ? (
+											<button
+												type="button"
+												disabled={!projectId || turn.saving || busy}
+												onClick={() => void saveTurn(index)}
+												className={`cursor-pointer px-1.5 py-0.5 font-mono text-[10px] font-semibold disabled:opacity-40 ${CONTROL_BTN}`}
+											>
+												{turn.saving ? 'saving…' : 'save → knowledge'}
+											</button>
+										) : null}
+									</div>
+								) : null}
 								{turn.role === 'assistant' ? (
 									<ChatMarkdown
 										content={displayAnswerContent(turn.content, turn.chartUrls || [])}
@@ -1561,10 +1581,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				)}
 				{busy && processState ? (
 					<div className="chat-term-line chat-term-line--assistant chat-term-line--local">
-						<div className="chat-term-prompt">
-							<span className="chat-term-prompt-local">◇ process</span>
-							<span className="chat-term-badge">{processState.phase}</span>
-						</div>
 						<ChatProcessStatus state={processState} />
 					</div>
 				) : null}
@@ -1600,24 +1616,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					/>
 				</div>
 				<div className="flex shrink-0 items-center gap-1.5">
-					<Link
-						href="/dashboard"
-						className="border border-[#2dd4bf]/30 bg-[#061018] px-2.5 py-1 font-mono text-[11px] text-[#99f6e4] no-underline hover:border-[#2dd4bf]/55 hover:bg-[#0a1824]"
-						title="Architecture, live health, and config knobs"
-					>
-						Dashboard
-					</Link>
-					{isPopup ? null : (
-						<Link
-							href="/profiles"
-							className="border border-[#2dd4bf]/30 bg-[#061018] px-2.5 py-1 font-mono text-[11px] text-[#99f6e4] no-underline hover:border-[#2dd4bf]/55 hover:bg-[#0a1824]"
-						>
-							Profiles
-							{status?.profiles?.totalProfiles != null
-								? ` (${status.profiles.totalProfiles.toLocaleString()})`
-								: ''}
-						</Link>
-					)}
 					<button
 						type="button"
 						onClick={() => void startNewSession()}
@@ -1642,7 +1640,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					>
 						⚙
 					</button>
-					<ThemeToggle />
 				</div>
 			</header>
 
@@ -1689,14 +1686,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 								[ close ]
 							</button>
 						</div>
-						<KnowledgePanel
-							knowledgeStatus={status?.knowledge}
-							projectId={projectId}
-							onProjectIdChange={setProjectId}
-							refreshToken={knowledgeRefreshToken}
-							embedded
-						/>
-						<div className={`mt-3 border-t pt-3 ${PANEL_DIVIDER}`}>
+						<div className={`mt-3 pt-0`}>
 							<AsciiOptionsPanel
 								persistChat={persistChat}
 								persistFetches={persistFetches}
@@ -1714,6 +1704,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 								lastRouteLine={lastRouteLine}
 								showPaste={showPaste}
 								pastedJson={pastedJson}
+								chatFont={chatFont}
 								onPersistChat={(on) => {
 									setPersistChat(on);
 									writeFlag(LS_REMEMBER, projectId, on);
@@ -1741,6 +1732,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 								onTogglePaste={() => setShowPaste((v) => !v)}
 								onPastedJson={setPastedJson}
 								onApplyPaste={applyPastedJson}
+								onChatFontChange={onChatFontChange}
 							/>
 						</div>
 						<div className={`mt-3 space-y-2 border-t pt-3 font-mono text-[11px] ${PANEL_DIVIDER}`}>

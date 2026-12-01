@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
 import { ingestChatPair } from '@/lib/research/knowledge/ingest';
+import { resolveKnowledgeProjectId } from '@/lib/research/knowledge/projects';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -18,11 +19,16 @@ export async function POST(request: Request) {
 		return NextResponse.json({ error: 'invalid JSON body' }, { status: 400 });
 	}
 
-	const projectId = String(body?.projectId || '').trim();
 	const question = String(body?.question || '').trim();
 	const answer = String(body?.answer || '').trim();
+	let projectId = String(body?.projectId || '').trim();
 	if (!projectId) {
-		return NextResponse.json({ error: 'projectId required' }, { status: 400 });
+		try {
+			projectId = resolveKnowledgeProjectId({ queryHint: question });
+		} catch (error: unknown) {
+			const message = error instanceof Error ? error.message : String(error);
+			return NextResponse.json({ error: `project resolve failed: ${message}` }, { status: 400 });
+		}
 	}
 	if (!question) {
 		return NextResponse.json({ error: 'question required' }, { status: 400 });

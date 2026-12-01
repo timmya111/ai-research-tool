@@ -98,6 +98,55 @@ export function listProjectsLite(
 	return rows.map((r) => ({ id: String(r.id || ''), name: String(r.name || '') }));
 }
 
+/**
+ * Pick a knowledge project from an explicit id/name and/or a free-text query hint.
+ * Used by chat RAG and search_knowledge so the model/UI need not force a project.
+ */
+export function resolveKnowledgeProjectId(options?: {
+	candidates?: Array<string | null | undefined>;
+	queryHint?: string;
+}): string {
+	const projects = listProjectsLite();
+	const candidates = (options?.candidates || []).map((c) => String(c || '').trim()).filter(Boolean);
+
+	for (const raw of candidates) {
+		const byId = projects.find((p) => p.id === raw);
+		if (byId) return byId.id;
+		const byName = projects.find((p) => p.name.toLowerCase() === raw.toLowerCase());
+		if (byName) return byName.id;
+		const compact = raw.toLowerCase().replace(/[\s_-]+/g, '');
+		const byCompact = projects.find((p) => p.name.toLowerCase().replace(/[\s_-]+/g, '') === compact);
+		if (byCompact) return byCompact.id;
+	}
+
+	const queryHint = String(options?.queryHint || '').toLowerCase();
+	const tornado = projects.find((p) => /tornado/i.test(p.name));
+	if (
+		tornado &&
+		/\b(tornado|tornadoes|tornadic|ef[0-5]|efu|spc|ncei|storm events)\b/i.test(queryHint)
+	) {
+		return tornado.id;
+	}
+	const seismic = projects.find((p) => /seismic/i.test(p.name));
+	if (
+		seismic &&
+		/\b(seismic|earthquake|earthquakes|comcat|usgs|magnitude|quake)\b/i.test(queryHint)
+	) {
+		return seismic.id;
+	}
+	const researchDrive = projects.find((p) => /research drive/i.test(p.name));
+	if (
+		researchDrive &&
+		/\b(research drive|personal files?|ocr digest|google drive)\b/i.test(queryHint)
+	) {
+		return researchDrive.id;
+	}
+
+	const bryan = projects.find((p) => p.name.toLowerCase() === 'bryan county');
+	if (bryan) return bryan.id;
+	return ensureDefaultProject().id;
+}
+
 /** Cheap existence check — no document COUNT. */
 export function projectExists(id: string, db: DatabaseSync = getKnowledgeDb()): boolean {
 	const row = db.prepare(`SELECT 1 AS ok FROM projects WHERE id = ?`).get(id) as
