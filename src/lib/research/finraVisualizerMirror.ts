@@ -4,6 +4,7 @@ import path from 'node:path';
 import { finraApiUrl } from '@/lib/research/finraApp';
 import {
 	fetchLiveMergedFirmDetail,
+	getFirmConnectionsFromRedis,
 	getMergedFirmFromRedis,
 	getMergedIndividualFromRedis,
 } from '@/lib/research/finraRedis';
@@ -352,7 +353,7 @@ export async function getCachedOrFetchVisualizerIndividual(
 		return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
 	}
 
-	// Prefer local FINRA Redis (finra:individual / sec:individual); HTTP merged API is fallback.
+	// Local FINRA Redis only (finra:individual / sec:individual). No Vercel HTTP fallback.
 	let nodePayload: Record<string, unknown> | null = null;
 	let sourceUrl = `redis:finra|sec:individual:${clean}`;
 	let foundFlag = false;
@@ -363,20 +364,8 @@ export async function getCachedOrFetchVisualizerIndividual(
 		foundFlag = fromRedis.found;
 		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
 	} else {
-		const url = finraApiUrl(`/api/finra/merged/individual/${clean}`);
-		const res = await readOnlyGetJson(url);
-		if (!res.ok || !res.data) {
-			if (prior) return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
-			return { snapshot: null, fromCache: false, changed: false, previousSnapshot: null };
-		}
-		nodePayload =
-			(res.data.merged && typeof res.data.merged === 'object'
-				? (res.data.merged as Record<string, unknown>)
-				: res.data.finraNode && typeof res.data.finraNode === 'object'
-					? (res.data.finraNode as Record<string, unknown>)
-					: res.data) || (res.data as Record<string, unknown>);
-		foundFlag = res.data.found !== false;
-		sourceUrl = url;
+		if (prior) return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
+		return { snapshot: null, fromCache: false, changed: false, previousSnapshot: null };
 	}
 
 	const found =
@@ -1015,30 +1004,17 @@ export async function getCachedOrFetchVisualizerFirmDetail(
 		foundFlag = fromRedis.found;
 		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
 	} else {
-		const url = finraApiUrl(`/api/finra/merged/firm/${clean}`);
-		const res = await readOnlyGetJson(url);
-		if (res.ok && res.data && res.data.found !== false) {
-			node =
-				(res.data.finraNode && typeof res.data.finraNode === 'object'
-					? (res.data.finraNode as Record<string, unknown>)
-					: res.data.merged && typeof res.data.merged === 'object'
-						? (res.data.merged as Record<string, unknown>)
-						: res.data) || (res.data as Record<string, unknown>);
-			foundFlag = Boolean(node?.basicInformation);
-			sourceUrl = url;
+		// Redis miss: optional live BrokerCheck + AdviserInfo for scope status only
+		// (not the Vercel flat-file / merged HTTP path).
+		const live = await fetchLiveMergedFirmDetail(clean);
+		if (live?.found && live.merged) {
+			node = live.merged;
+			foundFlag = true;
+			sourceUrl = live.sourceUrl;
+		} else if (prior) {
+			return { snapshot: prior, fromCache: true, changed: false };
 		} else {
-			// Inventory stubs / Redis gaps: live BrokerCheck + AdviserInfo for scope status
-			// (ACTIVE / INACTIVE / TERMINATED / BARRED) so firm headers match person chips.
-			const live = await fetchLiveMergedFirmDetail(clean);
-			if (live?.found && live.merged) {
-				node = live.merged;
-				foundFlag = true;
-				sourceUrl = live.sourceUrl;
-			} else if (prior) {
-				return { snapshot: prior, fromCache: true, changed: false };
-			} else {
-				return { snapshot: null, fromCache: false, changed: false };
-			}
+			return { snapshot: null, fromCache: false, changed: false };
 		}
 	}
 
@@ -1570,7 +1546,7 @@ export async function runDailyFinraChangeCheck(opts?: {
 		}),
 	);
 
-	// Check due firms (connections endpoint, strictly read-only GET)
+	// Check due firms via local Redis firm-connections (no Vercel HTTP).
 	let fIdx = 0;
 	await Promise.all(
 		Array.from({ length: Math.min(concurrency, dueFirms.length) }, async () => {
@@ -1578,17 +1554,12 @@ export async function runDailyFinraChangeCheck(opts?: {
 				const k = fIdx++;
 				if (k >= dueFirms.length) break;
 				const firmCrd = dueFirms[k];
-				const url = finraApiUrl(`/api/finra/firm/${firmCrd}/connections`);
-				const res = await readOnlyGetJson(url);
+				const fromRedis = await getFirmConnectionsFromRedis(firmCrd);
 				firmsChecked += 1;
-				if (!res.ok || !res.data) continue;
+				if (!fromRedis) continue;
 
-				const curArr = Array.isArray(res.data.currentConnections)
-					? (res.data.currentConnections as Array<Record<string, unknown>>)
-					: [];
-				const prevArr = Array.isArray(res.data.previousConnections)
-					? (res.data.previousConnections as Array<Record<string, unknown>>)
-					: [];
+				const curArr = fromRedis.currentConnections as Array<Record<string, unknown>>;
+				const prevArr = fromRedis.previousConnections as Array<Record<string, unknown>>;
 				const curIds = curArr
 					.map((r) => String(r.individualId || r.crd || '').replace(/\D/g, ''))
 					.filter(Boolean)
@@ -1619,9 +1590,9 @@ export async function runDailyFinraChangeCheck(opts?: {
 				});
 				const nextSnap: LocalFirmConnectionsSnapshot = {
 					firmCrd,
-					found: res.data.found !== false,
+					found: true,
 					fetchedAt: nowIso,
-					sourceUrl: url,
+					sourceUrl: fromRedis.redisKey,
 					contentHash: nextHash,
 					currentCount: curIds.length,
 					previousCount: prevIds.length,

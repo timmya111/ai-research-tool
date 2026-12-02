@@ -1,7 +1,8 @@
 /**
- * FINRA SEC visualizer origin (dashboard links + HTTP fallback when local Redis misses).
- * Primary firm/individual/roster reads use local Redis at `/home/lenny/Dev/db`
- * (`redis://127.0.0.1:6379`) via `finraRedis.ts`. Override origin with NEXT_PUBLIC_FINRA_APP_ORIGIN.
+ * FINRA SEC visualizer origin for **dashboard / canvas UI links only**.
+ * Firm/individual/roster **data** reads use local Redis at `/home/lenny/Dev/db`
+ * (`redis://127.0.0.1:6379`) via `finraRedis.ts` — no Vercel flat-file or HTTP data fallback.
+ * Override origin with NEXT_PUBLIC_FINRA_APP_ORIGIN.
  */
 export const DEFAULT_FINRA_APP_ORIGIN = 'https://finra-sec-data-visualizer-canvas.vercel.app';
 

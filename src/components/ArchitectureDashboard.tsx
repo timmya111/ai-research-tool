@@ -174,7 +174,7 @@ export default function ArchitectureDashboard() {
 
 	return (
 		<div className={`min-h-dvh ${PANEL_BG}`}>
-			<main className='mx-auto flex w-full max-w-[1600px] flex-col overflow-hidden px-4 py-5 pb-8'>
+			<main className='mx-auto flex w-full max-w-[1600px] flex-col px-4 py-5 pb-8'>
 				{/* Top Header — action row only (matches Profiles) */}
 				<header className='mb-4 shrink-0'>
 					<div className='flex flex-wrap items-center gap-2'>
@@ -331,15 +331,15 @@ export default function ArchitectureDashboard() {
 							</div>
 						</section>
 
-						{/* Architecture (2/3) + Active work (1/3) on wide screens */}
-						<section className='grid gap-3 lg:grid-cols-3'>
+						{/* Architecture (2/3) + Active work (1/3). Active work sticks while Architecture scrolls. */}
+						<section className='grid items-start gap-3 lg:grid-cols-3'>
 							<div className={`min-w-0 p-2.5 lg:col-span-2 ${PANEL_OUTLINE}`}>
 								<h2 className='mb-2 mt-0 text-sm font-semibold'>Architecture</h2>
 								<pre className='architecture-ascii m-0 max-w-full overflow-x-auto whitespace-pre rounded-md border border-[#1e3a8a]/40 bg-[#040812] p-2.5 font-mono text-[14px] leading-snug text-[#c7d2fe]'>
 									{data.architectureAscii}
 								</pre>
 							</div>
-							<div className={`min-w-0 p-2.5 ${PANEL_OUTLINE}`}>
+							<div className={`min-w-0 p-2.5 lg:sticky lg:top-4 lg:self-start ${PANEL_OUTLINE}`}>
 								<h2 className='mb-2 mt-0 text-sm font-semibold'>Active work (Ollama activity)</h2>
 								{!data.live.activity.activeWork &&
 								!(data.live.activity.inAppTasks?.length > 0) &&
@@ -349,66 +349,74 @@ export default function ArchitectureDashboard() {
 									</p>
 								) : (
 									<div className='flex flex-col gap-3'>
-										<div>
-											<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
-												In-app tasks
-											</h3>
-											<ul className='m-0 list-none space-y-1.5 p-0'>
-												{(data.live.activity.inAppTasks || []).map((t) => (
-													<li key={t.id} className={`px-2.5 py-2 text-xs ${INNER_SURFACE}`}>
-														<div className='font-semibold'>{t.title}</div>
-														<div className='mt-0.5 opacity-80'>
-															{t.stepNumber != null && t.totalSteps != null
-																? `Step ${t.stepNumber}/${t.totalSteps}: `
-																: null}
-															{t.step}
-														</div>
-														<div className='mt-0.5 text-[10px] opacity-60'>
-															{t.kind}
-															{t.model ? ` · ${t.model}` : ''}
-														</div>
-													</li>
-												))}
-												{(data.live.activity.inAppTasks || []).length === 0 ? (
-													<li className='text-[11px] opacity-60'>No chat/enrich tasks</li>
-												) : null}
-											</ul>
-										</div>
-										<div>
-											<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
-												Loaded models · workers
-											</h3>
-											<ul className='m-0 mb-2 list-none space-y-1 p-0'>
-												{(data.live.activity.loadedModels || []).map((m) => (
-													<li key={m.name} className={`px-2 py-1.5 text-[11px] ${INNER_SURFACE}`}>
-														<code>{m.name}</code>
-														{m.sizeVramGb != null ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
-														{m.parameterSize ? ` · ${m.parameterSize}` : ''}
-													</li>
-												))}
-												{(data.live.activity.loadedModels || []).length === 0 ? (
-													<li className='text-[11px] opacity-60'>No models reported loaded</li>
-												) : null}
-											</ul>
-											<ul className='m-0 list-none space-y-1.5 p-0'>
-												{(data.live.activity.workers || [])
-													.filter((w) => w.alive)
-													.map((w) => (
-														<li key={w.id} className={`px-2.5 py-2 text-xs ${INNER_SURFACE}`}>
-															<div className='font-semibold'>{w.label}</div>
-															<div className='opacity-80'>
-																{w.step}
-																{w.currentItem ? ` — ${w.currentItem}` : ''}
+										{(data.live.activity.inAppTasks || []).length > 0 ? (
+											<div>
+												<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
+													In-app tasks
+												</h3>
+												<ul className='m-0 list-none space-y-1.5 p-0'>
+													{(data.live.activity.inAppTasks || []).map((t) => (
+														<li key={t.id} className={`px-2.5 py-2 text-xs ${INNER_SURFACE}`}>
+															<div className='font-semibold'>{t.title}</div>
+															<div className='mt-0.5 opacity-80'>
+																{t.stepNumber != null && t.totalSteps != null
+																	? `Step ${t.stepNumber}/${t.totalSteps}: `
+																	: null}
+																{t.step}
 															</div>
 															<div className='mt-0.5 text-[10px] opacity-60'>
-																{w.enrichedTotal}/{w.total}
-																{w.ratePerMin != null ? ` · ${w.ratePerMin.toFixed(1)}/min` : ''}
-																{w.etaHours != null ? ` · ETA ${w.etaHours.toFixed(1)}h` : ''}
+																{t.kind}
+																{t.model ? ` · ${t.model}` : ''}
 															</div>
 														</li>
 													))}
-											</ul>
-										</div>
+												</ul>
+											</div>
+										) : null}
+										{(data.live.activity.workers || []).some((w) => w.alive) ? (
+											<div>
+												<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
+													Background workers
+												</h3>
+												<ul className='m-0 list-none space-y-1.5 p-0'>
+													{(data.live.activity.workers || [])
+														.filter((w) => w.alive)
+														.map((w) => (
+															<li key={w.id} className={`px-2.5 py-2 text-xs ${INNER_SURFACE}`}>
+																<div className='font-semibold'>{w.label}</div>
+																<div className='mt-0.5 opacity-80'>
+																	{w.step}
+																	{w.currentItem ? ` — ${w.currentItem}` : ''}
+																</div>
+																<div className='mt-0.5 font-mono text-[10px] opacity-70'>
+																	{w.enrichedTotal.toLocaleString()}
+																	{w.total > 0 ? ` / ${w.total.toLocaleString()}` : ''}
+																	{w.ratePerMin != null && w.ratePerMin > 0
+																		? ` · ${w.ratePerMin.toFixed(1)}/min`
+																		: ''}
+																	{w.etaHours != null ? ` · ETA ${w.etaHours.toFixed(1)}h` : ''}
+																</div>
+															</li>
+														))}
+												</ul>
+											</div>
+										) : null}
+										{(data.live.activity.loadedModels || []).length > 0 ? (
+											<div>
+												<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
+													Loaded models
+												</h3>
+												<ul className='m-0 list-none space-y-1 p-0'>
+													{(data.live.activity.loadedModels || []).map((m) => (
+														<li key={m.name} className={`px-2 py-1.5 text-[11px] ${INNER_SURFACE}`}>
+															<code>{m.name}</code>
+															{m.sizeVramGb != null ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
+															{m.parameterSize ? ` · ${m.parameterSize}` : ''}
+														</li>
+													))}
+												</ul>
+											</div>
+										) : null}
 									</div>
 								)}
 							</div>

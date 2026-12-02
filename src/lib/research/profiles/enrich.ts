@@ -11,6 +11,7 @@ import {
 } from '@/lib/research/brokercheckLookup';
 import { finraApiUrl } from '@/lib/research/finraApp';
 import { hydrateFirmConnectionDates } from '@/lib/research/finraEmploymentDates';
+import { getFirmConnectionsFromRedis } from '@/lib/research/finraRedis';
 import {
 	ingestFirmDetailsFromVisualizer,
 	ingestIndividualFromVisualizer,
@@ -1809,7 +1810,7 @@ async function enrichFromBrokercheck(ctx: ProfileIdentityContext): Promise<Enric
 
 /**
  * Enrich a FINRA-registered firm profile with all current and previous connected individuals
- * via `GET /api/finra/firm/{crd}/connections` on the FINRA/SEC visualizer API.
+ * from local Redis `firm-connections:firm:{crd}` (no Vercel HTTP).
  */
 async function enrichFirmFromFinraConnections(ctx: ProfileIdentityContext): Promise<EnrichSourceOutcome> {
 	const counts = emptyCounts();
@@ -1859,42 +1860,22 @@ async function enrichFirmFromFinraConnections(ctx: ProfileIdentityContext): Prom
 		/* non-fatal; proceed with connections */
 	}
 
-	const url = finraApiUrl(`/api/finra/firm/${firmCrd}/connections`);
-	let payload: Record<string, unknown> | null = null;
-	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 45_000);
-		try {
-			const res = await fetch(url, {
-				method: 'GET',
-				cache: 'no-store',
-				signal: controller.signal,
-				headers: { Accept: 'application/json' },
-			});
-			if (!res.ok) {
-				return {
-					source: 'brokercheck',
-					status: 'error',
-					candidateUrl: url,
-					fieldsUpdated: [],
-					countsAdded: counts,
-					note: `FINRA connections HTTP ${res.status}`,
-				};
-			}
-			payload = (await res.json()) as Record<string, unknown>;
-		} finally {
-			clearTimeout(timer);
-		}
-	} catch (err) {
+	const url = `redis:firm-connections:firm:${firmCrd}`;
+	const fromRedis = await getFirmConnectionsFromRedis(firmCrd);
+	if (!fromRedis) {
 		return {
 			source: 'brokercheck',
 			status: 'error',
 			candidateUrl: url,
 			fieldsUpdated: [],
 			countsAdded: counts,
-			note: `FINRA connections error: ${err instanceof Error ? err.message : String(err)}`,
+			note: `No firm-connections in local Redis for CRD ${firmCrd}.${firmDetailNote}`,
 		};
 	}
+	const payload: Record<string, unknown> = {
+		currentConnections: fromRedis.currentConnections,
+		previousConnections: fromRedis.previousConnections,
+	};
 
 	const curRaw = Array.isArray(payload?.currentConnections)
 		? (payload.currentConnections as Array<Record<string, unknown>>)

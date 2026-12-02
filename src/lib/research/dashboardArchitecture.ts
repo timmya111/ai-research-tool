@@ -256,14 +256,14 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 	{
 		env: 'FINRA_REDIS / FINRA_REDIS_URL',
 		defaultValue: 'on / redis://127.0.0.1:6379',
-		summary: 'FINRA sidecar Redis',
-		affects: 'search_finra_sidecar speed/availability',
+		summary: 'Local FINRA Redis (CRD detail + firm-connections)',
+		affects: 'search_finra_sidecar / lookup_firm_connections (Redis-only; no Vercel flat-file)',
 	},
 	{
 		env: 'NEXT_PUBLIC_FINRA_APP_ORIGIN',
 		defaultValue: 'FINRA visualizer Vercel URL',
-		summary: 'FINRA/SEC canvas + APIs',
-		affects: 'BrokerCheck/visualizer fetches',
+		summary: 'FINRA/SEC dashboard + canvas UI links only',
+		affects: 'Human dashboard/canvas links (data path is Redis)',
 	},
 	{
 		env: 'ALLOW_LOCAL_AI',

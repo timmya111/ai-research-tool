@@ -1,4 +1,4 @@
-import { finraApiUrl, getFinraAppOrigin } from '@/lib/research/finraApp';
+import { getFinraAppOrigin } from '@/lib/research/finraApp';
 import { getMergedFirmFromRedis, getMergedIndividualFromRedis } from '@/lib/research/finraRedis';
 
 export type FinraSidecarRegistry = 'finra' | 'sec' | 'both';
@@ -208,56 +208,6 @@ function compactFirm(row: Record<string, unknown>, registry: 'finra' | 'sec'): F
 	};
 }
 
-function extractResults(payload: unknown): Record<string, unknown>[] {
-	const root = asRecord(payload);
-	if (!root) return [];
-	const results = root.results;
-	if (Array.isArray(results)) {
-		return results.map((r) => asRecord(r)).filter(Boolean) as Record<string, unknown>[];
-	}
-	const hits = asRecord(root.hits);
-	const hitList = hits?.hits;
-	if (Array.isArray(hitList)) {
-		return hitList
-			.map((h) => {
-				const hr = asRecord(h);
-				return asRecord(hr?._source) || hr;
-			})
-			.filter(Boolean) as Record<string, unknown>[];
-	}
-	const docs = asRecord(root.response)?.docs;
-	if (Array.isArray(docs)) {
-		return docs.map((r) => asRecord(r)).filter(Boolean) as Record<string, unknown>[];
-	}
-	return [];
-}
-
-async function fetchJson(
-	url: string,
-	timeoutMs = 45_000,
-): Promise<{ ok: boolean; status: number; payload: unknown; error?: string }> {
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	try {
-		const res = await fetch(url, {
-			method: 'GET',
-			cache: 'no-store',
-			signal: controller.signal,
-			headers: { Accept: 'application/json' },
-		});
-		if (!res.ok) {
-			const text = await res.text().catch(() => '');
-			return { ok: false, status: res.status, payload: null, error: `HTTP ${res.status}: ${text.slice(0, 200)}` };
-		}
-		return { ok: true, status: res.status, payload: await res.json() };
-	} catch (error: unknown) {
-		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, status: 0, payload: null, error: message };
-	} finally {
-		clearTimeout(timer);
-	}
-}
-
 function normalizeCrdQuery(query: string): string | null {
 	const digits = String(query || '')
 		.trim()
@@ -273,133 +223,49 @@ function formatCrdDisplay(hit: Pick<FinraSidecarHit, 'name' | 'entity' | 'crd'>)
 
 /**
  * Full employment detail for a person CRD from local FINRA Redis
- * (`finra:individual` + `sec:individual`), with visualizer HTTP fallback.
+ * (`finra:individual` + `sec:individual`). No visualizer HTTP / flat-file fallback.
  */
 async function fetchMergedIndividualHit(
 	crd: string,
 	registry: 'finra' | 'sec' = 'finra',
 ): Promise<{ ok: boolean; hit: FinraSidecarHit | null; url: string; error?: string }> {
 	const fromRedis = await getMergedIndividualFromRedis(crd);
+	const url = fromRedis
+		? `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`
+		: `redis:finra:individual:${crd}+sec:individual:${crd}`;
 	if (fromRedis?.merged) {
-		const url = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
 		const hit = compactIndividual(fromRedis.merged, registry);
 		return { ok: Boolean(hit), hit, url };
 	}
-
-	const url = finraApiUrl(`/api/finra/merged/individual/${crd}`);
-	const res = await fetchJson(url);
-	if (!res.ok) {
-		return { ok: false, hit: null, url, error: res.error };
-	}
-	const root = asRecord(res.payload) || {};
-	if (root.found === false) {
-		return { ok: false, hit: null, url, error: 'merged individual not found' };
-	}
-	const node =
-		asRecord(root.merged) ||
-		asRecord(root.finraNode) ||
-		(root.basicInformation || root.currentEmployments ? root : null);
-	if (!node) {
-		return { ok: false, hit: null, url, error: 'merged individual payload missing' };
-	}
-	const hit = compactIndividual(node, registry);
-	return { ok: Boolean(hit), hit, url };
+	return { ok: false, hit: null, url, error: 'merged individual not found in local Redis' };
 }
 
 /**
- * Firm dossier from local FINRA Redis (`finra:firm` + `sec:firm`), HTTP fallback.
+ * Firm dossier from local FINRA Redis (`finra:firm` + `sec:firm`).
  * Firm and individual CRD namespaces overlap numerically — never treat a firm
  * hit as a person (or the reverse) without checking this endpoint.
+ * No visualizer HTTP / flat-file fallback.
  */
 async function fetchMergedFirmHit(
 	crd: string,
 	registry: 'finra' | 'sec' = 'finra',
 ): Promise<{ ok: boolean; hit: FinraSidecarHit | null; url: string; error?: string }> {
 	const fromRedis = await getMergedFirmFromRedis(crd);
+	const url = fromRedis
+		? `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`
+		: `redis:finra:firm:${crd}+sec:firm:${crd}`;
 	if (fromRedis?.merged) {
-		const url = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
 		const hit = compactFirm(fromRedis.merged, registry);
 		if (!hit) return { ok: false, hit: null, url, error: 'merged firm compact failed' };
 		return { ok: true, hit, url };
 	}
-
-	const url = finraApiUrl(`/api/finra/merged/firm/${crd}`);
-	const res = await fetchJson(url);
-	if (!res.ok) {
-		return { ok: false, hit: null, url, error: res.error };
-	}
-	const root = asRecord(res.payload) || {};
-	if (root.found === false) {
-		return { ok: false, hit: null, url, error: 'merged firm not found' };
-	}
-	const node =
-		asRecord(root.merged) ||
-		asRecord(root.finraNode) ||
-		(root.basicInformation ? root : null);
-	if (!node) {
-		return { ok: false, hit: null, url, error: 'merged firm payload missing' };
-	}
-	const hit = compactFirm(node, registry);
-	if (!hit) return { ok: false, hit: null, url, error: 'merged firm compact failed' };
-	const basic = asRecord(node.basicInformation) || node;
-	hit.bcScope = hit.bcScope || pickString(basic.bcScope, basic.firmBCScope) || undefined;
-	hit.iaScope = hit.iaScope || pickString(basic.iaScope, basic.firmIAScope) || undefined;
-	hit.scope = hit.scope || hit.bcScope || hit.iaScope;
-	hit.disclosureFlag =
-		hit.disclosureFlag ||
-		pickString(node.disclosureFlag, node.iaDisclosureFlag, basic.disclosureFlag, basic.iaDisclosureFlag) ||
-		undefined;
-	return { ok: true, hit, url };
-}
-
-async function queryOne(options: {
-	registry: 'finra' | 'sec';
-	entity: 'individual' | 'firm';
-	query: string;
-	limit: number;
-}): Promise<{ ok: boolean; total?: number; generatedAt?: string; hits: FinraSidecarHit[]; error?: string; url: string }> {
-	const path =
-		options.registry === 'sec'
-			? `/api/finra/sec-search?query=${encodeURIComponent(options.query)}&type=${options.entity}&nrows=${options.limit}`
-			: `/api/finra/search?query=${encodeURIComponent(options.query)}&type=${options.entity}&nrows=${options.limit}`;
-	const url = finraApiUrl(path);
-	try {
-		const res = await fetchJson(url);
-		if (!res.ok) {
-			return {
-				ok: false,
-				hits: [],
-				error: res.error || `HTTP ${res.status}`,
-				url,
-			};
-		}
-		const payload = res.payload;
-		const root = asRecord(payload) || {};
-		const rows = extractResults(payload);
-		const hits = rows
-			.map((row) =>
-				options.entity === 'firm'
-					? compactFirm(row, options.registry)
-					: compactIndividual(row, options.registry),
-			)
-			.filter(Boolean) as FinraSidecarHit[];
-		return {
-			ok: true,
-			total: Number(root.total ?? hits.length) || hits.length,
-			generatedAt: pickString(root.generatedAt) || undefined,
-			hits,
-			url,
-		};
-	} catch (error: unknown) {
-		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, hits: [], error: message, url };
-	}
+	return { ok: false, hit: null, url, error: 'merged firm not found in local Redis' };
 }
 
 /**
- * Read-only search against the prod FINRA/SEC visualizer search API,
- * which serves the gzip flat-file sidecars (`public/search-indexes/*`).
- * This is the full shipped CRD name index — not the on-screen canvas graph.
+ * Resolve FINRA/SEC identity from **local Redis only** (`redis://127.0.0.1:6379`).
+ * Numeric CRDs → `finra:{firm|individual}:{crd}` + `sec:{…}`.
+ * Name search via Vercel gzip flat-file sidecars is disabled — pass a CRD.
  */
 export async function searchFinraSidecar(args: {
 	query?: string;
@@ -484,102 +350,20 @@ export async function searchFinraSidecar(args: {
 		}
 	}
 
-	const registries: Array<'finra' | 'sec'> =
-		registry === 'both' ? ['finra', 'sec'] : [registry];
-	// When merged firm/individual already resolved this exact CRD, skip redundant
-	// digit text-search for that entity (loose digit queries return unrelated hits).
-	const mergedResolvedIndividual = Boolean(
-		crdQuery && hits.some((h) => h.entity === 'individual' && h.crd === crdQuery),
-	);
-	const mergedResolvedFirm = Boolean(
-		crdQuery && hits.some((h) => h.entity === 'firm' && h.crd === crdQuery),
-	);
-	const entities: Array<'individual' | 'firm'> = (
-		entity === 'both' ? (['individual', 'firm'] as const) : ([entity] as const)
-	).filter(
-		(ent) =>
-			!(mergedResolvedIndividual && ent === 'individual') &&
-			!(mergedResolvedFirm && ent === 'firm'),
-	) as Array<'individual' | 'firm'>;
-
-	const perCallLimit = Math.max(3, Math.ceil(limit / Math.max(1, entities.length || 1)));
-	const calls =
-		entities.length === 0
-			? []
-			: registries.flatMap((reg) =>
-					entities.map((ent) => queryOne({ registry: reg, entity: ent, query, limit: perCallLimit })),
-				);
-	const settled = await Promise.all(calls);
-
-	for (const part of settled) {
+	// Name search via Vercel gzip flat-file sidecars is disabled — Redis has
+	// per-CRD detail keys only (no search index). Require a numeric CRD.
+	if (!crdQuery) {
 		sources.push({
-			url: part.url,
-			ok: part.ok,
-			total: part.total,
-			generatedAt: part.generatedAt,
-			error: part.error,
-			returned: part.hits.length,
-			kind: 'search-index',
+			kind: 'redis-only',
+			ok: false,
+			returned: 0,
+			error:
+				'Name search disabled: local Redis has no name index. Pass a numeric Firm or Individual CRD (or use lookup_firm_connections / Profiles).',
 		});
-		if (!part.ok && part.error) errors.push(part.error);
-		for (const hit of part.hits) {
-			const key = `${hit.registry}:${hit.entity}:${hit.crd}`;
-			if (seen.has(key)) {
-				// Prefer richer employment already loaded from merged/individual.
-				const existing = hits.find((h) => `${h.registry}:${h.entity}:${h.crd}` === key);
-				if (
-					existing &&
-					(!existing.employments || existing.employments.length === 0) &&
-					hit.employments &&
-					hit.employments.length > 0
-				) {
-					existing.employments = hit.employments;
-					existing.otherNames = existing.otherNames?.length ? existing.otherNames : hit.otherNames;
-					existing.bcScope = existing.bcScope || hit.bcScope;
-					existing.iaScope = existing.iaScope || hit.iaScope;
-					existing.scope = existing.scope || hit.scope;
-				}
-				continue;
-			}
-			seen.add(key);
-			hits.push(hit);
-		}
+		errors.push(
+			'Name search disabled — use a numeric CRD against local Redis (finra:*/sec:* at redis://127.0.0.1:6379).',
+		);
 	}
-
-	// For name searches that returned person CRDs with empty/thin employments, fill from merged API (cap 3).
-	const toEnrich = hits
-		.filter(
-			(h) =>
-				h.entity === 'individual' &&
-				(!h.employments || h.employments.length === 0) &&
-				/^\d{4,10}$/.test(h.crd) &&
-				h.crd !== crdQuery,
-		)
-		.slice(0, 3);
-	await Promise.all(
-		toEnrich.map(async (h) => {
-			const merged = await fetchMergedIndividualHit(h.crd, h.registry);
-			sources.push({
-				url: merged.url,
-				ok: merged.ok,
-				error: merged.error,
-				returned: merged.hit?.employments?.length || 0,
-				kind: 'merged-individual-enrich',
-				crd: h.crd,
-			});
-			if (merged.hit?.employments?.length) {
-				h.employments = merged.hit.employments;
-				h.otherNames = h.otherNames?.length ? h.otherNames : merged.hit.otherNames;
-				h.bcScope = h.bcScope || merged.hit.bcScope;
-				h.iaScope = h.iaScope || merged.hit.iaScope;
-				h.scope = h.scope || merged.hit.scope;
-				h.disclosureFlag = h.disclosureFlag || merged.hit.disclosureFlag;
-				if (merged.hit.name && merged.hit.name !== `Individual ${h.crd}`) {
-					h.name = merged.hit.name;
-				}
-			}
-		}),
-	);
 
 	hits.sort((a, b) => {
 		if (crdQuery) {
@@ -601,7 +385,7 @@ export async function searchFinraSidecar(args: {
 	});
 
 	const trimmed = hits.slice(0, limit);
-	const anyOk = settled.some((s) => s.ok) || trimmed.length > 0;
+	const anyOk = trimmed.length > 0;
 	const resolvedKinds = [
 		...new Set(trimmed.filter((h) => !crdQuery || h.crd === crdQuery).map((h) => h.entity)),
 	];
@@ -615,9 +399,10 @@ export async function searchFinraSidecar(args: {
 			entity,
 			origin: getFinraAppOrigin(),
 			source:
-				'prod search-index sidecar via /api/finra/search (+ sec-search); numeric CRDs resolved from local FINRA Redis (finra:*/sec:* at /home/lenny/Dev/db) with visualizer HTTP fallback',
+				'local FINRA Redis only (finra:{firm|individual}:{crd} + sec:{…} at redis://127.0.0.1:6379 / /home/lenny/Dev/db). Vercel gzip search sidecars and visualizer HTTP fallbacks are disabled.',
 			note:
-				'Firm CRDs and Individual CRDs are distinct namespaces that share the same numeric format. Hits are labeled entity=firm|individual. Firm/individual detail prefers Redis keys finra:{kind}:{crd} + sec:{kind}:{crd}; live BrokerCheck/AdviserInfo are for validation only (finra-sec-api-patterns).',
+				'Firm CRDs and Individual CRDs are distinct namespaces. Pass a numeric CRD — name search against the flat-file index is off. For firm rosters use lookup_firm_connections. Live BrokerCheck/AdviserInfo remain validation-only.',
+			nameSearchDisabled: !crdQuery,
 			crdEntityResolved: crdQuery
 				? {
 						crd: crdQuery,

@@ -407,8 +407,8 @@ export async function loadProfileFinraDisclosures(input: {
 			:	`https://adviserinfo.sec.gov/individual/summary/${clean}`,
 		sourceUrl:
 			crdKind === 'firm' ?
-				finraApiUrl(`/api/finra/merged/firm/${clean}`)
-			:	finraApiUrl(`/api/finra/merged/individual/${clean}`),
+				`redis:finra:firm:${clean}+sec:firm:${clean}`
+			:	`redis:finra:individual:${clean}+sec:individual:${clean}`,
 		...extra,
 	});
 

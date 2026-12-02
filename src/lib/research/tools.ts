@@ -564,7 +564,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 		function: {
 			name: 'search_finra_sidecar',
 			description:
-				'Search the production FINRA/SEC visualizer flat-file search index (gzip sidecars via /api/finra/search and /api/finra/sec-search). Use for CRD / person / firm name lookup across the full shipped corpus — not only nodes on the current canvas. Numeric CRDs are resolved against BOTH /api/finra/merged/firm/{crd} and /api/finra/merged/individual/{crd} — Firm CRDs and Individual CRDs are different (same digits can be a firm like 288811 Florida Financial Advisors). Hits are labeled entity/crdKind=firm|individual with display “Firm CRD#” or “Individual CRD#”. Person employment detail comes from merged/individual; firm identity from merged/firm (dashboard/firm/{crd}). For BrokerCheck-only deep individual history / exams use lookup_brokercheck; for firm rosters use lookup_firm_connections. Prefer this for FINRA identity; use inspect_canvas_graph only for what is on-screen.',
+				'Resolve FINRA/SEC identity from **local Redis only** (redis://127.0.0.1:6379 / /home/lenny/Dev/db). Pass a numeric Firm or Individual CRD — name search against the Vercel gzip flat-file sidecars is disabled. Numeric CRDs probe BOTH finra:firm+sec:firm and finra:individual+sec:individual. Hits are labeled entity/crdKind=firm|individual with display “Firm CRD#” or “Individual CRD#”. For BrokerCheck deep individual history / exams use lookup_brokercheck; for firm rosters use lookup_firm_connections. Prefer this for FINRA identity; use inspect_canvas_graph only for what is on-screen.',
 			parameters: {
 				type: 'object',
 				properties: {
@@ -617,7 +617,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 		function: {
 			name: 'lookup_firm_connections',
 			description:
-				'List person CRDs currently indexed on a firm from local FINRA Redis firm-connections:firm:{id} (living firm-side index at redis://127.0.0.1:6379 / /home/lenny/Dev/db; updated over time, may be incomplete). Falls back to visualizer HTTP only on Redis miss. firmCrd must be a Firm CRD, not an individual CRD. Use for “who is linked to firm X” / roster index questions — NOT as full employment history. For true dated employment (start/end, previous firms, branches) use the person: search_finra_sidecar / lookup_brokercheck / Profiles registered_at after individual ingest. Does NOT require the node-graph checkbox. Returns a page of Name :: Individual CRD# rows; snapshot also saved under .data/finra-rosters/.',
+				'List person CRDs currently indexed on a firm from local FINRA Redis firm-connections:firm:{id} (living firm-side index at redis://127.0.0.1:6379 / /home/lenny/Dev/db; updated over time, may be incomplete). Redis-only — no visualizer HTTP fallback. firmCrd must be a Firm CRD, not an individual CRD. Use for “who is linked to firm X” / roster index questions — NOT as full employment history. For true dated employment (start/end, previous firms, branches) use the person: search_finra_sidecar (by CRD) / lookup_brokercheck / Profiles registered_at after individual ingest. Does NOT require the node-graph checkbox. Returns a page of Name :: Individual CRD# rows; snapshot also saved under .data/finra-rosters/.',
 			parameters: {
 				type: 'object',
 				properties: {

@@ -54,6 +54,14 @@ const KNOWN_MONITORS: Array<{
 		defaultStep: 'Synthesizing U.S. bridge timeline & history via Ollama',
 	},
 	{
+		id: 'us-bridges-fra-railroad-ollama',
+		label: 'US Bridges FRA Railroad Worker',
+		fileName: 'us-bridges-fra-railroad-ollama.json',
+		totalKey: 'totalBridges',
+		itemKey: 'lastBridge',
+		defaultStep: 'Synthesizing FRA railroad bridge timeline via Ollama',
+	},
+	{
 		id: 'us-dams-ollama',
 		label: 'US Dams Ollama Worker',
 		fileName: 'us-dams-ollama.json',
@@ -98,6 +106,8 @@ function readMonitorFile(
 		const updatedAt = raw.updatedAt ? String(raw.updatedAt) : null;
 		const currentItem =
 			(raw[fields.itemKey] ? String(raw[fields.itemKey]) : null) ||
+			(raw.lastBridge ? String(raw.lastBridge) : null) ||
+			(raw.lastDam ? String(raw.lastDam) : null) ||
 			(raw.lastProfile ? String(raw.lastProfile) : null) ||
 			(raw.currentItem ? String(raw.currentItem) : null);
 		const model = raw.currentModel
@@ -114,6 +124,8 @@ function readMonitorFile(
 					: 'Stopped';
 		const total =
 			Number(raw[fields.totalKey] || 0) ||
+			Number(raw.totalBridges || 0) ||
+			Number(raw.totalDams || 0) ||
 			Number(raw.total || 0) ||
 			Number(raw.totalProfiles || 0) ||
 			0;

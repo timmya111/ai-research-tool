@@ -8,12 +8,12 @@
  * Redis `finra:individual` / `sec:individual`, BrokerCheck individual detail, and
  * Profiles `registered_at` links after person ingest.
  *
- * Falls back to the visualizer HTTP API only when Redis misses.
+ * Redis-only — no visualizer HTTP / Vercel flat-file fallback.
  * Live BrokerCheck/AdviserInfo are for validation — see finra-sec-api-patterns docs.
  */
 import fs from 'fs';
 import path from 'path';
-import { finraApiUrl, getFinraAppOrigin } from '@/lib/research/finraApp';
+import { getFinraAppOrigin } from '@/lib/research/finraApp';
 import { getFirmConnectionsFromRedis } from '@/lib/research/finraRedis';
 import { searchFinraSidecar } from '@/lib/research/finraSidecarSearch';
 
@@ -177,73 +177,27 @@ export async function lookupFirmConnections(args: {
 		.toLowerCase();
 	const saveFull = args.saveFull !== false;
 
-	let dataSource: 'redis' | 'visualizer-api' = 'redis';
+	const dataSource = 'redis' as const;
 	let sourceLabel = `redis:firm-connections:firm:${firmId}`;
 	let currentRaw: unknown[] = [];
 	let previousRaw: unknown[] = [];
 
 	const fromRedis = await getFirmConnectionsFromRedis(firmId);
-	if (fromRedis) {
-		currentRaw = fromRedis.currentConnections;
-		previousRaw = fromRedis.previousConnections;
-		dataSource = 'redis';
-		sourceLabel = fromRedis.redisKey;
-	} else {
-		// Redis miss → visualizer HTTP (itself Redis-backed on :4444 / Vercel)
-		const url =
-			bucket === 'all'
-				? finraApiUrl(`/api/finra/firm/${firmId}/connections`)
-				: finraApiUrl(`/api/finra/firm/${firmId}/connections?bucket=${bucket}`);
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 90_000);
-		let payload: unknown = null;
-		try {
-			const res = await fetch(url, {
-				method: 'GET',
-				cache: 'no-store',
-				signal: controller.signal,
-				headers: { Accept: 'application/json' },
-			});
-			const text = await res.text();
-			try {
-				payload = text ? JSON.parse(text) : null;
-			} catch {
-				return {
-					ok: false,
-					result: { ok: false, firmId, error: `non-JSON from connections API`, status: res.status, url },
-				};
-			}
-			if (!res.ok) {
-				return {
-					ok: false,
-					result: {
-						ok: false,
-						firmId,
-						error: `HTTP ${res.status}`,
-						status: res.status,
-						url,
-					},
-				};
-			}
-		} catch (error: unknown) {
-			return {
+	if (!fromRedis) {
+		return {
+			ok: false,
+			result: {
 				ok: false,
-				result: {
-					ok: false,
-					firmId,
-					error: error instanceof Error ? error.message : String(error),
-					url,
-				},
-			};
-		} finally {
-			clearTimeout(timer);
-		}
-		const root = asRecord(payload) || {};
-		currentRaw = Array.isArray(root.currentConnections) ? root.currentConnections : [];
-		previousRaw = Array.isArray(root.previousConnections) ? root.previousConnections : [];
-		dataSource = 'visualizer-api';
-		sourceLabel = url;
+				firmId,
+				error: `No firm-connections:firm:${firmId} in local Redis (redis://127.0.0.1:6379). Visualizer HTTP fallback is disabled.`,
+				dataSource: 'redis',
+				source: sourceLabel,
+			},
+		};
 	}
+	currentRaw = fromRedis.currentConnections;
+	previousRaw = fromRedis.previousConnections;
+	sourceLabel = fromRedis.redisKey;
 
 	const people: FirmConnectionPerson[] = [];
 	const seen = new Set<string>();
@@ -302,9 +256,7 @@ export async function lookupFirmConnections(args: {
 			source: sourceLabel,
 			dataSource,
 			note:
-				dataSource === 'redis'
-					? 'Firm-side connections index from Redis firm-connections:firm:{id} (/home/lenny/Dev/db). This array is updated over time and may be incomplete. True dated employment history is on person profiles (individual Redis / BrokerCheck / Profiles registered_at). Node-graph checkbox is not required.'
-					: 'Redis miss — firm-side connections from visualizer /api/finra/firm/{id}/connections fallback (same living index). True employment history is on person profiles. Node-graph checkbox is not required.',
+				'Firm-side connections index from Redis firm-connections:firm:{id} (/home/lenny/Dev/db). This array is updated over time and may be incomplete. True dated employment history is on person profiles (individual Redis / BrokerCheck / Profiles registered_at). Node-graph checkbox is not required. Visualizer HTTP fallback is disabled.',
 			found: true,
 			bucket,
 			totals: {
