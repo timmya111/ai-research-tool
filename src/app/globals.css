@@ -134,7 +134,7 @@
 	font-family: 'Noto Sans Mono', ui-monospace, monospace !important;
 	font-weight: 300 !important;
 	letter-spacing: 0 !important;
-	font-size: 14px !important;
+	font-size: 12px !important;
 }
 
 .profiles-ui div.overview-summary-panel.overview-summary-panel *,
@@ -143,7 +143,7 @@
 	font-family: 'Noto Sans Mono', ui-monospace, monospace !important;
 	font-weight: 300 !important;
 	letter-spacing: 0 !important;
-	font-size: 14px !important;
+	font-size: 12px !important;
 }
 
 /* Assistant markdown tables: compact mono grid */

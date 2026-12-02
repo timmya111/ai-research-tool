@@ -11666,8 +11666,11 @@ export default function ProfilesClient({
 														})
 														.map((l) => ({ link: l, connStatus: getConnStatus(l) }))
 														.sort((a, b) => {
-															const da = a.link.startDate || a.link.endDate || '';
-															const dbDate = b.link.startDate || b.link.endDate || '';
+															/** Most recent activity first: prefer end, else start, else peer dates. */
+															const recentKey = (l: ProfileDetail['links'][number]) =>
+																l.endDate || l.peerEndDate || l.startDate || l.peerStartDate || '';
+															const da = recentKey(a.link);
+															const dbDate = recentKey(b.link);
 															if (da && !dbDate) return -1;
 															if (!da && dbDate) return 1;
 															if (da !== dbDate) return dbDate.localeCompare(da);
