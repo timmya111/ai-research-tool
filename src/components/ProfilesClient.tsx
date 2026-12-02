@@ -7,7 +7,8 @@ import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerVie
 
 import OllamaStatusBar from '@/components/OllamaStatusBar';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
-import { openAppPopup } from '@/lib/research/openAppPopup';
+import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
+import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN, TOP_CHROME_PRIMARY_BTN } from '@/lib/research/uiTheme';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
 import { detectFirmActiveFinraScope, detectFirmActiveTicker, detectFirmLiveSourceUrl, detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate } from '@/lib/research/profiles/normalize';
@@ -8457,7 +8458,7 @@ export default function ProfilesClient({
 									}
 								})();
 							}}
-							className='inline-flex cursor-pointer items-center justify-center rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] p-1.5 text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)] disabled:cursor-wait disabled:opacity-50'>
+							className={`${TOP_CHROME_ICON_BTN} disabled:cursor-wait disabled:opacity-50`}>
 							<svg
 								className={`h-3.5 w-3.5 ${loadingList || loadingDetail ? 'animate-spin' : ''}`}
 								viewBox='0 0 24 24'
@@ -8475,15 +8476,18 @@ export default function ProfilesClient({
 							type='button'
 							title='Open AI Chat in a resizable popup window'
 							onClick={() => {
-								openAppPopup('/chat?popup=1', 'ai-research-chat', { scrollbars: false });
+								openAppPopup('/chat?popup=1', 'ai-research-chat', {
+									width: AI_CHAT_POPUP_WIDTH,
+									scrollbars: false,
+								});
 							}}
-							className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
+							className={`cursor-pointer ${TOP_CHROME_BTN}`}>
 							AI Chat
 						</button>
 						<a
 							href='/dashboard'
 							title='Architecture, live health, and config knobs'
-							className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] no-underline hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
+							className={TOP_CHROME_BTN}>
 							Dashboard
 						</a>
 						<button
@@ -8496,28 +8500,26 @@ export default function ProfilesClient({
 									profile: nextView === 'profile' ? detail?.profile.slug || selectedId : null,
 								});
 							}}
-							className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-semibold ${
-								mainView === 'alignments' ? 'border-[#F97316] bg-[#F97316] text-white' : (
-									'border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'
-								)
+							className={`cursor-pointer ${TOP_CHROME_BTN} ${
+								mainView === 'alignments' ? '!border-[#F97316] !bg-[#F97316] !text-white' : ''
 							}`}>
 							{mainView === 'alignments' ? 'Back to Profiles' : `Alignment Triage (${stats?.alignmentsByStatus?.proposed ?? 0})`}
 						</button>
 						<button
 							type='button'
 							onClick={() => setShowCreate((v) => !v)}
-							className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
+							className={`cursor-pointer ${TOP_CHROME_BTN}`}>
 							+ New Profile
 						</button>
 						<button
 							type='button'
 							disabled={syncing}
 							onClick={() => void handleSync('full')}
-							className='cursor-pointer rounded-md border-none bg-[#F97316] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50'>
+							className={TOP_CHROME_PRIMARY_BTN}>
 							{syncing ? 'Syncing & Aligning…' : 'Sync & Align All Data'}
 						</button>
 						<form
-							className='flex min-w-[14rem] max-w-md flex-1 items-center gap-1.5 sm:min-w-[18rem]'
+							className='flex h-8 min-w-[14rem] max-w-md flex-1 items-center gap-1.5 sm:min-w-[18rem]'
 							onSubmit={(e) => {
 								e.preventDefault();
 								const next = queryDraft.trim();
@@ -8533,12 +8535,12 @@ export default function ProfilesClient({
 								value={queryDraft}
 								onChange={(e) => setQueryDraft(e.target.value)}
 								placeholder='Search name, alias, CRD, ticker…'
-								className='min-w-0 flex-1 rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs text-[#e8eeff] placeholder:text-[#e8eeff]/50'
+								className='box-border h-8 min-w-0 flex-1 rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 text-[13px] text-[#e8eeff] placeholder:text-[#e8eeff]/50'
 								aria-label='Profile search'
 							/>
 							<button
 								type='submit'
-								className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs font-semibold text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]'>
+								className={`cursor-pointer ${TOP_CHROME_BTN}`}>
 								Search
 							</button>
 							{query || queryDraft ?
@@ -8550,16 +8552,16 @@ export default function ProfilesClient({
 										setQuery('');
 										setOffset(0);
 									}}
-									className='cursor-pointer rounded-md border border-[#3b82f6]/40 bg-transparent px-2 py-1.5 text-xs text-[#e8eeff] opacity-70 hover:opacity-100'>
+									className={`cursor-pointer opacity-70 hover:opacity-100 ${TOP_CHROME_BTN} !bg-transparent`}>
 									✕
 								</button>
 							:	null}
 						</form>
 						<div
 							ref={countryBoxRef}
-							className='relative min-w-[10rem] max-w-[14rem] shrink-0'>
+							className='relative h-8 min-w-[10rem] max-w-[14rem] shrink-0'>
 							{countryCode ?
-								<div className='flex items-center gap-1 rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-1.5 py-1.5 text-[#e8eeff]'>
+								<div className='flex h-8 items-center gap-1 rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-1.5 text-[#e8eeff]'>
 									{/* eslint-disable-next-line @next/next/no-img-element */}
 									<img
 										src={`/flags/4x3/${encodeURIComponent(countryCode)}.svg`}
@@ -8590,7 +8592,7 @@ export default function ProfilesClient({
 									onFocus={() => setCountryMenuOpen(true)}
 									placeholder='Flag / country…'
 									aria-label='Filter by country'
-									className='w-full rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 py-1.5 text-xs text-[#e8eeff] placeholder:text-[#e8eeff]/50'
+									className='box-border h-8 w-full rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2.5 text-[13px] text-[#e8eeff] placeholder:text-[#e8eeff]/50'
 									autoComplete='off'
 								/>
 							}

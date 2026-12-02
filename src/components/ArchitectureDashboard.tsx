@@ -433,9 +433,9 @@ export default function ArchitectureDashboard() {
 									))}
 								</div>
 							</div>
-							<ol className='m-0 grid list-none gap-2 p-0 sm:grid-cols-2 xl:grid-cols-3'>
+							<ol className='m-0 grid list-none gap-2 p-0'>
 								{steps.map((s, i) => (
-									<li key={s.id} className={`px-2.5 py-2 ${INNER_SURFACE}`}>
+									<li key={s.id} className={`w-full min-w-0 px-2.5 py-2 ${INNER_SURFACE}`}>
 										<div className='flex flex-wrap items-center gap-2'>
 											<span className='text-[10px] font-semibold opacity-50'>{i + 1}</span>
 											<span
@@ -455,107 +455,107 @@ export default function ArchitectureDashboard() {
 							</ol>
 						</section>
 
-						{/* Config knobs + model prefs row */}
+						{/* Configuration knobs — full width */}
+						<section className={`w-full min-w-0 p-2.5 ${PANEL_OUTLINE}`}>
+							<h2 className='mb-1 mt-0 text-sm font-semibold'>Configuration knobs</h2>
+							<p className='mb-2 mt-0 text-[11px] opacity-70'>
+								Effective values from the running server process. Orange badge = changes Ollama
+								load / VRAM behavior. Set in shell env before <code>next dev</code> / process
+								manager — this page is read-only.
+							</p>
+							<div className='overflow-x-auto'>
+								<table className='w-full border-collapse text-left text-xs'>
+									<thead>
+										<tr className={`border-b ${PANEL_DIVIDER}`}>
+											<th className='py-1 pr-3 font-semibold'>Env</th>
+											<th className='py-1 pr-3 font-semibold'>Effective</th>
+											<th className='py-1 pr-3 font-semibold'>Default / notes</th>
+											<th className='py-1 font-semibold'>Affects</th>
+										</tr>
+									</thead>
+									<tbody>
+										{data.knobs.map((k) => (
+											<tr key={k.env} className={`border-b ${PANEL_DIVIDER} align-top`}>
+												<td className='py-1.5 pr-3 whitespace-nowrap'>
+													<code className='text-[10px]'>{k.env}</code>
+													{k.ollamaSensitive ? (
+														<span className='ml-1 rounded border border-[#F97316]/50 bg-[#F97316]/15 px-1 text-[9px] font-semibold text-[#FFEDD5]'>
+															Ollama
+														</span>
+													) : null}
+													{k.configured != null ? (
+														<div className='mt-0.5 text-[10px] opacity-50'>set in env</div>
+													) : (
+														<div className='mt-0.5 text-[10px] opacity-40'>using default</div>
+													)}
+												</td>
+												<td className='py-1.5 pr-3'>
+													<code className='break-all text-[10px] text-[#93c5fd]'>{k.effective}</code>
+												</td>
+												<td className='py-1.5 pr-3 opacity-80'>
+													<div>{k.summary}</div>
+													<div className='mt-0.5 text-[10px] opacity-55'>default {k.defaultValue}</div>
+												</td>
+												<td className='py-1.5 opacity-75'>{k.affects}</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+							</div>
+						</section>
+
+						{/* Model prefs + tools */}
 						<section className='grid gap-3 lg:grid-cols-2'>
 							<div className={`min-w-0 p-2.5 ${PANEL_OUTLINE}`}>
-								<h2 className='mb-1 mt-0 text-sm font-semibold'>Configuration knobs</h2>
-								<p className='mb-2 mt-0 text-[11px] opacity-70'>
-									Effective values from the running server process. Orange badge = changes Ollama
-									load / VRAM behavior. Set in shell env before <code>next dev</code> / process
-									manager — this page is read-only.
-								</p>
-								<div className='overflow-x-auto'>
-									<table className='w-full min-w-[36rem] border-collapse text-left text-xs'>
-										<thead>
-											<tr className={`border-b ${PANEL_DIVIDER}`}>
-												<th className='py-1 pr-2 font-semibold'>Env</th>
-												<th className='py-1 pr-2 font-semibold'>Effective</th>
-												<th className='py-1 pr-2 font-semibold'>Default / notes</th>
-												<th className='py-1 font-semibold'>Affects</th>
-											</tr>
-										</thead>
-										<tbody>
-											{data.knobs.map((k) => (
-												<tr key={k.env} className={`border-b ${PANEL_DIVIDER} align-top`}>
-													<td className='py-1.5 pr-2'>
-														<code className='text-[10px]'>{k.env}</code>
-														{k.ollamaSensitive ? (
-															<span className='ml-1 rounded border border-[#F97316]/50 bg-[#F97316]/15 px-1 text-[9px] font-semibold text-[#FFEDD5]'>
-																Ollama
-															</span>
-														) : null}
-														{k.configured != null ? (
-															<div className='mt-0.5 text-[10px] opacity-50'>set in env</div>
-														) : (
-															<div className='mt-0.5 text-[10px] opacity-40'>using default</div>
-														)}
-													</td>
-													<td className='py-1.5 pr-2'>
-														<code className='break-all text-[10px] text-[#93c5fd]'>{k.effective}</code>
-													</td>
-													<td className='py-1.5 pr-2 opacity-80'>
-														<div>{k.summary}</div>
-														<div className='mt-0.5 text-[10px] opacity-55'>default {k.defaultValue}</div>
-													</td>
-													<td className='py-1.5 opacity-75'>{k.affects}</td>
-												</tr>
-											))}
-										</tbody>
-									</table>
+								<h2 className='mb-2 mt-0 text-sm font-semibold'>Model preference lists</h2>
+								{(
+									[
+										['Default', [data.models.defaultResearch]],
+										['Chat', data.models.preferredChat],
+										['Tools', data.models.preferredTools],
+										['Reason', data.models.preferredReason],
+										['Router', data.models.preferredRouter],
+										['Fact-check', data.models.preferredFactcheck],
+									] as const
+								).map(([label, list]) => (
+									<div key={label} className='mb-1.5'>
+										<div className='text-[10px] font-semibold uppercase opacity-60'>{label}</div>
+										<p className='m-0 break-all font-mono text-[10px] leading-snug opacity-85'>
+											{list.join(' · ')}
+										</p>
+									</div>
+								))}
+								<div className={`mt-2 border-t pt-2 ${PANEL_DIVIDER}`}>
+									<div className='text-[10px] font-semibold uppercase opacity-60'>
+										Installed ({data.models.installed.length})
+									</div>
+									<p className='m-0 mt-1 max-h-24 overflow-y-auto break-all font-mono text-[10px] opacity-70'>
+										{data.models.installed.length ? data.models.installed.join(' · ') : '—'}
+									</p>
 								</div>
 							</div>
-							<div className='grid min-w-0 gap-3'>
-								<div className={`p-2.5 ${PANEL_OUTLINE}`}>
-									<h2 className='mb-2 mt-0 text-sm font-semibold'>Model preference lists</h2>
-									{(
-										[
-											['Default', [data.models.defaultResearch]],
-											['Chat', data.models.preferredChat],
-											['Tools', data.models.preferredTools],
-											['Reason', data.models.preferredReason],
-											['Router', data.models.preferredRouter],
-											['Fact-check', data.models.preferredFactcheck],
-										] as const
-									).map(([label, list]) => (
-										<div key={label} className='mb-1.5'>
-											<div className='text-[10px] font-semibold uppercase opacity-60'>{label}</div>
-											<p className='m-0 break-all font-mono text-[10px] leading-snug opacity-85'>
-												{list.join(' · ')}
-											</p>
-										</div>
-									))}
-									<div className={`mt-2 border-t pt-2 ${PANEL_DIVIDER}`}>
-										<div className='text-[10px] font-semibold uppercase opacity-60'>
-											Installed ({data.models.installed.length})
-										</div>
-										<p className='m-0 mt-1 max-h-24 overflow-y-auto break-all font-mono text-[10px] opacity-70'>
-											{data.models.installed.length ? data.models.installed.join(' · ') : '—'}
-										</p>
-									</div>
+							<div className={`min-w-0 p-2.5 ${PANEL_OUTLINE}`}>
+								<div className='mb-2 flex items-center justify-between gap-2'>
+									<h2 className='m-0 text-sm font-semibold'>
+										Agent tools ({data.tools.count})
+									</h2>
+									<button
+										type='button'
+										className={`cursor-pointer px-2 py-0.5 text-[10px] ${CONTROL_BTN}`}
+										onClick={() => setShowTools((v) => !v)}
+									>
+										{showTools ? 'Hide' : 'Show'} names
+									</button>
 								</div>
-								<div className={`p-2.5 ${PANEL_OUTLINE}`}>
-									<div className='mb-2 flex items-center justify-between gap-2'>
-										<h2 className='m-0 text-sm font-semibold'>
-											Agent tools ({data.tools.count})
-										</h2>
-										<button
-											type='button'
-											className={`cursor-pointer px-2 py-0.5 text-[10px] ${CONTROL_BTN}`}
-											onClick={() => setShowTools((v) => !v)}
-										>
-											{showTools ? 'Hide' : 'Show'} names
-										</button>
-									</div>
-									<p className='m-0 text-xs opacity-75'>
-										Tool set is selected per question (local corpora vs FINRA vs web). Chat and
-										enrich stay network-only in the service worker.
+								<p className='m-0 text-xs opacity-75'>
+									Tool set is selected per question (local corpora vs FINRA vs web). Chat and
+									enrich stay network-only in the service worker.
+								</p>
+								{showTools ? (
+									<p className='m-0 mt-2 max-h-48 overflow-y-auto break-all font-mono text-[10px] leading-relaxed opacity-80'>
+										{data.tools.names.join(' · ')}
 									</p>
-									{showTools ? (
-										<p className='m-0 mt-2 max-h-48 overflow-y-auto break-all font-mono text-[10px] leading-relaxed opacity-80'>
-											{data.tools.names.join(' · ')}
-										</p>
-									) : null}
-								</div>
+								) : null}
 							</div>
 						</section>
 					</>
