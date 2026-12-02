@@ -9,13 +9,14 @@ const renderer = new Renderer();
 
 renderer.strong = function strong(this: Renderer, { tokens }: Tokens.Strong) {
 	const inner = tokens?.length ? this.parser.parseInline(tokens) : '';
-	// Keep semantic <strong> for structure, but render at normal weight (no bold).
-	return `<strong class="font-normal text-white">${inner}</strong>`;
+	// Overview summaries: no bold emphasis — unwrap **…** to plain text.
+	return inner;
 };
 
 renderer.em = function em(this: Renderer, { tokens }: Tokens.Em) {
 	const inner = tokens?.length ? this.parser.parseInline(tokens) : '';
-	return `<em class="italic text-white/95">${inner}</em>`;
+	// Keep italics subtle; no weight bump.
+	return `<em class="font-normal not-italic text-inherit">${inner}</em>`;
 };
 
 renderer.link = function link(this: Renderer, { href, title, tokens }: Tokens.Link) {

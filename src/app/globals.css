@@ -3,9 +3,60 @@
 /* Class-based dark mode for the header toggle. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Self-hosted UI faces (public/fonts). Variable files cover the weight range. */
+@font-face {
+	font-family: 'Atkinson Hyperlegible Mono';
+	src: url('/fonts/Atkinson_Hyperlegible_Mono/AtkinsonHyperlegibleMono-VariableFont_wght.ttf') format('truetype');
+	font-weight: 200 800;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Atkinson Hyperlegible Mono';
+	src: url('/fonts/Atkinson_Hyperlegible_Mono/AtkinsonHyperlegibleMono-Italic-VariableFont_wght.ttf') format('truetype');
+	font-weight: 200 800;
+	font-style: italic;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Intel One Mono';
+	src: url('/fonts/Intel_One_Mono/IntelOneMono-VariableFont_wght.ttf') format('truetype');
+	font-weight: 200 800;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Intel One Mono';
+	src: url('/fonts/Intel_One_Mono/IntelOneMono-Italic-VariableFont_wght.ttf') format('truetype');
+	font-weight: 200 800;
+	font-style: italic;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'SUSE Mono';
+	src: url('/fonts/SUSE_Mono/SUSEMono-VariableFont_wght.ttf') format('truetype');
+	font-weight: 100 800;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'SUSE Mono';
+	src: url('/fonts/SUSE_Mono/SUSEMono-Italic-VariableFont_wght.ttf') format('truetype');
+	font-weight: 100 800;
+	font-style: italic;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Maven Pro';
+	src: url('/fonts/Maven_Pro/MavenPro-VariableFont_wght.ttf') format('truetype');
+	font-weight: 400 900;
+	font-style: normal;
+	font-display: swap;
+}
+
 @theme inline {
-	--font-sans: var(--font-geist-sans);
-	--font-mono: var(--font-spline-sans-mono);
+	--font-sans: var(--font-app);
+	--font-mono: var(--font-app);
 }
 
 /*
@@ -13,24 +64,12 @@
   (bare :root custom props were being dropped from the compiled CSS).
 */
 @layer base {
-	:root {
-		/* Profiles-matched navy (light = slightly lifted panel) */
-		--app-bg: #0a1430;
-		--app-fg: #e8eeff;
-		--app-surface: #0d1a3a;
-		--app-surface-hover: #132248;
-		--app-border: rgba(59, 130, 246, 0.4);
-		--app-muted: #a8b4cc;
-		--app-chat-user: rgba(249, 115, 22, 0.22);
-		--app-chat-assistant: rgba(232, 238, 255, 0.08);
-		--app-ask-bar-bg: rgba(10, 20, 48, 0.96);
-		--app-ask-bar-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
-		color-scheme: dark;
-	}
-
+	:root,
 	html.dark {
-		/* Profiles deep navy shell */
-		--app-bg: #050a1c;
+		/* Default UI face — Atkinson Hyperlegible Mono (overridden by font init script / picker). */
+		--font-app: 'Atkinson Hyperlegible Mono', ui-monospace, monospace;
+		/* Dark-only navy shell */
+		--app-bg: #1938ab;
 		--app-fg: #e8eeff;
 		--app-surface: #0a1228;
 		--app-surface-hover: #121c38;
@@ -46,7 +85,7 @@
 	body {
 		background-color: var(--app-bg);
 		color: var(--app-fg);
-		font-family: var(--font-spline-sans-mono), ui-monospace, monospace;
+		font-family: var(--font-app);
 		font-variant-numeric: tabular-nums;
 	}
 }
@@ -55,18 +94,20 @@
    Ollama status bar keeps its own sizes so Dashboard + Profiles match. */
 .profiles-ui {
 	font-weight: normal !important;
-	letter-spacing: 0.2px;
-	font-size: 14px;
-}
-.profiles-ui *:not(.ollama-status-bar, .ollama-status-bar *) {
-	font-weight: normal !important;
-	letter-spacing: 0.2px;
-	font-size: 14px;
+	font-size: 15px;
+	line-height: 1.45;
 }
 
+.profiles-ui *:not(.ollama-status-bar, .ollama-status-bar *) {
+	font-weight: normal !important;
+}
+
+.profiles-ui H2 {
+	font-size: 24px !important;
+}
 /* Dashboard body copy (13px). Ollama bar sits outside this wrapper. */
 .dashboard-ui {
-	font-size: 13px;
+	font-size: 14px;
 }
 
 /* Architecture ASCII diagram — keep readable at 14px despite dashboard 13px lock */
@@ -74,10 +115,35 @@
 	font-size: 14px !important;
 }
 
-/* Profile overview / timeline summary prose: no bold weight on **strong** / <b>. */
+/* Profile overview / timeline summary prose: no bold / italic emphasis. */
 .profile-summary strong,
-.profile-summary b {
-	font-weight: inherit;
+.profile-summary b,
+.profile-summary em,
+.profile-summary i {
+	font-weight: inherit !important;
+	font-style: inherit !important;
+}
+
+/*
+  Overview summary top panel — Intel One Mono Light (softer than Atkinson).
+  Triple-class + descendant beat `.profiles-ui * { font-weight: normal !important }`.
+*/
+.profiles-ui div.overview-summary-panel.overview-summary-panel,
+.profiles-ui div.overview-summary-panel.overview-summary-panel .profile-summary,
+.profiles-ui div.overview-summary-panel.overview-summary-panel .summary-md-prose {
+	font-family: 'Noto Sans Mono', ui-monospace, monospace !important;
+	font-weight: 300 !important;
+	letter-spacing: 0 !important;
+	font-size: 14px !important;
+}
+
+.profiles-ui div.overview-summary-panel.overview-summary-panel *,
+.profiles-ui div.overview-summary-panel.overview-summary-panel *::before,
+.profiles-ui div.overview-summary-panel.overview-summary-panel *::after {
+	font-family: 'Noto Sans Mono', ui-monospace, monospace !important;
+	font-weight: 300 !important;
+	letter-spacing: 0 !important;
+	font-size: 14px !important;
 }
 
 /* Assistant markdown tables: compact mono grid */
@@ -106,7 +172,7 @@
 	--term-asst: #2dd4bf;
 	--term-sys: #7dd3fc;
 	/* Overridable via --chat-term-font from chat font picker (localStorage). */
-	--term-font: var(--chat-term-font, 'IBM Plex Mono', ui-monospace, monospace);
+	--term-font: var(--chat-term-font, 'Atkinson Hyperlegible Mono', ui-monospace, monospace);
 	--term-font-weight: var(--chat-term-font-weight, 300);
 	--term-font-size: 13px;
 	--term-line-height: 1.5;
@@ -414,7 +480,7 @@
 	--term-line-strong: rgba(94, 234, 212, 0.45);
 	--term-fg: #d5dee8;
 	--term-muted: #7a8fa3;
-	--term-font: var(--chat-term-font, 'IBM Plex Mono', ui-monospace, monospace);
+	--term-font: var(--chat-term-font, 'Atkinson Hyperlegible Mono', ui-monospace, monospace);
 	--term-font-weight: var(--chat-term-font-weight, 300);
 	--term-font-size: 13px;
 	--term-line-height: 1.5;
@@ -529,7 +595,7 @@
 
 /* Live agent process block (ASCII spinner + steps while answering). */
 .chat-term-process {
-	font-family: var(--term-font, var(--font-spline-sans-mono), ui-monospace, monospace);
+	font-family: var(--term-font, var(--font-app), ui-monospace, monospace);
 	font-size: var(--term-font-size, 13px);
 	line-height: var(--term-line-height, 1.45);
 	color: var(--term-fg, #c8d7e6);
@@ -590,7 +656,7 @@
 	border: 1px solid rgba(94, 234, 212, 0.28);
 	background: rgba(2, 8, 15, 0.85);
 	padding: 0.15rem 0.45rem;
-	font-family: var(--font-spline-sans-mono), ui-monospace, monospace;
+	font-family: var(--font-app), ui-monospace, monospace;
 	font-size: 10px;
 	line-height: 1.3;
 	color: #6b8499;

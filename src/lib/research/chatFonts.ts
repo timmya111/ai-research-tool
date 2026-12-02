@@ -17,6 +17,30 @@ export type ChatFontPreset = {
 
 export const CHAT_FONT_PRESETS: readonly ChatFontPreset[] = [
 	{
+		id: 'atkinson-mono',
+		label: 'Atkinson Hyperlegible Mono (app)',
+		family: '"Atkinson Hyperlegible Mono"',
+		weight: 400,
+	},
+	{
+		id: 'intel-one-mono',
+		label: 'Intel One Mono',
+		family: '"Intel One Mono"',
+		weight: 400,
+	},
+	{
+		id: 'suse-mono',
+		label: 'SUSE Mono',
+		family: '"SUSE Mono"',
+		weight: 400,
+	},
+	{
+		id: 'maven-pro',
+		label: 'Maven Pro',
+		family: '"Maven Pro"',
+		weight: 400,
+	},
+	{
 		id: 'ibm-plex-mono',
 		label: 'IBM Plex Mono (light)',
 		family: '"IBM Plex Mono"',
@@ -45,9 +69,9 @@ export const CHAT_FONT_PRESETS: readonly ChatFontPreset[] = [
 		weight: 300,
 	},
 	{
-		id: 'spline',
-		label: 'Spline Sans Mono (app default)',
-		family: 'var(--font-spline-sans-mono)',
+		id: 'app-face',
+		label: 'Match app UI face',
+		family: 'var(--font-app)',
 		weight: 400,
 	},
 	{
@@ -58,7 +82,7 @@ export const CHAT_FONT_PRESETS: readonly ChatFontPreset[] = [
 	},
 ] as const;
 
-export const DEFAULT_CHAT_FONT_ID = 'ibm-plex-mono';
+export const DEFAULT_CHAT_FONT_ID = 'atkinson-mono';
 /** Soft amber for your prompts — distinct from assistant teal/gray. */
 export const DEFAULT_CHAT_USER_COLOR = '#f0b27a';
 

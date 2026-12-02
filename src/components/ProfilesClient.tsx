@@ -5,6 +5,7 @@ import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
 import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerView';
 
+import AppFontPicker from '@/components/AppFontPicker';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
@@ -151,19 +152,18 @@ function isFullStreetAddress(address: string | null | undefined): boolean {
 	if (raw.length < 8) return false;
 	if (/\bp\.?\s*o\.?\s*box\b/i.test(raw)) return false;
 
-	const hasStreetNumber =
-		/\b\d{1,6}[A-Za-z]?\b/.test(raw) ||
-		/^\s*(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third)\b/i.test(raw);
+	const hasStreetNumber = /\b\d{1,6}[A-Za-z]?\b/.test(raw) || /^\s*(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third)\b/i.test(raw);
 	if (!hasStreetNumber) return false;
 
 	// Road type required — suite/unit/floor alone is not enough.
 	const hasRoadType =
-		/\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|cir|circle|hwy|highway|pkwy|parkway|pl|place|ter|terrace|trl|trail|broadway|row)\b/i.test(
-			raw,
-		);
+		/\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|cir|circle|hwy|highway|pkwy|parkway|pl|place|ter|terrace|trl|trail|broadway|row)\b/i.test(raw);
 	if (!hasRoadType) return false;
 
-	const parts = raw.split(',').map((p) => p.trim()).filter(Boolean);
+	const parts = raw
+		.split(',')
+		.map((p) => p.trim())
+		.filter(Boolean);
 	// Prefer "123 Main St, City, ST"; allow a long single-line street when needed.
 	return parts.length >= 2 || raw.length >= 14;
 }
@@ -487,7 +487,7 @@ const CURRENT_ACTOR_ROW_ACTIVE = 'border-l-2 border-l-[#F97316] bg-[lab(32_45.99
 /** Selected inactive/gray row: full orange fill (not just left edge). */
 const INACTIVE_ROW_ACTIVE = 'border-l-2 border-l-[#F97316] bg-[#F97316]/40 text-[#fff7ed]';
 /** Shared very dark electric blue (main panel + left-panel chrome). */
-const CURRENT_ACTOR_PANEL_BG = 'bg-[#050a1c] text-[#e8eeff]';
+const CURRENT_ACTOR_PANEL_BG = 'bg-[#000000] text-[#e8eeff]';
 /**
  * Current employment / connection card —
  * bg lab(17 -16.7 1.95); border rgb(18 161 158 / 47%).
@@ -496,7 +496,7 @@ const EMP_CARD_CURRENT = 'rounded-md border border-[rgb(18_161_158_/0.47)] bg-[l
 /** Previous / old employment or connection card — muted zinc for contrast. */
 const EMP_CARD_PREVIOUS = 'rounded-md border border-zinc-500/40 bg-zinc-500/15 px-2.5 py-2 text-xs dark:bg-zinc-500/20';
 const EMP_CHIP_CURRENT = 'shrink-0 rounded border border-[rgb(18_161_158_/0.47)] bg-[lab(17_-16.7_1.95)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-50';
-const EMP_CHIP_PREVIOUS = 'shrink-0 rounded border border-zinc-500/35 bg-zinc-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold';
+const EMP_CHIP_PREVIOUS = 'shrink-0 rounded border border-zinc-400/50 bg-zinc-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-200';
 // lab(6 -10.8 1.47)
 /** Inactive / ended profile main panel: same border as left column. */
 const DETAIL_PANEL_OUTLINE = `border-[#1e3a8a]/50 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`;
@@ -1398,7 +1398,7 @@ function renderClickableOccupation(occupation: string, orgPeers: OccupationOrgPe
 				<button
 					type='button'
 					onClick={() => onJump(sorted[0].id)}
-					className='cursor-pointer border-0 bg-transparent p-0 text-left text-[11px] font-semibold text-[#F97316] underline'
+					className='cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] font-semibold text-[#F97316] underline'
 					title={`Open ${sorted[0].name}`}>
 					{text}
 				</button>
@@ -1417,7 +1417,7 @@ function renderClickableOccupation(occupation: string, orgPeers: OccupationOrgPe
 				key={`${hit.id}-${hit.start}-${i}`}
 				type='button'
 				onClick={() => onJump(hit.id)}
-				className='cursor-pointer border-0 bg-transparent p-0 text-[11px] font-semibold text-[#F97316] underline'
+				className='cursor-pointer border-0 bg-transparent p-0 text-[13px] font-semibold text-[#F97316] underline'
 				title={`Open ${hit.label}`}>
 				{hit.label}
 			</button>,
@@ -1507,17 +1507,31 @@ function compareOwnershipPeers(
 	return compareTreePeersByRecentYear(a, b);
 }
 
-/** FY-style business-group buckets parsed from owned_by role labels (Emerson and similar). */
-const OWNERSHIP_SEGMENT_ORDER = ['Software & Systems', 'Intelligent Devices', 'Safety & Productivity', 'Other units', 'Former / Divested'] as const;
+/** FY-style business-group buckets parsed from owned_by role labels (Emerson, Palantir, similar). */
+const OWNERSHIP_SEGMENT_ORDER = [
+	'U.S. Government & Intermediate Holdings',
+	'Software & Systems',
+	'Intelligent Devices',
+	'Safety & Productivity',
+	'International Operating Subsidiaries',
+	'Other units',
+	'Joint Ventures',
+	'Former / Divested',
+] as const;
 
 type OwnershipSegment = (typeof OWNERSHIP_SEGMENT_ORDER)[number];
 
 function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | null }): OwnershipSegment {
 	if (ownershipPeerIsFormer(peer)) return 'Former / Divested';
 	const role = String(peer.role || '');
+	if (/\bjoint\s*ventures?\b|\bJV\b/i.test(role)) return 'Joint Ventures';
+	if (/U\.?S\.?\s*Government|Intermediate Holdings?|Defense\s*&\s*Intelligence|Cleared support|holding (company|entity|co\.?)/i.test(role)) {
+		return 'U.S. Government & Intermediate Holdings';
+	}
 	if (/Software\s*&\s*Systems/i.test(role)) return 'Software & Systems';
 	if (/Intelligent\s*Devices/i.test(role)) return 'Intelligent Devices';
 	if (/Safety\s*&\s*Productivity/i.test(role)) return 'Safety & Productivity';
+	if (/International Operating|operating subsidiary/i.test(role)) return 'International Operating Subsidiaries';
 	return 'Other units';
 }
 
@@ -1923,7 +1937,7 @@ function FamilyRelativesTree({
 const PROFILE_PEER_JUMP_LINK_CLASS =
 	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-sky-600 underline decoration-sky-500/45 underline-offset-2 hover:text-sky-500 dark:text-sky-300 dark:decoration-sky-300/45 dark:hover:text-sky-100';
 const PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS =
-	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-zinc-400 underline decoration-zinc-500/50 underline-offset-2 hover:opacity-90';
+	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-zinc-200 underline decoration-zinc-400/70 underline-offset-2 hover:text-zinc-50';
 
 /** ASCII ownership tree from expanded FirmOwnershipGroup (parent root + all subsidiaries). */
 /** True when Ownership / Group has a parent and/or subsidiaries (hide solo-root shells). */
@@ -1954,11 +1968,11 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
 		return (
 			<div key={peer.id}>
-				<div className={`flex min-w-0 flex-nowrap items-baseline ${inactive && !isCurrent ? 'opacity-55' : ''}`}>
-					<span className='shrink-0 whitespace-pre text-sky-200/40'>{prefix}</span>
+				<div className={`flex min-w-0 flex-nowrap items-baseline ${inactive && !isCurrent ? 'opacity-80' : ''}`}>
+					<span className='shrink-0 whitespace-pre text-sky-200/55'>{prefix}</span>
 					<span className='min-w-0'>
 						{isCurrent ?
-							<span className={inactive ? 'font-semibold text-zinc-300' : 'font-semibold text-sky-100/90'}>{peer.name}</span>
+							<span className={inactive ? 'font-semibold text-zinc-100' : 'font-semibold text-sky-50'}>{peer.name}</span>
 						:	<button
 								type='button'
 								onClick={() => onJump(peer.id)}
@@ -1969,13 +1983,13 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 						}
 						{years ?
 							<span
-								className={`ml-1.5 whitespace-nowrap text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/45'}`}
+								className={`ml-1.5 whitespace-nowrap text-[10px] ${inactive ? 'text-zinc-300' : 'text-white/80'}`}
 								title='Parent ownership span (not unit founding year)'>
 								{years}
 							</span>
 						:	null}
 						{peer.role ?
-							<span className={`ml-1.5 text-[10px] ${inactive ? 'text-zinc-500' : 'text-sky-100/50'}`}>· {peer.role}</span>
+							<span className={`ml-1.5 text-[10px] ${inactive ? 'text-zinc-200' : 'text-white/90'}`}>· {peer.role}</span>
 						:	null}
 					</span>
 				</div>
@@ -1988,9 +2002,9 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 
 	return (
 		<div className='mt-1 min-w-0 overflow-hidden rounded border border-sky-500/20 bg-black/25 px-2.5 py-2 font-mono text-[11px] leading-snug'>
-			<div className={`mb-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 ${rootInactive ? 'opacity-55' : ''}`}>
+			<div className={`mb-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 ${rootInactive ? 'opacity-80' : ''}`}>
 				{rootIsCurrent ?
-					<span className={rootInactive ? 'min-w-0 break-words font-semibold text-zinc-400' : 'min-w-0 break-words font-semibold text-sky-100/90'}>{group.root.name}</span>
+					<span className={rootInactive ? 'min-w-0 break-words font-semibold text-zinc-100' : 'min-w-0 break-words font-semibold text-sky-50'}>{group.root.name}</span>
 				:	<button
 						type='button'
 						onClick={() => onJump(group.root.id)}
@@ -1999,7 +2013,7 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 					</button>
 				}
 				{rootYears ?
-					<span className={`shrink-0 text-[10px] ${rootInactive ? 'text-zinc-500' : 'text-sky-100/45'}`}>{rootYears}</span>
+					<span className={`shrink-0 text-[10px] ${rootInactive ? 'text-zinc-300' : 'text-white/80'}`}>{rootYears}</span>
 				:	null}
 			</div>
 			{useSegments ?
@@ -2007,7 +2021,7 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 					<div
 						key={bucket.label}
 						className={bi === 0 ? 'mt-1' : 'mt-2'}>
-						<div className='mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-200/55'>{bucket.label}</div>
+						<div className='mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-100/80'>{bucket.label}</div>
 						{renderFlat(bucket.peers)}
 					</div>
 				))
@@ -3400,6 +3414,19 @@ function isClockTimeColonSplit(label: string, value: string): boolean {
 	return /^\d{2}(?::\d{2})?(?:\s*(?:AM|PM|a\.m\.|p\.m\.))?\b/i.test(val);
 }
 
+/** True when SUMMARY_LABEL_RE split on a colon inside parentheses (e.g. "Corp (NYSE: GD) is…"). */
+function isParentheticalColonSplit(label: string, value: string): boolean {
+	const lab = String(label || '')
+		.replace(/\*\*/g, '')
+		.trim();
+	const val = String(value || '').trim();
+	if (!lab || !val) return false;
+	// Unclosed "(" in the label means the matched colon sat inside a parenthetical.
+	if (!/\([^)]*$/.test(lab)) return false;
+	// Value should close that paren soon (ticker / exchange / short code), then continue as prose.
+	return /^[^)\n]{0,24}\)/.test(val);
+}
+
 type SummaryTimelineEntry = { date: string; text: string; sourceTag?: string | null };
 type SummaryBulletEntry = { title?: string | null; text: string; href?: string | null };
 
@@ -3506,23 +3533,32 @@ function consolidateOverviewTimelines(items: SummaryBlock[]): SummaryBlock[] {
 	return cleaned;
 }
 
-/** Pull ## Timeline (+ following body until next ##) up under the lead prose so dense dossiers stay scannable. */
+/** Pull Timeline (+ following body until next ##) up under the lead prose so dense dossiers stay scannable. */
 function promoteOverviewTimeline(items: SummaryBlock[]): SummaryBlock[] {
 	let start = -1;
-	let currentH2: string | null = null;
+	let currentSection: string | null = null;
 	for (let i = 0; i < items.length; i++) {
 		const b = items[i];
-		if (b.kind === 'heading' && (b.level ?? 2) <= 2) {
-			currentH2 = b.text;
-			if (isOverviewTimelineHeading(b.text)) {
+		// Track ANY heading level so `### Timeline` / nested chronology titles are promotion anchors
+		// (level<=2-only previously left the h3 label behind while the rail moved up).
+		if (b.kind === 'heading') {
+			currentSection = b.text;
+			if (headingImpliesOverviewTimeline(b.text)) {
 				start = i;
 				break;
 			}
 			continue;
 		}
-		// Never rip dated deed/filing rails out from under a non-timeline ## section (e.g. ## Land Deeds → ### County (N)).
-		if (b.kind === 'timeline' && (!currentH2 || isOverviewTimelineHeading(currentH2))) {
+		// Never rip dated deed/filing rails out from under a non-timeline section (e.g. ## Land Deeds → ### County (N)).
+		if (b.kind === 'timeline' && (!currentSection || headingImpliesOverviewTimeline(currentSection))) {
 			start = i;
+			// If the rail is the first hit, pull a preceding Timeline heading with it.
+			if (i > 0) {
+				const prev = items[i - 1];
+				if (prev?.kind === 'heading' && headingImpliesOverviewTimeline(prev.text)) {
+					start = i - 1;
+				}
+			}
 			break;
 		}
 	}
@@ -3539,11 +3575,39 @@ function promoteOverviewTimeline(items: SummaryBlock[]): SummaryBlock[] {
 		break;
 	}
 
+	// Lead may include prose, grids, year cards, etc. — skip all of that so Timeline
+	// stays under the intro. Stop before any heading (Timeline itself or an earlier ##).
 	let insertAt = 0;
-	while (insertAt < items.length && (items[insertAt].kind === 'prose' || items[insertAt].kind === 'disclaimer')) {
-		insertAt += 1;
+	while (insertAt < start) {
+		const b = items[insertAt];
+		if (!b || b.kind === 'heading' || b.kind === 'timeline') break;
+		if (
+			b.kind === 'prose' ||
+			b.kind === 'disclaimer' ||
+			b.kind === 'grid' ||
+			b.kind === 'year' ||
+			b.kind === 'bullets' ||
+			b.kind === 'citation' ||
+			b.kind === 'table' ||
+			b.kind === 'pre'
+		) {
+			insertAt += 1;
+			continue;
+		}
+		break;
 	}
 	if (insertAt >= start) return items;
+
+	// Only move Timeline when it is buried after another ## section; otherwise keep document order.
+	let buried = false;
+	for (let i = insertAt; i < start; i++) {
+		const b = items[i];
+		if (b?.kind === 'heading' && (b.level ?? 2) <= 2 && !headingImpliesOverviewTimeline(b.text)) {
+			buried = true;
+			break;
+		}
+	}
+	if (!buried) return items;
 
 	const chunk = items.slice(start, end);
 	const without = [...items.slice(0, start), ...items.slice(end)];
@@ -3952,7 +4016,8 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 			const label = labeled[1].replace(/^\*\*|\*\*$/g, '').trim();
 			const value = labeled[2].trim().replace(/\.\s*$/, '');
 			// Keep "Born 3:15 PM…" intact — colon is a clock time, not Key: Value.
-			if (isClockTimeColonSplit(label, value)) {
+			// Keep "Corp (NYSE: GD) is…" intact — colon is inside a parenthetical, not Key: Value.
+			if (isClockTimeColonSplit(label, value) || isParentheticalColonSplit(label, value)) {
 				if (timelineEntries.length > 0) {
 					const last = timelineEntries[timelineEntries.length - 1]!;
 					const extra = line.trim();
@@ -4339,7 +4404,7 @@ function SummaryTimelineRail({
 							key={`${prefix}${year}`}
 							className='space-y-2'>
 							<div className='flex items-baseline gap-2 border-b border-white/15 px-0.5 py-1'>
-								<h4 className='m-0 text-sm font-bold tracking-wide text-[#F97316]'>{year}</h4>
+								<h4 className='m-0 text-xl font-bold tracking-wide text-[#F97316]'>{year}</h4>
 								<span className='text-[10px] opacity-60'>
 									{yearEntries.length} {yearEntries.length === 1 ? 'entry' : 'entries'}
 									{dateGroups.length !== yearEntries.length ? ` · ${dateGroups.length} dates` : ''}
@@ -4361,7 +4426,7 @@ function SummaryTimelineRail({
 											className='relative pb-3.5 last:pb-1'>
 											<span
 												aria-hidden
-												className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[#0b1220]'
+												className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[#000000]'
 											/>
 											{group.label || sourceTags.length > 0 ?
 												<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
@@ -4448,7 +4513,7 @@ function SummaryTimelineRail({
 								<span className='rounded border border-white/20 px-1 py-0.5 text-[10px] opacity-70'>{chapter.span.sourceTag}</span>
 							:	null}
 						</div>
-						<span className='rounded border border-[#F97316]/35 bg-[#F97316]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#FDBA74]'>
+						<span className='rounded border border-[#F97316]/35 bg-[#F97316]/10 px-1.5 py-0.5 text-[10px] font-semibold'>
 							{chapter.totalNestedCount} {chapter.totalNestedCount === 1 ? 'milestone' : 'milestones'}
 						</span>
 					</div>
@@ -4479,10 +4544,10 @@ function SummaryTimelineRail({
 								className='relative pb-3 last:pb-1'>
 								<span
 									aria-hidden
-									className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[#0b1220]'
+									className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[#000000]'
 								/>
 								<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
-									<span className='font-mono font-semibold text-[#FDBA74]'>{node.label}</span>
+									<span className='font-mono font-semibold'>{node.label}</span>
 									{sourceTags.map((tag) => (
 										<span
 											key={tag}
@@ -4593,7 +4658,7 @@ function SummaryOutlineRail({
 						className='relative pb-3 last:pb-1'>
 						<span
 							aria-hidden
-							className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[#0b1220]'
+							className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[#000000]'
 						/>
 						{label ?
 							labelLink && onOpenProfile ?
@@ -4604,7 +4669,7 @@ function SummaryOutlineRail({
 									className='cursor-pointer text-left text-[11px] font-semibold leading-snug text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-100'>
 									{label}
 								</button>
-							:	<div className='text-[11px] font-semibold leading-snug text-[#FDBA74]'>
+							:	<div className='text-[11px] font-semibold leading-snug'>
 									<SummaryMarkdown
 										text={label}
 										inline
@@ -4618,7 +4683,7 @@ function SummaryOutlineRail({
 								target='_blank'
 								rel='noreferrer'
 								title={href}
-								className='mt-0.5 block break-all text-[11px] text-sky-300 underline'>
+								className='mt-0.5 block break-all text-[13px] text-sky-300 underline'>
 								{truncateDisplayUrl(textIsUrl ? entry.text : href)}
 							</a>
 						: fullTextLink && onOpenProfile ?
@@ -4874,11 +4939,7 @@ function ProfileSummaryText({
 			return (
 				<h3
 					key={`h-${idx}`}
-					className={
-						isSub ?
-							'm-0 pt-1 text-[10px] font-semibold uppercase tracking-wide text-[#FDBA74]/80'
-						:	'm-0 border-b border-white/10 pb-1 text-[11px] font-semibold uppercase tracking-wide text-[#FDBA74]'
-					}>
+					className={isSub ? 'm-0 pt-1 text-[10px] font-semibold uppercase tracking-wide ' : 'm-0 border-b border-white/10 pb-1 text-[11px] font-semibold uppercase tracking-wide'}>
 					{block.text}
 				</h3>
 			);
@@ -4947,7 +5008,7 @@ function ProfileSummaryText({
 									{block.headers.map((h, hi) => (
 										<th
 											key={hi}
-											className='px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#FDBA74]/90'>
+											className='px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide'>
 											<SummaryMarkdown
 												text={h}
 												inline
@@ -5092,7 +5153,7 @@ function ProfileSummaryText({
 	};
 
 	return (
-		<div className='mt-2 w-full min-w-0 rounded-lg border border-white/15 bg-[#0b1220] p-3 text-xs leading-relaxed text-white shadow-sm'>
+		<div className='overview-summary-panel mt-2 w-full min-w-0 rounded-lg border border-white/15 bg-[#000000] p-3 text-xs leading-relaxed text-white shadow-sm'>
 			<div className='space-y-3'>
 				{leadBlocks.map((block, idx) => renderBlock(block, `lead-${idx}`))}
 				{sections.map((section, sIdx) => {
@@ -5113,7 +5174,7 @@ function ProfileSummaryText({
 						<details
 							key={`sec-${sIdx}`}
 							className='rounded border border-white/10 bg-white/[0.03] px-2.5 py-1.5'>
-							<summary className='cursor-pointer list-none text-[11px] font-semibold uppercase tracking-wide text-[#FDBA74] marker:content-none [&::-webkit-details-marker]:hidden'>
+							<summary className='cursor-pointer list-none text-[11px] font-semibold uppercase tracking-wide marker:content-none [&::-webkit-details-marker]:hidden'>
 								<span className='inline-flex items-center gap-1.5'>
 									<span className='opacity-70'>▸</span>
 									{title}
@@ -8540,9 +8601,7 @@ export default function ProfilesClient({
 									profile: nextView === 'profile' ? detail?.profile.slug || selectedId : null,
 								});
 							}}
-							className={`cursor-pointer ${TOP_CHROME_BTN} ${
-								mainView === 'alignments' ? '!border-[#F97316] !bg-[#F97316] !text-white' : ''
-							}`}>
+							className={`cursor-pointer ${TOP_CHROME_BTN} ${mainView === 'alignments' ? '!border-[#F97316] !bg-[#F97316] !text-white' : ''}`}>
 							{mainView === 'alignments' ? 'Back to Profiles' : `Alignment Triage (${stats?.alignmentsByStatus?.proposed ?? 0})`}
 						</button>
 						<button
@@ -8558,6 +8617,7 @@ export default function ProfilesClient({
 							className={TOP_CHROME_PRIMARY_BTN}>
 							{syncing ? 'Syncing & Aligning…' : 'Sync & Align All Data'}
 						</button>
+						<AppFontPicker />
 						<form
 							className='flex h-8 min-w-[14rem] max-w-md flex-1 items-center gap-1.5 sm:min-w-[18rem]'
 							onSubmit={(e) => {
@@ -9589,7 +9649,7 @@ export default function ProfilesClient({
 																className='w-[11.5rem] rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px]'
 															/>
 														</span>
-													:	<span className='inline-flex flex-wrap items-center gap-1.5 text-[11px] opacity-70'>
+													:	<span className='inline-flex flex-wrap items-center gap-1.5'>
 															{detail.profile.startDate || detail.profile.endDate ?
 																<span className='inline-flex flex-wrap items-center gap-1'>
 																	{detail.profile.startDate ?
@@ -12608,7 +12668,7 @@ export default function ProfilesClient({
 																							</a>
 																						:	null}
 																					</div>
-																					<span className='rounded border border-[#F97316]/35 bg-[#F97316]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#F97316] dark:text-[#FDBA74]'>
+																					<span className='rounded border border-[#F97316]/35 bg-[#F97316]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#F97316] '>
 																						{chapter.totalNestedCount} {chapter.totalNestedCount === 1 ? 'milestone' : 'milestones'}
 																					</span>
 																				</div>
@@ -12642,7 +12702,7 @@ export default function ProfilesClient({
 																								className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-[#F97316] bg-[var(--app-surface)]'
 																							/>
 																							<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
-																								<span className='font-mono font-semibold text-[#F97316] dark:text-[#FDBA74]'>{node.label}</span>
+																								<span className='font-mono font-semibold text-[#F97316] '>{node.label}</span>
 																								{node.entries.length <= 1 ?
 																									geos.map((geo) => (
 																										<span
