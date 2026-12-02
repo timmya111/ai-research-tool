@@ -51,11 +51,22 @@
 	}
 }
 
-/* Profiles UI: no bold / semibold text anywhere on the page (chrome + dossier). */
-.profiles-ui,
-.profiles-ui * {
+/* Profiles UI: no bold / semibold text anywhere on the page (chrome + dossier).
+   Ollama status bar keeps its own sizes so Dashboard + Profiles match. */
+.profiles-ui {
 	font-weight: normal !important;
 	letter-spacing: 0.2px;
+	font-size: 14px;
+}
+.profiles-ui *:not(.ollama-status-bar, .ollama-status-bar *) {
+	font-weight: normal !important;
+	letter-spacing: 0.2px;
+	font-size: 14px;
+}
+
+/* Dashboard body copy (13px). Ollama bar sits outside this wrapper. */
+.dashboard-ui {
+	font-size: 13px;
 }
 
 /* Profile overview / timeline summary prose: no bold weight on **strong** / <b>. */

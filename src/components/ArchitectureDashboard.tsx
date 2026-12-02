@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
-import { openAppPopup } from '@/lib/research/openAppPopup';
+import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
 import {
 	CONTROL_BTN,
 	INNER_SURFACE,
@@ -12,6 +12,8 @@ import {
 	PANEL_DIVIDER,
 	PANEL_OUTLINE,
 	PRIMARY_BTN,
+	TOP_CHROME_BTN,
+	TOP_CHROME_PRIMARY_BTN,
 } from '@/lib/research/uiTheme';
 
 type Knob = {
@@ -172,51 +174,47 @@ export default function ArchitectureDashboard() {
 
 	return (
 		<div className={`min-h-dvh ${PANEL_BG}`}>
-			<main className='mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 pb-16'>
-				<header className='flex flex-wrap items-start justify-between gap-3'>
-					<div>
-						<p className='m-0 text-[12px] opacity-70'>local only · architecture & performance</p>
-						<h1 className='my-1 text-[22px] font-semibold tracking-tight'>App Dashboard</h1>
-						<p className='m-0 max-w-3xl text-xs leading-relaxed opacity-80'>
-							Workflow map, live Ollama/sidecar health, and env knobs that change routing,
-							VRAM, and retrieval — without editing chat or enrich paths.
-						</p>
-					</div>
+			<main className='mx-auto flex w-full max-w-[1600px] flex-col overflow-hidden px-4 py-5 pb-8'>
+				{/* Top Header — action row only (matches Profiles) */}
+				<header className='mb-4 shrink-0'>
 					<div className='flex flex-wrap items-center gap-2'>
 						{data?.surfaces
 							.filter((s) => s.href !== '/dashboard')
 							.map((s) =>
-							s.href === '/chat' || s.label === 'AI Chat' ? (
-								<button
-									key={s.href}
-									type='button'
-									title={s.note || 'Open AI Chat in a resizable popup window'}
-									onClick={() => {
-										openAppPopup('/chat?popup=1', 'ai-research-chat', { scrollbars: false });
-									}}
-									className={`cursor-pointer px-2.5 py-1 text-xs font-semibold ${CONTROL_BTN}`}
-								>
-									{s.label}
-								</button>
-							) : (
-								<Link
-									key={s.href}
-									href={s.href}
-									className={`px-2.5 py-1 text-xs font-semibold no-underline ${CONTROL_BTN}`}
-									title={s.note}
-								>
-									{s.label}
-								</Link>
-							),
-						)}
+								s.href === '/chat' || s.label === 'AI Chat' ? (
+									<button
+										key={s.href}
+										type='button'
+										title={s.note || 'Open AI Chat in a resizable popup window'}
+										onClick={() => {
+											openAppPopup('/chat?popup=1', 'ai-research-chat', {
+												width: AI_CHAT_POPUP_WIDTH,
+												scrollbars: false,
+											});
+										}}
+										className={`cursor-pointer ${TOP_CHROME_BTN}`}
+									>
+										{s.label}
+									</button>
+								) : (
+									<Link
+										key={s.href}
+										href={s.href}
+										className={TOP_CHROME_BTN}
+										title={s.note}
+									>
+										{s.label}
+									</Link>
+								),
+							)}
 						<button
 							type='button'
 							onClick={() => void load()}
-							className={`cursor-pointer px-2.5 py-1 text-xs ${PRIMARY_BTN}`}
+							className={TOP_CHROME_PRIMARY_BTN}
 						>
 							Refresh
 						</button>
-						<label className='flex cursor-pointer items-center gap-1.5 text-[11px] opacity-80'>
+						<label className={`cursor-pointer gap-1.5 ${TOP_CHROME_BTN}`}>
 							<input
 								type='checkbox'
 								checked={autoRefresh}
@@ -227,10 +225,12 @@ export default function ArchitectureDashboard() {
 					</div>
 				</header>
 
+				{/* Shared Ollama bar — outside dashboard font lock so it matches Profiles */}
 				<div className='shrink-0'>
 					<OllamaStatusBar />
 				</div>
 
+				<div className='dashboard-ui flex min-w-0 flex-col gap-3 text-[13px] [&_*:not(pre):not(code)]:text-[13px]'>
 				{error ? (
 					<div className='rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-100'>
 						{error}
@@ -243,14 +243,14 @@ export default function ArchitectureDashboard() {
 				{data ? (
 					<>
 						{/* Live health */}
-						<section className={`p-3 ${PANEL_OUTLINE}`}>
+						<section className={`p-2.5 ${PANEL_OUTLINE}`}>
 							<div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
 								<h2 className='m-0 text-sm font-semibold'>Live health</h2>
 								<span className='text-[10px] opacity-60'>
 									checked {new Date(data.checkedAt).toLocaleTimeString()}
 								</span>
 							</div>
-							<div className='grid gap-2 sm:grid-cols-2 lg:grid-cols-4'>
+							<div className='grid gap-2 sm:grid-cols-2 xl:grid-cols-4'>
 								<div className={`p-2.5 text-xs ${INNER_SURFACE}`}>
 									<div className='mb-1 flex items-center gap-1.5 font-semibold'>
 										<StatusDot ok={data.live.ollama.ok} />
@@ -331,91 +331,91 @@ export default function ArchitectureDashboard() {
 							</div>
 						</section>
 
-						{/* Active work */}
-						<section className={`p-3 ${PANEL_OUTLINE}`}>
-							<h2 className='mb-2 mt-0 text-sm font-semibold'>Active work (Ollama activity)</h2>
-							{!data.live.activity.activeWork &&
-							!(data.live.activity.inAppTasks?.length > 0) &&
-							!(data.live.activity.workers?.some((w) => w.alive)) ? (
-								<p className={`m-0 px-2.5 py-2 text-xs opacity-70 ${NOTICE_STRIP}`}>
-									Idle — ask a question or run enrich to see step progress here.
-								</p>
-							) : (
-								<div className='grid gap-2 lg:grid-cols-2'>
-									<div>
-										<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
-											In-app tasks
-										</h3>
-										<ul className='m-0 list-none space-y-1.5 p-0'>
-											{(data.live.activity.inAppTasks || []).map((t) => (
-												<li key={t.id} className={`px-2.5 py-2 text-xs ${INNER_SURFACE}`}>
-													<div className='font-semibold'>{t.title}</div>
-													<div className='mt-0.5 opacity-80'>
-														{t.stepNumber != null && t.totalSteps != null
-															? `Step ${t.stepNumber}/${t.totalSteps}: `
-															: null}
-														{t.step}
-													</div>
-													<div className='mt-0.5 text-[10px] opacity-60'>
-														{t.kind}
-														{t.model ? ` · ${t.model}` : ''}
-													</div>
-												</li>
-											))}
-											{(data.live.activity.inAppTasks || []).length === 0 ? (
-												<li className='text-[11px] opacity-60'>No chat/enrich tasks</li>
-											) : null}
-										</ul>
-									</div>
-									<div>
-										<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
-											Loaded models · workers
-										</h3>
-										<ul className='m-0 mb-2 list-none space-y-1 p-0'>
-											{(data.live.activity.loadedModels || []).map((m) => (
-												<li key={m.name} className={`px-2 py-1.5 text-[11px] ${INNER_SURFACE}`}>
-													<code>{m.name}</code>
-													{m.sizeVramGb != null ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
-													{m.parameterSize ? ` · ${m.parameterSize}` : ''}
-												</li>
-											))}
-											{(data.live.activity.loadedModels || []).length === 0 ? (
-												<li className='text-[11px] opacity-60'>No models reported loaded</li>
-											) : null}
-										</ul>
-										<ul className='m-0 list-none space-y-1.5 p-0'>
-											{(data.live.activity.workers || [])
-												.filter((w) => w.alive)
-												.map((w) => (
-													<li key={w.id} className={`px-2.5 py-2 text-xs ${INNER_SURFACE}`}>
-														<div className='font-semibold'>{w.label}</div>
-														<div className='opacity-80'>
-															{w.step}
-															{w.currentItem ? ` — ${w.currentItem}` : ''}
+						{/* Architecture + Active work side-by-side on wide screens */}
+						<section className='grid gap-3 lg:grid-cols-2'>
+							<div className={`min-w-0 p-2.5 ${PANEL_OUTLINE}`}>
+								<h2 className='mb-2 mt-0 text-sm font-semibold'>Architecture</h2>
+								<pre className='m-0 max-w-full overflow-x-auto whitespace-pre rounded-md border border-[#1e3a8a]/40 bg-[#040812] p-2.5 font-mono !text-[10px] leading-snug text-[#c7d2fe]'>
+									{data.architectureAscii}
+								</pre>
+							</div>
+							<div className={`min-w-0 p-2.5 ${PANEL_OUTLINE}`}>
+								<h2 className='mb-2 mt-0 text-sm font-semibold'>Active work (Ollama activity)</h2>
+								{!data.live.activity.activeWork &&
+								!(data.live.activity.inAppTasks?.length > 0) &&
+								!(data.live.activity.workers?.some((w) => w.alive)) ? (
+									<p className={`m-0 px-2.5 py-2 text-xs opacity-70 ${NOTICE_STRIP}`}>
+										Idle — ask a question or run enrich to see step progress here.
+									</p>
+								) : (
+									<div className='grid gap-2 sm:grid-cols-2'>
+										<div>
+											<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
+												In-app tasks
+											</h3>
+											<ul className='m-0 list-none space-y-1.5 p-0'>
+												{(data.live.activity.inAppTasks || []).map((t) => (
+													<li key={t.id} className={`px-2.5 py-2 text-xs ${INNER_SURFACE}`}>
+														<div className='font-semibold'>{t.title}</div>
+														<div className='mt-0.5 opacity-80'>
+															{t.stepNumber != null && t.totalSteps != null
+																? `Step ${t.stepNumber}/${t.totalSteps}: `
+																: null}
+															{t.step}
 														</div>
 														<div className='mt-0.5 text-[10px] opacity-60'>
-															{w.enrichedTotal}/{w.total}
-															{w.ratePerMin != null ? ` · ${w.ratePerMin.toFixed(1)}/min` : ''}
-															{w.etaHours != null ? ` · ETA ${w.etaHours.toFixed(1)}h` : ''}
+															{t.kind}
+															{t.model ? ` · ${t.model}` : ''}
 														</div>
 													</li>
 												))}
-										</ul>
+												{(data.live.activity.inAppTasks || []).length === 0 ? (
+													<li className='text-[11px] opacity-60'>No chat/enrich tasks</li>
+												) : null}
+											</ul>
+										</div>
+										<div>
+											<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
+												Loaded models · workers
+											</h3>
+											<ul className='m-0 mb-2 list-none space-y-1 p-0'>
+												{(data.live.activity.loadedModels || []).map((m) => (
+													<li key={m.name} className={`px-2 py-1.5 text-[11px] ${INNER_SURFACE}`}>
+														<code>{m.name}</code>
+														{m.sizeVramGb != null ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
+														{m.parameterSize ? ` · ${m.parameterSize}` : ''}
+													</li>
+												))}
+												{(data.live.activity.loadedModels || []).length === 0 ? (
+													<li className='text-[11px] opacity-60'>No models reported loaded</li>
+												) : null}
+											</ul>
+											<ul className='m-0 list-none space-y-1.5 p-0'>
+												{(data.live.activity.workers || [])
+													.filter((w) => w.alive)
+													.map((w) => (
+														<li key={w.id} className={`px-2.5 py-2 text-xs ${INNER_SURFACE}`}>
+															<div className='font-semibold'>{w.label}</div>
+															<div className='opacity-80'>
+																{w.step}
+																{w.currentItem ? ` — ${w.currentItem}` : ''}
+															</div>
+															<div className='mt-0.5 text-[10px] opacity-60'>
+																{w.enrichedTotal}/{w.total}
+																{w.ratePerMin != null ? ` · ${w.ratePerMin.toFixed(1)}/min` : ''}
+																{w.etaHours != null ? ` · ETA ${w.etaHours.toFixed(1)}h` : ''}
+															</div>
+														</li>
+													))}
+											</ul>
+										</div>
 									</div>
-								</div>
-							)}
+								)}
+							</div>
 						</section>
 
-						{/* ASCII architecture */}
-						<section className={`p-3 ${PANEL_OUTLINE}`}>
-							<h2 className='mb-2 mt-0 text-sm font-semibold'>Architecture</h2>
-							<pre className='m-0 overflow-x-auto whitespace-pre rounded-md border border-[#1e3a8a]/40 bg-[#040812] p-3 text-[10px] leading-snug text-[#c7d2fe] sm:text-[11px]'>
-								{data.architectureAscii}
-							</pre>
-						</section>
-
-						{/* Pipeline steps */}
-						<section className={`p-3 ${PANEL_OUTLINE}`}>
+						{/* Pipeline steps — multi-column on wide screens */}
+						<section className={`p-2.5 ${PANEL_OUTLINE}`}>
 							<div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
 								<h2 className='m-0 text-sm font-semibold'>Workflow steps</h2>
 								<div className='flex flex-wrap gap-1'>
@@ -433,9 +433,9 @@ export default function ArchitectureDashboard() {
 									))}
 								</div>
 							</div>
-							<ol className='m-0 list-none space-y-2 p-0'>
+							<ol className='m-0 grid list-none gap-2 p-0 sm:grid-cols-2 xl:grid-cols-3'>
 								{steps.map((s, i) => (
-									<li key={s.id} className={`px-3 py-2.5 ${INNER_SURFACE}`}>
+									<li key={s.id} className={`px-2.5 py-2 ${INNER_SURFACE}`}>
 										<div className='flex flex-wrap items-center gap-2'>
 											<span className='text-[10px] font-semibold opacity-50'>{i + 1}</span>
 											<span
@@ -445,7 +445,7 @@ export default function ArchitectureDashboard() {
 											</span>
 											<span className='text-xs font-semibold'>{s.title}</span>
 										</div>
-										<p className='mb-0 mt-1 text-xs leading-relaxed opacity-85'>{s.detail}</p>
+										<p className='mb-0 mt-1 text-xs leading-snug opacity-85'>{s.detail}</p>
 										<p className='mb-0 mt-1 font-mono text-[10px] opacity-55'>{s.codePath}</p>
 										{s.perfNote ? (
 											<p className='mb-0 mt-1 text-[11px] text-[#FDBA74]'>{s.perfNote}</p>
@@ -455,111 +455,112 @@ export default function ArchitectureDashboard() {
 							</ol>
 						</section>
 
-						{/* Config knobs */}
-						<section className={`p-3 ${PANEL_OUTLINE}`}>
-							<h2 className='mb-1 mt-0 text-sm font-semibold'>Configuration knobs</h2>
-							<p className='mb-3 mt-0 text-[11px] opacity-70'>
-								Effective values from the running server process. Orange badge = changes Ollama
-								load / VRAM behavior. Set in shell env before <code>next dev</code> / process
-								manager — this page is read-only.
-							</p>
-							<div className='overflow-x-auto'>
-								<table className='w-full min-w-[40rem] border-collapse text-left text-xs'>
-									<thead>
-										<tr className={`border-b ${PANEL_DIVIDER}`}>
-											<th className='py-1.5 pr-2 font-semibold'>Env</th>
-											<th className='py-1.5 pr-2 font-semibold'>Effective</th>
-											<th className='py-1.5 pr-2 font-semibold'>Default / notes</th>
-											<th className='py-1.5 font-semibold'>Affects</th>
-										</tr>
-									</thead>
-									<tbody>
-										{data.knobs.map((k) => (
-											<tr key={k.env} className={`border-b ${PANEL_DIVIDER} align-top`}>
-												<td className='py-2 pr-2'>
-													<code className='text-[10px]'>{k.env}</code>
-													{k.ollamaSensitive ? (
-														<span className='ml-1 rounded border border-[#F97316]/50 bg-[#F97316]/15 px-1 text-[9px] font-semibold text-[#FFEDD5]'>
-															Ollama
-														</span>
-													) : null}
-													{k.configured != null ? (
-														<div className='mt-0.5 text-[10px] opacity-50'>set in env</div>
-													) : (
-														<div className='mt-0.5 text-[10px] opacity-40'>using default</div>
-													)}
-												</td>
-												<td className='py-2 pr-2'>
-													<code className='break-all text-[10px] text-[#93c5fd]'>{k.effective}</code>
-												</td>
-												<td className='py-2 pr-2 opacity-80'>
-													<div>{k.summary}</div>
-													<div className='mt-0.5 text-[10px] opacity-55'>default {k.defaultValue}</div>
-												</td>
-												<td className='py-2 opacity-75'>{k.affects}</td>
+						{/* Config knobs + model prefs row */}
+						<section className='grid gap-3 lg:grid-cols-2'>
+							<div className={`min-w-0 p-2.5 ${PANEL_OUTLINE}`}>
+								<h2 className='mb-1 mt-0 text-sm font-semibold'>Configuration knobs</h2>
+								<p className='mb-2 mt-0 text-[11px] opacity-70'>
+									Effective values from the running server process. Orange badge = changes Ollama
+									load / VRAM behavior. Set in shell env before <code>next dev</code> / process
+									manager — this page is read-only.
+								</p>
+								<div className='overflow-x-auto'>
+									<table className='w-full min-w-[36rem] border-collapse text-left text-xs'>
+										<thead>
+											<tr className={`border-b ${PANEL_DIVIDER}`}>
+												<th className='py-1 pr-2 font-semibold'>Env</th>
+												<th className='py-1 pr-2 font-semibold'>Effective</th>
+												<th className='py-1 pr-2 font-semibold'>Default / notes</th>
+												<th className='py-1 font-semibold'>Affects</th>
 											</tr>
-										))}
-									</tbody>
-								</table>
+										</thead>
+										<tbody>
+											{data.knobs.map((k) => (
+												<tr key={k.env} className={`border-b ${PANEL_DIVIDER} align-top`}>
+													<td className='py-1.5 pr-2'>
+														<code className='text-[10px]'>{k.env}</code>
+														{k.ollamaSensitive ? (
+															<span className='ml-1 rounded border border-[#F97316]/50 bg-[#F97316]/15 px-1 text-[9px] font-semibold text-[#FFEDD5]'>
+																Ollama
+															</span>
+														) : null}
+														{k.configured != null ? (
+															<div className='mt-0.5 text-[10px] opacity-50'>set in env</div>
+														) : (
+															<div className='mt-0.5 text-[10px] opacity-40'>using default</div>
+														)}
+													</td>
+													<td className='py-1.5 pr-2'>
+														<code className='break-all text-[10px] text-[#93c5fd]'>{k.effective}</code>
+													</td>
+													<td className='py-1.5 pr-2 opacity-80'>
+														<div>{k.summary}</div>
+														<div className='mt-0.5 text-[10px] opacity-55'>default {k.defaultValue}</div>
+													</td>
+													<td className='py-1.5 opacity-75'>{k.affects}</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+								</div>
 							</div>
-						</section>
-
-						{/* Model prefs + tools */}
-						<section className={`grid gap-3 lg:grid-cols-2`}>
-							<div className={`p-3 ${PANEL_OUTLINE}`}>
-								<h2 className='mb-2 mt-0 text-sm font-semibold'>Model preference lists</h2>
-								{(
-									[
-										['Default', [data.models.defaultResearch]],
-										['Chat', data.models.preferredChat],
-										['Tools', data.models.preferredTools],
-										['Reason', data.models.preferredReason],
-										['Router', data.models.preferredRouter],
-										['Fact-check', data.models.preferredFactcheck],
-									] as const
-								).map(([label, list]) => (
-									<div key={label} className='mb-2'>
-										<div className='text-[10px] font-semibold uppercase opacity-60'>{label}</div>
-										<p className='m-0 break-all font-mono text-[10px] leading-relaxed opacity-85'>
-											{list.join(' · ')}
+							<div className='grid min-w-0 gap-3'>
+								<div className={`p-2.5 ${PANEL_OUTLINE}`}>
+									<h2 className='mb-2 mt-0 text-sm font-semibold'>Model preference lists</h2>
+									{(
+										[
+											['Default', [data.models.defaultResearch]],
+											['Chat', data.models.preferredChat],
+											['Tools', data.models.preferredTools],
+											['Reason', data.models.preferredReason],
+											['Router', data.models.preferredRouter],
+											['Fact-check', data.models.preferredFactcheck],
+										] as const
+									).map(([label, list]) => (
+										<div key={label} className='mb-1.5'>
+											<div className='text-[10px] font-semibold uppercase opacity-60'>{label}</div>
+											<p className='m-0 break-all font-mono text-[10px] leading-snug opacity-85'>
+												{list.join(' · ')}
+											</p>
+										</div>
+									))}
+									<div className={`mt-2 border-t pt-2 ${PANEL_DIVIDER}`}>
+										<div className='text-[10px] font-semibold uppercase opacity-60'>
+											Installed ({data.models.installed.length})
+										</div>
+										<p className='m-0 mt-1 max-h-24 overflow-y-auto break-all font-mono text-[10px] opacity-70'>
+											{data.models.installed.length ? data.models.installed.join(' · ') : '—'}
 										</p>
 									</div>
-								))}
-								<div className={`mt-2 border-t pt-2 ${PANEL_DIVIDER}`}>
-									<div className='text-[10px] font-semibold uppercase opacity-60'>
-										Installed ({data.models.installed.length})
+								</div>
+								<div className={`p-2.5 ${PANEL_OUTLINE}`}>
+									<div className='mb-2 flex items-center justify-between gap-2'>
+										<h2 className='m-0 text-sm font-semibold'>
+											Agent tools ({data.tools.count})
+										</h2>
+										<button
+											type='button'
+											className={`cursor-pointer px-2 py-0.5 text-[10px] ${CONTROL_BTN}`}
+											onClick={() => setShowTools((v) => !v)}
+										>
+											{showTools ? 'Hide' : 'Show'} names
+										</button>
 									</div>
-									<p className='m-0 mt-1 max-h-28 overflow-y-auto break-all font-mono text-[10px] opacity-70'>
-										{data.models.installed.length ? data.models.installed.join(' · ') : '—'}
+									<p className='m-0 text-xs opacity-75'>
+										Tool set is selected per question (local corpora vs FINRA vs web). Chat and
+										enrich stay network-only in the service worker.
 									</p>
+									{showTools ? (
+										<p className='m-0 mt-2 max-h-48 overflow-y-auto break-all font-mono text-[10px] leading-relaxed opacity-80'>
+											{data.tools.names.join(' · ')}
+										</p>
+									) : null}
 								</div>
-							</div>
-							<div className={`p-3 ${PANEL_OUTLINE}`}>
-								<div className='mb-2 flex items-center justify-between gap-2'>
-									<h2 className='m-0 text-sm font-semibold'>
-										Agent tools ({data.tools.count})
-									</h2>
-									<button
-										type='button'
-										className={`cursor-pointer px-2 py-0.5 text-[10px] ${CONTROL_BTN}`}
-										onClick={() => setShowTools((v) => !v)}
-									>
-										{showTools ? 'Hide' : 'Show'} names
-									</button>
-								</div>
-								<p className='m-0 text-xs opacity-75'>
-									Tool set is selected per question (local corpora vs FINRA vs web). Chat and
-									enrich stay network-only in the service worker.
-								</p>
-								{showTools ? (
-									<p className='m-0 mt-2 max-h-64 overflow-y-auto break-all font-mono text-[10px] leading-relaxed opacity-80'>
-										{data.tools.names.join(' · ')}
-									</p>
-								) : null}
 							</div>
 						</section>
 					</>
 				) : null}
+				</div>
 			</main>
 		</div>
 	);

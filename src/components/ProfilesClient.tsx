@@ -279,10 +279,7 @@ function firmHasActiveFinraScope(p: Pick<Profile, 'metadata' | 'hasActiveFinraSc
 }
 
 /** True when the firm/person card carries a FINRA CRD (metadata or identifier). */
-function firmOrPersonHasFinraCrd(
-	metadata: Record<string, unknown> | null | undefined,
-	identifiers?: Array<{ scheme: string; value: string }> | null,
-): boolean {
+function firmOrPersonHasFinraCrd(metadata: Record<string, unknown> | null | undefined, identifiers?: Array<{ scheme: string; value: string }> | null): boolean {
 	return Boolean(resolveProfileFinraCrd('firm', metadata, identifiers));
 }
 
@@ -395,13 +392,7 @@ function isCurrentPersonOrFirm(
 	if (profileHasEnded(p)) return false;
 	if (p.profileType === 'person') return !personHasInactiveFinraSecScopes(p);
 	if (p.profileType === 'firm') {
-		if (
-			profileHasStartDate(p) ||
-			firmHasLiveSourceUrl(p, identifiers) ||
-			firmHasActiveFinraScope(p) ||
-			firmHasActiveTicker(p, identifiers) ||
-			firmHasRecentActivity(p)
-		) {
+		if (profileHasStartDate(p) || firmHasLiveSourceUrl(p, identifiers) || firmHasActiveFinraScope(p) || firmHasActiveTicker(p, identifiers) || firmHasRecentActivity(p)) {
 			return true;
 		}
 		// FINRA/SEC CRD firms get the same mint Firm badge as Truist even before
@@ -1174,11 +1165,7 @@ function specificFirmStatusLabel(firmStatus: unknown): string {
 	const raw = String(firmStatus || '').trim();
 	if (!raw) return '';
 	const compact = raw.replace(/[^a-z0-9]+/gi, '').toLowerCase();
-	if (
-		/^(terminated|barred|banned|expelled|revoked|suspended|cancelled|canceled|withdrawn|denied|defunct|dissolved|closed)$/.test(
-			compact,
-		)
-	) {
+	if (/^(terminated|barred|banned|expelled|revoked|suspended|cancelled|canceled|withdrawn|denied|defunct|dissolved|closed)$/.test(compact)) {
 		return raw.replace(/\s+/g, ' ').toUpperCase();
 	}
 	return '';
@@ -1221,8 +1208,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 	// Target chrome (U.S. Bancorp Advisors / Timothy Register): FINRA: ACTIVE|INACTIVE|
 	// TERMINATED|BARRED + SEC: … Never invent ACTIVE. Bare FINRA presence only for CRD
 	// stubs with no BC scope and no IA scope yet (IA-only firms show SEC: … alone).
-	const firmStatusChip =
-		opts.profileType === 'firm' ? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus) : bcScope;
+	const firmStatusChip = opts.profileType === 'firm' ? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus) : bcScope;
 	if (firmStatusChip) {
 		const inactive = scopeLooksInactive(firmStatusChip);
 		tags.push({
@@ -1260,11 +1246,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 	}
 
 	// CRD-only stub (no BC/status chip, no IA scope/presence): emerald FINRA presence.
-	if (
-		!firmStatusChip &&
-		!(iaScope && iaScope !== 'NOT IN SCOPE') &&
-		!(meta.iaSecNumber != null && String(meta.iaSecNumber).trim())
-	) {
+	if (!firmStatusChip && !(iaScope && iaScope !== 'NOT IN SCOPE') && !(meta.iaSecNumber != null && String(meta.iaSecNumber).trim())) {
 		tags.push({
 			kind: 'role',
 			label: 'FINRA',
@@ -2204,11 +2186,18 @@ function ProfileDate({
 }) {
 	const p = String(precision || '').toLowerCase();
 	const trimmed =
-		p === 'year' ? String(iso || '').trim().slice(0, 4)
+		p === 'year' ?
+			String(iso || '')
+				.trim()
+				.slice(0, 4)
 		: p === 'month' ?
 			String(iso || '').trim().length >= 7 ?
-				String(iso || '').trim().slice(0, 7)
-			:	String(iso || '').trim().slice(0, 4)
+				String(iso || '')
+					.trim()
+					.slice(0, 7)
+			:	String(iso || '')
+					.trim()
+					.slice(0, 4)
 		:	iso;
 	const short = formatDisplayDateShort(trimmed);
 	const long = formatDisplayDateLong(trimmed);
@@ -2231,8 +2220,7 @@ function ProfileDate({
 			{body}
 			<span
 				className='rounded border border-[var(--app-border)] px-1 py-px text-[9px] uppercase tracking-wide opacity-60'
-				title={`Date precision: ${p}`}
-			>
+				title={`Date precision: ${p}`}>
 				{precisionLabel}
 			</span>
 		</span>
@@ -3467,8 +3455,7 @@ function consolidateOverviewTimelines(items: SummaryBlock[]): SummaryBlock[] {
 		if (b.kind === 'heading' && headingImpliesOverviewTimeline(b.text)) {
 			const next = afterMerge[i + 1];
 			const nextIsTimelineRail = next?.kind === 'timeline';
-			const emptySection =
-				!next || (next.kind === 'heading' && (next.level ?? 2) <= (b.level ?? 2));
+			const emptySection = !next || (next.kind === 'heading' && (next.level ?? 2) <= (b.level ?? 2));
 			if (emptySection) continue;
 			if (nextIsTimelineRail && keptTimelineHeading) continue;
 			if (nextIsTimelineRail) keptTimelineHeading = true;
@@ -5064,7 +5051,7 @@ function ProfileSummaryText({
 	};
 
 	return (
-		<div className='mt-2 max-w-3xl rounded-lg border border-white/15 bg-[#0b1220] p-3 text-xs leading-relaxed text-white shadow-sm'>
+		<div className='mt-2 w-full min-w-0 rounded-lg border border-white/15 bg-[#0b1220] p-3 text-xs leading-relaxed text-white shadow-sm'>
 			<div className='space-y-3'>
 				{leadBlocks.map((block, idx) => renderBlock(block, `lead-${idx}`))}
 				{sections.map((section, sIdx) => {
@@ -6397,18 +6384,21 @@ export default function ProfilesClient({
 		};
 		setViewHistory((prev) => {
 			// Prefer in-memory list; if persist races ahead of hydrate, fall back to ref / localStorage.
-			const base = prev.length > 0 ? prev : viewHistoryRef.current.length > 0 ? viewHistoryRef.current : readViewHistory();
+			const base =
+				prev.length > 0 ? prev
+				: viewHistoryRef.current.length > 0 ? viewHistoryRef.current
+				: readViewHistory();
 			const prior = base.find((e) => e.id === entry.id || e.slug === entry.slug);
-			const merged: ViewHistoryEntry = prior ?
-				{
-					...prior,
-					...entry,
-					primaryLocation: entry.primaryLocation || prior.primaryLocation,
-					finraCrd: entry.finraCrd || prior.finraCrd,
-					alternateNames:
-						entry.alternateNames && entry.alternateNames.length > 0 ? entry.alternateNames : prior.alternateNames,
-				}
-			:	entry;
+			const merged: ViewHistoryEntry =
+				prior ?
+					{
+						...prior,
+						...entry,
+						primaryLocation: entry.primaryLocation || prior.primaryLocation,
+						finraCrd: entry.finraCrd || prior.finraCrd,
+						alternateNames: entry.alternateNames && entry.alternateNames.length > 0 ? entry.alternateNames : prior.alternateNames,
+					}
+				:	entry;
 			const alreadyTop = base[0]?.id === entry.id || base[0]?.slug === entry.slug;
 			if (alreadyTop) {
 				const next = [merged, ...base.slice(1)];
@@ -6565,10 +6555,7 @@ export default function ProfilesClient({
 		const profileKey = detail.profile.slug || detail.profile.id;
 		void (async () => {
 			try {
-				const body =
-					pType === 'firm' ?
-						{ firmCrd: detailFinraCrd, force: false }
-					:	{ individualCrd: detailFinraCrd, force: false };
+				const body = pType === 'firm' ? { firmCrd: detailFinraCrd, force: false } : { individualCrd: detailFinraCrd, force: false };
 				const res = await fetch('/api/profiles/finra-sync', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -8437,7 +8424,7 @@ export default function ProfilesClient({
 
 	return (
 		<div className={`profiles-ui h-dvh overflow-hidden ${CURRENT_ACTOR_PANEL_BG}`}>
-			<main className={`mx-auto flex h-full max-w-[1380px] flex-col overflow-hidden px-4 py-5 ${CURRENT_ACTOR_PANEL_BG}`}>
+			<main className={`mx-auto flex h-full max-w-[1600px] flex-col overflow-hidden px-4 py-5 ${CURRENT_ACTOR_PANEL_BG}`}>
 				{/* Top Header — action row only */}
 				<header className='mb-4 shrink-0'>
 					<div className='flex flex-wrap items-center gap-2'>
@@ -8464,8 +8451,7 @@ export default function ProfilesClient({
 										await loadDetail(selectedId);
 										if (profileTab === 'timeline') {
 											await loadTimeline(selectedId, {
-												includeLinkedEvents:
-													detail?.profile.profileType === 'historic_event' ? false : undefined,
+												includeLinkedEvents: detail?.profile.profileType === 'historic_event' ? false : undefined,
 											});
 										}
 									}
@@ -9027,9 +9013,9 @@ export default function ProfilesClient({
 								<button
 									type='button'
 									title={
-										geminiPromptCopied ?
-											'Copied Gemini review prompt'
-										:	'Copy Gemini review prompt (API URLs + alignment-triage.v1 schema) for cloud Gemini; paste its JSON into AI Chat'
+										geminiPromptCopied ? 'Copied Gemini review prompt' : (
+											'Copy Gemini review prompt (API URLs + alignment-triage.v1 schema) for cloud Gemini; paste its JSON into AI Chat'
+										)
 									}
 									aria-label={geminiPromptCopied ? 'Copied Gemini prompt' : 'Copy Gemini alignment review prompt'}
 									onClick={() => {
@@ -9042,9 +9028,7 @@ export default function ProfilesClient({
 											?.writeText(prompt)
 											.then(() => {
 												setGeminiPromptCopied(true);
-												setBanner(
-													'Copied Gemini review prompt (API + schema). Paste into Gemini, then paste its JSON into AI Chat (/apply-gemini-alignments).',
-												);
+												setBanner('Copied Gemini review prompt (API + schema). Paste into Gemini, then paste its JSON into AI Chat (/apply-gemini-alignments).');
 												window.setTimeout(() => {
 													setGeminiPromptCopied((cur) => {
 														if (cur) return false;
@@ -9310,19 +9294,28 @@ export default function ProfilesClient({
 									const pinnedDetailItem: Profile | null =
 										detailMatchesFilter && !alreadyInList && detail ?
 											(() => {
-												const pinnedCrd = resolveProfileFinraCrd(
-													detail.profile.profileType,
-													detail.profile.metadata,
-													detail.identifiers,
-												);
+												const pinnedCrd = resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers);
 												const altNames = detail.aliases
 													.filter((a) => a.aliasKind === 'other_name' || a.aliasKind === 'former_name' || a.aliasKind === 'name')
-													.map((a) => a.alias.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim())
+													.map((a) =>
+														a.alias
+															.replace(/[\[\]]+/g, '')
+															.replace(/\s+/g, ' ')
+															.trim(),
+													)
 													.filter(Boolean)
 													.slice(0, 4);
-												const seenAlt = new Set([detail.profile.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()]);
+												const seenAlt = new Set([
+													detail.profile.name
+														.toLowerCase()
+														.replace(/[^a-z0-9]+/g, ' ')
+														.trim(),
+												]);
 												const uniqueAlts = altNames.filter((a) => {
-													const key = a.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+													const key = a
+														.toLowerCase()
+														.replace(/[^a-z0-9]+/g, ' ')
+														.trim();
 													if (!key || seenAlt.has(key)) return false;
 													seenAlt.add(key);
 													return true;
@@ -9338,10 +9331,7 @@ export default function ProfilesClient({
 													finraCrd: pinnedCrd,
 													alternateNames: uniqueAlts.length ? uniqueAlts : detail.profile.alternateNames || [],
 													primaryLocation:
-														detail.profile.primaryLocation ||
-														detail.locations?.find((l) => l.role === 'hq' || l.role === 'residence')?.raw ||
-														detail.locations?.[0]?.raw ||
-														null,
+														detail.profile.primaryLocation || detail.locations?.find((l) => l.role === 'hq' || l.role === 'residence')?.raw || detail.locations?.[0]?.raw || null,
 												};
 											})()
 										:	null;
@@ -9422,7 +9412,7 @@ export default function ProfilesClient({
 													const hasAlts = Boolean(p.alternateNames && p.alternateNames.length > 0);
 													// Prefer list finraCrd; fall back to open dossier so pinned/history rows still show CRD first.
 													const rowCrd =
-														(p.profileType === 'person' || p.profileType === 'firm') ?
+														p.profileType === 'person' || p.profileType === 'firm' ?
 															p.finraCrd ||
 															(detail && (p.id === detail.profile.id || p.slug === detail.profile.slug) ?
 																resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers)
@@ -9436,11 +9426,7 @@ export default function ProfilesClient({
 													if (hasCrd) {
 														bits.push({
 															key: 'crd',
-															node: (
-																<span className='not-italic font-medium tabular-nums text-[#67e8f9]'>
-																	CRD {rowCrd}
-																</span>
-															),
+															node: <span className='not-italic font-medium tabular-nums text-[#67e8f9]'>CRD {rowCrd}</span>,
 														});
 													}
 													if (hasEventDate) {
@@ -9567,14 +9553,7 @@ export default function ProfilesClient({
 																	{detail.profile.startDate ?
 																		<ProfileDate
 																			iso={detail.profile.startDate}
-																			precision={
-																				detail.profile.profileType === 'historic_event'
-																					? String(
-																							detail.profile.metadata?.datePrecision ||
-																								'',
-																						) || null
-																					: null
-																			}
+																			precision={detail.profile.profileType === 'historic_event' ? String(detail.profile.metadata?.datePrecision || '') || null : null}
 																		/>
 																	:	'—'}
 																	{detail.profile.endDate ?

@@ -73,10 +73,10 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	if (!snap.reachable && !hasWork) {
 		return (
 			<div
-				className={`sticky top-0 z-30 mb-3 flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 backdrop-blur-sm dark:text-amber-200 ${className}`}>
+				className={`ollama-status-bar sticky top-0 z-30 mb-3 flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 !text-[11px] text-amber-800 backdrop-blur-sm dark:text-amber-200 ${className}`}>
 				<span className='inline-block h-2 w-2 rounded-full bg-amber-400' />
-				<span className='font-semibold'>Ollama Offline</span>
-				<span className='opacity-75'>Start local Ollama (`127.0.0.1:11434`) to run AI research &amp; timeline synthesis.</span>
+				<span className='font-semibold !text-[11px]'>Ollama Offline</span>
+				<span className='opacity-75 !text-[11px]'>Start local Ollama (`127.0.0.1:11434`) to run AI research &amp; timeline synthesis.</span>
 			</div>
 		);
 	}
@@ -85,18 +85,18 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		const primary = snap.loadedModels[0];
 		return (
 			<div
-				className={`sticky top-0 z-30 mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-1.5 text-[11px] text-emerald-900 backdrop-blur-sm dark:text-emerald-200/90 ${className}`}>
+				className={`ollama-status-bar sticky top-0 z-30 mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-1.5 !text-[11px] text-emerald-900 backdrop-blur-sm dark:text-emerald-200/90 ${className}`}>
 				<span className='inline-block h-2 w-2 rounded-full bg-emerald-400' />
-				<span className='font-semibold'>Ollama Ready</span>
+				<span className='font-semibold !text-[11px]'>Ollama Ready</span>
 				{primary ?
-					<span className='opacity-80'>
+					<span className='opacity-80 !text-[11px]'>
 						{primary.name}
 						{primary.parameterSize ? ` · ${primary.parameterSize}` : ''}
 						{primary.sizeVramGb ? ` · ${primary.sizeVramGb} GB VRAM` : ''}
 						{snap.loadedModels.length > 1 ? ` (+${snap.loadedModels.length - 1} loaded)` : ''}
 					</span>
-				:	<span className='opacity-80'>Online · no model loaded in VRAM</span>}
-				<span className='opacity-60'>· Idle</span>
+				:	<span className='opacity-80 !text-[11px]'>Online · no model loaded in VRAM</span>}
+				<span className='opacity-60 !text-[11px]'>· Idle</span>
 			</div>
 		);
 	}
@@ -105,21 +105,21 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 
 	return (
 		<div
-			className={`sticky top-0 z-30 mb-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-950 backdrop-blur-sm dark:text-sky-100 ${className}`}>
+			className={`ollama-status-bar sticky top-0 z-30 mb-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 !text-[11px] text-sky-950 backdrop-blur-sm dark:text-sky-100 ${className}`}>
 			<div className='flex flex-wrap items-center justify-between gap-2'>
 				<div className='flex flex-wrap items-center gap-2'>
 					<span className='relative flex h-2.5 w-2.5 shrink-0'>
 						<span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75' />
 						<span className='relative inline-flex h-2.5 w-2.5 rounded-full bg-sky-400' />
 					</span>
-					<span className='font-semibold tracking-tight'>Ollama Running</span>
-					<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
+					<span className='font-semibold tracking-tight !text-[11px]'>Ollama Running</span>
+					<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono !text-[10px] font-semibold'>
 						{totalActive} active
 					</span>
 					{snap.loadedModels.map((m) => (
 						<span
 							key={m.name}
-							className='rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-900 dark:text-sky-200'>
+							className='rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-mono !text-[10px] text-sky-900 dark:text-sky-200'>
 							{m.name}
 							{m.sizeVramGb ? ` (${m.sizeVramGb} GB)` : ''}
 						</span>
@@ -129,7 +129,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 					<button
 						type='button'
 						onClick={() => setExpanded((v) => !v)}
-						className='cursor-pointer rounded border border-sky-400/35 bg-transparent px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 hover:bg-sky-500/15 dark:text-sky-200'>
+						className='cursor-pointer rounded border border-sky-400/35 bg-transparent px-1.5 py-0.5 !text-[10px] font-semibold text-sky-800 hover:bg-sky-500/15 dark:text-sky-200'>
 						{expanded ? 'Compact' : `Show all ${totalActive} active`}
 					</button>
 				:	null}
@@ -139,39 +139,39 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				{inApp.map((task) => (
 					<div
 						key={task.id}
-						className='flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded border border-sky-400/20 bg-black/5 px-2 py-1 dark:bg-black/25'>
+						className='flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded border border-sky-400/20 bg-black/5 px-2 py-1 !text-[11px] dark:bg-black/25'>
 						{task.stepNumber != null && task.totalSteps != null ?
-							<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-900 dark:text-sky-200'>
+							<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono !text-[10px] font-semibold text-sky-900 dark:text-sky-200'>
 								Step {task.stepNumber}/{task.totalSteps}
 							</span>
-						:	<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-900 dark:text-sky-200'>
+						:	<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono !text-[10px] font-semibold text-sky-900 dark:text-sky-200'>
 								Active
 							</span>
 						}
-						<span className='font-semibold'>{task.title}</span>
-						<span className='opacity-60'>→</span>
-						<span className='text-sky-900 dark:text-sky-200'>{task.step}</span>
+						<span className='font-semibold !text-[11px]'>{task.title}</span>
+						<span className='opacity-60 !text-[11px]'>→</span>
+						<span className='!text-[11px] text-sky-900 dark:text-sky-200'>{task.step}</span>
 						{task.model ?
-							<span className='font-mono text-[10px] opacity-70'>[{task.model}]</span>
+							<span className='font-mono !text-[10px] opacity-70'>[{task.model}]</span>
 						:	null}
-						<span className='ml-auto font-mono text-[10px] opacity-65'>{formatElapsed(task.startedAt)}</span>
+						<span className='ml-auto font-mono !text-[10px] opacity-65'>{formatElapsed(task.startedAt)}</span>
 					</div>
 				))}
 
 				{(expanded ? aliveWorkers : aliveWorkers.slice(0, inApp.length > 0 ? 1 : 2)).map((w) => (
 					<div
 						key={w.id}
-						className='flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded border border-sky-400/20 bg-black/5 px-2 py-1 dark:bg-black/25'>
-						<span className='rounded bg-emerald-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-900 dark:text-emerald-200'>
+						className='flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded border border-sky-400/20 bg-black/5 px-2 py-1 !text-[11px] dark:bg-black/25'>
+						<span className='rounded bg-emerald-500/25 px-1.5 py-0.5 font-mono !text-[10px] font-semibold text-emerald-900 dark:text-emerald-200'>
 							{w.label}
 						</span>
-						<span className='font-medium text-sky-900 dark:text-sky-200'>{w.step}</span>
+						<span className='font-medium !text-[11px] text-sky-900 dark:text-sky-200'>{w.step}</span>
 						{w.currentItem ?
-							<span className='max-w-[30rem] truncate opacity-80' title={w.currentItem}>
+							<span className='max-w-[30rem] truncate opacity-80 !text-[11px]' title={w.currentItem}>
 								· {w.currentItem}
 							</span>
 						:	null}
-						<span className='ml-auto font-mono text-[10px] opacity-75'>
+						<span className='ml-auto font-mono !text-[10px] opacity-75'>
 							{w.enrichedTotal.toLocaleString()} / {w.total.toLocaleString()}
 							{w.ratePerMin != null && w.ratePerMin > 0 ? ` · ${w.ratePerMin}/min` : ''}
 						</span>

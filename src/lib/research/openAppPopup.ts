@@ -1,3 +1,11 @@
+/** Floor used when clamping popup size to the available screen. */
+export const APP_POPUP_MIN_WIDTH = 640;
+export const APP_POPUP_MIN_HEIGHT = 560;
+
+/** Default AI Chat popup — just above {@link APP_POPUP_MIN_WIDTH}. */
+export const AI_CHAT_POPUP_WIDTH = 680;
+export const AI_CHAT_POPUP_HEIGHT = 900;
+
 /** Chrome-light `window.open` used by Profiles / Dashboard for AI Chat (and Maps). */
 export function openAppPopup(
 	url: string,
@@ -5,9 +13,14 @@ export function openAppPopup(
 	opts?: { width?: number; height?: number; scrollbars?: boolean },
 ): Window | null {
 	if (typeof window === 'undefined') return null;
-	const width = Math.min(opts?.width ?? 960, Math.max(640, window.screen.availWidth - 80));
-	const height = Math.min(opts?.height ?? 900, Math.max(560, window.screen.availHeight - 80));
-	const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
+	const width = Math.min(
+		opts?.width ?? AI_CHAT_POPUP_WIDTH,
+		Math.max(APP_POPUP_MIN_WIDTH, window.screen.availWidth - 80),
+	);
+	const height = Math.min(
+		opts?.height ?? AI_CHAT_POPUP_HEIGHT,
+		Math.max(APP_POPUP_MIN_HEIGHT, window.screen.availHeight - 80),
+	);	const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
 	const top = Math.max(0, Math.round((window.screen.availHeight - height) / 2));
 	// location/toolbar/menubar=no requested for a chrome-less popup.
 	// Chromium still forces an address bar on web popups for security.

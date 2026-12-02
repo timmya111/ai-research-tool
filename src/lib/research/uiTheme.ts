@@ -14,6 +14,18 @@ export const PANEL_OUTLINE = `rounded-lg border border-[#1e3a8a]/50 dark:border-
 export const CONTROL_BTN =
 	'rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)]';
 
+/** Top chrome action controls — fixed height so Profiles + Dashboard rows align. */
+export const TOP_CHROME_BTN =
+	`inline-flex h-8 shrink-0 items-center justify-center px-2.5 text-[13px] font-semibold no-underline ${CONTROL_BTN}`;
+
+/** Top chrome primary CTA (same height as {@link TOP_CHROME_BTN}). */
+export const TOP_CHROME_PRIMARY_BTN =
+	'inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-md border-none bg-[#F97316] px-3 text-[13px] font-semibold text-white disabled:opacity-50';
+
+/** Top chrome icon-only control (refresh, etc.). */
+export const TOP_CHROME_ICON_BTN =
+	`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center p-0 ${CONTROL_BTN}`;
+
 /** Text inputs / selects on navy. */
 export const CONTROL_INPUT =
 	'rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] text-[#e8eeff] placeholder:text-[#e8eeff]/50';
