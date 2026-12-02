@@ -14,13 +14,14 @@ export default function MapsPopupClient() {
 
 	const fullMapsUrl = useMemo(() => {
 		if (!query) return null;
-		return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+		// Zoomed out by default (z=5).
+		return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=5`;
 	}, [query]);
 
 	const embedUrl = useMemo(() => {
 		if (!query) return null;
 		// Embeddable map view (no API key). Full web-app search URL is linked above.
-		return `https://maps.google.com/maps?q=${encodeURIComponent(query)}&z=12&output=embed`;
+		return `https://maps.google.com/maps?q=${encodeURIComponent(query)}&z=5&output=embed`;
 	}, [query]);
 
 	if (!query) {

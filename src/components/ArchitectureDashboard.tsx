@@ -331,11 +331,11 @@ export default function ArchitectureDashboard() {
 							</div>
 						</section>
 
-						{/* Architecture + Active work side-by-side on wide screens */}
-						<section className='grid gap-3 lg:grid-cols-2'>
-							<div className={`min-w-0 p-2.5 ${PANEL_OUTLINE}`}>
+						{/* Architecture (2/3) + Active work (1/3) on wide screens */}
+						<section className='grid gap-3 lg:grid-cols-3'>
+							<div className={`min-w-0 p-2.5 lg:col-span-2 ${PANEL_OUTLINE}`}>
 								<h2 className='mb-2 mt-0 text-sm font-semibold'>Architecture</h2>
-								<pre className='m-0 max-w-full overflow-x-auto whitespace-pre rounded-md border border-[#1e3a8a]/40 bg-[#040812] p-2.5 font-mono !text-[10px] leading-snug text-[#c7d2fe]'>
+								<pre className='architecture-ascii m-0 max-w-full overflow-x-auto whitespace-pre rounded-md border border-[#1e3a8a]/40 bg-[#040812] p-2.5 font-mono text-[14px] leading-snug text-[#c7d2fe]'>
 									{data.architectureAscii}
 								</pre>
 							</div>
@@ -348,7 +348,7 @@ export default function ArchitectureDashboard() {
 										Idle — ask a question or run enrich to see step progress here.
 									</p>
 								) : (
-									<div className='grid gap-2 sm:grid-cols-2'>
+									<div className='flex flex-col gap-3'>
 										<div>
 											<h3 className='mb-1 mt-0 text-[11px] font-semibold uppercase tracking-wide opacity-70'>
 												In-app tasks

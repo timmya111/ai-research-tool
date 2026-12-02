@@ -138,27 +138,55 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
 	return null;
 }
 
+/** Default Maps zoom (lower = more zoomed out). Avoids street-level open on HQ links. */
+const GOOGLE_MAPS_DEFAULT_ZOOM = 5;
+
 /**
- * Prefer name + address so the listing disambiguates; fall back to lat,lon.
+ * Require a real street address before offering Google Maps.
+ * City/state-only, name-only, suite-only, PO boxes, and bare coordinates do not qualify.
+ */
+function isFullStreetAddress(address: string | null | undefined): boolean {
+	const raw = String(address || '').trim();
+	if (raw.length < 8) return false;
+	if (/\bp\.?\s*o\.?\s*box\b/i.test(raw)) return false;
+
+	const hasStreetNumber =
+		/\b\d{1,6}[A-Za-z]?\b/.test(raw) ||
+		/^\s*(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third)\b/i.test(raw);
+	if (!hasStreetNumber) return false;
+
+	// Road type required — suite/unit/floor alone is not enough.
+	const hasRoadType =
+		/\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|cir|circle|hwy|highway|pkwy|parkway|pl|place|ter|terrace|trl|trail|broadway|row)\b/i.test(
+			raw,
+		);
+	if (!hasRoadType) return false;
+
+	const parts = raw.split(',').map((p) => p.trim()).filter(Boolean);
+	// Prefer "123 Main St, City, ST"; allow a long single-line street when needed.
+	return parts.length >= 2 || raw.length >= 14;
+}
+
+/**
+ * Prefer name + full street address so the listing disambiguates.
  * Used for documented Maps search URLs and the local `/maps-popup` shell.
  * https://developers.google.com/maps/documentation/urls/get-started
  */
 function buildGoogleMapsSearchQuery(opts: { name?: string | null; address?: string | null; lat?: number | null; lon?: number | null }): string | null {
 	const name = String(opts.name || '').trim();
 	const address = String(opts.address || '').trim();
+	if (!isFullStreetAddress(address)) return null;
 	if (name && address) {
 		return address.toLowerCase().includes(name.toLowerCase()) ? address : `${name}, ${address}`;
 	}
-	if (address) return address;
-	if (name) return name;
-	if (isValidCoordinatePair(opts.lat, opts.lon)) return `${Number(opts.lat)},${Number(opts.lon)}`;
-	return null;
+	return address;
 }
 
 function buildGoogleMapsSearchUrl(opts: { name?: string | null; address?: string | null; lat?: number | null; lon?: number | null }): string | null {
 	const query = buildGoogleMapsSearchQuery(opts);
 	if (!query) return null;
-	return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+	// `q` + `z` opens zoomed out; Maps search/?api=1 has no zoom control.
+	return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=${GOOGLE_MAPS_DEFAULT_ZOOM}`;
 }
 
 type GoogleMapsLaunchOpts = {

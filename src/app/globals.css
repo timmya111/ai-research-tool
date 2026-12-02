@@ -69,6 +69,11 @@
 	font-size: 13px;
 }
 
+/* Architecture ASCII diagram — keep readable at 14px despite dashboard 13px lock */
+.dashboard-ui .architecture-ascii {
+	font-size: 14px !important;
+}
+
 /* Profile overview / timeline summary prose: no bold weight on **strong** / <b>. */
 .profile-summary strong,
 .profile-summary b {

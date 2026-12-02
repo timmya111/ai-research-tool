@@ -24,7 +24,8 @@ function resolveChromeBinary(): string {
 }
 
 function buildMapsSearchUrl(query: string): string {
-	return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+	// Zoomed out by default (z=5); search/?api=1 has no zoom parameter.
+	return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=5`;
 }
 
 /**
