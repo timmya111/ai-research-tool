@@ -23,9 +23,12 @@
 # misc
 .DS_Store
 *.pem
+betty-mcdonald-flags.png
+notes.txt
 
 # local knowledge store (SQLite + embeddings)
 .data/
+.data/secrets/
 
 # debug
 npm-debug.log*
@@ -47,16 +50,7 @@ next-env.d.ts
 # Bryan monitor Python venv
 .venv-monitors/
 data/.local_user_id
+
+# Local / ops scripts (keep on disk, out of git)
 scripts/*
-.gitignore
-
-
-# yt-dlp / API secrets
-.data/secrets/
-scripts/hydrate-dallas-establishment.mjs
-.gitignore
-betty-mcdonald-flags.png
-notes.txt
-scripts/enrich-us-bridges-ollama.mjs
-scripts/enrich-us-dams-ollama.mjs
-scripts/mcp-research-server.mjs
+*.mjs

@@ -73,7 +73,12 @@ export async function POST(request: Request) {
 			});
 		}
 
-		const batchRes = await ingestNotesBatch(projectId, batchNotes);
+		const skipEmbed =
+			body?.skipEmbed === true ||
+			body?.skipEmbed === '1' ||
+			body?.skipEmbed === 1 ||
+			String(process.env.RESEARCH_INGEST_SKIP_EMBED || '').trim() === '1';
+		const batchRes = await ingestNotesBatch(projectId, batchNotes, { skipEmbed });
 		const errors = [...preErrors, ...batchRes.errors];
 
 		return NextResponse.json(
@@ -82,6 +87,7 @@ export async function POST(request: Request) {
 				projectId,
 				saved: batchRes.saved.length,
 				skipped: batchRes.skipped.length,
+				skipEmbed,
 				errors,
 				ids: batchRes.saved,
 			},

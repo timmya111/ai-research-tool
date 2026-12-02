@@ -182,6 +182,7 @@ export async function ingestNotesBatch(
 		metadata?: Record<string, unknown>;
 		sourceType?: Extract<KnowledgeSourceType, 'note' | 'file' | 'image'>;
 	}>,
+	options: { skipEmbed?: boolean } = {},
 ): Promise<{
 	saved: string[];
 	skipped: string[];
@@ -191,6 +192,7 @@ export async function ingestNotesBatch(
 	const saved: string[] = [];
 	const skipped: string[] = [];
 	const errors: Array<{ id?: string; error: string }> = [];
+	const skipEmbed = Boolean(options.skipEmbed);
 	if (!notes.length) return { saved, skipped, errors };
 
 	const db = getKnowledgeDb();
@@ -259,6 +261,7 @@ export async function ingestNotesBatch(
 					kind: sourceType,
 					...(item.metadata || {}),
 					...(plan.truncated ? { truncated: true } : {}),
+					...(skipEmbed ? { embedPending: true } : {}),
 				},
 				chunks: plan.chunks,
 				chunkOffset,
@@ -274,7 +277,9 @@ export async function ingestNotesBatch(
 	if (!prepared.length) return { saved, skipped, errors };
 
 	// Single batched GPU embed pass outside the write transaction.
-	const embeddings = allChunkTexts.length > 0 ? await embedMany(allChunkTexts) : [];
+	// skipEmbed: OKCR/backfill while chat models hold VRAM — store null embeddings for later reindex.
+	const embeddings =
+		!skipEmbed && allChunkTexts.length > 0 ? await embedMany(allChunkTexts) : [];
 	const now = new Date().toISOString();
 
 	withKnowledgeTransaction((tx) => {

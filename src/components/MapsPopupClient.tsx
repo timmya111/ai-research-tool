@@ -14,14 +14,20 @@ export default function MapsPopupClient() {
 
 	const fullMapsUrl = useMemo(() => {
 		if (!query) return null;
-		// Zoomed out by default (z=5).
-		return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=5`;
+		const coord = query.match(/^([+-]?\d{1,2}\.\d+)\s*,\s*([+-]?\d{1,3}\.\d+)$/);
+		if (coord) {
+			const lat = Number(coord[1]);
+			const lon = Number(coord[2]);
+			// Pin + explicit zoom (q=&z= often ignored).
+			return `https://www.google.com/maps/place/${lat},${lon}/@${lat},${lon},9z`;
+		}
+		return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=9`;
 	}, [query]);
 
 	const embedUrl = useMemo(() => {
 		if (!query) return null;
 		// Embeddable map view (no API key). Full web-app search URL is linked above.
-		return `https://maps.google.com/maps?q=${encodeURIComponent(query)}&z=5&output=embed`;
+		return `https://maps.google.com/maps?q=${encodeURIComponent(query)}&z=9&output=embed`;
 	}, [query]);
 
 	if (!query) {

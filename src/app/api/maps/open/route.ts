@@ -23,9 +23,19 @@ function resolveChromeBinary(): string {
 	return 'google-chrome';
 }
 
+const MAPS_DEFAULT_ZOOM = 9;
+
 function buildMapsSearchUrl(query: string): string {
-	// Zoomed out by default (z=5); search/?api=1 has no zoom parameter.
-	return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=5`;
+	// Coordinate queries: pin + @zoom (q=&z= is often ignored and opens street-level).
+	const coord = query.match(/^([+-]?\d{1,2}\.\d+)\s*,\s*([+-]?\d{1,3}\.\d+)$/);
+	if (coord) {
+		const lat = Number(coord[1]);
+		const lon = Number(coord[2]);
+		if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+			return `https://www.google.com/maps/place/${lat},${lon}/@${lat},${lon},${MAPS_DEFAULT_ZOOM}z`;
+		}
+	}
+	return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=${MAPS_DEFAULT_ZOOM}`;
 }
 
 /**

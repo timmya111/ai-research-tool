@@ -138,12 +138,13 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
 	return null;
 }
 
-/** Default Maps zoom (lower = more zoomed out). Avoids street-level open on HQ links. */
-const GOOGLE_MAPS_DEFAULT_ZOOM = 5;
+/** Default Maps zoom (lower = more zoomed out). Regional view; street-level is ~15. */
+const GOOGLE_MAPS_DEFAULT_ZOOM = 9;
 
 /**
- * Require a real street address before offering Google Maps.
- * City/state-only, name-only, suite-only, PO boxes, and bare coordinates do not qualify.
+ * Require a real street address for address-based Maps opens.
+ * City/state-only, name-only, suite-only, and PO boxes do not qualify.
+ * Lat/lon pairs qualify separately via buildGoogleMapsSearchQuery.
  */
 function isFullStreetAddress(address: string | null | undefined): boolean {
 	const raw = String(address || '').trim();
@@ -169,23 +170,34 @@ function isFullStreetAddress(address: string | null | undefined): boolean {
 
 /**
  * Prefer name + full street address so the listing disambiguates.
+ * Fall back to lat,lon when coordinates are present (dams, bridges, sites).
  * Used for documented Maps search URLs and the local `/maps-popup` shell.
  * https://developers.google.com/maps/documentation/urls/get-started
  */
 function buildGoogleMapsSearchQuery(opts: { name?: string | null; address?: string | null; lat?: number | null; lon?: number | null }): string | null {
 	const name = String(opts.name || '').trim();
 	const address = String(opts.address || '').trim();
-	if (!isFullStreetAddress(address)) return null;
-	if (name && address) {
-		return address.toLowerCase().includes(name.toLowerCase()) ? address : `${name}, ${address}`;
+	if (isFullStreetAddress(address)) {
+		if (name && address) {
+			return address.toLowerCase().includes(name.toLowerCase()) ? address : `${name}, ${address}`;
+		}
+		return address;
 	}
-	return address;
+	if (isValidCoordinatePair(opts.lat, opts.lon)) {
+		return `${Number(opts.lat)},${Number(opts.lon)}`;
+	}
+	return null;
 }
 
 function buildGoogleMapsSearchUrl(opts: { name?: string | null; address?: string | null; lat?: number | null; lon?: number | null }): string | null {
 	const query = buildGoogleMapsSearchQuery(opts);
 	if (!query) return null;
-	// `q` + `z` opens zoomed out; Maps search/?api=1 has no zoom control.
+	// `q=…&z=` is often ignored (Maps zooms to the pin). With coordinates, pin + @zoom sticks.
+	if (isValidCoordinatePair(opts.lat, opts.lon)) {
+		const lat = Number(opts.lat);
+		const lon = Number(opts.lon);
+		return `https://www.google.com/maps/place/${lat},${lon}/@${lat},${lon},${GOOGLE_MAPS_DEFAULT_ZOOM}z`;
+	}
 	return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=${GOOGLE_MAPS_DEFAULT_ZOOM}`;
 }
 
