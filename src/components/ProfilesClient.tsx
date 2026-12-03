@@ -10,7 +10,7 @@ import OllamaStatusBar from '@/components/OllamaStatusBar';
 import { applyProfileDetailFont, loadProfileDetailFontId } from '@/lib/research/appFonts';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
-import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN, TOP_CHROME_PRIMARY_BTN } from '@/lib/research/uiTheme';
+import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN } from '@/lib/research/uiTheme';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
 import { detectFirmActiveFinraScope, detectFirmActiveTicker, detectFirmLiveSourceUrl, detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
@@ -5230,6 +5230,125 @@ function CountryFlags({ codes, size = 'sm' }: { codes?: string[]; size?: 'sm' | 
 	);
 }
 
+type ProfileVisualMeta = {
+	id: string;
+	fileName: string;
+	title: string;
+	caption?: string;
+	kind?: string;
+	sourceUrl?: string | null;
+	ocrText?: string;
+	analysisSummary?: string | null;
+};
+
+function readVisualsFromMetadata(metadata: Record<string, unknown>): ProfileVisualMeta[] {
+	const raw = metadata?.visuals;
+	if (!Array.isArray(raw)) return [];
+	const out: ProfileVisualMeta[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== 'object') continue;
+		const v = item as Record<string, unknown>;
+		const fileName = String(v.fileName || '').trim();
+		const id = String(v.id || '').trim();
+		if (!fileName || !id) continue;
+		out.push({
+			id,
+			fileName,
+			title: String(v.title || fileName),
+			caption: v.caption != null ? String(v.caption) : undefined,
+			kind: v.kind != null ? String(v.kind) : undefined,
+			sourceUrl: v.sourceUrl != null ? String(v.sourceUrl) : null,
+			ocrText: v.ocrText != null ? String(v.ocrText) : undefined,
+			analysisSummary: v.analysisSummary != null ? String(v.analysisSummary) : null,
+		});
+	}
+	return out;
+}
+
+/** Maps / figures / PDF extracts attached to a profile (metadata.visuals). */
+function ProfileVisualsGallery({
+	profileId,
+	profileSlug,
+	metadata,
+}: {
+	profileId: string;
+	profileSlug?: string | null;
+	metadata: Record<string, unknown>;
+}) {
+	const visuals = readVisualsFromMetadata(metadata);
+	const [activeId, setActiveId] = useState<string | null>(null);
+	useEffect(() => {
+		setActiveId(visuals[0]?.id || null);
+		// Reset when profile or visual set changes.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [profileId, metadata?.visualsUpdatedAt, visuals.length, visuals[0]?.id]);
+	if (!visuals.length) return null;
+	const key = profileSlug || profileId;
+	const active = visuals.find((v) => v.id === activeId) || visuals[0];
+	const src = `/api/profiles/${encodeURIComponent(key)}/visuals/${encodeURIComponent(active.fileName)}`;
+	return (
+		<div className='mb-3 overflow-hidden rounded-lg border border-white/15 bg-black/20'>
+			<div className='flex items-center justify-between gap-2 border-b border-white/10 px-2.5 py-1.5'>
+				<div className='min-w-0 text-[11px] font-semibold uppercase tracking-wide opacity-80'>
+					{active.kind === 'map' ? 'Map / visual' : active.kind === 'pdf_extract' ? 'PDF figure' : 'Visual'}
+					<span className='ml-1.5 font-normal normal-case tracking-normal opacity-60'>· {active.title}</span>
+				</div>
+				{active.sourceUrl ?
+					<a
+						href={active.sourceUrl}
+						target='_blank'
+						rel='noreferrer'
+						className='shrink-0 text-[11px] text-sky-300/90 hover:underline'>
+						Source ↗
+					</a>
+				:	null}
+			</div>
+			<a
+				href={src}
+				target='_blank'
+				rel='noreferrer'
+				className='block bg-black/30'
+				title='Open full size'>
+				{/* eslint-disable-next-line @next/next/no-img-element */}
+				<img
+					src={src}
+					alt={active.title}
+					loading='lazy'
+					className='mx-auto max-h-[28rem] w-full object-contain'
+				/>
+			</a>
+			{(active.caption || active.analysisSummary) ?
+				<p className='m-0 border-t border-white/10 px-2.5 py-1.5 text-[11px] leading-snug opacity-80'>
+					{active.caption || active.analysisSummary}
+				</p>
+			:	null}
+			{visuals.length > 1 ?
+				<div className='flex gap-1.5 overflow-x-auto border-t border-white/10 p-1.5'>
+					{visuals.map((v) => {
+						const thumb = `/api/profiles/${encodeURIComponent(key)}/visuals/${encodeURIComponent(v.fileName)}`;
+						const on = v.id === active.id;
+						return (
+							<button
+								key={v.id}
+								type='button'
+								title={v.title}
+								onClick={() => setActiveId(v.id)}
+								className={`h-14 w-20 shrink-0 overflow-hidden rounded border ${on ? 'border-sky-400/80 ring-1 ring-sky-400/40' : 'border-white/15 opacity-80 hover:opacity-100'}`}>
+								{/* eslint-disable-next-line @next/next/no-img-element */}
+								<img
+									src={thumb}
+									alt=''
+									className='h-full w-full object-cover'
+								/>
+							</button>
+						);
+					})}
+				</div>
+			:	null}
+		</div>
+	);
+}
+
 const ALIGNMENT_KINDS: Array<{ value: AlignmentKind | ''; label: string }> = [
 	{ value: '', label: 'All kinds' },
 	{ value: 'possible_match_name_only', label: 'Name-only match (needs validation)' },
@@ -5303,6 +5422,7 @@ export default function ProfilesClient({
 	const [countryMenuOpen, setCountryMenuOpen] = useState(false);
 	const [countryOptions, setCountryOptions] = useState<Array<{ code: string; name: string }>>([]);
 	const countryBoxRef = useRef<HTMLDivElement | null>(null);
+	const chromeMenuRef = useRef<HTMLDivElement | null>(null);
 	const [offset, setOffset] = useState(0);
 
 	// Workspace mode & URL/scroll sync
@@ -5369,6 +5489,7 @@ export default function ProfilesClient({
 		pendingCategoryType?: ProfileType;
 	} | null>(null);
 	const [showCreate, setShowCreate] = useState(false);
+	const [showChromeMenu, setShowChromeMenu] = useState(false);
 	const [newType, setNewType] = useState<ProfileType>('historic_event');
 	const [newName, setNewName] = useState('');
 	const [newSummary, setNewSummary] = useState('');
@@ -6592,6 +6713,23 @@ export default function ProfilesClient({
 		document.addEventListener('mousedown', onDocMouseDown);
 		return () => document.removeEventListener('mousedown', onDocMouseDown);
 	}, []);
+
+	useEffect(() => {
+		if (!showChromeMenu) return;
+		const onDocMouseDown = (ev: MouseEvent) => {
+			if (!chromeMenuRef.current) return;
+			if (!chromeMenuRef.current.contains(ev.target as Node)) setShowChromeMenu(false);
+		};
+		const onKey = (ev: KeyboardEvent) => {
+			if (ev.key === 'Escape') setShowChromeMenu(false);
+		};
+		document.addEventListener('mousedown', onDocMouseDown);
+		document.addEventListener('keydown', onKey);
+		return () => {
+			document.removeEventListener('mousedown', onDocMouseDown);
+			document.removeEventListener('keydown', onKey);
+		};
+	}, [showChromeMenu]);
 
 	useEffect(() => {
 		if (!selectedId || mainView !== 'profile') return;
@@ -8635,33 +8773,6 @@ export default function ProfilesClient({
 							className={TOP_CHROME_BTN}>
 							Dashboard
 						</a>
-						<button
-							type='button'
-							onClick={() => {
-								const nextView = mainView === 'alignments' ? 'profile' : 'alignments';
-								setMainView(nextView);
-								syncUrl({
-									view: nextView,
-									profile: nextView === 'profile' ? detail?.profile.slug || selectedId : null,
-								});
-							}}
-							className={`cursor-pointer ${TOP_CHROME_BTN} ${mainView === 'alignments' ? '!border-app-accent !bg-app-accent !text-app-accent-fg' : ''}`}>
-							{mainView === 'alignments' ? 'Back to Profiles' : `Alignment Triage (${stats?.alignmentsByStatus?.proposed ?? 0})`}
-						</button>
-						<button
-							type='button'
-							onClick={() => setShowCreate((v) => !v)}
-							className={`cursor-pointer ${TOP_CHROME_BTN}`}>
-							+ New Profile
-						</button>
-						<button
-							type='button'
-							disabled={syncing}
-							onClick={() => void handleSync('full')}
-							className={TOP_CHROME_PRIMARY_BTN}>
-							{syncing ? 'Syncing & Aligning…' : 'Sync & Align All Data'}
-						</button>
-						<AppFontPicker scope='profile-detail' />
 						<form
 							className='flex h-8 min-w-[14rem] max-w-md flex-1 items-center gap-1.5 sm:min-w-[18rem]'
 							onSubmit={(e) => {
@@ -8794,6 +8905,102 @@ export default function ProfilesClient({
 								</ul>
 							:	null}
 						</div>
+						<div
+							ref={chromeMenuRef}
+							className='relative ml-auto shrink-0'>
+							<button
+								type='button'
+								title='Profiles settings'
+								aria-label='Profiles settings'
+								aria-haspopup='menu'
+								aria-expanded={showChromeMenu}
+								onClick={() => setShowChromeMenu((v) => !v)}
+								className={`${TOP_CHROME_ICON_BTN} ${showChromeMenu ? '!border-app-accent !bg-app-accent !text-app-accent-fg' : ''}`}>
+								<svg
+									className='h-3.5 w-3.5'
+									viewBox='0 0 24 24'
+									fill='none'
+									stroke='currentColor'
+									strokeWidth='2'
+									strokeLinecap='round'
+									strokeLinejoin='round'
+									aria-hidden='true'>
+									<path d='M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z' />
+									<path d='M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V19a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H5a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V5a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H19a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z' />
+								</svg>
+							</button>
+							{showChromeMenu ?
+								<div
+									role='menu'
+									className='absolute right-0 top-[calc(100%+0.35rem)] z-50 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-app-control-border bg-app-surface p-2 shadow-lg'>
+									<div className='flex flex-col gap-1.5'>
+										<button
+											type='button'
+											role='menuitem'
+											onClick={() => {
+												const nextView = mainView === 'alignments' ? 'profile' : 'alignments';
+												setMainView(nextView);
+												syncUrl({
+													view: nextView,
+													profile: nextView === 'profile' ? detail?.profile.slug || selectedId : null,
+												});
+												setShowChromeMenu(false);
+											}}
+											className={`cursor-pointer justify-start text-left ${TOP_CHROME_BTN} w-full ${mainView === 'alignments' ? '!border-app-accent !bg-app-accent !text-app-accent-fg' : ''}`}>
+											{mainView === 'alignments' ? 'Back to Profiles' : `Alignment Triage (${stats?.alignmentsByStatus?.proposed ?? 0})`}
+										</button>
+										<button
+											type='button'
+											role='menuitem'
+											onClick={() => {
+												setShowCreate(true);
+												setShowChromeMenu(false);
+											}}
+											className={`cursor-pointer justify-start text-left ${TOP_CHROME_BTN} w-full`}>
+											+ New Profile
+										</button>
+										<button
+											type='button'
+											role='menuitem'
+											title='Recently viewed profiles (stored in this browser)'
+											onClick={() => {
+												setPendingCategorySync(false);
+												setTypeFilter(HISTORY_FILTER);
+												setOffset(0);
+												setMainView('profile');
+												syncUrl({
+													view: 'profile',
+													profile: detail?.profile.slug || selectedId || null,
+												});
+												setShowChromeMenu(false);
+											}}
+											className={`cursor-pointer justify-start text-left ${TOP_CHROME_BTN} w-full ${
+												typeFilter === HISTORY_FILTER && mainView === 'profile' ? '!border-app-accent !bg-app-accent !text-app-accent-fg' : ''
+											}`}>
+											History ({viewHistory.length.toLocaleString()})
+										</button>
+										<button
+											type='button'
+											role='menuitem'
+											disabled={syncing}
+											onClick={() => {
+												setShowChromeMenu(false);
+												void handleSync('full');
+											}}
+											className={`cursor-pointer justify-start text-left ${TOP_CHROME_BTN} w-full disabled:cursor-wait disabled:opacity-60`}>
+											{syncing ? 'Syncing & Aligning…' : 'Sync & Align All Data'}
+										</button>
+										<div className='mt-0.5 border-t border-app-control-border pt-2'>
+											<AppFontPicker
+												variant='panel'
+												scope='profile-detail'
+												className='w-full'
+											/>
+										</div>
+									</div>
+								</div>
+							:	null}
+						</div>
 					</div>
 				</header>
 
@@ -8880,7 +9087,7 @@ export default function ProfilesClient({
 					</div>
 				:	null}
 
-				{/* Stats Bar / Quick Type Filters */}
+				{/* Stats Bar / Quick Type Filters (History lives in the gear control panel) */}
 				{stats ?
 					<section className='mb-4 grid shrink-0 grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-10'>
 						<button
@@ -8920,23 +9127,6 @@ export default function ProfilesClient({
 								</button>
 							);
 						})}
-						<button
-							type='button'
-							onClick={() => {
-								setPendingCategorySync(false);
-								setTypeFilter(HISTORY_FILTER);
-								setOffset(0);
-								setMainView('profile');
-							}}
-							title='Recently viewed profiles (stored in this browser, up to 100)'
-							className={`cursor-pointer rounded-lg border px-2.5 py-2 text-left transition ${
-								typeFilter === HISTORY_FILTER && mainView === 'profile' ?
-									'border-app-accent bg-app-accent/12 ring-1 ring-[#F97316]/40'
-								:	'border-[#1e3a8a]/45 bg-[lab(5_4.06_-17.11_/0.45)] hover:bg-app-control-bg-hover dark:border-[#3b82f6]/30'
-							}`}>
-							<div className='text-[11px] opacity-70'>History</div>
-							<div className='text-base font-semibold'>{viewHistory.length.toLocaleString()}</div>
-						</button>
 					</section>
 				:	null}
 
@@ -10175,6 +10365,11 @@ export default function ProfilesClient({
 														/>
 													</div>
 												:	<div className='mt-1'>
+														<ProfileVisualsGallery
+															profileId={detail.profile.id}
+															profileSlug={detail.profile.slug}
+															metadata={(detail.profile.metadata || {}) as Record<string, unknown>}
+														/>
 														{detail.profile.summary ?
 															<ProfileSummaryText
 																text={detail.profile.summary}

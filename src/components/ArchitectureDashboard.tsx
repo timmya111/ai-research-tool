@@ -13,7 +13,7 @@ import {
 	PANEL_OUTLINE,
 	PRIMARY_BTN,
 	TOP_CHROME_BTN,
-	TOP_CHROME_PRIMARY_BTN,
+	TOP_CHROME_ICON_BTN,
 } from '@/lib/research/uiTheme';
 
 type Knob = {
@@ -135,7 +135,6 @@ export default function ArchitectureDashboard() {
 	const [data, setData] = useState<DashboardPayload | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
-	const [autoRefresh, setAutoRefresh] = useState(true);
 	const [laneFilter, setLaneFilter] = useState<'all' | PipelineStep['lane']>('all');
 	const [showTools, setShowTools] = useState(false);
 
@@ -160,12 +159,6 @@ export default function ArchitectureDashboard() {
 		void load();
 	}, [load]);
 
-	useEffect(() => {
-		if (!autoRefresh) return;
-		const id = window.setInterval(() => void load(), 5000);
-		return () => window.clearInterval(id);
-	}, [autoRefresh, load]);
-
 	const steps =
 		data?.pipelineSteps.filter((s) => laneFilter === 'all' || s.lane === laneFilter) || [];
 
@@ -178,6 +171,31 @@ export default function ArchitectureDashboard() {
 				{/* Top Header — action row only (matches Profiles) */}
 				<header className='mb-4 shrink-0'>
 					<div className='flex flex-wrap items-center gap-2'>
+						<button
+							type='button'
+							title='Refresh dashboard'
+							aria-label='Refresh'
+							disabled={loading}
+							onClick={() => {
+								setLoading(true);
+								void load();
+							}}
+							className={`${TOP_CHROME_ICON_BTN} disabled:cursor-wait disabled:opacity-50`}
+						>
+							<svg
+								className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+								viewBox='0 0 24 24'
+								fill='none'
+								stroke='currentColor'
+								strokeWidth='2'
+								strokeLinecap='round'
+								strokeLinejoin='round'
+								aria-hidden='true'
+							>
+								<path d='M21 12a9 9 0 1 1-2.1-5.7' />
+								<path d='M21 3v6h-6' />
+							</svg>
+						</button>
 						{data?.surfaces
 							.filter((s) => s.href !== '/dashboard')
 							.map((s) =>
@@ -207,21 +225,6 @@ export default function ArchitectureDashboard() {
 									</Link>
 								),
 							)}
-						<button
-							type='button'
-							onClick={() => void load()}
-							className={TOP_CHROME_PRIMARY_BTN}
-						>
-							Refresh
-						</button>
-						<label className={`cursor-pointer gap-1.5 ${TOP_CHROME_BTN}`}>
-							<input
-								type='checkbox'
-								checked={autoRefresh}
-								onChange={(e) => setAutoRefresh(e.target.checked)}
-							/>
-							Auto 5s
-						</label>
 					</div>
 				</header>
 

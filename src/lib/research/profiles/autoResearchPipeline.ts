@@ -1647,6 +1647,16 @@ DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land
 - "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.`
 		: '';
 
+	const historicEventInstructions =
+		p.profileType === 'historic_event'
+			? `
+HISTORIC EVENT / NEWS DOSSIER FORMAT (CRITICAL):
+- "lead": 2-3 sentences on what happened, who the key public entities are (agencies, firms, people), and why it matters — grounded ONLY in the evidence.
+- "milestones": Build a detailed NEWEST-first chronology of the **current event** PLUS verified **lead-up** events (prior policies, disclosures, standards, related incidents, predecessor announcements) that explain how we got here. Prefer 6–12 milestones when the evidence supports them. Keep the culminating/current event as the newest milestone(s).
+- "entities": Extract the concrete firms, people, government agencies, nonprofits, universities, and other public entities involved or repeatedly cited, with relationType participated_in / mentioned_in / business_tie / affiliated_with as appropriate.
+- Preserve every Source / outlet URL already present; never invent sources.`
+			: '';
+
 	const prompt = `Analyze the verified research material below for "${p.name}" (profile type: ${p.profileType}).
 
 Return STRICT JSON ONLY with this exact shape:
@@ -1684,7 +1694,7 @@ Rules:
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
 - Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
-- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}
+- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${historicEventInstructions}
 
 === VERIFIED RESEARCH MATERIAL ===
 ${evidenceBundle.slice(0, 16_000)}`;

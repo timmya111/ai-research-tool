@@ -249,6 +249,38 @@ export async function extractAndOcrPdf(
 	}
 }
 
+/**
+ * Extract embedded images from a PDF (not full-page rasters), OCR each with Ollama,
+ * and attach them to a profile as `metadata.visuals` for dossier display + chat visual feedback.
+ * Uses `pdfimages` + `src/lib/research/profiles/visuals.ts`.
+ */
+export async function extractAndAttachPdfVisualsToProfile(
+	profileIdOrSlug: string,
+	pdfPath: string,
+	opts?: { maxImages?: number; runOcr?: boolean },
+): Promise<{ ok: boolean; added: number; error?: string }> {
+	const { getProfile, updateProfileFields } = await import('@/lib/research/profiles/store');
+	const {
+		extractPdfEmbeddedVisuals,
+		mergeVisualsIntoMetadata,
+	} = await import('@/lib/research/profiles/visuals');
+	const profile = getProfile(profileIdOrSlug);
+	if (!profile) return { ok: false, added: 0, error: 'profile not found' };
+	try {
+		const incoming = await extractPdfEmbeddedVisuals({
+			profileId: profile.id,
+			pdfPath,
+			maxImages: opts?.maxImages,
+			runOcr: opts?.runOcr,
+		});
+		const meta = mergeVisualsIntoMetadata((profile.metadata || {}) as Record<string, unknown>, incoming);
+		updateProfileFields(profile.id, { metadata: meta });
+		return { ok: true, added: incoming.length };
+	} catch (err) {
+		return { ok: false, added: 0, error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
 function classifyEntityKind(
 	name: string,
 	contextText: string,

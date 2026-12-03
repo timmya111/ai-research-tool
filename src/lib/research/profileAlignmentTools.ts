@@ -31,6 +31,11 @@ import {
 } from '@/lib/research/profiles/syncSummaryTimeline';
 import { getProfileTimeline } from '@/lib/research/profiles/timeline';
 import {
+	formatVisualsForChat,
+	readProfileVisuals,
+	visualPublicUrl,
+} from '@/lib/research/profiles/visuals';
+import {
 	LOCATION_ROLES,
 	PROFILE_TYPES,
 	type AliasKind,
@@ -311,6 +316,9 @@ export async function getProfileTimelineTool(args: GetProfileTimelineToolArgs): 
 			return { ok: false, result: { ok: false, error: `No profile found matching "${target}"` } };
 		}
 
+		const visuals = readProfileVisuals((resolved.profile.metadata || {}) as Record<string, unknown>);
+		const visualKey = resolved.profile.slug || resolved.profile.id;
+
 		return {
 			ok: true,
 			result: {
@@ -346,6 +354,19 @@ export async function getProfileTimelineTool(args: GetProfileTimelineToolArgs): 
 					geo: e.geoLabel,
 					url: e.sourceUrl,
 				})),
+				visuals: visuals.map((v) => ({
+					id: v.id,
+					title: v.title,
+					kind: v.kind,
+					caption: v.caption,
+					url: visualPublicUrl(visualKey, v.fileName),
+					sourceUrl: v.sourceUrl,
+					ocrText: v.ocrText ? v.ocrText.slice(0, 3000) : undefined,
+					analysisSummary: v.analysisSummary,
+					pdfSource: v.pdfSource,
+					pdfPage: v.pdfPage,
+				})),
+				visualsContext: formatVisualsForChat(visuals, visualKey).slice(0, 12000) || undefined,
 			},
 		};
 	} catch (error: unknown) {
