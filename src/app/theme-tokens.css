@@ -17,6 +17,7 @@ html.dark {
 	--font-detail-tracking: 0em;
 
 	/* ── Font sizes (edit here to scale typography across the app) ── */
+	--text-3xs: 9px;
 	--text-2xs: 10px;
 	--text-xs: 11px;
 	--text-sm: 12px;
@@ -33,6 +34,15 @@ html.dark {
 	--font-detail-size: calc(var(--text-detail-base) * var(--font-detail-scale, 1));
 	--text-summary-base: 16.5px;
 	--text-summary-size: calc(var(--text-summary-base) * var(--font-detail-scale, 1));
+	/* Profile detail sections below the summary area (edit offset to scale everything below summary together) */
+	--text-profile-body-offset: 4px;
+	--text-profile-body-3xs: calc(var(--text-3xs) + var(--text-profile-body-offset));
+	--text-profile-body-2xs: calc(var(--text-2xs) + var(--text-profile-body-offset));
+	--text-profile-body-xs: calc(var(--text-xs) + var(--text-profile-body-offset));
+	--text-profile-body-sm: calc(var(--text-sm) + var(--text-profile-body-offset));
+	--text-profile-body-chrome: calc(var(--text-chrome) + var(--text-profile-body-offset));
+	--text-profile-body-base: calc(var(--text-base) + var(--text-profile-body-offset));
+	--text-profile-body-md: calc(var(--text-md) + var(--text-profile-body-offset));
 	--text-dashboard: 13px;
 	--text-dashboard-ascii: 14px;
 	--text-status-bar: 12px;

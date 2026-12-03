@@ -241,7 +241,7 @@
 	border: 1px solid rgba(14, 165, 233, 0.45);
 	background-color: rgba(14, 165, 233, 0.2);
 	padding: 0 0.25rem;
-	font-size: 9px;
+	font-size: var(--text-3xs);
 	font-weight: 700;
 	text-transform: uppercase;
 	color: var(--tone-sky-fg);
@@ -430,7 +430,7 @@
 	display: inline-block;
 	border-radius: var(--radius-sm);
 	padding: 0.125rem 0.25rem;
-	font-size: 9px;
+	font-size: var(--text-3xs);
 }
 
 .align-ev__pill--shared {

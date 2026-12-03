@@ -13,7 +13,7 @@
 
 .profiles-ui .profile-detail-font-root {
 	font-family: var(--font-profile-detail);
-	font-size: var(--font-detail-size);
+	font-size: calc(var(--text-detail-base) * var(--font-detail-scale, 1));
 	letter-spacing: var(--font-detail-tracking);
 }
 
@@ -30,14 +30,33 @@
 	font-style: inherit;
 }
 
-/* Overview summary panel body — uses --font-summary and --text-summary-size from theme-tokens.css */
+/* Overview summary panel body — uses --font-summary and --text-summary-base from theme-tokens.css */
 .profiles-ui .overview-summary-panel,
 .profiles-ui .overview-summary-panel .profile-summary,
 .profiles-ui .overview-summary-panel .summary-md-prose {
 	font-family: var(--font-summary);
 	font-weight: 300;
 	letter-spacing: var(--font-detail-tracking);
-	font-size: var(--text-summary-size);
+	font-size: calc(var(--text-summary-base) * var(--font-detail-scale, 1));
+}
+
+/* Profile sections below the summary area (FINRA panel, enrich report, tabs, and all tab panels).
+   Bumps the entire typography scale by --text-profile-body-offset (default +2px) from theme-tokens.css. */
+.p-detail-pane .finra-panel,
+.p-detail-pane .finra-panel__loading,
+.p-detail-pane .finra-panel__error,
+.p-detail-pane .p-enrich-report,
+.p-detail-pane .p-tabs,
+.p-detail-pane .p-overview-stack {
+	--text-3xs: var(--text-profile-body-3xs);
+	--text-2xs: var(--text-profile-body-2xs);
+	--text-xs: var(--text-profile-body-xs);
+	--text-sm: var(--text-profile-body-sm);
+	--text-chrome: var(--text-profile-body-chrome);
+	--text-base: var(--text-profile-body-base);
+	--text-md: var(--text-profile-body-md);
+	--font-detail-size: calc((var(--text-detail-base) + var(--text-profile-body-offset)) * var(--font-detail-scale, 1));
+	font-size: var(--font-detail-size);
 }
 
 /* ── Summary Markdown (summaryMarkdown.ts) ── */
@@ -461,7 +480,7 @@
 	border-radius: var(--radius-full);
 	background-color: #059669;
 	padding: 0.125rem 0.375rem;
-	font-size: 9px;
+	font-size: var(--text-3xs);
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
 	color: #ffffff;
@@ -471,7 +490,7 @@
 	border-radius: var(--radius-sm);
 	border: 1px solid var(--tone-sky-border);
 	padding: 0.125rem 0.375rem;
-	font-size: 9px;
+	font-size: var(--text-3xs);
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
 	color: var(--tone-sky-fg);
@@ -1029,7 +1048,7 @@
 	border-radius: var(--radius-sm);
 	border: 1px solid var(--app-border);
 	padding: 1px 0.25rem;
-	font-size: 9px;
+	font-size: var(--text-3xs);
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
 	opacity: 0.6;
@@ -3271,7 +3290,7 @@
 .p-section-card__loc-full { width: 100%; }
 .p-section-card__loc-role { font-size: var(--text-2xs); opacity: 0.6; }
 .p-section-card__check { display: flex; align-items: center; gap: 0.25rem; font-size: var(--text-2xs); padding: 0 0.25rem; }
-.p-section-card__tiny-badge { border-radius: var(--radius-sm); border: 1px solid transparent; padding: 0.125rem 0.25rem; font-size: 9px; text-transform: uppercase; }
+.p-section-card__tiny-badge { border-radius: var(--radius-sm); border: 1px solid transparent; padding: 0.125rem 0.25rem; font-size: var(--text-3xs); text-transform: uppercase; }
 .p-section-card__tiny-badge--ok { border-color: var(--tone-emerald-border); background-color: var(--tone-emerald-bg); color: var(--tone-emerald-fg); }
 .p-section-card__tiny-badge--warn { border-color: var(--tone-amber-border); background-color: rgba(245, 158, 11, 0.1); color: var(--tone-amber-fg); }
 
@@ -3595,7 +3614,7 @@
 	background-color: var(--app-bg);
 	padding: 0 0.25rem;
 	font-family: var(--font-mono);
-	font-size: 9px;
+	font-size: var(--text-3xs);
 	opacity: 0.75;
 }
 
@@ -3624,7 +3643,7 @@
 	background-color: rgba(14, 165, 233, 0.12);
 	padding: 0.125rem 0.375rem;
 	font-family: var(--font-mono);
-	font-size: 9px;
+	font-size: var(--text-3xs);
 	text-transform: uppercase;
 	color: var(--tone-sky-fg);
 }
@@ -4012,7 +4031,7 @@
 	border-radius: var(--radius-sm);
 	border: 1px solid transparent;
 	padding: 0.125rem 0.375rem;
-	font-size: 9px;
+	font-size: var(--text-3xs);
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
 }
@@ -4025,7 +4044,7 @@
 .p-tl-point__pill {
 	border-radius: var(--radius-full);
 	padding: 0.125rem 0.375rem;
-	font-size: 9px;
+	font-size: var(--text-3xs);
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
 	color: #ffffff;
