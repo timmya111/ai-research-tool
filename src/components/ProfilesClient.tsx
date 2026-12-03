@@ -10545,7 +10545,7 @@ export default function ProfilesClient({
 																				</div>
 																			:	null}
 																			{ownershipGroup ?
-																				<div className={`p-enriched-card p-enriched-card--full ${enrichedDetailCardClass('ownershipHierarchy')}`}>
+																				<div className={`p-enriched-card p-enriched-card--full p-enriched-card--ownership ${enrichedDetailCardClass('ownershipHierarchy')}`}>
 																					<div className='p-enriched-card__label'>Ownership / Group</div>
 																					<FirmOwnershipTree group={ownershipGroup} onJump={jumpToProfile} />
 																				</div>

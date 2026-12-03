@@ -19,7 +19,7 @@ export type AppFontPreset = {
 	/** mono | sans — proportional faces are the Google Fonts pack. */
 	kind: 'mono' | 'sans';
 	/**
-	 * Profiles detail optical size vs Atkinson @ 15.5px (1 = 15.5px).
+	 * Profiles detail optical size vs Atkinson @ 14.5px (1 = 14.5px).
 	 * Sans faces often run small — bump scale so dossier text matches.
 	 */
 	detailSizeScale?: number;
@@ -28,7 +28,7 @@ export type AppFontPreset = {
 };
 
 /** Detail dossier base size when Font picker face is applied. */
-export const PROFILE_DETAIL_FONT_BASE_PX = 15.5;
+export const PROFILE_DETAIL_FONT_BASE_PX = 14.5;
 
 export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 	{

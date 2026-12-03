@@ -30,9 +30,9 @@ html.dark {
 
 	/* Context-specific body sizes */
 	--text-profiles-base: var(--text-base);
-	--text-detail-base: 15.5px;
+	--text-detail-base: 14.5px;
 	--font-detail-size: calc(var(--text-detail-base) * var(--font-detail-scale, 1));
-	--text-summary-base: 16.5px;
+	--text-summary-base: 15.5px;
 	--text-summary-size: calc(var(--text-summary-base) * var(--font-detail-scale, 1));
 	/* Profile detail sections below the summary area (edit offset to scale everything below summary together) */
 	--text-profile-body-offset: 4px;
