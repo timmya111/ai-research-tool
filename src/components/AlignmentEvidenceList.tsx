@@ -332,49 +332,41 @@ function computeMatchSets(left?: ProfilePeek | null, right?: ProfilePeek | null)
 			label: 'IDs',
 			count: idKeys.size,
 			weight: idKeys.size * 3,
-			className:
-				'rounded border border-emerald-500/45 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900 dark:text-emerald-100',
+			className: 'align-weight__badge align-weight__badge--emerald',
 		},
 		{
 			label: 'Name',
 			count: nameMatch ? 1 : 0,
 			weight: nameMatch ? 3 : 0,
-			className:
-				'rounded border border-sky-500/45 bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-900 dark:text-sky-100',
+			className: 'align-weight__badge align-weight__badge--sky',
 		},
 		{
 			label: 'Aliases',
 			count: aliasKeys.size,
 			weight: aliasKeys.size * 2,
-			className:
-				'rounded border border-violet-500/45 bg-violet-500/20 px-1.5 py-0.5 text-[10px] font-bold text-violet-900 dark:text-violet-100',
+			className: 'align-weight__badge align-weight__badge--violet',
 		},
 		{
 			label: 'Locations',
 			count: Math.ceil(locationKeys.size / 2) || (locationKeys.size ? 1 : 0),
 			weight: (Math.ceil(locationKeys.size / 2) || (locationKeys.size ? 1 : 0)) * 1,
-			className:
-				'rounded border border-amber-500/45 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-950 dark:text-amber-100',
+			className: 'align-weight__badge align-weight__badge--amber',
 		},
 		{
 			label: 'Corpora',
 			count: corpusKeys.size,
 			weight: corpusKeys.size * 1,
-			className:
-				'rounded border border-teal-500/45 bg-teal-500/20 px-1.5 py-0.5 text-[10px] font-bold text-teal-900 dark:text-teal-100',
+			className: 'align-weight__badge align-weight__badge--teal',
 		},
 	];
 	const score = breakdown.reduce((s, b) => s + b.weight, 0);
 	return { idKeys, aliasKeys, locationKeys, corpusKeys, nameMatch, einConflict, score, breakdown };
 }
 
-const CHIP_MATCH =
-	'inline-flex max-w-full items-center rounded border border-emerald-500/50 bg-emerald-500/25 px-1 py-0.5 text-[10px] font-semibold text-emerald-950 dark:text-emerald-50';
-const CHIP_CONFLICT =
-	'inline-flex max-w-full items-center rounded border border-rose-500/55 bg-rose-500/20 px-1 py-0.5 text-[10px] font-semibold text-rose-950 dark:text-rose-100';
-const CHIP_DIM = 'inline-flex max-w-full items-center rounded px-1 py-0.5 text-[10px] opacity-70';
-const CHIP_EVIDENCE_HIT =
-	'inline-flex items-center rounded border border-[#F97316]/55 bg-[#F97316]/20 px-1 py-0.5 text-[10px] font-semibold text-[#9a3412] dark:text-orange-100';
+const CHIP_MATCH = 'align-chip align-chip--match';
+const CHIP_CONFLICT = 'align-chip align-chip--conflict';
+const CHIP_DIM = 'align-chip align-chip--dim';
+const CHIP_EVIDENCE_HIT = 'align-chip align-chip--hit';
 
 type Props = {
 	evidence: AlignmentEvidenceItem[];
@@ -587,41 +579,43 @@ export default function AlignmentEvidenceList({
 		const nameIsMatch = Boolean(matches?.nameMatch && normKey(peek.name));
 		return (
 			<div
-				className={`rounded border p-2 ${
-					matches && matches.score > 0
-						? 'border-emerald-500/35 bg-emerald-500/5'
-						: 'border-[var(--app-border)] bg-[var(--app-bg)]'
-				}`}
+				className={matches && matches.score > 0 ? 'align-peek align-peek--matched' : 'align-peek'}
 			>
-				<div className="mb-1 flex flex-wrap items-center gap-2">
-					<span className="text-[10px] font-semibold uppercase opacity-60">{label}</span>
+				<div className="align-peek__head">
+					<span className="align-peek__side">{label}</span>
 					{onOpenProfile ? (
 						<button
 							type="button"
 							onClick={() => onOpenProfile(peek.slug || peek.id)}
-							className={`cursor-pointer border-0 bg-transparent p-0 text-[11px] font-semibold underline ${
-								nameIsMatch ? 'rounded bg-sky-500/25 px-1 text-sky-950 dark:text-sky-100' : 'text-[#F97316]'
-							}`}
+							className={
+								nameIsMatch
+									? 'align-peek__name-btn align-peek__name-btn--match'
+									: 'align-peek__name-btn'
+							}
 							title={nameIsMatch ? 'Exact name match with peer' : undefined}
 						>
 							{peek.name || peek.slug}
 						</button>
 					) : (
 						<strong
-							className={`text-[11px] ${nameIsMatch ? 'rounded bg-sky-500/25 px-1' : ''}`}
+							className={
+								nameIsMatch
+									? 'align-peek__name-text align-peek__name-text--match'
+									: 'align-peek__name-text'
+							}
 						>
 							{peek.name || peek.slug}
 						</strong>
 					)}
 					{nameIsMatch ? (
-						<span className="rounded border border-sky-500/45 bg-sky-500/20 px-1 text-[9px] font-bold uppercase text-sky-900 dark:text-sky-100">
+						<span className="align-peek__name-badge">
 							name match
 						</span>
 					) : null}
 				</div>
 				{peek.identifiers.length > 0 ? (
-					<div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
-						<span className="opacity-60">IDs:</span>
+					<div className="align-peek__row">
+						<span className="align-peek__row-label">IDs:</span>
 						{(() => {
 							const seen = new Set<string>();
 							const unique: typeof peek.identifiers = [];
@@ -649,7 +643,7 @@ export default function AlignmentEvidenceList({
 											href={finraDashboardUrl(i.value, kind)}
 											target="_blank"
 											rel="noreferrer"
-											className={`${chipClass} text-inherit no-underline hover:underline`}
+											className={`${chipClass} align-chip--link`}
 											title={
 												hit
 													? 'Matching FINRA CRD — open visualizer dashboard'
@@ -681,11 +675,11 @@ export default function AlignmentEvidenceList({
 						})()}
 					</div>
 				) : (
-					<div className="text-[10px] opacity-50">No public identifiers on file</div>
+					<div className="align-peek__empty">No public identifiers on file</div>
 				)}
 				{peek.aliases.length > 0 ? (
-					<div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
-						<span className="opacity-60">Aliases:</span>
+					<div className="align-peek__row">
+						<span className="align-peek__row-label">Aliases:</span>
 						{(() => {
 							const seen = new Set<string>();
 							const unique: Array<{ display: string; k: string }> = [];
@@ -712,8 +706,8 @@ export default function AlignmentEvidenceList({
 					</div>
 				) : null}
 				{peek.locations.length > 0 ? (
-					<div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
-						<span className="opacity-60">Locations:</span>
+					<div className="align-peek__row">
+						<span className="align-peek__row-label">Locations:</span>
 						{(() => {
 							const seen = new Set<string>();
 							const unique: Array<{ display: string; k: string }> = [];
@@ -740,8 +734,8 @@ export default function AlignmentEvidenceList({
 					</div>
 				) : null}
 				{peek.landDeeds && peek.landDeeds.total > 0 ? (
-					<div className="mt-1.5 rounded border border-amber-500/35 bg-amber-500/5 px-1.5 py-1 text-[10px]">
-						<div className="mb-0.5 font-semibold uppercase tracking-wide text-amber-900 dark:text-amber-100">
+					<div className="align-peek__deeds">
+						<div className="align-peek__deeds-title">
 							Land Deeds ({peek.landDeeds.total}
 							{peek.landDeeds.counties.length
 								? ` · ${peek.landDeeds.counties.length} count${peek.landDeeds.counties.length === 1 ? 'y' : 'ies'}`
@@ -749,34 +743,34 @@ export default function AlignmentEvidenceList({
 							)
 						</div>
 						{peek.landDeeds.counties.length > 0 ? (
-							<div className="mb-1 flex flex-wrap gap-1 opacity-80">
+							<div className="align-peek__deeds-counties">
 								{peek.landDeeds.counties.slice(0, 8).map((c) => (
 									<span
 										key={c}
-										className="rounded border border-amber-500/30 px-1 py-0.5"
+										className="align-peek__deeds-county"
 									>
 										{c}
 									</span>
 								))}
 							</div>
 						) : null}
-						<ul className="m-0 list-none space-y-0.5 p-0 opacity-90">
+						<ul className="align-peek__deeds-list">
 							{peek.landDeeds.bullets.slice(0, 5).map((b, i) => (
-								<li key={`ld-${i}`} className="leading-snug">
+								<li key={`ld-${i}`} className="align-peek__deeds-item">
 									{b}
 								</li>
 							))}
 						</ul>
 						{peek.landDeeds.total > 5 ? (
-							<div className="mt-0.5 opacity-60">
+							<div className="align-peek__deeds-more">
 								…and {peek.landDeeds.total - 5} more on profile overview
 							</div>
 						) : null}
 					</div>
 				) : null}
 				{peek.corpora.length > 0 ? (
-					<div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]">
-						<span className="opacity-60">Corpora:</span>
+					<div className="align-peek__row">
+						<span className="align-peek__row-label">Corpora:</span>
 						{(() => {
 							const seen = new Set<string>();
 							const unique: string[] = [];
@@ -828,7 +822,7 @@ export default function AlignmentEvidenceList({
 								);
 							});
 						})()}
-						{peek.corpora.length > 12 ? <span className="opacity-50">…</span> : null}
+						{peek.corpora.length > 12 ? <span className="align-peek__more">…</span> : null}
 					</div>
 				) : null}
 			</div>
@@ -845,18 +839,18 @@ export default function AlignmentEvidenceList({
 			);
 			const idCount = peek.identifiers.length;
 			return (
-				<div className="rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5">
-					<div className="mb-1 text-[10px] font-semibold uppercase tracking-wide opacity-70">
+				<div className="align-weight">
+					<div className="align-weight__title align-weight__title--solo">
 						Weighting assist (this profile)
 					</div>
-					<div className="flex flex-wrap items-center gap-1.5">
-						<span className="rounded border border-teal-500/45 bg-teal-500/20 px-1.5 py-0.5 text-[10px] font-bold text-teal-900 dark:text-teal-100">
+					<div className="align-weight__chips">
+						<span className="align-weight__badge align-weight__badge--teal">
 							Evidence corpora on profile {hitCorpora.length}/{items.length}
 						</span>
-						<span className="rounded border border-emerald-500/45 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900 dark:text-emerald-100">
+						<span className="align-weight__badge align-weight__badge--emerald">
 							IDs on file {idCount}
 						</span>
-						<span className="text-[10px] opacity-65">
+						<span className="align-weight__sub">
 							★ = chip corpus present on profile · higher ID count strengthens Accept
 						</span>
 					</div>
@@ -865,29 +859,29 @@ export default function AlignmentEvidenceList({
 		}
 		if (!anyOpen) return null;
 		const tone = matches.einConflict
-			? 'border-rose-500/40 bg-rose-500/10'
+			? 'align-weight--weak'
 			: matches.score >= 6
-				? 'border-emerald-500/50 bg-emerald-500/10'
+				? 'align-weight--strong'
 				: matches.score >= 3
-					? 'border-amber-500/45 bg-amber-500/10'
-					: 'border-rose-500/40 bg-rose-500/10';
+					? 'align-weight--medium'
+					: 'align-weight--weak';
 		return (
-			<div className={`rounded border px-2 py-1.5 ${tone}`}>
-				<div className="mb-1 flex flex-wrap items-center gap-2">
-					<span className="text-[10px] font-semibold uppercase tracking-wide opacity-80">
+			<div className={`align-weight ${tone}`}>
+				<div className="align-weight__head">
+					<span className="align-weight__title">
 						Match weight {matches.score}
 					</span>
-					<span className="text-[10px] opacity-65">
+					<span className="align-weight__sub">
 						{matches.einConflict
 							? 'IRS EINs do not match — shared IDs are not a stronger indicator · IDs×3 · name×3 · aliases×2 · locations×1 · corpora×1'
 							: 'Highlighted ✓ chips match on both sides · IDs×3 · name×3 · aliases×2 · locations×1 · corpora×1'}
 					</span>
 				</div>
-				<div className="flex flex-wrap items-center gap-1.5">
+				<div className="align-weight__chips">
 					{matches.breakdown.map((b) => (
 						<span
 							key={b.label}
-							className={b.count > 0 ? b.className : 'rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px] opacity-45'}
+							className={b.count > 0 ? b.className : 'align-weight__badge align-weight__badge--idle'}
 						>
 							{b.label} {b.count}
 							{b.count > 0 ? ` (+${b.weight})` : ''}
@@ -899,9 +893,9 @@ export default function AlignmentEvidenceList({
 	};
 
 	return (
-		<div className={compact ? 'mt-1.5 space-y-1.5' : 'mt-2 space-y-2'}>
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<div className="text-[10px] font-semibold uppercase tracking-wide opacity-60">
+		<div className={compact ? 'align-ev align-ev--compact' : 'align-ev'}>
+			<div className="align-ev__header">
+				<div className="align-ev__heading">
 					Source evidence — one click opens all for compare
 				</div>
 				{visible.length > 1 ? (
@@ -917,7 +911,7 @@ export default function AlignmentEvidenceList({
 							setOpenKeys(next);
 							ensurePeeksAndDocs([...next]);
 						}}
-						className="cursor-pointer border-0 bg-transparent p-0 text-[10px] font-semibold text-[#F97316] underline"
+						className="align-ev__link-btn"
 					>
 						{allVisibleKeys.some((k) => openKeys.has(k))
 							? 'Close all'
@@ -927,21 +921,27 @@ export default function AlignmentEvidenceList({
 			</div>
 			{anyOpen ? renderWeightBar() : null}
 			{anyOpen ? (
-				<div className="space-y-1.5">
+				<div className="align-ev__peeks-wrap">
 					{peekLoading && !leftPeek ? (
-						<p className="m-0 text-[10px] opacity-70">Loading profile identifiers…</p>
+						<p className="align-ev__loading">Loading profile identifiers…</p>
 					) : null}
-					<div className={`grid gap-2 ${rightProfileId ? 'sm:grid-cols-2' : ''}`}>
+					<div
+						className={
+							rightProfileId
+								? 'align-ev__peeks-grid align-ev__peeks-grid--two'
+								: 'align-ev__peeks-grid'
+						}
+					>
 						{renderPeek(leftPeek, rightProfileId ? 'Left' : 'Profile')}
 						{rightProfileId ? renderPeek(rightPeek, 'Right') : null}
 					</div>
-					<p className="m-0 text-[10px] opacity-60">
+					<p className="align-ev__caption">
 						✓ green = match on both profiles (raises weight) · ★ orange = this evidence
 						corpus is on the profile
 					</p>
 				</div>
 			) : null}
-			<div className="flex flex-col gap-1.5">
+			<div className="align-ev__list">
 				{visible.map((ev, idx) => {
 					const key = evidenceKey(ev, idx);
 					const open = openKeys.has(key);
@@ -975,92 +975,92 @@ export default function AlignmentEvidenceList({
 					return (
 						<div
 							key={key}
-							className={`overflow-hidden rounded-md border bg-[var(--app-bg)] ${
+							className={
 								open && corpusHighlighted
-									? 'border-[#F97316]/55'
-									: 'border-[var(--app-border)]'
-							}`}
+									? 'align-ev__card align-ev__card--highlight'
+									: 'align-ev__card'
+							}
 						>
 							<button
 								type="button"
 								onClick={() => toggle(ev, idx)}
 								aria-expanded={open}
-								className="flex w-full cursor-pointer items-start gap-2 border-0 bg-transparent px-2.5 py-1.5 text-left text-[11px] hover:bg-[var(--app-surface)]"
+								className="align-ev__card-btn"
 							>
-								<span className="mt-0.5 shrink-0 text-[10px] opacity-50">
+								<span className="align-ev__caret">
 									{open ? '▼' : '▶'}
 								</span>
-								<span className="min-w-0 flex-1">
+								<span className="align-ev__card-summary">
 									<strong
 										className={
 											corpusHighlighted
-												? 'rounded bg-[#F97316]/20 px-1 text-[#9a3412] dark:text-orange-100'
-												: 'text-[#F97316]'
+												? 'align-ev__corpus align-ev__corpus--hit'
+												: 'align-ev__corpus'
 										}
 									>
 										{corpusLabel}
 									</strong>
-									<span className="opacity-80">
+									<span className="align-ev__label">
 										:{' '}
 										{scrubLabels(ev.label)}
 										{ev.date ? ` (${ev.date})` : ''}
 										{corpusPeerShared || corpusOnLeft || corpusOnRight ? ' ' : ''}
 									</span>
 									{corpusPeerShared ? (
-										<span className="ml-1.5 inline-block rounded border border-emerald-500/45 bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold text-emerald-900 dark:text-emerald-100">
+										<span className="align-ev__pill align-ev__pill--shared">
 											shared corpus ✓
 										</span>
 									) : corpusOnLeft || corpusOnRight ? (
-										<span className="ml-1.5 inline-block rounded border border-[#F97316]/45 bg-[#F97316]/15 px-1 py-0.5 text-[9px] font-bold text-[#9a3412] dark:text-orange-100">
+										<span className="align-ev__pill align-ev__pill--profile">
 											on profile ★
 										</span>
 									) : null}
 									{docId ? (
-										<span className="ml-1.5 inline-block rounded bg-sky-500/10 px-1 py-0.5 text-[9px] text-sky-800 dark:text-sky-200">
+										<span className="align-ev__pill align-ev__pill--doc">
 											knowledge doc
 										</span>
 									) : null}
 									{ev.url ? (
-										<span className="ml-1.5 inline-block rounded bg-emerald-500/10 px-1 py-0.5 text-[9px] text-emerald-800 dark:text-emerald-200">
+										<span className="align-ev__pill align-ev__pill--url">
 											has URL
 										</span>
 									) : null}
 									{!hasRich ? (
-										<span className="ml-1.5 inline-block rounded bg-amber-500/10 px-1 py-0.5 text-[9px] text-amber-900 dark:text-amber-200">
+										<span className="align-ev__pill align-ev__pill--insight">
 											merge insight
 										</span>
 									) : null}
 									{!open && snippet ? (
-										<span className="mt-0.5 block line-clamp-2 opacity-65">{snippet}</span>
+										<span className="align-ev__snippet-preview">{snippet}</span>
 									) : null}
 								</span>
 							</button>
 
 							{open ? (
-								<div className="space-y-2 border-t border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-[11px]">
+								<div className="align-ev__card-body">
 									<div>
-										<div className="mb-0.5 text-[10px] font-semibold text-[#F97316]">
+										<div className="align-ev__insight-title">
 											{insight.title}
 										</div>
-										<ul className="m-0 list-disc space-y-0.5 pl-4 text-[10px] leading-relaxed opacity-90">
+										<ul className="align-ev__insight-list">
 											{insight.bullets.map((b) => (
 												<li key={b}>{b}</li>
 											))}
 										</ul>
 										{rationale ? (
-											<p className="mt-1.5 mb-0 text-[10px] leading-relaxed opacity-75">
+											<p className="align-ev__rationale">
 												Alignment rationale: {scrubLabels(rationale)}
 											</p>
 										) : null}
 									</div>
 
 									{ev.url ? (
-										<p className="m-0">
+										<p className="align-ev__url-p">
 											<a
 												href={ev.url}
 												target="_blank"
 												rel="noreferrer"
-												className="text-[#F97316] underline"
+												className="align-ev__link"
 											>
 												Open linked URL
 											</a>
@@ -1069,25 +1069,25 @@ export default function AlignmentEvidenceList({
 
 									{snippet && !doc ? (
 										<div>
-											<div className="mb-0.5 text-[10px] font-semibold opacity-60">
+											<div className="align-ev__sublabel">
 												Match snippet
 											</div>
-											<pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap rounded border border-[var(--app-border)] bg-[var(--app-bg)] p-2 text-[10px] leading-relaxed opacity-90">
+											<pre className="align-ev__pre">
 												{snippet}
 											</pre>
 										</div>
 									) : null}
 
 									{loadingKey === key ? (
-										<p className="m-0 text-[10px] opacity-70">Loading full document…</p>
+										<p className="align-ev__loading">Loading full document…</p>
 									) : null}
 									{err ? (
-										<p className="m-0 text-[10px] text-red-600 dark:text-red-400">{err}</p>
+										<p className="align-ev__error">{err}</p>
 									) : null}
 
 									{doc ? (
-										<div className="space-y-2">
-											<div className="flex flex-wrap items-center gap-2 text-[10px] opacity-70">
+										<div className="align-ev__doc-wrap">
+											<div className="align-ev__doc-meta">
 												<span>Full OCR / text: {doc.title}</span>
 												{doc.sourcePath ? <span>· file `{doc.sourcePath}`</span> : null}
 												{doc.url ? (
@@ -1095,7 +1095,7 @@ export default function AlignmentEvidenceList({
 														href={doc.url}
 														target="_blank"
 														rel="noreferrer"
-														className="text-[#F97316] underline"
+														className="align-ev__link"
 													>
 														source URL
 													</a>
@@ -1105,7 +1105,7 @@ export default function AlignmentEvidenceList({
 														href={imageUrl}
 														target="_blank"
 														rel="noreferrer"
-														className="text-[#F97316] underline"
+														className="align-ev__link"
 													>
 														open source file
 													</a>
@@ -1113,25 +1113,25 @@ export default function AlignmentEvidenceList({
 											</div>
 											{imageUrl ? (
 												<div>
-													<div className="mb-0.5 text-[10px] font-semibold opacity-60">
+													<div className="align-ev__sublabel">
 														Original file preview
 													</div>
 													{/* eslint-disable-next-line @next/next/no-img-element */}
 													<img
 														src={imageUrl}
 														alt={doc.sourcePath || doc.title}
-														className="max-h-[420px] w-auto max-w-full rounded border border-[var(--app-border)] object-contain bg-black/5"
+														className="align-ev__preview-img"
 													/>
 												</div>
 											) : null}
-											<pre className="m-0 max-h-80 overflow-auto whitespace-pre-wrap rounded border border-[var(--app-border)] bg-[var(--app-bg)] p-2 text-[10px] leading-relaxed">
+											<pre className="align-ev__pre align-ev__pre--tall">
 												{doc.rawText || '(empty document)'}
 											</pre>
 										</div>
 									) : null}
 
 									{ev.sourceRef && !docId ? (
-										<p className="m-0 text-[10px] opacity-60">Ref: {ev.sourceRef}</p>
+										<p className="align-ev__caption">Ref: {ev.sourceRef}</p>
 									) : null}
 								</div>
 							) : null}
@@ -1155,7 +1155,7 @@ export default function AlignmentEvidenceList({
 							return next;
 						});
 					}}
-					className="cursor-pointer border-0 bg-transparent p-0 text-[10px] text-[#F97316] underline"
+					className="align-ev__link-btn align-ev__link-btn--plain"
 				>
 					{showAll ? 'Show fewer sources' : `Show all ${items.length} sources`}
 				</button>

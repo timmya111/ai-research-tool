@@ -6,7 +6,6 @@ import {
 	CONTROL_INPUT,
 	INNER_SURFACE,
 	NOTICE_STRIP,
-	PANEL_DIVIDER,
 	PANEL_OUTLINE,
 	PRIMARY_BTN,
 } from '@/lib/research/uiTheme';
@@ -56,11 +55,11 @@ type Props = {
 };
 
 function badgeClass(sourceType: string): string {
-	if (sourceType === 'chat') return 'border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] text-[#c5d4ff]';
-	if (sourceType === 'fetch') return 'border border-[#F97316]/40 bg-[#F97316]/15 text-[#FFEDD5]';
-	if (sourceType === 'file') return 'border border-[#3b82f6]/35 bg-[lab(5_4.06_-17.11_/0.4)] text-[#e8eeff]';
-	if (sourceType === 'image') return 'border border-[#F97316]/30 bg-[#F97316]/10 text-[#FFEDD5]';
-	return 'border border-[#3b82f6]/30 bg-[lab(5_4.06_-17.11_/0.35)] text-[#e8eeff]';
+	if (sourceType === 'chat') return 'knowledge-badge knowledge-badge--chat';
+	if (sourceType === 'fetch') return 'knowledge-badge knowledge-badge--fetch';
+	if (sourceType === 'file') return 'knowledge-badge knowledge-badge--file';
+	if (sourceType === 'image') return 'knowledge-badge knowledge-badge--image';
+	return 'knowledge-badge knowledge-badge--default';
 }
 
 export default function KnowledgePanel({
@@ -378,34 +377,34 @@ export default function KnowledgePanel({
 	const showBody = embedded || open;
 
 	return (
-		<section className={`overflow-hidden ${embedded ? '' : `mb-4 ${PANEL_OUTLINE}`}`}>
+		<section className={`knowledge-panel${embedded ? '' : ` knowledge-panel--card ${PANEL_OUTLINE}`}`}>
 			{embedded ? (
-				<p className="m-0 px-0 pb-2 text-sm font-semibold text-[#e8eeff]">
+				<p className="knowledge-panel__embedded-title">
 					Knowledge store {projectId ? `(${total} docs)` : ''}
 				</p>
 			) : (
 				<button
 					type="button"
-					className="flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-3 py-2.5 text-left text-sm font-semibold text-[#e8eeff]"
+					className="knowledge-panel__toggle"
 					onClick={toggleOpen}
 					aria-expanded={open}
 				>
 					<span>Knowledge store {projectId ? `(${total} docs)` : ''}</span>
-					<span className="text-xs font-normal opacity-70">{open ? 'Hide' : 'Show'}</span>
+					<span className="knowledge-panel__toggle-hint">{open ? 'Hide' : 'Show'}</span>
 				</button>
 			)}
 
 			{showBody ? (
 				<div
-					className={`space-y-3 py-3 ${embedded ? 'px-0 pt-0' : `border-t px-3 ${PANEL_DIVIDER}`}`}
+					className={`knowledge-panel__body${embedded ? ' knowledge-panel__body--embedded' : ''}`}
 				>
-					<div className="flex flex-wrap items-center gap-2">
-						<label className="flex items-center gap-2 text-[13px]">
-							<span className="opacity-80">Project</span>
+					<div className="knowledge-panel__toolbar">
+						<label className="knowledge-panel__project-field">
+							<span className="knowledge-panel__project-label">Project</span>
 							<select
 								value={projectId || ''}
 								onChange={(e) => selectProject(e.target.value)}
-								className={`min-w-[160px] px-2 py-1.5 ${CONTROL_INPUT}`}
+								className={`knowledge-panel__select ${CONTROL_INPUT}`}
 							>
 								{projects.length === 0 ? <option value="">No projects</option> : null}
 								{projects.map((p) => (
@@ -419,7 +418,7 @@ export default function KnowledgePanel({
 						<button
 							type="button"
 							onClick={() => void createProject()}
-							className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
+							className={`knowledge-panel__btn ${CONTROL_BTN}`}
 						>
 							New
 						</button>
@@ -427,7 +426,7 @@ export default function KnowledgePanel({
 							type="button"
 							onClick={() => void renameProject()}
 							disabled={!projectId}
-							className={`cursor-pointer px-2 py-1 text-xs disabled:opacity-40 ${CONTROL_BTN}`}
+							className={`knowledge-panel__btn ${CONTROL_BTN}`}
 						>
 							Rename
 						</button>
@@ -435,7 +434,7 @@ export default function KnowledgePanel({
 							type="button"
 							onClick={() => void removeProject()}
 							disabled={!projectId || projects.length <= 1}
-							className={`cursor-pointer px-2 py-1 text-xs disabled:opacity-40 ${CONTROL_BTN}`}
+							className={`knowledge-panel__btn ${CONTROL_BTN}`}
 						>
 							Delete project
 						</button>
@@ -443,7 +442,7 @@ export default function KnowledgePanel({
 							type="button"
 							onClick={() => void refresh()}
 							disabled={loading || reindexing}
-							className={`cursor-pointer px-2 py-1 text-xs ${CONTROL_BTN}`}
+							className={`knowledge-panel__btn ${CONTROL_BTN}`}
 						>
 							{loading ? 'Refreshing…' : 'Refresh'}
 						</button>
@@ -451,7 +450,7 @@ export default function KnowledgePanel({
 							type="button"
 							onClick={() => void runReindex('project')}
 							disabled={!projectId || reindexing}
-							className={`cursor-pointer px-2 py-1 text-xs disabled:opacity-40 ${CONTROL_BTN}`}
+							className={`knowledge-panel__btn ${CONTROL_BTN}`}
 							title="Re-embed chunks for the active project"
 						>
 							{reindexing ? 'Reindexing…' : 'Reindex project'}
@@ -459,18 +458,18 @@ export default function KnowledgePanel({
 					</div>
 
 					{knowledgeStatus?.path ? (
-						<p className="m-0 text-xs opacity-70">
-							Disk path: <code className="text-[0.95em]">{knowledgeStatus.path}</code>
+						<p className="knowledge-panel__meta">
+							Disk path: <code className="knowledge-panel__code">{knowledgeStatus.path}</code>
 							{typeof knowledgeStatus.chunkCount === 'number'
 								? ` · ${knowledgeStatus.chunkCount} chunks`
 								: ''}
 						</p>
 					) : knowledgeStatus?.restricted ? (
-						<p className="m-0 text-xs opacity-70">Store path hidden (non-loopback status).</p>
+						<p className="knowledge-panel__meta">Store path hidden (non-loopback status).</p>
 					) : null}
 
 					{embedMissing ? (
-						<p className={`m-0 px-2 py-1.5 text-xs ${NOTICE_STRIP}`}>
+						<p className={`knowledge-panel__notice ${NOTICE_STRIP}`}>
 							Embed model missing. Run{' '}
 							<code>ollama pull {knowledgeStatus?.embedModel || 'nomic-embed-text'}</code> for
 							search and note saving.
@@ -478,7 +477,7 @@ export default function KnowledgePanel({
 					) : null}
 
 					{knowledgeStatus?.needsReindex ? (
-						<div className={`flex flex-wrap items-center gap-2 px-2 py-1.5 text-xs ${NOTICE_STRIP}`}>
+						<div className={`knowledge-panel__notice-row ${NOTICE_STRIP}`}>
 							<span>
 								Embed model/dims changed — reindex (or wipe the data dir) before searching.
 							</span>
@@ -486,7 +485,7 @@ export default function KnowledgePanel({
 								type="button"
 								onClick={() => void runReindex('all')}
 								disabled={reindexing}
-								className={`cursor-pointer px-2 py-0.5 text-[11px] font-semibold ${CONTROL_BTN}`}
+								className={`knowledge-panel__btn--strong ${CONTROL_BTN}`}
 							>
 								{reindexing ? 'Reindexing…' : 'Reindex all'}
 							</button>
@@ -496,15 +495,15 @@ export default function KnowledgePanel({
 					{/* Chat control panel stays basic: project picker only (no add-note / doc history). */}
 					{!embedded ? (
 						<>
-							<div className={`p-2 ${INNER_SURFACE}`}>
-								<p className="mb-1.5 text-xs font-semibold">Add note</p>
+							<div className={`knowledge-panel__note-box ${INNER_SURFACE}`}>
+								<p className="knowledge-panel__note-title">Add note</p>
 								<input
 									type="text"
 									value={noteTitle}
 									onChange={(e) => setNoteTitle(e.target.value)}
 									placeholder="Title (optional)"
 									disabled={!projectId || savingNote}
-									className={`mb-1.5 w-full px-2 py-1.5 text-sm ${CONTROL_INPUT}`}
+									className={`knowledge-panel__input ${CONTROL_INPUT}`}
 								/>
 								<textarea
 									value={noteText}
@@ -512,63 +511,61 @@ export default function KnowledgePanel({
 									placeholder="Note text (saved to local disk under this project)…"
 									rows={3}
 									disabled={!projectId || savingNote}
-									className={`mb-1.5 w-full resize-y px-2 py-1.5 text-sm ${CONTROL_INPUT}`}
+									className={`knowledge-panel__textarea ${CONTROL_INPUT}`}
 								/>
 								<button
 									type="button"
 									onClick={() => void addNote()}
 									disabled={!projectId || savingNote || !noteText.trim()}
-									className={`cursor-pointer px-2.5 py-1.5 text-xs disabled:cursor-wait ${PRIMARY_BTN}`}
+									className={`knowledge-panel__btn--save ${PRIMARY_BTN}`}
 								>
 									{savingNote ? 'Saving…' : 'Save note'}
 								</button>
 								{!projectId ? (
-									<p className="mt-1.5 mb-0 text-xs opacity-70">Select a project to save notes.</p>
+									<p className="knowledge-panel__note-hint">Select a project to save notes.</p>
 								) : null}
 							</div>
 
-							{error ? <p className="m-0 text-sm text-rose-300">{error}</p> : null}
+							{error ? <p className="knowledge-panel__error">{error}</p> : null}
 
-							<ul className="m-0 max-h-64 list-none space-y-2 overflow-auto p-0">
+							<ul className="knowledge-panel__docs">
 								{docs.length === 0 ? (
-									<li className="text-xs opacity-60">No documents in this project yet.</li>
+									<li className="knowledge-panel__empty">No documents in this project yet.</li>
 								) : (
 									docs.map((doc) => (
-										<li key={doc.id} className={`px-2.5 py-2 ${INNER_SURFACE}`}>
-											<div className="flex flex-wrap items-start justify-between gap-2">
-												<div className="min-w-0 flex-1">
-													<div className="flex flex-wrap items-center gap-2">
-														<span
-															className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${badgeClass(doc.sourceType)}`}
-														>
+										<li key={doc.id} className={`knowledge-panel__doc ${INNER_SURFACE}`}>
+											<div className="knowledge-panel__doc-row">
+												<div className="knowledge-panel__doc-main">
+													<div className="knowledge-panel__doc-head">
+														<span className={badgeClass(doc.sourceType)}>
 															{doc.sourceType}
 														</span>
-														<span className="truncate text-sm font-medium">{doc.title}</span>
+														<span className="knowledge-panel__doc-title">{doc.title}</span>
 													</div>
-													<p className="m-0 mt-0.5 text-[11px] opacity-60">
+													<p className="knowledge-panel__doc-meta">
 														{new Date(doc.createdAt).toLocaleString()}
 														{doc.url ? ` · ${doc.url}` : ''}
 													</p>
 												</div>
-												<div className="flex gap-1">
+												<div className="knowledge-panel__doc-actions">
 													<button
 														type="button"
 														onClick={() => void previewDoc(doc.id)}
-														className={`cursor-pointer px-1.5 py-0.5 text-[11px] ${CONTROL_BTN}`}
+														className={`knowledge-panel__btn--xs ${CONTROL_BTN}`}
 													>
 														{previewId === doc.id ? 'Hide' : 'Preview'}
 													</button>
 													<button
 														type="button"
 														onClick={() => void deleteDoc(doc.id, doc.title)}
-														className={`cursor-pointer px-1.5 py-0.5 text-[11px] ${CONTROL_BTN}`}
+														className={`knowledge-panel__btn--xs ${CONTROL_BTN}`}
 													>
 														Delete
 													</button>
 												</div>
 											</div>
 											{previewId === doc.id && previewText != null ? (
-												<pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded border border-[#3b82f6]/25 bg-black/25 p-2 text-[11px] leading-snug">
+												<pre className="knowledge-panel__doc-preview">
 													{previewText}
 												</pre>
 											) : null}
@@ -578,7 +575,7 @@ export default function KnowledgePanel({
 							</ul>
 						</>
 					) : error ? (
-						<p className="m-0 text-sm text-rose-300">{error}</p>
+						<p className="knowledge-panel__error">{error}</p>
 					) : null}
 				</div>
 			) : null}

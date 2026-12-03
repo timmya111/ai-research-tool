@@ -61,63 +61,63 @@ const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: str
 	person: {
 		label: 'Person',
 		plural: 'People',
-		badge: 'bg-sky-500/15 text-sky-200 border-sky-500/30',
+		badge: 'p-type-badge--person',
 		group: 'actor',
 	},
 	firm: {
 		label: 'Firm',
 		plural: 'Firms',
-		badge: 'bg-emerald-500/15 text-emerald-200 border-emerald-500/30',
+		badge: 'p-type-badge--firm',
 		group: 'actor',
 	},
 	education: {
 		label: 'Education',
 		plural: 'Education',
-		badge: 'bg-indigo-500/15 text-indigo-200 border-indigo-500/30',
+		badge: 'p-type-badge--education',
 		group: 'actor',
 	},
 	nonprofit: {
 		label: 'Non-Profit',
 		plural: 'Non-Profits',
-		badge: 'bg-violet-500/15 text-violet-200 border-violet-500/30',
+		badge: 'p-type-badge--nonprofit',
 		group: 'actor',
 	},
 	medical_hospital: {
 		label: 'Hospital',
 		plural: 'Hospitals',
-		badge: 'bg-teal-500/15 text-teal-200 border-teal-500/30',
+		badge: 'p-type-badge--medical_hospital',
 		group: 'actor',
 	},
 	government: {
 		label: 'Government',
 		plural: 'Government',
-		badge: 'bg-amber-500/15 text-amber-200 border-amber-500/35',
+		badge: 'p-type-badge--government',
 		group: 'actor',
 	},
 	region: {
 		label: 'Region',
 		plural: 'Regions',
-		badge: 'bg-lime-500/15 text-lime-200 border-lime-500/35',
+		badge: 'p-type-badge--region',
 		group: 'actor',
 	},
 	structure: {
 		label: 'Structure',
 		plural: 'Structures',
-		badge: 'bg-orange-500/15 text-orange-200 border-orange-500/35',
+		badge: 'p-type-badge--structure',
 		group: 'actor',
 	},
 	historic_event: {
 		label: 'Historic Event',
 		plural: 'Historic Events',
-		badge: 'bg-rose-500/15 text-rose-200 border-rose-500/30',
+		badge: 'p-type-badge--historic_event',
 		group: 'narrative',
 	},
 };
 
 const CAUTION_BADGE: Record<CautionTier, string> = {
-	observation: 'bg-sky-500/15 text-sky-200 border-sky-500/30',
-	closer_look: 'bg-amber-500/15 text-amber-200 border-amber-500/35',
-	stronger_indicator: 'bg-rose-500/15 text-rose-200 border-rose-500/35',
+	observation: 'p-caution--observation',
+	closer_look: 'p-caution--closer_look',
+	stronger_indicator: 'p-caution--stronger_indicator',
 };
 
 function isValidCoordinatePair(lat: unknown, lon: unknown): boolean {
@@ -276,13 +276,10 @@ function GoogleMapsLink({ opts, href, title, className, children }: { opts: Goog
 					timerRef.current = null;
 				}, GOOGLE_MAPS_LAUNCH_SPINNER_MS);
 			}}
-			className={`${className || ''} ${launching ? 'pointer-events-none opacity-80' : ''}`.trim()}>
+			className={`${className || ''} ${launching ? 'p-gmaps-link--launching' : ''}`.trim()}>
 			{launching ?
-				<span className='inline-flex items-center gap-1.5'>
-					<span
-						aria-hidden
-						className='inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent'
-					/>
+				<span className='p-gmaps-link__busy'>
+					<span aria-hidden className='p-gmaps-link__spinner' />
 					<span>Opening…</span>
 				</span>
 			:	children}
@@ -483,37 +480,19 @@ function firmTypeBadgeClass(
 
 /** Flat mint chip (light); dark mode uses soft electric-blue wash. */
 /** Current firm/person type chip — navy shell (both themes). */
-const CURRENT_ACTOR_BADGE = 'border border-app-control-border-strong bg-app-control-bg-row text-app-fg-soft';
-/** Ended / inactive firm type chip (gray). */
-const INACTIVE_FIRM_BADGE = 'bg-zinc-500/20 text-zinc-300 border-zinc-500/40';
-/**
- * Active (unselected) left-list row: soft electric blue.
- * Do not use mint/paper light-mode greens — both themes share the navy palette,
- * and pale row fills wash out `#e8eeff` list text when `html` lacks `.dark`.
- */
-const CURRENT_ACTOR_ROW = 'bg-app-control-bg hover:bg-app-control-bg-row-hover';
-/** Selected current row only: brighter electric blue lab(32 45.99 -92.35 / 0.85). */
-const CURRENT_ACTOR_ROW_ACTIVE = 'border-l-2 border-l-app-accent bg-app-accent-active-row';
-/** Selected inactive/gray row: full orange fill (not just left edge). */
-const INACTIVE_ROW_ACTIVE = 'border-l-2 border-l-app-accent bg-app-accent/40 text-app-accent-chip-fg';
-/** Shared very dark electric blue (main panel + left-panel chrome). */
-const CURRENT_ACTOR_PANEL_BG = 'bg-app-panel text-app-fg';
-/**
- * Current employment / connection card —
- * bg lab(17 -16.7 1.95); border rgb(18 161 158 / 47%).
- */
-const EMP_CARD_CURRENT = 'rounded-md border border-[rgb(18_161_158_/0.47)] bg-[lab(6_-10.8_1.47)] px-2.5 py-2 text-xs text-emerald-50';
-/** Previous / old employment or connection card — muted zinc for contrast. */
-const EMP_CARD_PREVIOUS = 'rounded-md border border-zinc-500/40 bg-zinc-500/15 px-2.5 py-2 text-xs dark:bg-zinc-500/20';
-const EMP_CHIP_CURRENT = 'shrink-0 rounded border border-[rgb(18_161_158_/0.47)] bg-[lab(17_-16.7_1.95)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-50';
-const EMP_CHIP_PREVIOUS = 'shrink-0 rounded border border-zinc-400/50 bg-zinc-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-200';
-// lab(6 -10.8 1.47)
-/** Inactive / ended profile main panel: same border as left column. */
-const DETAIL_PANEL_OUTLINE = `border border-app-border-strong ${CURRENT_ACTOR_PANEL_BG}`;
-/** Current/active profile main panel: fluorescent orange top edge. */
-const CURRENT_ACTOR_DETAIL_OUTLINE = `border border-app-border-strong border-t-2 border-t-app-accent-rail ${CURRENT_ACTOR_PANEL_BG}`;
-/** Left-list top controls (match count / Prev / Next). */
-const LEFT_PANEL_TOP_CONTROLS = `border-b border-app-border-strong ${CURRENT_ACTOR_PANEL_BG}`;
+const CURRENT_ACTOR_BADGE = 'p-badge--current-actor';
+const INACTIVE_FIRM_BADGE = 'p-badge--inactive-firm';
+const CURRENT_ACTOR_ROW = 'p-row--current';
+const CURRENT_ACTOR_ROW_ACTIVE = 'p-row--current-active';
+const INACTIVE_ROW_ACTIVE = 'p-row--inactive-active';
+const CURRENT_ACTOR_PANEL_BG = 'p-panel-bg';
+const EMP_CARD_CURRENT = 'p-emp-card--current';
+const EMP_CARD_PREVIOUS = 'p-emp-card--previous';
+const EMP_CHIP_CURRENT = 'p-emp-chip--current';
+const EMP_CHIP_PREVIOUS = 'p-emp-chip--previous';
+const DETAIL_PANEL_OUTLINE = 'p-detail-outline';
+const CURRENT_ACTOR_DETAIL_OUTLINE = 'p-detail-outline--current';
+const LEFT_PANEL_TOP_CONTROLS = 'p-left-controls';
 
 const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'structure', 'person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
@@ -1111,10 +1090,8 @@ function collectHistoricEventSourceTags(opts: {
 	return tags;
 }
 
-const HISTORIC_SOURCE_TAG_LOCAL =
-	'inline-flex max-w-full items-center rounded border border-app-accent/45 bg-app-accent/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-[#9a3412] dark:text-orange-100';
-const HISTORIC_SOURCE_TAG_EXTERNAL =
-	'inline-flex max-w-full items-center rounded border border-sky-500/50 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-sky-900 dark:text-sky-100';
+const HISTORIC_SOURCE_TAG_LOCAL = 'p-source-tag--local';
+const HISTORIC_SOURCE_TAG_EXTERNAL = 'p-source-tag--external';
 
 function scrubEpsteinSourceLabels(text: string | null | undefined): string {
 	return String(text || '')
@@ -1253,7 +1230,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 	tags.push({
 		kind: 'crd',
 		label: `CRD ${opts.crd}`,
-		className: 'rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:text-sky-200',
+		className: 'p-crd-tag p-crd-tag--sky',
 	});
 
 	// Target chrome (U.S. Bancorp Advisors / Timothy Register): FINRA: ACTIVE|INACTIVE|
@@ -1266,10 +1243,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 			kind: 'scope',
 			label: `FINRA: ${firmStatusChip}`,
 			inactive,
-			className:
-				inactive ?
-					'rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'
-				:	'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
+			className: inactive ? 'p-crd-tag p-crd-tag--rose' : 'p-crd-tag p-crd-tag--emerald',
 		});
 	}
 
@@ -1280,10 +1254,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 			kind: 'scope',
 			label: `SEC: ${iaScope}`,
 			inactive,
-			className:
-				inactive ?
-					'rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'
-				:	'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
+			className: inactive ? 'p-crd-tag p-crd-tag--rose' : 'p-crd-tag p-crd-tag--emerald',
 		});
 	} else if (meta.iaSecNumber != null && String(meta.iaSecNumber).trim()) {
 		// Require an IA SEC file number — hasSecData alone is too noisy (BD firms often
@@ -1292,7 +1263,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 			kind: 'role',
 			label: 'SEC',
 			title: 'SEC IA data on file — AdviserInfo scope not synced yet',
-			className: 'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
+			className: 'p-crd-tag p-crd-tag--emerald',
 		});
 	}
 
@@ -1302,7 +1273,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 			kind: 'role',
 			label: 'FINRA',
 			title: 'FINRA CRD on file — BrokerCheck scope not synced yet',
-			className: 'rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200',
+			className: 'p-crd-tag p-crd-tag--emerald',
 		});
 	}
 
@@ -1318,7 +1289,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 				kind: 'fact',
 				label: fact.label,
 				value: fact.value,
-				className: 'inline-flex items-baseline gap-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px]',
+				className: 'p-crd-tag p-crd-tag--fact',
 			});
 		}
 	}
@@ -1328,8 +1299,8 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 
 function finraSecSourceLinks(opts: { profileType: ProfileType; crd: string; iaScope?: unknown }): Array<{ href: string; label: string; className: string }> {
 	const crd = encodeURIComponent(opts.crd);
-	const sky = 'text-[11px] font-semibold text-sky-600 underline dark:text-sky-300';
-	const emerald = 'text-[11px] font-semibold text-emerald-600 underline dark:text-emerald-300';
+	const sky = 'p-finra-link--sky';
+	const emerald = 'p-finra-link--emerald';
 	const includeSec = hasValidSecIaScope(opts.iaScope);
 	const links: Array<{ href: string; label: string; className: string }> = [];
 	if (opts.profileType === 'firm') {
@@ -1408,7 +1379,7 @@ function renderClickableOccupation(occupation: string, orgPeers: OccupationOrgPe
 				<button
 					type='button'
 					onClick={() => onJump(sorted[0].id)}
-					className='cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] font-semibold text-app-accent underline'
+					className='p-inline-accent-btn'
 					title={`Open ${sorted[0].name}`}>
 					{text}
 				</button>
@@ -1427,7 +1398,7 @@ function renderClickableOccupation(occupation: string, orgPeers: OccupationOrgPe
 				key={`${hit.id}-${hit.start}-${i}`}
 				type='button'
 				onClick={() => onJump(hit.id)}
-				className='cursor-pointer border-0 bg-transparent p-0 text-[13px] font-semibold text-app-accent underline'
+				className='p-inline-accent-btn'
 				title={`Open ${hit.label}`}>
 				{hit.label}
 			</button>,
@@ -1863,19 +1834,14 @@ function FamilyRelativesTree({
 	const rows = buildFamilyRelativeTreeRows(peers);
 	if (!rows) {
 		return (
-			<div className='mt-1 flex flex-wrap gap-x-2 gap-y-1 leading-snug'>
+			<div className='p-tree-flat'>
 				{peers.map((peer) => (
-					<span
-						key={peer.id}
-						className='inline-flex flex-wrap items-baseline gap-1'>
-						<button
-							type='button'
-							onClick={() => onJump(peer.id)}
-							className='cursor-pointer border-0 bg-transparent p-0 text-[11px] font-semibold text-app-accent underline'>
+					<span key={peer.id} className='p-tree-flat__item'>
+						<button type='button' onClick={() => onJump(peer.id)} className='p-tree-flat__btn'>
 							{peer.name}
 						</button>
 						{peer.role ?
-							<span className='text-[10px] opacity-70'>({formatFamilyPeerRoleLabel(peer.role, peer.name, peer.gender) || peer.role})</span>
+							<span className='p-tree-flat__role'>({formatFamilyPeerRoleLabel(peer.role, peer.name, peer.gender) || peer.role})</span>
 						:	null}
 					</span>
 				))}
@@ -1887,23 +1853,21 @@ function FamilyRelativesTree({
 	const subjectInactive = subject ? peerIsInactive(subject) : false;
 
 	return (
-		<div className='mt-1 min-w-0 overflow-hidden rounded border border-rose-500/20 bg-black/25 px-2.5 py-2 font-mono text-[11px] leading-snug'>
+		<div className='p-tree-box p-tree-box--family'>
 			{subject ?
-				<div className={`mb-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 ${subjectInactive ? 'opacity-55' : ''}`}>
-					<span className={subjectInactive ? 'min-w-0 break-words font-semibold text-zinc-400' : 'min-w-0 break-words font-semibold text-rose-100/90'}>{subject.name}</span>
+				<div className={`p-tree-box__head ${subjectInactive ? 'p-tree-box__head--inactive' : ''}`.trim()}>
+					<span className={`p-tree-box__subject ${subjectInactive ? 'p-tree-box__subject--inactive' : ''}`.trim()}>{subject.name}</span>
 					{subjectYears ?
-						<span className={`shrink-0 text-[10px] ${subjectInactive ? 'text-zinc-500' : 'text-rose-100/45'}`}>{subjectYears}</span>
+						<span className={`p-tree-box__years ${subjectInactive ? 'p-tree-box__years--inactive' : ''}`.trim()}>{subjectYears}</span>
 					:	null}
 				</div>
 			:	null}
 			{rows.map((row, i) => {
 				if (row.kind === 'label') {
 					return (
-						<div
-							key={`lbl-${i}`}
-							className='flex min-w-0 text-rose-100/55'>
-							<span className='shrink-0 whitespace-pre text-rose-200/40'>{row.prefix}</span>
-							<span className='min-w-0 break-words'>{row.text}</span>
+						<div key={`lbl-${i}`} className='p-tree-box__row p-tree-box__row--label'>
+							<span className='p-tree-box__guide'>{row.prefix}</span>
+							<span className='p-tree-box__node'>{row.text}</span>
 						</div>
 					);
 				}
@@ -1912,26 +1876,20 @@ function FamilyRelativesTree({
 				const years = formatTreeYearSpan(row.peer.startDate, row.peer.endDate);
 				const inactive = peerIsInactive(row.peer);
 				return (
-					<div
-						key={row.peer.id}
-						className={`flex min-w-0 items-start ${inactive ? 'opacity-55' : ''}`}>
-						<span className='shrink-0 whitespace-pre text-rose-200/40'>{row.prefix}</span>
-						<div className='min-w-0 flex-1 break-words'>
+					<div key={row.peer.id} className={`p-tree-box__row ${inactive ? 'p-tree-box__row--inactive' : ''}`.trim()}>
+						<span className='p-tree-box__guide'>{row.prefix}</span>
+						<div className='p-tree-box__node'>
 							<button
 								type='button'
 								onClick={() => onJump(row.peer.id)}
-								className={
-									inactive ?
-										'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-zinc-400 underline decoration-zinc-500/60'
-									:	'cursor-pointer break-words border-0 bg-transparent p-0 text-left font-mono text-[11px] font-semibold text-app-accent underline'
-								}>
+								className={`p-tree-box__btn ${inactive ? 'p-tree-box__btn--inactive' : ''}`.trim()}>
 								{row.peer.name}
 							</button>
 							{years ?
-								<span className={`text-[10px] ${inactive ? 'text-zinc-500' : 'text-rose-100/45'}`}>{`  ${years}`}</span>
+								<span className={`p-tree-box__years ${inactive ? 'p-tree-box__years--inactive' : ''}`.trim()}>{`  ${years}`}</span>
 							:	null}
 							{shortRole ?
-								<span className={`text-[10px] ${inactive ? 'text-zinc-500' : 'text-rose-100/50'}`}>{`  [${shortRole}]`}</span>
+								<span className={`p-tree-box__role ${inactive ? 'p-tree-box__role--inactive' : ''}`.trim()}>{`  [${shortRole}]`}</span>
 							:	null}
 						</div>
 					</div>
@@ -1941,13 +1899,8 @@ function FamilyRelativesTree({
 	);
 }
 
-/**
- * Ownership / Connected peer jump control — sky blue underline (FINRA Summary / overview peer links).
- */
-const PROFILE_PEER_JUMP_LINK_CLASS =
-	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-sky-600 underline decoration-sky-500/45 underline-offset-2 hover:text-sky-500 dark:text-sky-300 dark:decoration-sky-300/45 dark:hover:text-sky-100';
-const PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS =
-	'inline cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-zinc-200 underline decoration-zinc-400/70 underline-offset-2 hover:text-zinc-50';
+const PROFILE_PEER_JUMP_LINK_CLASS = 'p-peer-jump-link';
+const PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS = 'p-peer-jump-link--inactive';
 
 /** ASCII ownership tree from expanded FirmOwnershipGroup (parent root + all subsidiaries). */
 /** True when Ownership / Group has a parent and/or subsidiaries (hide solo-root shells). */
@@ -1978,11 +1931,11 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
 		return (
 			<div key={peer.id}>
-				<div className={`flex min-w-0 flex-nowrap items-baseline ${inactive && !isCurrent ? 'opacity-80' : ''}`}>
-					<span className='shrink-0 whitespace-pre text-sky-200/55'>{prefix}</span>
-					<span className='min-w-0'>
+				<div className={`p-tree-box__row p-tree-box__row--own ${inactive && !isCurrent ? 'p-tree-box__row--own-inactive' : ''}`.trim()}>
+					<span className='p-tree-box__guide p-tree-box__guide--own'>{prefix}</span>
+					<span className='p-tree-box__node--own'>
 						{isCurrent ?
-							<span className={inactive ? 'font-semibold text-zinc-100' : 'font-semibold text-sky-50'}>{peer.name}</span>
+							<span className={`p-tree-box__current ${inactive ? 'p-tree-box__current--inactive' : ''}`.trim()}>{peer.name}</span>
 						:	<button
 								type='button'
 								onClick={() => onJump(peer.id)}
@@ -1993,13 +1946,13 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 						}
 						{years ?
 							<span
-								className={`ml-1.5 whitespace-nowrap text-[10px] ${inactive ? 'text-zinc-300' : 'text-white/80'}`}
+								className={`p-tree-box__own-years ${inactive ? 'p-tree-box__own-years--inactive' : ''}`.trim()}
 								title='Parent ownership span (not unit founding year)'>
 								{years}
 							</span>
 						:	null}
 						{peer.role ?
-							<span className={`ml-1.5 text-[10px] ${inactive ? 'text-zinc-200' : 'text-white/90'}`}>· {peer.role}</span>
+							<span className={`p-tree-box__own-role ${inactive ? 'p-tree-box__own-role--inactive' : ''}`.trim()}>· {peer.role}</span>
 						:	null}
 					</span>
 				</div>
@@ -2011,27 +1964,27 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 	const renderFlat = (peers: FirmOwnershipGroupNode[]) => peers.map((peer, ii) => renderNode(peer, [], ii === peers.length - 1));
 
 	return (
-		<div className='mt-1 min-w-0 overflow-hidden rounded border border-sky-500/20 bg-black/25 px-2.5 py-2 font-mono text-[11px] leading-snug'>
-			<div className={`mb-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 ${rootInactive ? 'opacity-80' : ''}`}>
+		<div className='p-tree-box p-tree-box--ownership'>
+			<div className={`p-tree-box__head ${rootInactive ? 'p-tree-box__head--own-inactive' : ''}`.trim()}>
 				{rootIsCurrent ?
-					<span className={rootInactive ? 'min-w-0 break-words font-semibold text-zinc-100' : 'min-w-0 break-words font-semibold text-sky-50'}>{group.root.name}</span>
+					<span className={`p-tree-box__current ${rootInactive ? 'p-tree-box__current--inactive' : ''}`.trim()}>{group.root.name}</span>
 				:	<button
 						type='button'
 						onClick={() => onJump(group.root.id)}
-						className={`${rootInactive ? PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS : PROFILE_PEER_JUMP_LINK_CLASS} break-words`}>
+						className={`${rootInactive ? PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS : PROFILE_PEER_JUMP_LINK_CLASS} p-peer-jump-link--wrap`}>
 						{group.root.name}
 					</button>
 				}
 				{rootYears ?
-					<span className={`shrink-0 text-[10px] ${rootInactive ? 'text-zinc-300' : 'text-white/80'}`}>{rootYears}</span>
+					<span className={`p-tree-box__own-years p-tree-box__own-years--head ${rootInactive ? 'p-tree-box__own-years--inactive' : ''}`.trim()}>{rootYears}</span>
 				:	null}
 			</div>
 			{useSegments ?
 				segmentBuckets.map((bucket, bi) => (
 					<div
 						key={bucket.label}
-						className={bi === 0 ? 'mt-1' : 'mt-2'}>
-						<div className='mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-100/80'>{bucket.label}</div>
+						className={bi === 0 ? 'p-tree-box__segment p-tree-box__segment--first' : 'p-tree-box__segment'}>
+						<div className='p-tree-box__segment-title'>{bucket.label}</div>
 						{renderFlat(bucket.peers)}
 					</div>
 				))
@@ -2095,34 +2048,34 @@ function getFinancialCurrencyNote(key: string, value: string): string | null {
 
 function enrichedDetailCardClass(key: string): string {
 	if (MILITARY_DETAIL_KEYS.has(key)) {
-		return 'border-emerald-700/40 bg-emerald-950/30';
+		return 'p-detail-card--military';
 	}
 	switch (key) {
 		case 'occupation':
 		case 'title':
 		case 'yearsActive':
 		case 'officesHeld':
-			return 'border-orange-500/35 bg-orange-500/10';
+			return 'p-detail-card--orange';
 		case 'knownFor':
 		case 'notableWorks':
 		case 'genres':
 		case 'instruments':
 		case 'labels':
 		case 'formerlyOf':
-			return 'border-violet-500/35 bg-violet-500/10';
+			return 'p-detail-card--violet';
 		case 'educationSummary':
 		case 'awards':
-			return 'border-sky-500/35 bg-sky-500/10';
+			return 'p-detail-card--sky';
 		case 'netWorth':
 		case 'revenue':
 		case 'netIncome':
 		case 'assets':
 		case 'employees':
-			return 'border-amber-500/35 bg-amber-500/10';
+			return 'p-detail-card--amber';
 		case 'familyAndRelatives':
-			return 'border-rose-500/35 bg-rose-500/10';
+			return 'p-detail-card--rose';
 		case 'ownershipHierarchy':
-			return 'border-sky-500/35 bg-sky-500/10';
+			return 'p-detail-card--sky';
 		case 'companyType':
 		case 'industry':
 		case 'products':
@@ -2134,9 +2087,9 @@ function enrichedDetailCardClass(key: string): string {
 		case 'jurisdiction':
 		case 'parentAgency':
 		case 'isin':
-			return 'border-slate-500/35 bg-slate-500/10';
+			return 'p-detail-card--slate';
 		default:
-			return 'border-[var(--app-border)] bg-[var(--app-surface)]';
+			return 'p-detail-card--default';
 	}
 }
 
@@ -2276,16 +2229,14 @@ function ProfileDate({
 		!long || long === short ?
 			<span className={className}>{short || long}</span>
 		:	<span className={className}>
-				<span className='sm:hidden'>{short}</span>
-				<span className='hidden sm:inline'>{long}</span>
+				<span className='p-date-short'>{short}</span>
+				<span className='p-date-long'>{long}</span>
 			</span>;
 	if (!precisionLabel || p === 'day') return body;
 	return (
-		<span className='inline-flex items-center gap-1'>
+		<span className='p-date-precision-wrap'>
 			{body}
-			<span
-				className='rounded border border-[var(--app-border)] px-1 py-px text-[9px] uppercase tracking-wide opacity-60'
-				title={`Date precision: ${p}`}>
+			<span className='p-date-precision-tag' title={`Date precision: ${p}`}>
 				{precisionLabel}
 			</span>
 		</span>
@@ -2403,8 +2354,8 @@ function ProfileDateSpanText({
 	if (!long || long === short) return <span className={className}>{short || long}</span>;
 	return (
 		<span className={className}>
-			<span className='sm:hidden'>{short}</span>
-			<span className='hidden sm:inline'>{long}</span>
+			<span className='p-date-short'>{short}</span>
+			<span className='p-date-long'>{long}</span>
 		</span>
 	);
 }
@@ -2439,7 +2390,7 @@ function splitTrailingResearchDriveCitation(text: string): { body: string; citat
 function styleResearchDriveCitationsInHtml(html: string): string {
 	return String(html || '').replace(
 		/((?:Sources?):\s*research-drive\/[^<]+?)(\.?)/gi,
-		(_m, cite: string, _dot: string) => `<span class="italic text-teal-300/85">${cite.replace(/\.\s*$/, '').trim()}</span>`,
+		(_m, cite: string, _dot: string) => `<span class="p-cite-teal">${cite.replace(/\.\s*$/, '').trim()}</span>`,
 	);
 }
 
@@ -3004,15 +2955,10 @@ function textMatchesActiveProfile(text: string, matcher: ProfileHighlightMatcher
 function renderPeerChipHtml(peerHit: string, matcher: ProfileHighlightMatcher, variant: 'chip' | 'link' = 'chip', contextText?: string, matchStart?: number): string {
 	const info = lookupPeerTarget(peerHit, matcher, contextText, matchStart);
 	if (info) {
-		// Sky blue underline — match React peer jumps / FINRA Summary links (not the old green #d4ffd1 chip).
-		const linkStyle =
-			'display:inline;max-width:100%;vertical-align:baseline;margin:0;padding:0;background:transparent;color:#7dd3fc;font-weight:600;font-size:inherit;line-height:inherit;text-decoration:underline;text-decoration-color:rgba(125,211,252,0.45);text-underline-offset:2px';
-		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" style="${linkStyle}">${peerHit}</a>`;
+		return `<a href="${escapeHtmlAttrValue(info.href)}" data-jump-profile="${escapeHtmlAttrValue(info.target)}" title="Open profile: ${escapeHtmlAttrValue(info.name)}" class="p-hl-html-peer-link">${peerHit}</a>`;
 	}
 	if (variant === 'link') return peerHit;
-	const plainChipStyle =
-		'display:inline-block;white-space:nowrap;vertical-align:baseline;margin:0 1px;background:rgba(56,189,248,0.16);color:#fff;border:1px solid rgba(238,216,95,0.95);border-radius:3px;padding:0 4px;font-size:inherit;line-height:1.3;font-weight:400';
-	return `<mark style="${plainChipStyle}">${peerHit}</mark>`;
+	return `<mark class="p-hl-html-peer-mark">${peerHit}</mark>`;
 }
 
 function mapNonUrlTextSegments(text: string, fn: (segment: string) => string): string {
@@ -3136,9 +3082,9 @@ function renderSpansToHtml(plain: string, spans: HighlightSpan[], matcher: Profi
 	for (const sp of spans) {
 		if (sp.start > cursor) out += plain.slice(cursor, sp.start);
 		if (sp.kind === 'active') {
-			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0;background:rgb(23 33 27 / 0%);color: #ff8c00;border-radius:3px;padding:0 0px;font-size:inherit;line-height:1.3">${sp.text}</mark>`;
+			out += `<mark class="p-hl-html-active">${sp.text}</mark>`;
 		} else if (sp.kind === 'area') {
-			out += `<mark style="display:inline-block;max-width:100%;vertical-align:baseline;margin:0 4px 0 0;background:rgba(16,185,129,0.08);color:rgba(167,243,208,0.82);border:1px solid rgba(52,211,153,0.24);border-radius:3px;padding:0 4px;font-family:inherit;font-size:inherit;line-height:1.3;font-style:normal">${sp.text}</mark>`;
+			out += `<mark class="p-hl-html-area">${sp.text}</mark>`;
 		} else if (sp.kind === 'peer' && matcher) {
 			out += renderPeerChipHtml(sp.text, matcher, peerVariant, plain, sp.start);
 		} else {
@@ -3201,17 +3147,13 @@ function HighlightProfileText({ text, className }: { text: string; className?: s
 			if (sp.start > cursor) parts.push(seg.slice(cursor, sp.start));
 			if (sp.kind === 'active') {
 				parts.push(
-					<mark
-						key={`${segKey}-hl-${idx++}`}
-						className='mx-0.5 my-0.5 inline-block whitespace-nowrap rounded border border-amber-500/75 bg-amber-400/35 px-1.5 align-baseline font-bold text-amber-950 dark:border-amber-400/75 dark:bg-app-accent/35 dark:text-amber-100'>
+					<mark key={`${segKey}-hl-${idx++}`} className='p-hl-active'>
 						{sp.text}
 					</mark>,
 				);
 			} else if (sp.kind === 'area') {
 				parts.push(
-					<mark
-						key={`${segKey}-area-${idx++}`}
-						className='mx-[1px] inline-block max-w-full rounded-[3px] border border-emerald-500/25 bg-emerald-400/[0.08] px-1 align-baseline font-sans text-[inherit] leading-snug font-medium not-italic text-emerald-900/80 dark:border-emerald-400/25 dark:bg-emerald-400/[0.08] dark:text-emerald-200/80'>
+					<mark key={`${segKey}-area-${idx++}`} className='p-hl-area'>
 						{sp.text}
 					</mark>,
 				);
@@ -3229,15 +3171,13 @@ function HighlightProfileText({ text, className }: { text: string; className?: s
 								e.stopPropagation();
 								matcher.onJumpProfile?.(info.target);
 							}}
-							className='cursor-pointer text-[inherit] font-semibold text-sky-700 underline decoration-sky-500/45 underline-offset-2 transition hover:text-sky-500 dark:text-sky-300 dark:decoration-sky-300/45 dark:hover:text-sky-100'>
+							className='p-hl-peer-link'>
 							{sp.text}
 						</a>,
 					);
 				} else {
 					parts.push(
-						<mark
-							key={`${segKey}-peer-${idx++}`}
-							className='mx-[1px] inline-block whitespace-nowrap rounded-[3px] border border-sky-500/45 bg-sky-400/15 px-1 align-baseline text-[inherit] leading-snug font-semibold text-sky-900 dark:border-sky-400/45 dark:bg-sky-400/15 dark:text-sky-200'>
+						<mark key={`${segKey}-peer-${idx++}`} className='p-hl-peer-mark'>
 							{sp.text}
 						</mark>,
 					);
@@ -3349,21 +3289,17 @@ function TimelineEntryMarkdown({ text, className }: { text: string; className?: 
 	const isDeedOrFilingLine = isStructuredRecordText(body || text);
 	const isMatchedRow = isDeedOrFilingLine && textMatchesActiveProfile(body || text, highlightMatcher);
 	return (
-		<div className={isMatchedRow ? `${className ? `${className} ` : ''}rounded border-l-2 border-app-accent/75 bg-app-accent/[0.07] px-2 py-1` : className}>
+		<div className={isMatchedRow ? `${className ? `${className} ` : ''}p-tl-entry--matched` : className}>
 			{body ?
 				<SummaryMarkdown
 					text={body}
 					inline
 					highlightMatches={isDeedOrFilingLine}
-					className={
-						isDeedOrFilingLine ?
-							'block text-[12px] leading-relaxed text-white/90 [&_a]:text-[12px] [&_code]:text-[12px] [&_em]:text-[12px] [&_mark]:text-[12px]'
-						:	'block text-[12px] leading-relaxed text-white/90'
-					}
+					className='p-tl-entry__body'
 				/>
 			:	null}
 			{citation ?
-				<div className='mt-0.5 text-[11px] italic leading-snug text-teal-300/85'>{citation}</div>
+				<div className='p-tl-entry__cite'>{citation}</div>
 			:	null}
 		</div>
 	);
@@ -4087,9 +4023,9 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 
 function SummarySectionCard({ label, children, accent = false }: { label: string; children: ReactNode; accent?: boolean }) {
 	return (
-		<div className='space-y-0.5'>
-			<div className={`text-[11px] font-semibold tracking-wide ${accent ? 'text-[#FDBA74]' : 'text-app-accent'}`}>{label}</div>
-			<div className='text-[12px] leading-snug text-white'>{children}</div>
+		<div className='p-summary-card'>
+			<div className={`p-summary-card__label ${accent ? 'p-summary-card__label--accent' : ''}`.trim()}>{label}</div>
+			<div className='p-summary-card__body'>{children}</div>
 		</div>
 	);
 }
@@ -4345,33 +4281,21 @@ function SummaryTimelineRail({
 		if (link && onOpenProfile && shouldWrapWholeTimelineBulletAsLink(entry.text, link)) {
 			const { body, citation } = splitTrailingResearchDriveCitation(entry.text);
 			return (
-				<div
-					key={key}
-					className='space-y-0.5'>
+				<div key={key} className='p-summary-entry-wrap'>
 					<button
 						type='button'
 						onClick={() => onOpenProfile(link.slug || link.id)}
 						title={`Open profile: ${link.name}`}
-						className='block w-full text-left text-[12px] leading-relaxed text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-100'>
-						<SummaryMarkdown
-							text={body || entry.text}
-							inline
-							className='inline text-[12px] leading-relaxed'
-						/>
+						className='p-summary-entry-link'>
+						<SummaryMarkdown text={body || entry.text} inline className='p-summary-entry-link__inline' />
 					</button>
 					{citation ?
-						<div className='text-[11px] italic leading-snug text-teal-300/85'>{citation}</div>
+						<div className='p-tl-entry__cite'>{citation}</div>
 					:	null}
 				</div>
 			);
 		}
-		return (
-			<TimelineEntryMarkdown
-				key={key}
-				text={entry.text}
-				className='block'
-			/>
-		);
+		return <TimelineEntryMarkdown key={key} text={entry.text} className='p-summary-entry-block' />;
 	};
 
 	const renderYearBucketList = (listEntries: SummaryTimelineEntry[], prefix = '') => {
@@ -4393,7 +4317,7 @@ function SummaryTimelineRail({
 		}
 
 		return (
-			<div className='space-y-4'>
+			<div className='p-summary-rail-stack'>
 				{years.map((year) => {
 					const yearEntries = byYear.get(year) || [];
 					// Collapse same-date bullets: one date header, then stacked claims.
@@ -4415,17 +4339,15 @@ function SummaryTimelineRail({
 					}
 
 					return (
-						<section
-							key={`${prefix}${year}`}
-							className='space-y-2'>
-							<div className='flex items-baseline gap-2 border-b border-white/15 px-0.5 py-1'>
-								<h4 className='m-0 text-xl font-bold tracking-wide text-app-accent'>{year}</h4>
-								<span className='text-[10px] opacity-60'>
+						<section key={`${prefix}${year}`} className='p-summary-year-sec'>
+							<div className='p-summary-year-head'>
+								<h4 className='p-summary-year-title'>{year}</h4>
+								<span className='p-summary-year-count'>
 									{yearEntries.length} {yearEntries.length === 1 ? 'entry' : 'entries'}
 									{dateGroups.length !== yearEntries.length ? ` · ${dateGroups.length} dates` : ''}
 								</span>
 							</div>
-							<div className='relative ml-1.5 space-y-0 border-l-2 border-white/20 pl-3.5'>
+							<div className='p-summary-rail'>
 								{dateGroups.map((group) => {
 									const sourceTags = [
 										...new Set(
@@ -4436,28 +4358,23 @@ function SummaryTimelineRail({
 										),
 									];
 									return (
-										<article
-											key={`${prefix}${year}-${group.key}`}
-											className='relative pb-3.5 last:pb-1'>
-											<span
-												aria-hidden
-												className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-app-accent bg-[#000000]'
-											/>
+										<article key={`${prefix}${year}-${group.key}`} className='p-summary-rail__item'>
+											<span aria-hidden className='p-summary-rail__dot' />
 											{group.label || sourceTags.length > 0 ?
-												<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
+												<div className='p-summary-rail__meta'>
 													{group.label ?
-														<span className='font-mono font-semibold opacity-90'>{group.label}</span>
+														<span className='p-summary-rail__date'>{group.label}</span>
 													:	null}
 													{sourceTags.map((tag) => (
-														<span
-															key={tag}
-															className='rounded border border-white/20 px-1 py-0.5 text-[10px] opacity-70'>
+														<span key={tag} className='p-summary-rail__tag'>
 															{tag}
 														</span>
 													))}
 												</div>
 											:	null}
-											<div className={group.entries.length > 1 ? 'mt-1.5 space-y-2' : 'mt-1'}>{group.entries.map((entry, ei) => renderEntryBody(entry, `${group.key}-${ei}`))}</div>
+											<div className={group.entries.length > 1 ? 'p-summary-rail__entries--multi' : 'p-summary-rail__entries'}>
+												{group.entries.map((entry, ei) => renderEntryBody(entry, `${group.key}-${ei}`))}
+											</div>
 										</article>
 									);
 								})}
@@ -4512,35 +4429,29 @@ function SummaryTimelineRail({
 		}
 
 		return (
-			<section
-				key={key}
-				className={
-					depth > 0 ? 'overflow-hidden rounded-lg border border-amber-300/30 bg-white/[0.03]' : 'overflow-hidden rounded-lg border border-app-accent/35 bg-app-accent/[0.06]'
-				}>
-				<header className='border-b border-white/10 px-3 py-2.5'>
-					<div className='flex flex-wrap items-center justify-between gap-2'>
-						<div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
-							<h4 className='m-0 font-mono text-sm font-bold tracking-wide text-app-accent'>{spanLabel}</h4>
+			<section key={key} className={`p-summary-span ${depth > 0 ? 'p-summary-span--nested' : ''}`.trim()}>
+				<header className='p-summary-span__head'>
+					<div className='p-summary-span__head-row'>
+						<div className='p-summary-span__head-left'>
+							<h4 className='p-summary-span__title'>{spanLabel}</h4>
 							{duration ?
-								<span className='text-[10px] font-medium opacity-65'>{duration}</span>
+								<span className='p-summary-span__dur'>{duration}</span>
 							:	null}
 							{chapter.span.sourceTag ?
-								<span className='rounded border border-white/20 px-1 py-0.5 text-[10px] opacity-70'>{chapter.span.sourceTag}</span>
+								<span className='p-summary-rail__tag'>{chapter.span.sourceTag}</span>
 							:	null}
 						</div>
-						<span className='rounded border border-app-accent/35 bg-app-accent/10 px-1.5 py-0.5 text-[10px] font-semibold'>
+						<span className='p-summary-span__count'>
 							{chapter.totalNestedCount} {chapter.totalNestedCount === 1 ? 'milestone' : 'milestones'}
 						</span>
 					</div>
-					<div className='mt-1.5'>{renderEntryBody(chapter.span, `${key}-hdr`)}</div>
+					<div className='p-summary-span__body'>{renderEntryBody(chapter.span, `${key}-hdr`)}</div>
 				</header>
-				<div className='relative ml-3.5 space-y-0 border-l-2 border-app-accent/45 py-2.5 pl-3.5 pr-3'>
+				<div className='p-summary-span__rail'>
 					{groupedInner.map((node, ni) => {
 						if (node.kind === 'child') {
 							return (
-								<div
-									key={`${key}-child-${ni}`}
-									className='pb-3 last:pb-1'>
+								<div key={`${key}-child-${ni}`} className='p-summary-span__child'>
 									{renderSpanChapterCard(node.chapter, `${key}-c-${ni}`, depth + 1)}
 								</div>
 							);
@@ -4554,24 +4465,19 @@ function SummaryTimelineRail({
 							),
 						];
 						return (
-							<article
-								key={`${key}-pt-${node.dateKey}-${ni}`}
-								className='relative pb-3 last:pb-1'>
-								<span
-									aria-hidden
-									className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-app-accent bg-[#000000]'
-								/>
-								<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
-									<span className='font-mono font-semibold'>{node.label}</span>
+							<article key={`${key}-pt-${node.dateKey}-${ni}`} className='p-summary-rail__item p-summary-rail__item--compact'>
+								<span aria-hidden className='p-summary-rail__dot' />
+								<div className='p-summary-rail__meta'>
+									<span className='p-summary-rail__date'>{node.label}</span>
 									{sourceTags.map((tag) => (
-										<span
-											key={tag}
-											className='rounded border border-white/20 px-1 py-0.5 text-[10px] opacity-70'>
+										<span key={tag} className='p-summary-rail__tag'>
 											{tag}
 										</span>
 									))}
 								</div>
-								<div className={node.entries.length > 1 ? 'mt-1.5 space-y-2' : 'mt-1'}>{node.entries.map((entry, ei) => renderEntryBody(entry, `${key}-pt-${ni}-${ei}`))}</div>
+								<div className={node.entries.length > 1 ? 'p-summary-rail__entries--multi' : 'p-summary-rail__entries'}>
+									{node.entries.map((entry, ei) => renderEntryBody(entry, `${key}-pt-${ni}-${ei}`))}
+								</div>
 							</article>
 						);
 					})}
@@ -4608,7 +4514,7 @@ function SummaryTimelineRail({
 	});
 	flushPending('pts-tail');
 
-	return <div className='space-y-4'>{blocks}</div>;
+	return <div className='p-summary-rail-stack'>{blocks}</div>;
 }
 
 function lookupOutlineProfileLink(raw: string | null | undefined, links: Record<string, OverviewEventLink> | null | undefined): OverviewEventLink | null {
@@ -4650,7 +4556,7 @@ function SummaryOutlineRail({
 	onOpenProfile?: ((idOrSlug: string) => void) | null;
 }) {
 	return (
-		<div className='relative ml-1.5 space-y-0 border-l-2 border-white/20 pl-3.5'>
+		<div className='p-summary-rail'>
 			{entries.map((entry, ei) => {
 				const href = entry.href || null;
 				const textIsUrl = Boolean(href && entry.text && /^https?:\/\//i.test(entry.text.trim()));
@@ -4668,37 +4574,23 @@ function SummaryOutlineRail({
 				const hasDotLink = Boolean(dotSegments?.some((s) => s.hit));
 
 				return (
-					<article
-						key={`outline-${ei}`}
-						className='relative pb-3 last:pb-1'>
-						<span
-							aria-hidden
-							className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-app-accent bg-[#000000]'
-						/>
+					<article key={`outline-${ei}`} className='p-summary-rail__item p-summary-rail__item--compact'>
+						<span aria-hidden className='p-summary-rail__dot' />
 						{label ?
 							labelLink && onOpenProfile ?
 								<button
 									type='button'
 									onClick={() => onOpenProfile(labelLink.slug || labelLink.id)}
 									title={`Open profile: ${labelLink.name}`}
-									className='cursor-pointer text-left text-[11px] font-semibold leading-snug text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-100'>
+									className='p-outline-label-btn'>
 									{label}
 								</button>
-							:	<div className='text-[11px] font-semibold leading-snug'>
-									<SummaryMarkdown
-										text={label}
-										inline
-									/>
+							:	<div className='p-outline-label'>
+									<SummaryMarkdown text={label} inline />
 								</div>
-
 						:	null}
 						{showUrlLink && href ?
-							<a
-								href={href}
-								target='_blank'
-								rel='noreferrer'
-								title={href}
-								className='mt-0.5 block break-all text-[13px] text-sky-300 underline'>
+							<a href={href} target='_blank' rel='noreferrer' title={href} className='p-outline-url'>
 								{truncateDisplayUrl(textIsUrl ? entry.text : href)}
 							</a>
 						: fullTextLink && onOpenProfile ?
@@ -4706,24 +4598,22 @@ function SummaryOutlineRail({
 								type='button'
 								onClick={() => onOpenProfile(fullTextLink.slug || fullTextLink.id)}
 								title={`Open profile: ${fullTextLink.name}`}
-								className={`${label ? 'mt-0.5 ' : ''}block cursor-pointer text-left text-[12px] leading-relaxed text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-100`}>
+								className={`p-outline-link ${label ? 'p-outline-link--mt' : ''}`.trim()}>
 								{entry.text.replace(/\*\*/g, '')}
 							</button>
 						: hasDotLink && dotSegments && onOpenProfile ?
-							<div className={`${label ? 'mt-0.5 ' : ''}flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12px] leading-relaxed text-white/90`}>
+							<div className={`p-outline-dots ${label ? 'p-outline-dots--mt' : ''}`.trim()}>
 								{dotSegments.map((item, si) => (
-									<span
-										key={`seg-${si}`}
-										className='inline-flex items-baseline gap-1.5'>
+									<span key={`seg-${si}`} className='p-outline-dots__seg'>
 										{si > 0 ?
-											<span className='opacity-45'>·</span>
+											<span className='p-outline-dots__sep'>·</span>
 										:	null}
 										{item.hit ?
 											<button
 												type='button'
 												onClick={() => onOpenProfile(item.hit!.slug || item.hit!.id)}
 												title={`Open profile: ${item.hit.name}`}
-												className='cursor-pointer text-left text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-100'>
+												className='p-outline-dots__btn'>
 												{item.seg}
 											</button>
 										:	<span>{item.seg}</span>}
@@ -4731,12 +4621,8 @@ function SummaryOutlineRail({
 								))}
 							</div>
 						: entry.text ?
-							<div className={label ? 'mt-0.5' : undefined}>
-								<SummaryMarkdown
-									text={entry.text}
-									inline
-									className='block text-[12px] leading-relaxed text-white/90'
-								/>
+							<div className={label ? 'p-outline-text--mt' : undefined}>
+								<SummaryMarkdown text={entry.text} inline className='p-tl-entry__body' />
 							</div>
 						:	null}
 					</article>
@@ -4952,9 +4838,7 @@ function ProfileSummaryText({
 		if (block.kind === 'heading') {
 			const isSub = (block.level ?? 2) >= 3;
 			return (
-				<h3
-					key={`h-${idx}`}
-					className={isSub ? 'm-0 pt-1 text-[10px] font-semibold uppercase tracking-wide ' : 'm-0 border-b border-white/10 pb-1 text-[11px] font-semibold uppercase tracking-wide'}>
+				<h3 key={`h-${idx}`} className={isSub ? 'overview-summary-panel__h3' : 'overview-summary-panel__h2'}>
 					{block.text}
 				</h3>
 			);
@@ -4982,22 +4866,14 @@ function ProfileSummaryText({
 		}
 		if (block.kind === 'year') {
 			return (
-				<SummarySectionCard
-					key={`y-${idx}`}
-					label={formatSummaryDateLabel(block.year)}
-					accent>
-					<SummaryMarkdown
-						text={block.text}
-						inline
-					/>
+				<SummarySectionCard key={`y-${idx}`} label={formatSummaryDateLabel(block.year)} accent>
+					<SummaryMarkdown text={block.text} inline />
 				</SummarySectionCard>
 			);
 		}
 		if (block.kind === 'citation') {
 			return (
-				<div
-					key={`c-${idx}`}
-					className='text-[11px] italic leading-snug text-teal-300/85'>
+				<div key={`c-${idx}`} className='overview-summary-panel__cite'>
 					{block.text.replace(/\.\s*$/, '')}
 				</div>
 			);
@@ -5013,38 +4889,26 @@ function ProfileSummaryText({
 				/^(?:attribute|field|property|parameter|metric|specification|spec|key|label|item|category|detail|metadata|legend|column|indicator|variable)s?$/i.test(h0) ||
 				(block.headers.length === 2 && /^(?:value|values|details?|description|data|info|information|reading|measurement)$/i.test(h1));
 			return (
-				<div
-					key={`tbl-${idx}`}
-					className='overflow-x-auto rounded border border-white/10 bg-black/20'>
-					<table className='w-full border-collapse text-left text-[12px]'>
+				<div key={`tbl-${idx}`} className='overview-summary-panel__table-wrap'>
+					<table className='overview-summary-panel__table'>
 						{block.headers.some(Boolean) ?
 							<thead>
-								<tr className='border-b border-white/10 bg-white/[0.04]'>
+								<tr className='overview-summary-panel__thead-row'>
 									{block.headers.map((h, hi) => (
-										<th
-											key={hi}
-											className='px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide'>
-											<SummaryMarkdown
-												text={h}
-												inline
-												disableAutoLinks
-											/>
+										<th key={hi} className='overview-summary-panel__th'>
+											<SummaryMarkdown text={h} inline disableAutoLinks />
 										</th>
 									))}
 								</tr>
 							</thead>
 						:	null}
-						<tbody className='divide-y divide-white/10'>
+						<tbody className='overview-summary-panel__tbody'>
 							{block.rows.map((cells, ri) => (
-								<tr
-									key={ri}
-									className='align-top'>
+								<tr key={ri}>
 									{cells.map((cell, ci) => {
 										const coords = ci >= 1 ? parseCoordinatePairText(cell) : null;
 										return (
-											<td
-												key={ci}
-												className={ci === 0 ? 'w-[28%] min-w-[8.5rem] px-2.5 py-1.5 font-medium text-white/85' : 'px-2.5 py-1.5 leading-relaxed text-white/95'}>
+											<td key={ci} className={ci === 0 ? 'overview-summary-panel__td-key' : 'overview-summary-panel__td-val'}>
 												{coords ?
 													(() => {
 														const mapsOpts = { lat: coords.lat, lon: coords.lon };
@@ -5055,20 +4919,13 @@ function ProfileSummaryText({
 																opts={mapsOpts}
 																href={mapsUrl}
 																title={`Open ${coords.lat}, ${coords.lon} in Google Maps`}
-																className='inline-flex items-center gap-1.5 font-medium text-sky-300 underline decoration-sky-400/50 underline-offset-2 transition hover:text-sky-200'>
+																className='overview-summary-panel__maps-link'>
 																<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
-																<span className='rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold no-underline text-sky-200'>
-																	Google Maps ↗
-																</span>
+																<span className='overview-summary-panel__maps-pill'>Google Maps ↗</span>
 															</GoogleMapsLink>
 														);
 													})()
-												:	<SummaryMarkdown
-														text={cell}
-														inline
-														disableAutoLinks={isKeyValueTable && ci === 0}
-													/>
-												}
+												:	<SummaryMarkdown text={cell} inline disableAutoLinks={isKeyValueTable && ci === 0} />}
 											</td>
 										);
 									})}
@@ -5080,8 +4937,6 @@ function ProfileSummaryText({
 			);
 		}
 		if (block.kind === 'grid') {
-			// Labels duplicate Title / role chips — hide from overview summary UI.
-			// research-drive Sources rows render as citation blocks instead.
 			const rows = block.rows.filter((row) => {
 				const lab = String(row.label || '').trim();
 				const val = String(row.value || '').trim();
@@ -5091,9 +4946,7 @@ function ProfileSummaryText({
 			});
 			if (rows.length === 0) return null;
 			return (
-				<div
-					key={`g-${idx}`}
-					className='grid grid-cols-1 gap-2 sm:grid-cols-2'>
+				<div key={`g-${idx}`} className='overview-summary-panel__grid'>
 					{rows.map((row, ri) => {
 						const isCrossRefLabel = /^(?:see(?:\s+also)?|related(?:\s+profiles?)?|linked(?:\s+profiles?)?)$/i.test(String(row.label || '').trim());
 						const segments =
@@ -5109,35 +4962,27 @@ function ProfileSummaryText({
 							:	null;
 						const hasSegmentLink = Boolean(segments?.some((s) => s.hit));
 						return (
-							<SummarySectionCard
-								key={`r-${idx}-${ri}`}
-								label={row.label}>
+							<SummarySectionCard key={`r-${idx}-${ri}`} label={row.label}>
 								{hasSegmentLink && segments && onOpenProfile ?
-									<div className='flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12px] leading-snug'>
+									<div className='p-outline-dots'>
 										{segments.map((item, si) => (
-											<span
-												key={`gseg-${si}`}
-												className='inline-flex items-baseline gap-1.5'>
+											<span key={`gseg-${si}`} className='p-outline-dots__seg'>
 												{si > 0 ?
-													<span className='opacity-45'>·</span>
+													<span className='p-outline-dots__sep'>·</span>
 												:	null}
 												{item.hit ?
 													<button
 														type='button'
 														onClick={() => onOpenProfile(item.hit!.slug || item.hit!.id)}
 														title={`Open profile: ${item.hit.name}`}
-														className='cursor-pointer text-left text-sky-300 underline decoration-sky-300/40 underline-offset-2 hover:text-sky-100'>
+														className='p-outline-dots__btn'>
 														{item.seg}
 													</button>
 												:	<span>{item.seg}</span>}
 											</span>
 										))}
 									</div>
-								:	<SummaryMarkdown
-										text={row.value}
-										inline
-									/>
-								}
+								:	<SummaryMarkdown text={row.value} inline />}
 							</SummarySectionCard>
 						);
 					})}
@@ -5146,30 +4991,20 @@ function ProfileSummaryText({
 		}
 		if (block.kind === 'pre') {
 			return (
-				<pre
-					key={`pre-${idx}`}
-					className='m-0 whitespace-pre rounded border border-white/10 bg-black/35 p-2.5 font-mono text-[11px] leading-snug text-sky-100/95'>
+				<pre key={`pre-${idx}`} className='overview-summary-panel__pre'>
 					{block.text}
 				</pre>
 			);
 		}
 		if (block.kind === 'disclaimer') {
-			// Curated network disclaimers stay in source metadata / stored text for integrity,
-			// but are not shown in the overview (perspective flexibility).
 			return null;
 		}
-		return (
-			<SummaryMarkdown
-				key={`p-${idx}`}
-				text={block.text}
-				className='summary-md-prose'
-			/>
-		);
+		return <SummaryMarkdown key={`p-${idx}`} text={block.text} className='summary-md-prose' />;
 	};
 
 	return (
-		<div className='overview-summary-panel mt-2 w-full min-w-0 rounded-lg border border-white/15 bg-app-summary-panel p-3 text-xs leading-relaxed text-app-fg shadow-sm'>
-			<div className='space-y-3'>
+		<div className='overview-summary-panel'>
+			<div className='overview-summary-panel__stack'>
 				{leadBlocks.map((block, idx) => renderBlock(block, `lead-${idx}`))}
 				{sections.map((section, sIdx) => {
 					const title = section.heading.text;
@@ -5177,26 +5012,22 @@ function ProfileSummaryText({
 					const bodyNodes = section.body.map((block, bIdx) => renderBlock(block, `s${sIdx}-${bIdx}`));
 					if (keepOpen) {
 						return (
-							<div
-								key={`sec-${sIdx}`}
-								className='space-y-3'>
+							<div key={`sec-${sIdx}`} className='overview-summary-panel__section'>
 								{renderBlock(section.heading, `sh-${sIdx}`)}
 								{bodyNodes}
 							</div>
 						);
 					}
 					return (
-						<details
-							key={`sec-${sIdx}`}
-							className='rounded border border-white/10 bg-white/[0.03] px-2.5 py-1.5'>
-							<summary className='cursor-pointer list-none text-[11px] font-semibold uppercase tracking-wide marker:content-none [&::-webkit-details-marker]:hidden'>
-								<span className='inline-flex items-center gap-1.5'>
-									<span className='opacity-70'>▸</span>
+						<details key={`sec-${sIdx}`} className='overview-summary-panel__details'>
+							<summary className='overview-summary-panel__summary'>
+								<span className='overview-summary-panel__summary-inner'>
+									<span className='overview-summary-panel__summary-caret'>▸</span>
 									{title}
-									<span className='font-normal normal-case tracking-normal opacity-50'>· expand</span>
+									<span className='overview-summary-panel__summary-hint'>· expand</span>
 								</span>
 							</summary>
-							<div className='mt-2 space-y-3 border-t border-white/10 pt-2'>{bodyNodes}</div>
+							<div className='overview-summary-panel__details-body'>{bodyNodes}</div>
 						</details>
 					);
 				})}
@@ -5207,11 +5038,8 @@ function ProfileSummaryText({
 
 function CountryFlags({ codes, size = 'sm' }: { codes?: string[]; size?: 'sm' | 'md' }) {
 	if (!codes || codes.length === 0) return null;
-	const dims = size === 'md' ? 'h-4 w-[21px]' : 'h-3 w-4';
 	return (
-		<span
-			className='inline-flex shrink-0 flex-wrap items-center gap-1 align-middle'
-			title={codes.map(getFlagLabel).join(' · ')}>
+		<span className='p-flags' title={codes.map(getFlagLabel).join(' · ')}>
 			{codes.map((code) => {
 				const label = getFlagLabel(code);
 				return (
@@ -5222,7 +5050,7 @@ function CountryFlags({ codes, size = 'sm' }: { codes?: string[]; size?: 'sm' | 
 						alt={label}
 						title={label}
 						loading='lazy'
-						className={`${dims} inline-block rounded-[2px] border border-black/15 object-cover shadow-xs dark:border-white/15`}
+						className={`p-flags__img p-flags__img--${size}`}
 					/>
 				);
 			})}
@@ -5266,15 +5094,7 @@ function readVisualsFromMetadata(metadata: Record<string, unknown>): ProfileVisu
 }
 
 /** Maps / figures / PDF extracts attached to a profile (metadata.visuals). */
-function ProfileVisualsGallery({
-	profileId,
-	profileSlug,
-	metadata,
-}: {
-	profileId: string;
-	profileSlug?: string | null;
-	metadata: Record<string, unknown>;
-}) {
+function ProfileVisualsGallery({ profileId, profileSlug, metadata }: { profileId: string; profileSlug?: string | null; metadata: Record<string, unknown> }) {
 	const visuals = readVisualsFromMetadata(metadata);
 	const [activeId, setActiveId] = useState<string | null>(null);
 	useEffect(() => {
@@ -5287,43 +5107,31 @@ function ProfileVisualsGallery({
 	const active = visuals.find((v) => v.id === activeId) || visuals[0];
 	const src = `/api/profiles/${encodeURIComponent(key)}/visuals/${encodeURIComponent(active.fileName)}`;
 	return (
-		<div className='mb-3 overflow-hidden rounded-lg border border-white/15 bg-black/20'>
-			<div className='flex items-center justify-between gap-2 border-b border-white/10 px-2.5 py-1.5'>
-				<div className='min-w-0 text-[11px] font-semibold uppercase tracking-wide opacity-80'>
-					{active.kind === 'map' ? 'Map / visual' : active.kind === 'pdf_extract' ? 'PDF figure' : 'Visual'}
-					<span className='ml-1.5 font-normal normal-case tracking-normal opacity-60'>· {active.title}</span>
+		<div className='p-visuals'>
+			<div className='p-visuals__head'>
+				<div className='p-visuals__title'>
+					{active.kind === 'map' ?
+						'Map / visual'
+					: active.kind === 'pdf_extract' ?
+						'PDF figure'
+					:	'Visual'}
+					<span className='p-visuals__sub'>· {active.title}</span>
 				</div>
 				{active.sourceUrl ?
-					<a
-						href={active.sourceUrl}
-						target='_blank'
-						rel='noreferrer'
-						className='shrink-0 text-[11px] text-sky-300/90 hover:underline'>
+					<a href={active.sourceUrl} target='_blank' rel='noreferrer' className='p-visuals__src'>
 						Source ↗
 					</a>
 				:	null}
 			</div>
-			<a
-				href={src}
-				target='_blank'
-				rel='noreferrer'
-				className='block bg-black/30'
-				title='Open full size'>
+			<a href={src} target='_blank' rel='noreferrer' className='p-visuals__stage' title='Open full size'>
 				{/* eslint-disable-next-line @next/next/no-img-element */}
-				<img
-					src={src}
-					alt={active.title}
-					loading='lazy'
-					className='mx-auto max-h-[28rem] w-full object-contain'
-				/>
+				<img src={src} alt={active.title} loading='lazy' className='p-visuals__img' />
 			</a>
-			{(active.caption || active.analysisSummary) ?
-				<p className='m-0 border-t border-white/10 px-2.5 py-1.5 text-[11px] leading-snug opacity-80'>
-					{active.caption || active.analysisSummary}
-				</p>
+			{active.caption || active.analysisSummary ?
+				<p className='p-visuals__caption'>{active.caption || active.analysisSummary}</p>
 			:	null}
 			{visuals.length > 1 ?
-				<div className='flex gap-1.5 overflow-x-auto border-t border-white/10 p-1.5'>
+				<div className='p-visuals__thumbs'>
 					{visuals.map((v) => {
 						const thumb = `/api/profiles/${encodeURIComponent(key)}/visuals/${encodeURIComponent(v.fileName)}`;
 						const on = v.id === active.id;
@@ -5333,13 +5141,9 @@ function ProfileVisualsGallery({
 								type='button'
 								title={v.title}
 								onClick={() => setActiveId(v.id)}
-								className={`h-14 w-20 shrink-0 overflow-hidden rounded border ${on ? 'border-sky-400/80 ring-1 ring-sky-400/40' : 'border-white/15 opacity-80 hover:opacity-100'}`}>
+								className={`p-visuals__thumb ${on ? 'p-visuals__thumb--active' : ''}`.trim()}>
 								{/* eslint-disable-next-line @next/next/no-img-element */}
-								<img
-									src={thumb}
-									alt=''
-									className='h-full w-full object-cover'
-								/>
+								<img src={thumb} alt='' className='p-visuals__thumb-img' />
 							</button>
 						);
 					})}
@@ -7814,9 +7618,7 @@ export default function ProfilesClient({
 			// disclosures and must not leave the UI stuck on "Applying…".
 			setSavingCore(false);
 			const skippedTitleNote =
-				skippedTitleMatches.length > 0 ?
-					` Skipped ${skippedTitleMatches.length} other name${skippedTitleMatches.length === 1 ? '' : 's'} that match the profile title.`
-				:	'';
+				skippedTitleMatches.length > 0 ? ` Skipped ${skippedTitleMatches.length} other name${skippedTitleMatches.length === 1 ? '' : 's'} that match the profile title.` : '';
 			const nextSlug = latest.profile.slug;
 			if (nextSlug && nextSlug !== prevSlug) {
 				setSelectedId(nextSlug);
@@ -7836,9 +7638,7 @@ export default function ProfilesClient({
 					}${reordered}.${skippedTitleNote}`,
 				);
 			} else if (summaryChanged && timelineSync?.reorder?.changed) {
-				setBanner(
-					`Applied profile edits. Overview Timeline reordered newest-first${timelineSync.reorder.method === 'ollama' ? ' (Ollama)' : ''}.${skippedTitleNote}`,
-				);
+				setBanner(`Applied profile edits. Overview Timeline reordered newest-first${timelineSync.reorder.method === 'ollama' ? ' (Ollama)' : ''}.${skippedTitleNote}`);
 			} else {
 				setBanner(`Applied profile edits.${skippedTitleNote}`);
 			}
@@ -8707,11 +8507,11 @@ export default function ProfilesClient({
 	}, [timelineFocusTitle, profileTab, loadingTimeline, timeline]);
 
 	return (
-		<div className={`profiles-ui h-dvh overflow-hidden ${CURRENT_ACTOR_PANEL_BG}`}>
-			<main className={`mx-auto flex h-full max-w-[1600px] flex-col overflow-hidden px-4 py-5 ${CURRENT_ACTOR_PANEL_BG}`}>
+		<div className={`profiles-ui p-shell ${CURRENT_ACTOR_PANEL_BG}`}>
+			<main className={`p-main ${CURRENT_ACTOR_PANEL_BG}`}>
 				{/* Top Header — action row only */}
-				<header className='mb-4 shrink-0'>
-					<div className='flex flex-wrap items-center gap-2'>
+				<header className='p-header'>
+					<div className='p-header__row'>
 						<button
 							type='button'
 							title='Refresh list, stats, and open profile'
@@ -8741,9 +8541,9 @@ export default function ProfilesClient({
 									}
 								})();
 							}}
-							className={`${TOP_CHROME_ICON_BTN} disabled:cursor-wait disabled:opacity-50`}>
+							className={TOP_CHROME_ICON_BTN}>
 							<svg
-								className={`h-3.5 w-3.5 ${loadingList || loadingDetail ? 'animate-spin' : ''}`}
+								className={`icon-sm ${loadingList || loadingDetail ? 'icon-spin' : ''}`.trim()}
 								viewBox='0 0 24 24'
 								fill='none'
 								stroke='currentColor'
@@ -8764,7 +8564,7 @@ export default function ProfilesClient({
 									scrollbars: false,
 								});
 							}}
-							className={`cursor-pointer ${TOP_CHROME_BTN}`}>
+							className={TOP_CHROME_BTN}>
 							AI Chat
 						</button>
 						<a
@@ -8774,7 +8574,7 @@ export default function ProfilesClient({
 							Dashboard
 						</a>
 						<form
-							className='flex h-8 min-w-[14rem] max-w-md flex-1 items-center gap-1.5 sm:min-w-[18rem]'
+							className='p-search-form'
 							onSubmit={(e) => {
 								e.preventDefault();
 								const next = queryDraft.trim();
@@ -8790,12 +8590,10 @@ export default function ProfilesClient({
 								value={queryDraft}
 								onChange={(e) => setQueryDraft(e.target.value)}
 								placeholder='Search name, alias, CRD, ticker…'
-								className='box-border h-8 min-w-0 flex-1 rounded-md border border-app-control-border bg-app-control-bg px-2.5 text-[13px] text-app-fg placeholder:text-app-input-placeholder'
+								className='p-search-input'
 								aria-label='Profile search'
 							/>
-							<button
-								type='submit'
-								className={`cursor-pointer ${TOP_CHROME_BTN}`}>
+							<button type='submit' className={TOP_CHROME_BTN}>
 								Search
 							</button>
 							{query || queryDraft ?
@@ -8807,24 +8605,22 @@ export default function ProfilesClient({
 										setQuery('');
 										setOffset(0);
 									}}
-									className={`cursor-pointer opacity-70 hover:opacity-100 ${TOP_CHROME_BTN} !bg-transparent`}>
+									className={`${TOP_CHROME_BTN} p-search-clear`}>
 									✕
 								</button>
 							:	null}
 						</form>
-						<div
-							ref={countryBoxRef}
-							className='relative h-8 min-w-[10rem] max-w-[14rem] shrink-0'>
+						<div ref={countryBoxRef} className='p-country-box'>
 							{countryCode ?
-								<div className='flex h-8 items-center gap-1 rounded-md border border-app-control-border bg-app-control-bg px-1.5 text-app-fg'>
+								<div className='p-country-box__selected'>
 									{/* eslint-disable-next-line @next/next/no-img-element */}
 									<img
 										src={`/flags/4x3/${encodeURIComponent(countryCode)}.svg`}
 										alt={getFlagLabel(countryCode)}
 										title={getFlagLabel(countryCode)}
-										className='h-3.5 w-[18px] rounded-[2px] border border-black/15 object-cover dark:border-white/15'
+										className='p-country-box__flag'
 									/>
-									<span className='min-w-0 flex-1 truncate text-[11px]'>{countryOptions.find((o) => o.code === countryCode)?.name || getFlagLabel(countryCode)}</span>
+									<span className='p-country-box__name'>{countryOptions.find((o) => o.code === countryCode)?.name || getFlagLabel(countryCode)}</span>
 									<button
 										type='button'
 										aria-label='Clear country filter'
@@ -8834,7 +8630,7 @@ export default function ProfilesClient({
 											setOffset(0);
 											setCountryMenuOpen(false);
 										}}
-										className='cursor-pointer rounded border-0 bg-transparent px-1 text-[11px] opacity-70 hover:opacity-100'>
+										className='p-country-box__clear'>
 										✕
 									</button>
 								</div>
@@ -8847,13 +8643,12 @@ export default function ProfilesClient({
 									onFocus={() => setCountryMenuOpen(true)}
 									placeholder='Flag / country…'
 									aria-label='Filter by country'
-									className='box-border h-8 w-full rounded-md border border-app-control-border bg-app-control-bg px-2.5 text-[13px] text-app-fg placeholder:text-app-input-placeholder'
+									className='p-country-box__input'
 									autoComplete='off'
 								/>
 							}
 							{countryMenuOpen && !countryCode ?
-								<ul
-									className={`absolute right-0 z-30 mt-1 max-h-56 w-full min-w-[14rem] overflow-y-auto rounded-md border border-[#3b82f6]/40 py-1 shadow-lg ${CURRENT_ACTOR_PANEL_BG}`}>
+								<ul className={`p-country-menu ${CURRENT_ACTOR_PANEL_BG}`}>
 									{(countryQuery.trim() ?
 										countryOptions.filter((o) => {
 											const q = countryQuery.trim().toLowerCase();
@@ -8879,15 +8674,15 @@ export default function ProfilesClient({
 															});
 														}
 													}}
-													className='flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-app-fg hover:bg-app-control-bg-hover'>
+													className='p-country-menu__btn'>
 													{/* eslint-disable-next-line @next/next/no-img-element */}
 													<img
 														src={`/flags/4x3/${encodeURIComponent(o.code)}.svg`}
 														alt=''
-														className='h-3.5 w-[18px] rounded-[2px] border border-black/15 object-cover dark:border-white/15'
+														className='p-country-box__flag'
 													/>
-													<span className='min-w-0 flex-1 truncate'>{o.name}</span>
-													<span className='shrink-0 text-[10px] uppercase opacity-50'>{o.code}</span>
+													<span className='p-country-menu__label'>{o.name}</span>
+													<span className='p-country-menu__code'>{o.code}</span>
 												</button>
 											</li>
 										))}
@@ -8900,14 +8695,12 @@ export default function ProfilesClient({
 										:	countryOptions
 										).length === 0
 									) ?
-										<li className='px-2.5 py-2 text-[11px] opacity-60'>No matches</li>
+										<li className='p-country-menu__empty'>No matches</li>
 									:	null}
 								</ul>
 							:	null}
 						</div>
-						<div
-							ref={chromeMenuRef}
-							className='relative ml-auto shrink-0'>
+						<div ref={chromeMenuRef} className='p-chrome-menu-wrap'>
 							<button
 								type='button'
 								title='Profiles settings'
@@ -8915,9 +8708,9 @@ export default function ProfilesClient({
 								aria-haspopup='menu'
 								aria-expanded={showChromeMenu}
 								onClick={() => setShowChromeMenu((v) => !v)}
-								className={`${TOP_CHROME_ICON_BTN} ${showChromeMenu ? '!border-app-accent !bg-app-accent !text-app-accent-fg' : ''}`}>
+								className={`${TOP_CHROME_ICON_BTN} ${showChromeMenu ? 'p-chrome-btn--active' : ''}`.trim()}>
 								<svg
-									className='h-3.5 w-3.5'
+									className='icon-sm'
 									viewBox='0 0 24 24'
 									fill='none'
 									stroke='currentColor'
@@ -8930,10 +8723,8 @@ export default function ProfilesClient({
 								</svg>
 							</button>
 							{showChromeMenu ?
-								<div
-									role='menu'
-									className='absolute right-0 top-[calc(100%+0.35rem)] z-50 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-app-control-border bg-app-surface p-2 shadow-lg'>
-									<div className='flex flex-col gap-1.5'>
+								<div role='menu' className='p-chrome-menu'>
+									<div className='p-chrome-menu__stack'>
 										<button
 											type='button'
 											role='menuitem'
@@ -8946,7 +8737,7 @@ export default function ProfilesClient({
 												});
 												setShowChromeMenu(false);
 											}}
-											className={`cursor-pointer justify-start text-left ${TOP_CHROME_BTN} w-full ${mainView === 'alignments' ? '!border-app-accent !bg-app-accent !text-app-accent-fg' : ''}`}>
+											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${mainView === 'alignments' ? 'p-chrome-btn--active' : ''}`.trim()}>
 											{mainView === 'alignments' ? 'Back to Profiles' : `Alignment Triage (${stats?.alignmentsByStatus?.proposed ?? 0})`}
 										</button>
 										<button
@@ -8956,7 +8747,7 @@ export default function ProfilesClient({
 												setShowCreate(true);
 												setShowChromeMenu(false);
 											}}
-											className={`cursor-pointer justify-start text-left ${TOP_CHROME_BTN} w-full`}>
+											className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
 											+ New Profile
 										</button>
 										<button
@@ -8974,9 +8765,9 @@ export default function ProfilesClient({
 												});
 												setShowChromeMenu(false);
 											}}
-											className={`cursor-pointer justify-start text-left ${TOP_CHROME_BTN} w-full ${
-												typeFilter === HISTORY_FILTER && mainView === 'profile' ? '!border-app-accent !bg-app-accent !text-app-accent-fg' : ''
-											}`}>
+											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${
+												typeFilter === HISTORY_FILTER && mainView === 'profile' ? 'p-chrome-btn--active' : ''
+											}`.trim()}>
 											History ({viewHistory.length.toLocaleString()})
 										</button>
 										<button
@@ -8987,15 +8778,11 @@ export default function ProfilesClient({
 												setShowChromeMenu(false);
 												void handleSync('full');
 											}}
-											className={`cursor-pointer justify-start text-left ${TOP_CHROME_BTN} w-full disabled:cursor-wait disabled:opacity-60`}>
+											className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
 											{syncing ? 'Syncing & Aligning…' : 'Sync & Align All Data'}
 										</button>
-										<div className='mt-0.5 border-t border-app-control-border pt-2'>
-											<AppFontPicker
-												variant='panel'
-												scope='profile-detail'
-												className='w-full'
-											/>
+										<div className='p-chrome-menu__font'>
+											<AppFontPicker variant='panel' scope='profile-detail' className='p-chrome-menu__font-picker' />
 										</div>
 									</div>
 								</div>
@@ -9004,36 +8791,33 @@ export default function ProfilesClient({
 					</div>
 				</header>
 
-				<div className='shrink-0'>
+				<div className='p-status-wrap'>
 					<OllamaStatusBar />
 				</div>
 
 				{banner ?
-					<div className='mb-3 flex shrink-0 items-center justify-between rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs'>
+					<div className='p-banner'>
 						<span>{banner}</span>
-						<button
-							type='button'
-							onClick={() => setBanner(null)}
-							className='cursor-pointer border-0 bg-transparent text-xs font-semibold opacity-70'>
+						<button type='button' onClick={() => setBanner(null)} className='p-banner__close'>
 							✕
 						</button>
 					</div>
 				:	null}
 
 				{error ?
-					<div className='mb-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-800 dark:text-rose-200'>{error}</div>
+					<div className='p-error-banner'>{error}</div>
 				:	null}
 
 				{duplicateConflict ?
-					<div className='mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-2.5 text-xs text-amber-950 dark:text-amber-100'>
-						<div className='min-w-0 flex-1'>
-							<div className='font-semibold'>Duplicate profile check</div>
-							<div className='mt-0.5 opacity-90'>
+					<div className='p-dup-banner'>
+						<div className='p-dup-banner__body'>
+							<div>Duplicate profile check</div>
+							<div className='p-dup-banner__msg'>
 								{duplicateConflict.message}
 								{duplicateConflict.existingProfile.primaryLocation ? ` · 📍 ${duplicateConflict.existingProfile.primaryLocation}` : ''}
 							</div>
 						</div>
-						<div className='flex flex-wrap items-center gap-1.5'>
+						<div className='p-dup-banner__actions'>
 							<button
 								type='button'
 								onClick={() => {
@@ -9043,7 +8827,7 @@ export default function ProfilesClient({
 									setProfileEditing(false);
 									jumpToProfile(targetSlug);
 								}}
-								className='cursor-pointer rounded border border-amber-600/50 bg-amber-500/25 px-2.5 py-1 text-[11px] font-semibold hover:bg-amber-500/35'>
+								className='p-btn p-btn--xs p-btn--amber'>
 								Open existing profile
 							</button>
 							<button
@@ -9058,7 +8842,7 @@ export default function ProfilesClient({
 									setMainView('alignments');
 									syncUrl({ view: 'alignments', profile: null }, 'push');
 								}}
-								className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--app-surface-hover)]'>
+								className='p-btn p-btn--xs p-btn--surface'>
 								View in Alignments
 							</button>
 							<button
@@ -9074,13 +8858,10 @@ export default function ProfilesClient({
 										void handleQuickChangeProfileType(conflict.pendingCategoryType, { allowDuplicate: true });
 									}
 								}}
-								className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--app-surface-hover)]'>
+								className='p-btn p-btn--xs p-btn--surface'>
 								{duplicateConflict.mode === 'create' ? 'Create separate anyway' : 'Save anyway'}
 							</button>
-							<button
-								type='button'
-								onClick={() => setDuplicateConflict(null)}
-								className='cursor-pointer border-0 bg-transparent px-1 text-xs opacity-70 hover:opacity-100'>
+							<button type='button' onClick={() => setDuplicateConflict(null)} className='p-btn p-btn--ghost'>
 								✕
 							</button>
 						</div>
@@ -9089,7 +8870,7 @@ export default function ProfilesClient({
 
 				{/* Stats Bar / Quick Type Filters (History lives in the gear control panel) */}
 				{stats ?
-					<section className='mb-4 grid shrink-0 grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-10'>
+					<section className='p-stats-grid'>
 						<button
 							type='button'
 							onClick={() => {
@@ -9097,13 +8878,9 @@ export default function ProfilesClient({
 								setOffset(0);
 								setMainView('profile');
 							}}
-							className={`cursor-pointer rounded-lg border px-2.5 py-2 text-left transition ${
-								typeFilter === 'all' && mainView === 'profile' ?
-									'border-app-accent bg-app-accent/10'
-								:	'border-[#1e3a8a]/45 bg-[lab(5_4.06_-17.11_/0.45)] hover:bg-app-control-bg-hover dark:border-[#3b82f6]/30'
-							}`}>
-							<div className='text-[11px] opacity-70'>All Profiles</div>
-							<div className='text-base font-semibold'>{stats.totalProfiles.toLocaleString()}</div>
+							className={`p-stat-card ${typeFilter === 'all' && mainView === 'profile' ? 'p-stat-card--active' : ''}`.trim()}>
+							<div className='p-stat-card__label'>All Profiles</div>
+							<div className='p-stat-card__val'>{stats.totalProfiles.toLocaleString()}</div>
 						</button>
 						{ALL_TYPES.map((t) => {
 							const isFiltered = typeFilter === t && mainView === 'profile';
@@ -9117,13 +8894,13 @@ export default function ProfilesClient({
 										setOffset(0);
 										setMainView('profile');
 									}}
-									className={`cursor-pointer rounded-lg border px-2.5 py-2 text-left transition ${
-										isFiltered ? 'border-app-accent bg-app-accent/12 ring-1 ring-[#F97316]/40'
-										: isCurrentProfileType ? 'border-app-accent/70 bg-app-accent/8'
-										: 'border-[#1e3a8a]/45 bg-[lab(5_4.06_-17.11_/0.45)] hover:bg-app-control-bg-hover dark:border-[#3b82f6]/30'
-									}`}>
-									<div className='text-[11px] opacity-70'>{TYPE_META[t].plural}</div>
-									<div className='text-base font-semibold'>{(stats.byType[t] || 0).toLocaleString()}</div>
+									className={`p-stat-card ${
+										isFiltered ? 'p-stat-card--active'
+										: isCurrentProfileType ? 'p-stat-card--current-type'
+										: ''
+									}`.trim()}>
+									<div className='p-stat-card__label'>{TYPE_META[t].plural}</div>
+									<div className='p-stat-card__val'>{(stats.byType[t] || 0).toLocaleString()}</div>
 								</button>
 							);
 						})}
@@ -9132,25 +8909,17 @@ export default function ProfilesClient({
 
 				{/* Create Profile Drawer */}
 				{showCreate ?
-					<form
-						onSubmit={(e) => void handleCreateProfile(e)}
-						className={`mb-4 max-h-[40vh] shrink-0 overflow-y-auto rounded-lg border border-[#1e3a8a]/50 p-3.5 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
-						<div className='mb-2 flex items-center justify-between'>
-							<h2 className='m-0 text-sm font-semibold'>Create Canonical Profile</h2>
-							<button
-								type='button'
-								onClick={() => setShowCreate(false)}
-								className='cursor-pointer border-0 bg-transparent text-xs opacity-70'>
+					<form onSubmit={(e) => void handleCreateProfile(e)} className={`p-create-drawer ${CURRENT_ACTOR_PANEL_BG}`}>
+						<div className='p-create-drawer__head'>
+							<h2 className='p-create-drawer__title'>Create Canonical Profile</h2>
+							<button type='button' onClick={() => setShowCreate(false)} className='p-btn p-btn--ghost'>
 								Cancel
 							</button>
 						</div>
-						<div className='grid gap-2.5 sm:grid-cols-3'>
-							<label className='flex flex-col gap-1 text-xs'>
-								<span className='opacity-75'>Profile Type</span>
-								<select
-									value={newType}
-									onChange={(e) => setNewType(e.target.value as ProfileType)}
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'>
+						<div className='p-create-drawer__grid'>
+							<label className='p-field'>
+								<span className='p-field__label'>Profile Type</span>
+								<select value={newType} onChange={(e) => setNewType(e.target.value as ProfileType)} className='p-input'>
 									<optgroup label='Main Actor Profiles'>
 										<option value='person'>Person</option>
 										<option value='firm'>Firm / Company</option>
@@ -9166,45 +8935,37 @@ export default function ProfilesClient({
 									</optgroup>
 								</select>
 							</label>
-							<label className='flex flex-col gap-1 text-xs sm:col-span-2'>
-								<span className='opacity-75'>Name *</span>
+							<label className='p-field p-field--span-2'>
+								<span className='p-field__label'>Name *</span>
 								<input
 									required
 									value={newName}
 									onChange={(e) => setNewName(e.target.value)}
 									placeholder='e.g. Rockefeller Foundation, University of Texas at Dallas, 2008 Financial Crisis'
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'
+									className='p-input'
 								/>
 							</label>
-							<label className='flex flex-col gap-1 text-xs'>
-								<span className='opacity-75'>Aliases (comma-separated)</span>
-								<input
-									value={newAliases}
-									onChange={(e) => setNewAliases(e.target.value)}
-									placeholder='e.g. UTD, UT Dallas'
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'
-								/>
+							<label className='p-field'>
+								<span className='p-field__label'>Aliases (comma-separated)</span>
+								<input value={newAliases} onChange={(e) => setNewAliases(e.target.value)} placeholder='e.g. UTD, UT Dallas' className='p-input' />
 							</label>
-							<label className='flex flex-col gap-1 text-xs'>
-								<span className='opacity-75'>Location (optional)</span>
-								<input
-									value={newLocation}
-									onChange={(e) => setNewLocation(e.target.value)}
-									placeholder='e.g. Dallas, TX'
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'
-								/>
+							<label className='p-field'>
+								<span className='p-field__label'>Location (optional)</span>
+								<input value={newLocation} onChange={(e) => setNewLocation(e.target.value)} placeholder='e.g. Dallas, TX' className='p-input' />
 							</label>
-							<label className='flex flex-col gap-1 text-xs'>
-								<span className='opacity-75'>
+							<label className='p-field'>
+								<span className='p-field__label'>
 									{newType === 'person' ?
 										'Birth date (optional)'
-									: newType === 'firm' ||
-										  newType === 'education' ||
-										  newType === 'nonprofit' ||
-										  newType === 'medical_hospital' ||
-										  newType === 'government' ||
-										  newType === 'region' ||
-										  newType === 'structure' ?
+									: (
+										newType === 'firm' ||
+										newType === 'education' ||
+										newType === 'nonprofit' ||
+										newType === 'medical_hospital' ||
+										newType === 'government' ||
+										newType === 'region' ||
+										newType === 'structure'
+									) ?
 										'Founded / start (optional)'
 									:	'Event date (optional)'}
 								</span>
@@ -9214,20 +8975,22 @@ export default function ProfilesClient({
 									onBlur={() => setNewStartDate((v) => formatDateDraftOnBlur(v))}
 									placeholder={DATE_INPUT_PLACEHOLDER}
 									title={DATE_INPUT_TITLE}
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'
+									className='p-input'
 								/>
 							</label>
-							<label className='flex flex-col gap-1 text-xs'>
-								<span className='opacity-75'>
+							<label className='p-field'>
+								<span className='p-field__label'>
 									{newType === 'person' ?
 										'Death date (optional)'
-									: newType === 'firm' ||
-										  newType === 'education' ||
-										  newType === 'nonprofit' ||
-										  newType === 'medical_hospital' ||
-										  newType === 'government' ||
-										  newType === 'region' ||
-										  newType === 'structure' ?
+									: (
+										newType === 'firm' ||
+										newType === 'education' ||
+										newType === 'nonprofit' ||
+										newType === 'medical_hospital' ||
+										newType === 'government' ||
+										newType === 'region' ||
+										newType === 'structure'
+									) ?
 										'Dissolved / end (optional)'
 									:	'End date (optional)'}
 								</span>
@@ -9237,62 +9000,57 @@ export default function ProfilesClient({
 									onBlur={() => setNewEndDate((v) => formatDateDraftOnBlur(v))}
 									placeholder={DATE_INPUT_PLACEHOLDER}
 									title={DATE_INPUT_TITLE}
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'
+									className='p-input'
 								/>
 							</label>
-							<label className='flex flex-col gap-1 text-xs sm:col-span-3'>
-								<span className='opacity-75'>Summary / Research Angle</span>
+							<label className='p-field p-field--span-3'>
+								<span className='p-field__label'>Summary / Research Angle</span>
 								<textarea
 									rows={2}
 									value={newSummary}
 									onChange={(e) => setNewSummary(e.target.value)}
 									placeholder='Brief description or key questions this profile tracks…'
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'
+									className='p-input'
 								/>
 							</label>
 							{newType === 'person' ?
 								<>
-									<label className='flex flex-col gap-1 text-xs'>
-										<span className='opacity-75'>Initial Employer / Organization (optional)</span>
+									<label className='p-field'>
+										<span className='p-field__label'>Initial Employer / Organization (optional)</span>
 										<input
 											value={newEmployer}
 											onChange={(e) => setNewEmployer(e.target.value)}
 											placeholder='e.g. Rockefeller Financial LLC'
-											className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'
+											className='p-input'
 										/>
 									</label>
-									<label className='flex flex-col gap-1 text-xs'>
-										<span className='opacity-75'>Employer Category</span>
+									<label className='p-field'>
+										<span className='p-field__label'>Employer Category</span>
 										<select
 											value={newEmployerCategory}
 											onChange={(e) => setNewEmployerCategory(e.target.value as ProfileType)}
-											className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'>
+											className='p-input'>
 											{EMPLOYER_CATEGORY_TYPES.map((t) => (
-												<option
-													key={t}
-													value={t}>
+												<option key={t} value={t}>
 													{TYPE_META[t].label}
 												</option>
 											))}
 										</select>
 									</label>
-									<label className='flex flex-col gap-1 text-xs'>
-										<span className='opacity-75'>Role / Title (optional)</span>
+									<label className='p-field'>
+										<span className='p-field__label'>Role / Title (optional)</span>
 										<input
 											value={newEmployerRole}
 											onChange={(e) => setNewEmployerRole(e.target.value)}
 											placeholder='e.g. Managing Director, Professor'
-											className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-xs'
+											className='p-input'
 										/>
 									</label>
 								</>
 							:	null}
 						</div>
-						<div className='mt-3 flex justify-end'>
-							<button
-								type='submit'
-								disabled={creating}
-								className='cursor-pointer rounded-md border-none bg-app-accent px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50'>
+						<div className='p-form-actions'>
+							<button type='submit' disabled={creating} className='p-btn p-btn--primary'>
 								{creating ? 'Creating…' : 'Create Profile'}
 							</button>
 						</div>
@@ -9301,27 +9059,25 @@ export default function ProfilesClient({
 
 				{/* Main Content Area — flex-1 fills remaining viewport under the header/stats */}
 				{mainView === 'alignments' ?
-					<section className='min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] p-4'>
-						<div className='mb-3 flex flex-wrap items-center justify-between gap-2'>
-							<div className='min-w-0 flex-1'>
-								<h2 className='m-0 text-base font-semibold'>Cross-Source Alignment Leads ({globalAlignTotal})</h2>
-								<p className='m-0 text-xs opacity-75'>
+					<section className='p-align-view'>
+						<div className='p-align-view__head'>
+							<div className='p-align-view__head-info'>
+								<h2 className='p-align-view__title'>Cross-Source Alignment Leads ({globalAlignTotal})</h2>
+								<p className='p-align-view__sub'>
 									Possible links, alias collisions, geo-temporal overlaps, multi-angle windows, and knowledge.sqlite / Research Drive matches. Click a source chip for merge
 									insight, identifiers, and OCR when available. Confirm verified links or dismiss false positives.
 								</p>
 							</div>
-							<div className='flex flex-wrap items-center gap-2'>
+							<div className='p-align-view__filters'>
 								<select
 									value={alignKindFilter}
 									onChange={(e) => {
 										setAlignKindFilter(e.target.value);
 										setAlignOffset(0);
 									}}
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs'>
+									className='p-input p-input--compact'>
 									{ALIGNMENT_KINDS.map((k) => (
-										<option
-											key={k.value || 'all'}
-											value={k.value}>
+										<option key={k.value || 'all'} value={k.value}>
 											{k.label}
 										</option>
 									))}
@@ -9332,7 +9088,7 @@ export default function ProfilesClient({
 										setAlignStatusFilter(e.target.value);
 										setAlignOffset(0);
 									}}
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs'>
+									className='p-input p-input--compact'>
 									<option value=''>All statuses</option>
 									<option value='proposed'>Proposed</option>
 									<option value='confirmed'>Confirmed</option>
@@ -9347,15 +9103,11 @@ export default function ProfilesClient({
 										setAlignScoreSort(next);
 										setAlignOffset(0);
 									}}
-									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs'>
+									className='p-input p-input--compact'>
 									<option value='score_desc'>Match %: High → Low</option>
 									<option value='score_asc'>Match %: Low → High</option>
 								</select>
-								<button
-									type='button'
-									disabled={syncing}
-									onClick={() => void handleSync('align_only')}
-									className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1 text-xs font-semibold hover:bg-[var(--app-surface-hover)]'>
+								<button type='button' disabled={syncing} onClick={() => void handleSync('align_only')} className='p-btn'>
 									Re-run Alignment Pass
 								</button>
 								<button
@@ -9388,13 +9140,9 @@ export default function ProfilesClient({
 												setError(e instanceof Error ? e.message : 'Clipboard copy failed');
 											});
 									}}
-									className={`inline-flex cursor-pointer items-center justify-center rounded border px-2 py-1 text-xs font-semibold ${
-										geminiPromptCopied ?
-											'border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
-										:	'border-[#3b82f6]/40 bg-[var(--app-bg)] text-[var(--app-fg)] hover:bg-[var(--app-surface-hover)]'
-									}`}>
+									className={`p-btn ${geminiPromptCopied ? 'p-btn--emerald' : ''}`.trim()}>
 									<svg
-										className='h-3.5 w-3.5'
+										className='icon-sm'
 										viewBox='0 0 24 24'
 										fill='none'
 										stroke='currentColor'
@@ -9402,34 +9150,28 @@ export default function ProfilesClient({
 										strokeLinecap='round'
 										strokeLinejoin='round'
 										aria-hidden='true'>
-										<rect
-											x='9'
-											y='9'
-											width='13'
-											height='13'
-											rx='2'
-										/>
+										<rect x='9' y='9' width='13' height='13' rx='2' />
 										<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
 									</svg>
-									<span className='ml-1 hidden sm:inline'>{geminiPromptCopied ? 'Copied' : 'Gemini'}</span>
+									<span className='p-align-view__gemini-label'>{geminiPromptCopied ? 'Copied' : 'Gemini'}</span>
 								</button>
 							</div>
 						</div>
 
-						<div className='mb-3 flex flex-wrap items-center justify-between gap-2 text-xs'>
-							<span className='opacity-80'>
+						<div className='p-align-view__pager'>
+							<span className='p-align-view__pager-count'>
 								{globalAlignTotal > 0 ?
 									`Showing ${Math.min(alignOffset + 1, globalAlignTotal)}–${Math.min(alignOffset + globalAlignments.length, globalAlignTotal)} of ${globalAlignTotal.toLocaleString()}${alignStatusFilter ? ` (${alignStatusFilter})` : ''}`
 								:	`No rows for current filters${alignStatusFilter ? ` (${alignStatusFilter})` : ''}`}
 							</span>
-							<div className='flex flex-wrap items-center gap-1.5'>
-								<span className='text-[10px] font-semibold uppercase opacity-60'>This page:</span>
+							<div className='p-align-view__pager-actions'>
+								<span className='p-align-view__pager-tag'>This page:</span>
 								<button
 									type='button'
 									disabled={bulkAlignBusy || loadingGlobalAlign || globalAlignments.length === 0}
 									onClick={() => void handleBulkAlignments('accept')}
 									title='Confirm all visible rows without merging profiles'
-									className='cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 disabled:opacity-40 dark:text-emerald-200'>
+									className='p-btn p-btn--xs p-btn--emerald'>
 									{bulkAlignBusy ? 'Working…' : `Accept all (${globalAlignments.filter((a) => a.status !== 'confirmed').length})`}
 								</button>
 								<button
@@ -9437,7 +9179,7 @@ export default function ProfilesClient({
 									disabled={bulkAlignBusy || loadingGlobalAlign || globalAlignments.filter(isMergeableAlignment).length === 0}
 									onClick={() => void handleBulkAlignments('merge')}
 									title='Merge same-entity alias / shared-identifier pairs on this page'
-									className='cursor-pointer rounded border border-app-accent/50 bg-app-accent/15 px-2 py-0.5 text-[11px] font-semibold text-app-accent disabled:opacity-40'>
+									className='p-btn p-btn--xs p-btn--accent'>
 									{bulkAlignBusy ? 'Working…' : `Merge all (${globalAlignments.filter(isMergeableAlignment).length})`}
 								</button>
 								<button
@@ -9445,59 +9187,53 @@ export default function ProfilesClient({
 									disabled={bulkAlignBusy || loadingGlobalAlign || globalAlignments.length === 0}
 									onClick={() => void handleBulkAlignments('dismiss')}
 									title='Dismiss all visible rows'
-									className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[11px] font-semibold opacity-80 hover:opacity-100 disabled:opacity-40'>
+									className='p-btn p-btn--xs'>
 									{bulkAlignBusy ? 'Working…' : `Dismiss all (${globalAlignments.filter((a) => a.status !== 'dismissed').length})`}
 								</button>
-								<span className='mx-0.5 opacity-30'>|</span>
+								<span className='p-align-view__pager-sep'>|</span>
 								<button
 									type='button'
 									disabled={alignOffset <= 0 || loadingGlobalAlign || bulkAlignBusy}
 									onClick={() => setAlignOffset((o) => Math.max(0, o - ALIGN_PAGE_SIZE))}
-									className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[11px] font-semibold disabled:opacity-40'>
+									className='p-btn p-btn--xs'>
 									Prev
 								</button>
 								<button
 									type='button'
 									disabled={alignOffset + ALIGN_PAGE_SIZE >= globalAlignTotal || loadingGlobalAlign || bulkAlignBusy || globalAlignTotal === 0}
 									onClick={() => setAlignOffset((o) => o + ALIGN_PAGE_SIZE)}
-									className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[11px] font-semibold disabled:opacity-40'>
+									className='p-btn p-btn--xs'>
 									Next
 								</button>
 							</div>
 						</div>
 
 						{loadingGlobalAlign ?
-							<p className='text-xs opacity-70'>Loading alignments…</p>
+							<p className='p-muted-note'>Loading alignments…</p>
 						: globalAlignments.length === 0 ?
-							<p className='text-xs opacity-70'>No alignment candidates match the current filters.</p>
-						:	<div className='flex flex-col gap-2.5'>
+							<p className='p-muted-note'>No alignment candidates match the current filters.</p>
+						:	<div className='p-align-list'>
 								{globalAlignments.map((al) => (
-									<div
-										key={al.id}
-										className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3 text-xs'>
-										<div className='flex flex-wrap items-center justify-between gap-2'>
-											<div className='flex flex-wrap items-center gap-1.5'>
-												<span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${CAUTION_BADGE[al.cautionTier]}`}>
+									<div key={al.id} className='p-align-card'>
+										<div className='p-align-card__top'>
+											<div className='p-align-card__badges'>
+												<span className={`p-badge p-badge--upper ${CAUTION_BADGE[al.cautionTier]}`}>
 													{al.cautionTier.replace(/_/g, ' ')}
 												</span>
 												<span
-													className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-														al.alignmentKind === 'possible_match_name_only' ?
-															'border border-amber-500/40 bg-amber-500/15 text-amber-900 dark:text-amber-200'
-														:	'bg-[var(--app-surface-hover)]'
+													className={`p-badge ${
+														al.alignmentKind === 'possible_match_name_only' ? 'p-badge--amber' : 'p-badge--neutral'
 													}`}>
 													{al.alignmentKind === 'possible_match_name_only' ? 'Name-only match (NOT merged — needs validation)' : al.alignmentKind.replace(/_/g, ' ')}
 												</span>
-												<span
-													className='text-[11px] font-semibold tabular-nums opacity-80'
-													title={`Match score ${al.score.toFixed(3)}`}>
+												<span className='p-align-card__score' title={`Match score ${al.score.toFixed(3)}`}>
 													{Math.round(Math.max(0, Math.min(1, al.score)) * 100)}% match
 												</span>
 												<span
-													className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-														al.status === 'confirmed' ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
-														: al.status === 'dismissed' ? 'border border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200'
-														: 'border border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+													className={`p-badge p-badge--upper ${
+														al.status === 'confirmed' ? 'p-badge--emerald'
+														: al.status === 'dismissed' ? 'p-badge--rose'
+														: 'p-badge--amber'
 													}`}>
 													{al.status === 'confirmed' ?
 														'accepted'
@@ -9506,7 +9242,7 @@ export default function ProfilesClient({
 													:	'needs review'}
 												</span>
 											</div>
-											<div className='flex items-center gap-1.5'>
+											<div className='p-align-card__actions'>
 												{(al.alignmentKind === 'same_entity_alias' || al.alignmentKind === 'shared_identifier') && al.rightProfileId ?
 													<button
 														type='button'
@@ -9515,7 +9251,7 @@ export default function ProfilesClient({
 															if (!target) return;
 															void handleMergeProfiles(target.keepId, target.mergeId, target.keepLabel, target.mergeLabel);
 														}}
-														className='cursor-pointer rounded border border-app-accent/50 bg-app-accent/15 px-2 py-0.5 text-[11px] font-semibold text-app-accent'>
+														className='p-btn p-btn--xs p-btn--accent'>
 														Merge
 													</button>
 												:	null}
@@ -9524,7 +9260,7 @@ export default function ProfilesClient({
 														type='button'
 														disabled={savingAlignmentId === al.id}
 														onClick={() => void handleTriageAlignment(al.id, 'confirmed')}
-														className='cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 disabled:opacity-50 dark:text-emerald-200'>
+														className='p-btn p-btn--xs p-btn--emerald'>
 														{savingAlignmentId === al.id ? 'Saving…' : 'Accept'}
 													</button>
 												:	null}
@@ -9533,40 +9269,34 @@ export default function ProfilesClient({
 														type='button'
 														disabled={savingAlignmentId === al.id}
 														onClick={() => void handleTriageAlignment(al.id, 'dismissed')}
-														className='cursor-pointer rounded border border-[var(--app-border)] bg-transparent px-2 py-0.5 text-[11px] opacity-75 hover:opacity-100 disabled:opacity-50'>
+														className='p-btn p-btn--xs p-btn--dismiss'>
 														Dismiss
 													</button>
 												:	null}
 											</div>
 										</div>
 
-										<div className='mt-1.5 flex flex-wrap items-center gap-1.5 font-semibold'>
-											<button
-												type='button'
-												onClick={() => jumpToProfile(al.leftProfileId)}
-												className='cursor-pointer border-0 bg-transparent p-0 text-left text-xs font-semibold text-app-accent underline'>
+										<div className='p-align-card__pair'>
+											<button type='button' onClick={() => jumpToProfile(al.leftProfileId)} className='p-align-card__link'>
 												{al.leftName || al.leftSlug}
 											</button>
 											{al.leftType ?
-												<span className='text-[10px] opacity-60'>[{al.leftType}]</span>
+												<span className='p-align-card__type'>[{al.leftType}]</span>
 											:	null}
 											{al.rightProfileId ?
 												<>
-													<span className='opacity-50'>↔</span>
-													<button
-														type='button'
-														onClick={() => jumpToProfile(al.rightProfileId!)}
-														className='cursor-pointer border-0 bg-transparent p-0 text-left text-xs font-semibold text-app-accent underline'>
+													<span className='p-align-card__arrow'>↔</span>
+													<button type='button' onClick={() => jumpToProfile(al.rightProfileId!)} className='p-align-card__link'>
 														{al.rightName || al.rightSlug}
 													</button>
 													{al.rightType ?
-														<span className='text-[10px] opacity-60'>[{al.rightType}]</span>
+														<span className='p-align-card__type'>[{al.rightType}]</span>
 													:	null}
 												</>
 											:	null}
 										</div>
 
-										<p className='my-1.5 leading-relaxed opacity-85'>{scrubEpsteinSourceLabels(al.rationale)}</p>
+										<p className='p-align-card__rationale'>{scrubEpsteinSourceLabels(al.rationale)}</p>
 
 										{al.evidence.length > 0 ?
 											<AlignmentEvidenceList
@@ -9587,14 +9317,14 @@ export default function ProfilesClient({
 							</div>
 						}
 					</section>
-				:	<div className='grid min-h-0 flex-1 grid-rows-[minmax(0,40vh)_minmax(0,1fr)] gap-4 lg:grid-rows-none lg:grid-cols-[360px_1fr]'>
+				:	<div className='p-split'>
 						{/* Left menu: pinned in the viewport shell; list scrolls inside */}
-						<aside className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-[#1e3a8a]/50 dark:border-[#3b82f6]/35 ${CURRENT_ACTOR_PANEL_BG}`}>
-							<div className={`flex shrink-0 flex-wrap items-center justify-end gap-1.5 px-3 py-2 text-[11px] ${LEFT_PANEL_TOP_CONTROLS}`}>
+						<aside className={`p-sidebar ${CURRENT_ACTOR_PANEL_BG}`}>
+							<div className={`p-sidebar__bar ${LEFT_PANEL_TOP_CONTROLS}`}>
 								{loadingList ?
-									<span className='mr-auto opacity-80'>Loading…</span>
+									<span className='p-sidebar__loading'>Loading…</span>
 								:	null}
-								<div className='flex items-center gap-1.5'>
+								<div className='p-sidebar__controls'>
 									{typeFilter === 'historic_event' || typeFilter === 'narratives' ?
 										<select
 											aria-label='Sort historic events'
@@ -9605,7 +9335,7 @@ export default function ProfilesClient({
 												setHistoricSort(next);
 												setOffset(0);
 											}}
-											className='cursor-pointer rounded border border-[#3b82f6]/40 bg-[#0b1530] px-1.5 py-0.5 text-[10px] text-app-fg focus:outline-none focus:ring-1 focus:ring-[#F97316]'>
+											className='p-sidebar__sort'>
 											<option value='default'>Sort: Default</option>
 											<option value='newest'>Sort: Newest first</option>
 										</select>
@@ -9614,20 +9344,20 @@ export default function ProfilesClient({
 										type='button'
 										disabled={offset === 0}
 										onClick={() => setOffset((o) => Math.max(0, o - 60))}
-										className='cursor-pointer rounded border border-[#3b82f6]/40 bg-transparent px-1.5 py-0.5 text-[10px] text-app-fg disabled:opacity-40'>
+										className='p-sidebar__pager-btn'>
 										Prev
 									</button>
 									<button
 										type='button'
 										disabled={offset + 60 >= totalProfiles}
 										onClick={() => setOffset((o) => o + 60)}
-										className='cursor-pointer rounded border border-[#3b82f6]/40 bg-transparent px-1.5 py-0.5 text-[10px] text-app-fg disabled:opacity-40'>
+										className='p-sidebar__pager-btn'>
 										Next
 									</button>
 								</div>
 							</div>
 
-							<div className='min-h-0 flex-1 divide-y divide-[#1e3a8a]/35 overflow-y-auto dark:divide-[#3b82f6]/20'>
+							<div className='p-sidebar__list'>
 								{(() => {
 									// Ensure the currently selected entity is always visible & selectable in the left column
 									const detailMatchesFilter =
@@ -9687,7 +9417,7 @@ export default function ProfilesClient({
 
 									if (visibleProfiles.length === 0 && !loadingList) {
 										return (
-											<div className='p-4 text-xs opacity-70'>
+											<div className='p-sidebar__empty'>
 												{typeFilter === HISTORY_FILTER ?
 													<>No viewing history yet. Open any profile and it will show up here (kept in this browser, up to {HISTORY_LIMIT}).</>
 												:	<>
@@ -9707,7 +9437,7 @@ export default function ProfilesClient({
 												active ? CURRENT_ACTOR_ROW_ACTIVE
 												:	CURRENT_ACTOR_ROW
 											: active ? INACTIVE_ROW_ACTIVE
-											: 'bg-zinc-500/20 hover:bg-zinc-500/30';
+											: 'p-row--inactive';
 										const badgeTone =
 											p.profileType === 'firm' ? firmTypeBadgeClass(p)
 											: current ? CURRENT_ACTOR_BADGE
@@ -9723,42 +9453,35 @@ export default function ProfilesClient({
 													setLastEnrichReport(null);
 													setTimelineFocusTitle(null);
 												}}
-												className={`w-full cursor-pointer border-0 border-b border-b-[#1e3a8a]/30 px-3 py-2.5 text-left transition last:border-b-0 dark:border-b-[#3b82f6]/15 ${rowTone}`}>
+												className={`p-sidebar__row ${rowTone}`}>
 												{typeFilter === 'all' || typeFilter === 'actors' || typeFilter === HISTORY_FILTER ?
 													<>
-														<div className='flex items-center gap-2'>
-															<span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badgeTone}`}>{typeLabel}</span>
+														<div className='p-sidebar__badge-row'>
+															<span className={`p-badge ${badgeTone}`}>{typeLabel}</span>
 														</div>
 														{/* Inline title+flag so wrapping names keep the flag on the last title line (not a flex wrap orphan). */}
-														<div className='mt-1 text-xs font-semibold leading-snug'>
+														<div className='p-sidebar__name p-sidebar__name--mt'>
 															{p.name}
 															{p.countryCodes && p.countryCodes.length > 0 ?
 																<>
 																	{' '}
-																	<CountryFlags
-																		codes={p.countryCodes}
-																		size='sm'
-																	/>
+																	<CountryFlags codes={p.countryCodes} size='sm' />
 																</>
 															:	null}
 														</div>
 													</>
-												:	<div className='text-xs font-semibold leading-snug'>
+												:	<div className='p-sidebar__name'>
 														{p.name}
 														{p.countryCodes && p.countryCodes.length > 0 ?
 															<>
 																{' '}
-																<CountryFlags
-																	codes={p.countryCodes}
-																	size='sm'
-																/>
+																<CountryFlags codes={p.countryCodes} size='sm' />
 															</>
 														:	null}
 													</div>
 												}
 												{(() => {
 													const hasAlts = Boolean(p.alternateNames && p.alternateNames.length > 0);
-													// Prefer list finraCrd; fall back to open dossier so pinned/history rows still show CRD first.
 													const rowCrd =
 														p.profileType === 'person' || p.profileType === 'firm' ?
 															p.finraCrd ||
@@ -9774,19 +9497,15 @@ export default function ProfilesClient({
 													if (hasCrd) {
 														bits.push({
 															key: 'crd',
-															node: <span className='not-italic font-medium tabular-nums text-[#67e8f9]'>CRD {rowCrd}</span>,
+															node: <span className='p-sidebar__crd'>CRD {rowCrd}</span>,
 														});
 													}
 													if (hasEventDate) {
 														bits.push({
 															key: 'date',
 															node: (
-																<span className='not-italic font-medium tabular-nums opacity-70'>
-																	<ProfileDateSpanText
-																		startDate={p.startDate}
-																		endDate={p.endDate}
-																		isCurrent={false}
-																	/>
+																<span className='p-sidebar__date'>
+																	<ProfileDateSpanText startDate={p.startDate} endDate={p.endDate} isCurrent={false} />
 																</span>
 															),
 														});
@@ -9794,21 +9513,21 @@ export default function ProfilesClient({
 													if (loc) {
 														bits.push({
 															key: 'loc',
-															node: <span className='opacity-70'>{loc}</span>,
+															node: <span className='p-sidebar__loc'>{loc}</span>,
 														});
 													}
 													if (hasAlts) {
 														bits.push({
 															key: 'alts',
-															node: <span className='italic opacity-70'>{p.alternateNames!.join(' · ')}</span>,
+															node: <span className='p-sidebar__alts'>{p.alternateNames!.join(' · ')}</span>,
 														});
 													}
 													return (
-														<div className='mt-0.5 truncate text-[10px]'>
+														<div className='p-sidebar__sub'>
 															{bits.map((b, i) => (
 																<span key={b.key}>
 																	{i > 0 ?
-																		<span className='opacity-40'> · </span>
+																		<span className='p-sidebar__sep'> · </span>
 																	:	null}
 																	{b.node}
 																</span>
@@ -9827,21 +9546,19 @@ export default function ProfilesClient({
 						    profile-detail-font-root: Font select scopes face here only (not chrome / left list). */}
 						<section
 							ref={detailScrollRef}
-							className={`profile-detail-font-root min-h-0 min-w-0 overflow-y-auto rounded-lg border p-4 ${
+							className={`profile-detail-font-root p-detail-pane ${
 								detail && isCurrentPersonOrFirm(detail.profile, detail.identifiers) ? CURRENT_ACTOR_DETAIL_OUTLINE : DETAIL_PANEL_OUTLINE
 							}`}>
 							{loadingDetail && !detail ?
-								<p className='text-xs opacity-70'>Loading profile…</p>
+								<p className='p-muted-note'>Loading profile…</p>
 							: !detail ?
-								<p className='text-xs opacity-70'>Select a profile on the left to inspect its dossier, timeline gaps, and alignments.</p>
+								<p className='p-muted-note'>Select a profile on the left to inspect its dossier, timeline gaps, and alignments.</p>
 							:	<ProfileHighlightContext.Provider value={profileHighlightMatcher}>
-									<div
-										ref={detailTopRef}
-										onContextMenu={handleDetailContextMenu}>
+									<div ref={detailTopRef} onContextMenu={handleDetailContextMenu}>
 										{/* Profile Header */}
-										<div className='flex flex-wrap items-start justify-between gap-2 border-b border-[var(--app-border)] pb-3'>
+										<div className='p-detail-head'>
 											<div>
-												<div className='flex flex-wrap items-center gap-1.5'>
+												<div className='p-detail-head__meta-row'>
 													{(() => {
 														const activeType = profileEditing ? typeDraft : detail.profile.profileType;
 														const detailCurrent = isCurrentPersonOrFirm({ ...detail.profile, profileType: activeType }, detail.identifiers);
@@ -9863,42 +9580,39 @@ export default function ProfilesClient({
 																		void handleQuickChangeProfileType(nextType);
 																	}
 																}}
-																className={`cursor-pointer rounded border px-2 py-0.5 text-[11px] font-semibold focus:outline-none focus:ring-1 focus:ring-[#F97316] disabled:cursor-wait disabled:opacity-60 ${typeBadgeClass}`}>
+																className={`p-detail-head__type-select ${typeBadgeClass}`}>
 																{ALL_TYPES.map((t) => (
-																	<option
-																		key={t}
-																		value={t}
-																		className='bg-[var(--app-surface)] text-[var(--app-text)]'>
+																	<option key={t} value={t} className='p-detail-head__type-option'>
 																		{TYPE_META[t].label}
 																	</option>
 																))}
 															</select>
 														);
 													})()}
-													<code className='rounded bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px] opacity-75'>{detail.profile.slug}</code>
+													<code className='p-detail-head__slug'>{detail.profile.slug}</code>
 													{profileEditing ?
-														<span className='flex flex-wrap items-center gap-1.5 text-[11px]'>
+														<span className='p-detail-head__dates-edit'>
 															<input
 																value={lifeStartDraft}
 																onChange={(e) => setLifeStartDraft(e.target.value)}
 																onBlur={() => setLifeStartDraft((v) => formatDateDraftOnBlur(v))}
 																placeholder={DATE_INPUT_PLACEHOLDER}
 																title={DATE_INPUT_TITLE}
-																className='w-[11.5rem] rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px]'
+																className='p-detail-head__date-input'
 															/>
-															<span className='opacity-50'>→</span>
+															<span className='p-align-card__arrow'>→</span>
 															<input
 																value={lifeEndDraft}
 																onChange={(e) => setLifeEndDraft(e.target.value)}
 																onBlur={() => setLifeEndDraft((v) => formatDateDraftOnBlur(v))}
 																placeholder={DATE_INPUT_PLACEHOLDER}
 																title={DATE_INPUT_TITLE}
-																className='w-[11.5rem] rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[11px]'
+																className='p-detail-head__date-input'
 															/>
 														</span>
-													:	<span className='inline-flex flex-wrap items-center gap-1.5'>
+													:	<span className='p-detail-head__dates-view'>
 															{detail.profile.startDate || detail.profile.endDate ?
-																<span className='inline-flex flex-wrap items-center gap-1'>
+																<span className='p-detail-head__date-span'>
 																	{detail.profile.startDate ?
 																		<ProfileDate
 																			iso={detail.profile.startDate}
@@ -9916,7 +9630,7 @@ export default function ProfilesClient({
 																</span>
 															: detail.profile.profileType === 'firm' ?
 																<span
-																	className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide opacity-100 ${firmTypeBadgeClass(detail.profile, detail.identifiers)}`}
+																	className={`p-badge p-badge--upper ${firmTypeBadgeClass(detail.profile, detail.identifiers)}`}
 																	title={
 																		isCurrentPersonOrFirm(detail.profile, detail.identifiers) ?
 																			firmHasActiveFinraScope(detail.profile) ?
@@ -9930,7 +9644,7 @@ export default function ProfilesClient({
 																	}>
 																	Firm
 																</span>
-															:	<span className='italic opacity-60'>{detail.profile.profileType === 'person' ? 'No birth/death dates' : 'No start/end dates'}</span>}
+															:	<span className='p-detail-head__dates-empty'>{detail.profile.profileType === 'person' ? 'No birth/death dates' : 'No start/end dates'}</span>}
 														</span>
 													}
 												</div>
@@ -9938,7 +9652,6 @@ export default function ProfilesClient({
 													const isPerson = detail.profile.profileType === 'person';
 													const meta = detail.profile.metadata || {};
 
-													// Current employment / active organization affiliation(s) to display right of person's name
 													const isFaculty = (r?: string | null) => /\b(?:professor|faculty|dean|chancellor|lecturer|instructor|researcher|provost|teacher)\b/i.test(r || '');
 													const nonAlumniWork = isPerson ? detail.employmentHistory.filter((e) => !(e.orgCategory === 'education' && !isFaculty(e.role))) : [];
 													const explicitCurrent = nonAlumniWork.filter((e) => e.isCurrent === true);
@@ -9952,8 +9665,6 @@ export default function ProfilesClient({
 															: null
 														:	null;
 
-													// Alternate names under the title — prefer explicit other_name
-													// (editable); fall back to former/name for display only.
 													const normAltKey = (s: string) =>
 														s
 															.toLowerCase()
@@ -10006,48 +9717,37 @@ export default function ProfilesClient({
 													return (
 														<>
 															{crdHeaderTags.length > 0 ?
-																<div className='mb-1.5 mt-1 flex flex-wrap items-center gap-1.5'>
+																<div className='p-detail-head__crd-row'>
 																	{crdHeaderTags.map((tag, idx) =>
 																		tag.kind === 'fact' ?
-																			<span
-																				key={`${tag.label}-${idx}`}
-																				className={tag.className}>
-																				<span className='font-semibold uppercase tracking-wide opacity-65'>{tag.label}</span>
-																				<span className='font-semibold'>{tag.value}</span>
+																			<span key={`${tag.label}-${idx}`} className={tag.className}>
+																				<span className='p-detail-head__crd-label'>{tag.label}</span>
+																				<span>{tag.value}</span>
 																			</span>
-																		:	<span
-																				key={`${tag.kind}-${tag.label}-${idx}`}
-																				className={tag.className}
-																				title={'title' in tag ? tag.title : undefined}>
+																		:	<span key={`${tag.kind}-${tag.label}-${idx}`} className={tag.className} title={'title' in tag ? tag.title : undefined}>
 																				{tag.label}
 																			</span>,
 																	)}
 																</div>
 															:	null}
-															<h2 className='mt-0.5 mb-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-lg font-semibold'>
+															<h2 className='p-detail-head__title'>
 																{profileEditing ?
-																	<span className='inline-flex flex-wrap items-center gap-1.5'>
+																	<span className='p-detail-head__title-edit'>
 																		<input
 																			value={nameDraft}
 																			onChange={(e) => setNameDraft(e.target.value)}
-																			className='min-w-[14rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-base font-semibold'
+																			className='p-detail-head__name-input'
 																			autoFocus
 																		/>
-																		<CountryFlags
-																			codes={countryFlagCodesDraft}
-																			size='md'
-																		/>
+																		<CountryFlags codes={countryFlagCodesDraft} size='md' />
 																	</span>
-																:	<span className='inline-flex flex-wrap items-center gap-2'>
-																		<span className='inline-flex items-center gap-2'>
+																:	<span className='p-detail-head__title-view'>
+																		<span className='p-detail-head__title-name'>
 																			<span>{detail.profile.name}</span>
-																			<CountryFlags
-																				codes={detail.profile.countryCodes}
-																				size='md'
-																			/>
+																			<CountryFlags codes={detail.profile.countryCodes} size='md' />
 																		</span>
 																		{activeOrgs.length > 0 ?
-																			<span className='text-xs font-normal opacity-80'>
+																			<span className='p-detail-head__org-sub'>
 																				—{' '}
 																				{activeOrgs.map((org, idx) => (
 																					<span key={org.id}>
@@ -10059,36 +9759,31 @@ export default function ProfilesClient({
 																							<button
 																								type='button'
 																								onClick={() => jumpToProfile(org.orgProfileId!)}
-																								className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-app-accent underline'>
+																								className='p-detail-head__org-btn'>
 																								{org.orgName}
 																							</button>
-																						:	<span className='font-semibold'>{org.orgName}</span>}
+																						:	<span>{org.orgName}</span>}
 																					</span>
 																				))}
 																			</span>
 																		: fallbackTitle ?
-																			<span className='text-xs font-normal opacity-80'>— {fallbackTitle}</span>
+																			<span className='p-detail-head__org-sub'>— {fallbackTitle}</span>
 																		:	null}
 																	</span>
 																}
 															</h2>
 															{profileEditing ?
-																<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
-																	<span className='opacity-75'>Flags</span>
+																<div className='p-detail-head__flags-row'>
+																	<span className='p-field__label'>Flags</span>
 																	{countryFlagCodesDraft.map((code) => (
-																		<span
-																			key={code}
-																			className='inline-flex items-center gap-1 rounded border border-[var(--app-border)] px-1.5 py-0.5'>
-																			<CountryFlags
-																				codes={[code]}
-																				size='sm'
-																			/>
+																		<span key={code} className='p-detail-head__flag-chip'>
+																			<CountryFlags codes={[code]} size='sm' />
 																			<span>{countryOptions.find((option) => option.code === code)?.name || getFlagLabel(code)}</span>
 																			<button
 																				type='button'
 																				aria-label={`Remove ${getFlagLabel(code)} flag`}
 																				onClick={() => setCountryFlagCodesDraft((codes) => codes.filter((item) => item !== code))}
-																				className='cursor-pointer border-0 bg-transparent px-0.5 font-semibold opacity-70 hover:opacity-100'>
+																				className='p-detail-head__flag-remove'>
 																				×
 																			</button>
 																		</span>
@@ -10103,25 +9798,21 @@ export default function ProfilesClient({
 																			}
 																		}}
 																		disabled={countryFlagCodesDraft.length >= 8}
-																		className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																		className='p-input p-input--xs'>
 																		<option value=''>Add flag…</option>
 																		{countryOptions
 																			.filter((option) => !countryFlagCodesDraft.includes(option.code))
 																			.map((option) => (
-																				<option
-																					key={option.code}
-																					value={option.code}>
+																				<option key={option.code} value={option.code}>
 																					{option.name}
 																				</option>
 																			))}
 																	</select>
-																	<span className='opacity-60'>Automatic flags use established addresses (geo / state / country) and strong country evidence; up to 8 flags.</span>
+																	<span className='p-detail-head__flags-hint'>Automatic flags use established addresses (geo / state / country) and strong country evidence; up to 8 flags.</span>
 																</div>
 															:	null}
 															{historicSourceTags.length > 0 ?
-																<div
-																	className='mb-1.5 flex flex-wrap items-center gap-1.5'
-																	aria-label='Content sources'>
+																<div className='p-detail-head__sources' aria-label='Content sources'>
 																	{historicSourceTags.map((tag) => (
 																		<span
 																			key={tag.label}
@@ -10133,18 +9824,18 @@ export default function ProfilesClient({
 																</div>
 															:	null}
 															{profileEditing ?
-																<div className='mb-1.5 flex flex-wrap items-center gap-1.5'>
+																<div className='p-detail-head__alts'>
 																	<input
 																		value={altNamesDraft}
 																		onChange={(e) => setAltNamesDraft(e.target.value)}
 																		placeholder='Other names (not the title) · separated by · or comma'
-																		className='min-w-[16rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs italic'
+																		className='p-input p-input--compact p-detail-head__alts-input'
 																	/>
 																</div>
-															:	<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
+															:	<div className='p-detail-head__alts'>
 																	{altNames.length > 0 ?
-																		<span className='italic opacity-75'>{altNames.join(' · ')}</span>
-																	:	<span className='italic opacity-50'>No other names</span>}
+																		<span className='p-detail-head__alts-text'>{altNames.join(' · ')}</span>
+																	:	<span className='p-detail-head__alts-empty'>No other names</span>}
 																</div>
 															}
 														</>
@@ -10185,10 +9876,8 @@ export default function ProfilesClient({
 															}
 														};
 														return (
-															<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs'>
-																<span
-																	aria-hidden
-																	className='opacity-75'>
+															<div className='p-detail-head__loc-row'>
+																<span aria-hidden className='p-field__label'>
 																	📍
 																</span>
 																<input
@@ -10196,22 +9885,20 @@ export default function ProfilesClient({
 																	value={primaryRow ? primaryRow.raw : ''}
 																	onChange={(e) => ensureOrUpdatePrimary({ raw: e.target.value })}
 																	placeholder='Location (e.g. City, ST or street address)…'
-																	className='min-w-[15rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs'
+																	className='p-input p-input--compact p-detail-head__loc-input'
 																/>
 																<select
 																	aria-label='Location role'
 																	value={primaryRow ? primaryRow.role : defaultRole}
 																	onChange={(e) => ensureOrUpdatePrimary({ role: e.target.value as LocationRole })}
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																	className='p-input p-input--xs'>
 																	{LOCATION_ROLES.map((r) => (
-																		<option
-																			key={r}
-																			value={r}>
+																		<option key={r} value={r}>
 																			{r.replace(/_/g, ' ')}
 																		</option>
 																	))}
 																</select>
-																<label className='flex items-center gap-1 text-[11px] opacity-85'>
+																<label className='p-detail-head__loc-check'>
 																	<input
 																		type='checkbox'
 																		checked={primaryRow ? primaryRow.confirmed : true}
@@ -10224,12 +9911,12 @@ export default function ProfilesClient({
 																		type='button'
 																		title='Remove this location'
 																		onClick={() => setLocationRowsDraft((rows) => rows.map((r) => (r.key === primaryRow.key ? { ...r, deleted: true } : r)))}
-																		className='cursor-pointer rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'>
+																		className='p-btn p-btn--2xs p-btn--rose'>
 																		Remove
 																	</button>
 																:	null}
 																{activeRows.length > 1 ?
-																	<span className='text-[11px] opacity-65'>(+{activeRows.length - 1} more below)</span>
+																	<span className='p-detail-head__loc-more'>(+{activeRows.length - 1} more below)</span>
 																:	null}
 															</div>
 														);
@@ -10250,37 +9937,27 @@ export default function ProfilesClient({
 														};
 														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
 														return (
-															<div className='mb-1.5 flex flex-wrap items-center gap-1.5 text-xs opacity-90'>
+															<div className='p-detail-head__loc-row'>
 																{primary ?
-																	<span className='opacity-90'>
+																	<span className='p-detail-head__loc-text'>
 																		📍 <strong>{primary}</strong>
 																		{detail.locations.length > 1 ? ` (+${detail.locations.length - 1} more location${detail.locations.length === 2 ? '' : 's'})` : ''}
 																	</span>
 																:	null}
 																{isConfirmedResidence ?
-																	<span
-																		className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'
-																		title='Residence confirmed from strong evidence'>
+																	<span className='p-badge p-badge--upper p-badge--emerald' title='Residence confirmed from strong evidence'>
 																		Residence · confirmed
 																	</span>
 																: isConfirmedHq ?
-																	<span className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'>
-																		HQ · confirmed
-																	</span>
+																	<span className='p-badge p-badge--upper p-badge--emerald'>HQ · confirmed</span>
 																: match?.role && match.role !== 'associated' ?
-																	<span className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 text-[10px] uppercase opacity-70'>
-																		{match.role.replace(/_/g, ' ')}
-																	</span>
+																	<span className='p-badge p-badge--upper p-crd-tag--fact'>{match.role.replace(/_/g, ' ')}</span>
 																:	null}
 																{mapsUrl ?
-																	<GoogleMapsLink
-																		opts={mapsOpts}
-																		href={mapsUrl}
-																		title='Open in Google Maps'
-																		className='inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 transition hover:bg-sky-500/25 dark:text-sky-200'>
+																	<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open in Google Maps' className='p-detail-head__gmaps-btn'>
 																		<span>🗺️ Google Maps</span>
 																		{primaryCoords ?
-																			<span className='font-mono opacity-80'>
+																			<span className='p-detail-head__gmaps-coords'>
 																				({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
 																			</span>
 																		:	null}
@@ -10314,10 +9991,10 @@ export default function ProfilesClient({
 													if (!ar?.status) return null;
 													if (ar.status === 'running') {
 														return (
-															<div className='mt-1.5 flex flex-wrap items-center gap-2 rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-200'>
-																<span className='inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400' />
+															<div className='p-autoresearch'>
+																<span className='p-autoresearch__dot' />
 																{ar.stepNumber && ar.totalSteps ?
-																	<span className='rounded bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-100'>
+																	<span className='p-autoresearch__step'>
 																		Step {ar.stepNumber}/{ar.totalSteps}
 																	</span>
 																:	null}
@@ -10333,8 +10010,8 @@ export default function ProfilesClient({
 														const ed = ar.stages.entitiesDiscovered;
 														const lv = ar.stages.localValidation;
 														return (
-															<div className='mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-200/90'>
-																<span className='font-semibold'>Auto-research{ar.model ? ` (${ar.model})` : ''}:</span>
+															<div className='p-autoresearch p-autoresearch--done'>
+																<span>Auto-research{ar.model ? ` (${ar.model})` : ''}:</span>
 																<span>{ic?.urlsCrawled ?? 0} web/data crawled</span>
 																{(ic?.pdfsExtracted ?? 0) > 0 ?
 																	<span>· {ic?.pdfsExtracted} PDFs</span>
@@ -10355,16 +10032,16 @@ export default function ProfilesClient({
 													return null;
 												})()}
 												{profileEditing ?
-													<div className='mt-2'>
+													<div className='p-detail-head__summary-edit'>
 														<textarea
 															value={summaryDraft}
 															onChange={(e) => setSummaryDraft(e.target.value)}
 															rows={10}
 															placeholder='Profile summary / research notes…'
-															className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-2 text-xs leading-relaxed'
+															className='p-input p-detail-head__summary-textarea'
 														/>
 													</div>
-												:	<div className='mt-1'>
+												:	<div className='p-detail-head__summary-view'>
 														<ProfileVisualsGallery
 															profileId={detail.profile.id}
 															profileSlug={detail.profile.slug}
@@ -10380,25 +10057,25 @@ export default function ProfilesClient({
 																relatedProfileLinks={overviewRelatedProfileLinks}
 																onOpenProfile={jumpToProfile}
 															/>
-														:	<p className='m-0 text-xs italic opacity-60'>No summary yet.</p>}
+														:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
 													</div>
 												}
 											</div>
-											<div className='flex flex-wrap items-center gap-2'>
+											<div className='p-detail-head__actions'>
 												{profileEditing ?
 													<>
 														<button
 															type='button'
 															disabled={savingCore || deletingProfile || !nameDraft.trim()}
 															onClick={() => void handleApplyProfileEdit()}
-															className='cursor-pointer rounded-md border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-500/25 disabled:opacity-50 dark:text-emerald-200'>
+															className='p-btn p-detail-head__btn p-btn--emerald'>
 															{savingCore ? 'Applying…' : 'Apply'}
 														</button>
 														<button
 															type='button'
 															disabled={savingCore || deletingProfile}
 															onClick={cancelProfileEdit}
-															className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
+															className='p-btn p-detail-head__btn'>
 															Cancel
 														</button>
 														<button
@@ -10409,7 +10086,7 @@ export default function ProfilesClient({
 																setDeleteConfirmName('');
 																setError(null);
 															}}
-															className='cursor-pointer rounded-md border border-rose-500/50 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300'
+															className='p-btn p-detail-head__btn p-btn--rose'
 															title='Permanently delete this profile and its linked rows'>
 															Delete…
 														</button>
@@ -10419,7 +10096,7 @@ export default function ProfilesClient({
 															type='button'
 															disabled={savingCore || deletingProfile}
 															onClick={beginProfileEdit}
-															className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'
+															className='p-btn p-detail-head__btn'
 															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
 															{savingCore ? 'Applying…' : 'Edit'}
 														</button>
@@ -10431,11 +10108,7 @@ export default function ProfilesClient({
 																setMergeForce(false);
 																setError(null);
 															}}
-															className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-semibold ${
-																mergePanelOpen ?
-																	'border-app-accent bg-app-accent/15 text-app-accent'
-																:	'border-[var(--app-border)] bg-[var(--app-bg)] hover:bg-[var(--app-surface-hover)]'
-															}`}
+															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
 															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
 															Merge…
 														</button>
@@ -10446,14 +10119,14 @@ export default function ProfilesClient({
 													disabled={enriching || profileEditing}
 													onClick={() => void handleEnrichProfile()}
 													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
-													className='cursor-pointer rounded-md border border-app-accent/50 bg-app-accent/15 px-2.5 py-1.5 text-xs font-semibold text-app-accent hover:bg-app-accent/25 disabled:opacity-50'>
+													className='p-btn p-detail-head__btn p-btn--accent'>
 													{enriching ? 'Researching…' : 'Research & Fill Details'}
 												</button>
 											</div>
 											{!profileEditing && mergePanelOpen ?
-												<div className='mt-2 w-full rounded-lg border border-app-accent/40 bg-[var(--app-bg)] p-3 text-xs'>
-													<div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
-														<p className='m-0 font-semibold'>Merge two profiles</p>
+												<div className='p-merge-panel'>
+													<div className='p-merge-panel__head'>
+														<p className='p-merge-panel__title'>Merge two profiles</p>
 														<button
 															type='button'
 															onClick={() => {
@@ -10463,11 +10136,11 @@ export default function ProfilesClient({
 																setMergeForce(false);
 																setMergeConflictWarning(null);
 															}}
-															className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-0.5 text-[11px] opacity-80 hover:opacity-100'>
+															className='p-btn p-btn--xs p-btn--surface'>
 															Close
 														</button>
 													</div>
-													<div className='relative mb-2.5'>
+													<div className='p-merge-panel__search'>
 														<input
 															value={mergeSearch}
 															onChange={(e) => {
@@ -10485,10 +10158,10 @@ export default function ProfilesClient({
 															placeholder='Search for the second profile to merge (name or slug)…'
 															autoComplete='off'
 															disabled={mergingProfiles}
-															className='w-full rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs'
+															className='p-input p-merge-panel__input'
 														/>
 														{mergeSearchOpen && !mergeTarget && mergeHits.length > 0 ?
-															<ul className='absolute z-30 m-0 mt-1 max-h-56 w-full list-none overflow-auto rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] p-0 shadow-lg'>
+															<ul className='p-merge-panel__hits'>
 																{mergeHits.map((hit) => (
 																	<li key={hit.id}>
 																		<button
@@ -10501,17 +10174,15 @@ export default function ProfilesClient({
 																				setMergeConflictWarning(null);
 																				setMergeForce(false);
 																			}}
-																			className='flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 border-0 border-b border-[var(--app-border)] bg-transparent px-2.5 py-1.5 text-left text-xs hover:bg-[var(--app-surface-hover)]'>
-																			<span className='min-w-0 flex-1'>
-																				<span className='font-semibold'>{hit.name}</span>
-																				<span className='ml-1.5 font-mono text-[10px] opacity-60'>{hit.slug}</span>
+																			className='p-merge-panel__hit-btn'>
+																			<span className='p-merge-panel__hit-main'>
+																				<span>{hit.name}</span>
+																				<span className='p-merge-panel__hit-slug'>{hit.slug}</span>
 																				{hit.primaryLocation ?
-																					<span className='ml-1.5 text-[10px] opacity-65'>📍 {hit.primaryLocation}</span>
+																					<span className='p-merge-panel__hit-loc'>📍 {hit.primaryLocation}</span>
 																				:	null}
 																			</span>
-																			<span className={`shrink-0 rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[hit.profileType].badge}`}>
-																				{TYPE_META[hit.profileType].label}
-																			</span>
+																			<span className={`p-badge ${TYPE_META[hit.profileType].badge}`}>{TYPE_META[hit.profileType].label}</span>
 																		</button>
 																	</li>
 																))}
@@ -10529,56 +10200,52 @@ export default function ProfilesClient({
 																	{ name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType }
 																:	{ name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType };
 															return (
-																<div className='space-y-2.5'>
-																	<div className='grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-center'>
-																		<div className='rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2'>
-																			<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>Keep (surviving profile)</div>
-																			<div className='mt-0.5 flex flex-wrap items-center gap-1.5'>
-																				<span className='font-semibold'>{keepCard.name}</span>
-																				<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[keepCard.type].badge}`}>{TYPE_META[keepCard.type].label}</span>
+																<div className='p-merge-panel__compare'>
+																	<div className='p-merge-panel__grid'>
+																		<div className='p-merge-card p-merge-card--keep'>
+																			<div className='p-merge-card__kicker p-merge-card__kicker--keep'>Keep (surviving profile)</div>
+																			<div className='p-merge-card__row'>
+																				<span>{keepCard.name}</span>
+																				<span className={`p-badge ${TYPE_META[keepCard.type].badge}`}>{TYPE_META[keepCard.type].label}</span>
 																			</div>
-																			<div className='mt-0.5 font-mono text-[10px] opacity-65'>{keepCard.slug}</div>
+																			<div className='p-merge-card__slug'>{keepCard.slug}</div>
 																		</div>
 																		<button
 																			type='button'
 																			disabled={mergingProfiles}
 																			onClick={() => setMergeDirection((d) => (d === 'absorb_into_current' ? 'merge_current_into_target' : 'absorb_into_current'))}
 																			title='Swap which profile is kept and which is absorbed'
-																			className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-[11px] font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'>
+																			className='p-btn p-btn--surface p-detail-head__btn'>
 																			Swap ⇄
 																		</button>
-																		<div className='rounded border border-rose-500/35 bg-rose-500/10 px-2.5 py-2'>
-																			<div className='text-[10px] font-semibold uppercase tracking-wide text-rose-700 dark:text-rose-300'>Absorb &amp; remove</div>
-																			<div className='mt-0.5 flex flex-wrap items-center gap-1.5'>
-																				<span className='font-semibold'>{absorbCard.name}</span>
-																				<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[absorbCard.type].badge}`}>{TYPE_META[absorbCard.type].label}</span>
+																		<div className='p-merge-card p-merge-card--absorb'>
+																			<div className='p-merge-card__kicker p-merge-card__kicker--absorb'>Absorb &amp; remove</div>
+																			<div className='p-merge-card__row'>
+																				<span>{absorbCard.name}</span>
+																				<span className={`p-badge ${TYPE_META[absorbCard.type].badge}`}>{TYPE_META[absorbCard.type].label}</span>
 																			</div>
-																			<div className='mt-0.5 font-mono text-[10px] opacity-65'>{absorbCard.slug}</div>
+																			<div className='p-merge-card__slug'>{absorbCard.slug}</div>
 																		</div>
 																	</div>
-																	<p className='m-0 text-[11px] opacity-75'>
+																	<p className='p-merge-panel__note'>
 																		All aliases, identifiers, locations, connected profiles, timeline entries, and unique overview text from <strong>{absorbCard.name}</strong> will
 																		be consolidated onto <strong>{keepCard.name}</strong>. This cannot be undone.
 																	</p>
 																	{mergeConflictWarning ?
-																		<div className='rounded border border-amber-500/50 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-200'>
-																			<p className='m-0 mb-1.5'>{mergeConflictWarning}</p>
-																			<label className='flex cursor-pointer items-center gap-1.5 font-semibold'>
-																				<input
-																					type='checkbox'
-																					checked={mergeForce}
-																					onChange={(e) => setMergeForce(e.target.checked)}
-																				/>
+																		<div className='p-merge-panel__conflict'>
+																			<p className='p-merge-panel__conflict-msg'>{mergeConflictWarning}</p>
+																			<label className='p-merge-panel__conflict-check'>
+																				<input type='checkbox' checked={mergeForce} onChange={(e) => setMergeForce(e.target.checked)} />
 																				Force merge anyway (keep both profiles&apos; identifiers on {keepCard.name})
 																			</label>
 																		</div>
 																	:	null}
-																	<div className='flex flex-wrap items-center gap-2'>
+																	<div className='p-merge-panel__btns'>
 																		<button
 																			type='button'
 																			disabled={mergingProfiles || (Boolean(mergeConflictWarning) && !mergeForce)}
 																			onClick={() => void handleManualMergeSubmit()}
-																			className='cursor-pointer rounded-md border-none bg-app-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ea6a0f] disabled:opacity-50'>
+																			className='p-btn p-btn--primary'>
 																			{mergingProfiles ? 'Merging…' : `Merge "${absorbCard.name}" into "${keepCard.name}"`}
 																		</button>
 																		<button
@@ -10590,39 +10257,39 @@ export default function ProfilesClient({
 																				setMergeForce(false);
 																				setMergeConflictWarning(null);
 																			}}
-																			className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
+																			className='p-btn p-btn--surface p-detail-head__btn'>
 																			Pick another
 																		</button>
 																	</div>
 																</div>
 															);
 														})()
-													:	<p className='m-0 text-[11px] opacity-65'>
+													:	<p className='p-merge-panel__hint'>
 															Type at least 2 characters to find another profile to combine with <strong>{detail.profile.name}</strong>.
 														</p>
 													}
 												</div>
 											:	null}
 											{profileEditing && deleteConfirmOpen ?
-												<div className='mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs'>
-													<p className='m-0 mb-1.5 font-semibold text-rose-800 dark:text-rose-200'>Delete “{detail.profile.name}”? This cannot be undone.</p>
-													<p className='m-0 mb-2 opacity-80'>
+												<div className='p-delete-panel'>
+													<p className='p-delete-panel__title'>Delete “{detail.profile.name}”? This cannot be undone.</p>
+													<p className='p-delete-panel__desc'>
 														Removes the card and cascaded aliases, identifiers, locations, links, timeline rows, and alignments. Type the full name to confirm.
 													</p>
-													<div className='flex flex-wrap items-center gap-2'>
+													<div className='p-delete-panel__row'>
 														<input
 															value={deleteConfirmName}
 															onChange={(e) => setDeleteConfirmName(e.target.value)}
 															placeholder={detail.profile.name}
 															autoComplete='off'
 															disabled={deletingProfile}
-															className='min-w-[14rem] flex-1 rounded border border-rose-500/40 bg-[var(--app-bg)] px-2 py-1.5 text-xs'
+															className='p-input p-delete-panel__input'
 														/>
 														<button
 															type='button'
 															disabled={deletingProfile || deleteConfirmName.trim().toLowerCase() !== detail.profile.name.trim().toLowerCase()}
 															onClick={() => void handleDeleteProfile()}
-															className='cursor-pointer rounded-md border-none bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50'>
+															className='p-btn p-btn--danger-solid'>
 															{deletingProfile ? 'Deleting…' : 'Delete permanently'}
 														</button>
 														<button
@@ -10632,7 +10299,7 @@ export default function ProfilesClient({
 																setDeleteConfirmOpen(false);
 																setDeleteConfirmName('');
 															}}
-															className='cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50'>
+															className='p-btn p-detail-head__btn'>
 															Keep
 														</button>
 													</div>
@@ -10643,45 +10310,36 @@ export default function ProfilesClient({
 											(detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') &&
 											resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers)
 										) ?
-											<FinraDisclosuresPanel
-												data={finraDisclosures}
-												loading={loadingFinraDisclosures}
-												error={finraDisclosuresError}
-											/>
+											<FinraDisclosuresPanel data={finraDisclosures} loading={loadingFinraDisclosures} error={finraDisclosuresError} />
 										:	null}
 										{lastEnrichReport && lastEnrichReport.profileId === detail.profile.id ?
-											<div className='mt-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-2.5 text-xs'>
-												<div className='flex flex-wrap items-center justify-between gap-2 font-semibold'>
+											<div className='p-enrich-report'>
+												<div className='p-enrich-report__head'>
 													<span>
 														Enrichment results ({lastEnrichReport.durationMs}ms): {lastEnrichReport.validatedSources} validated · {lastEnrichReport.heldNameOnlyNotes} name-only
 														note(s) held back
 													</span>
-													<button
-														type='button'
-														onClick={() => setLastEnrichReport(null)}
-														className='cursor-pointer border-0 bg-transparent text-[11px] opacity-65 hover:opacity-100'>
+													<button type='button' onClick={() => setLastEnrichReport(null)} className='p-btn p-btn--ghost p-btn--xs'>
 														Dismiss
 													</button>
 												</div>
-												<div className='mt-1.5 space-y-1'>
+												<div className='p-enrich-report__list'>
 													{lastEnrichReport.outcomes.map((o, idx) => (
-														<div
-															key={idx}
-															className='flex flex-wrap items-center gap-1.5 text-[11px]'>
-															<span className='rounded bg-[var(--app-surface)] px-1.5 py-0.5 font-mono text-[10px]'>{o.source}</span>
+														<div key={idx} className='p-enrich-report__row'>
+															<span className='p-enrich-report__src'>{o.source}</span>
 															<span
-																className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-																	o.status === 'merged' ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
-																	: o.status === 'name_only_note' ? 'bg-amber-500/15 text-amber-900 dark:text-amber-200'
-																	: 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300'
+																className={`p-badge p-badge--upper ${
+																	o.status === 'merged' ? 'p-badge--emerald'
+																	: o.status === 'name_only_note' ? 'p-badge--amber'
+																	: 'p-badge--inactive-firm'
 																}`}>
 																{o.status === 'name_only_note' ? 'held: name-only note' : o.status}
 															</span>
 															{o.candidateTitle ?
-																<span className='font-medium'>{o.candidateTitle}</span>
+																<span>{o.candidateTitle}</span>
 															:	null}
 															{o.note ?
-																<span className='opacity-75'>— {o.note}</span>
+																<span className='p-enrich-report__note'>— {o.note}</span>
 															:	null}
 														</div>
 													))}
@@ -10690,7 +10348,7 @@ export default function ProfilesClient({
 										:	null}
 
 										{/* Tabs — omit zero-count Timeline / Alignments */}
-										<div className='mt-3 mb-4 flex flex-wrap gap-2 border-b border-[var(--app-border)] pb-2'>
+										<div className='p-tabs'>
 											{(
 												[
 													{
@@ -10716,9 +10374,7 @@ export default function ProfilesClient({
 														key={t.id}
 														type='button'
 														onClick={() => setProfileTab(t.id)}
-														className={`cursor-pointer rounded-md border px-3 py-1.5 text-xs font-semibold ${
-															profileTab === t.id ? 'border-app-accent bg-app-accent text-white' : 'border-[var(--app-border)] bg-[var(--app-bg)] hover:bg-[var(--app-surface-hover)]'
-														}`}>
+														className={`p-tab ${profileTab === t.id ? 'p-tab--active' : ''}`.trim()}>
 														{t.label}
 													</button>
 												))}
@@ -10726,7 +10382,7 @@ export default function ProfilesClient({
 
 										{/* TAB 1: Overview & Links */}
 										{profileTab === 'overview' ?
-											<div className='space-y-4'>
+											<div className='p-overview-stack'>
 												{(() => {
 													const meta = detail.profile.metadata || {};
 													// Firm CRD header already shows District / Type / State / Size fact chips.
@@ -10830,25 +10486,25 @@ export default function ProfilesClient({
 														return null;
 													}
 													return (
-														<div className='space-y-3'>
+														<div className='p-enriched-stack'>
 															{generalRows.length > 0 || highlightRow || titleOccupationRow || familyPeers.length > 0 || ownershipGroup ?
 																(() => {
 																	const compactRows = generalRows.filter((r) => !isFullWidthDetailCard(r.key, r.text));
 																	const wideRows = generalRows.filter((r) => isFullWidthDetailCard(r.key, r.text));
 																	return (
-																		<div className='grid min-w-0 gap-2 text-[11px] sm:grid-cols-2 lg:grid-cols-3'>
+																		<div className='p-enriched-grid'>
 																			{titleOccupationRow ?
-																				<div className={`col-span-full min-w-0 rounded border px-2.5 py-2 ${enrichedDetailCardClass('title')}`}>
+																				<div className={`p-enriched-card p-enriched-card--full ${enrichedDetailCardClass('title')}`}>
 																					{titleOccupationRow.title ?
 																						<div>
-																							<div className='text-[10px] font-semibold uppercase opacity-65'>Title</div>
-																							<div className='mt-0.5 break-words leading-snug'>{titleOccupationRow.title}</div>
+																							<div className='p-enriched-card__label'>Title</div>
+																							<div className='p-enriched-card__val'>{titleOccupationRow.title}</div>
 																						</div>
 																					:	null}
 																					{titleOccupationRow.occupation ?
-																						<div className={titleOccupationRow.title ? 'mt-2' : undefined}>
-																							<div className='text-[10px] font-semibold uppercase opacity-65'>Occupation</div>
-																							<div className='mt-0.5 break-words leading-snug'>
+																						<div className={titleOccupationRow.title ? 'p-enriched-card__occ' : undefined}>
+																							<div className='p-enriched-card__label'>Occupation</div>
+																							<div className='p-enriched-card__val'>
 																								{renderClickableOccupation(titleOccupationRow.occupation, occupationOrgPeers, jumpToProfile)}
 																							</div>
 																						</div>
@@ -10856,30 +10512,26 @@ export default function ProfilesClient({
 																				</div>
 																			:	null}
 																			{compactRows.map((row) => (
-																				<div
-																					key={row.key}
-																					className={`min-w-0 overflow-hidden rounded border px-2.5 py-1.5 ${enrichedDetailCardClass(row.key)}`}>
-																					<div className='text-[10px] font-semibold uppercase opacity-65'>{row.label}</div>
-																					<div className='mt-0.5 break-words [overflow-wrap:anywhere] leading-snug'>{row.text}</div>
+																				<div key={row.key} className={`p-enriched-card ${enrichedDetailCardClass(row.key)}`}>
+																					<div className='p-enriched-card__label'>{row.label}</div>
+																					<div className='p-enriched-card__val'>{row.text}</div>
 																					{row.currencyNote ?
-																						<div className='mt-0.5 text-[10px] opacity-70'>{row.currencyNote}</div>
+																						<div className='p-enriched-card__sub'>{row.currencyNote}</div>
 																					:	null}
 																				</div>
 																			))}
 																			{wideRows.map((row) => (
-																				<div
-																					key={row.key}
-																					className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass(row.key)}`}>
-																					<div className='text-[10px] font-semibold uppercase opacity-65'>{row.label}</div>
-																					<div className='mt-0.5 break-words [overflow-wrap:anywhere] leading-snug'>{row.text}</div>
+																				<div key={row.key} className={`p-enriched-card p-enriched-card--full ${enrichedDetailCardClass(row.key)}`}>
+																					<div className='p-enriched-card__label'>{row.label}</div>
+																					<div className='p-enriched-card__val'>{row.text}</div>
 																					{row.currencyNote ?
-																						<div className='mt-0.5 text-[10px] opacity-70'>{row.currencyNote}</div>
+																						<div className='p-enriched-card__sub'>{row.currencyNote}</div>
 																					:	null}
 																				</div>
 																			))}
 																			{familyPeers.length > 0 ?
-																				<div className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass('familyAndRelatives')}`}>
-																					<div className='text-[10px] font-semibold uppercase opacity-65'>Family / Relatives</div>
+																				<div className={`p-enriched-card p-enriched-card--full ${enrichedDetailCardClass('familyAndRelatives')}`}>
+																					<div className='p-enriched-card__label'>Family / Relatives</div>
 																					<FamilyRelativesTree
 																						peers={familyPeers}
 																						onJump={jumpToProfile}
@@ -10893,20 +10545,15 @@ export default function ProfilesClient({
 																				</div>
 																			:	null}
 																			{ownershipGroup ?
-																				<div className={`col-span-full min-w-0 overflow-hidden rounded border px-2.5 py-2 ${enrichedDetailCardClass('ownershipHierarchy')}`}>
-																					<div className='text-[10px] font-semibold uppercase opacity-65'>Ownership / Group</div>
-																					<FirmOwnershipTree
-																						group={ownershipGroup}
-																						onJump={jumpToProfile}
-																					/>
+																				<div className={`p-enriched-card p-enriched-card--full ${enrichedDetailCardClass('ownershipHierarchy')}`}>
+																					<div className='p-enriched-card__label'>Ownership / Group</div>
+																					<FirmOwnershipTree group={ownershipGroup} onJump={jumpToProfile} />
 																				</div>
 																			:	null}
 																			{highlightRow ?
-																				<div
-																					key={highlightRow.key}
-																					className={`col-span-full rounded border px-2.5 py-2 ${enrichedDetailCardClass('knownFor')}`}>
-																					<div className='text-[10px] font-semibold uppercase opacity-65'>{highlightRow.label}</div>
-																					<div className='mt-0.5 break-words leading-snug'>{highlightRow.text}</div>
+																				<div key={highlightRow.key} className={`p-enriched-card p-enriched-card--full ${enrichedDetailCardClass('knownFor')}`}>
+																					<div className='p-enriched-card__label'>{highlightRow.label}</div>
+																					<div className='p-enriched-card__val'>{highlightRow.text}</div>
 																				</div>
 																			:	null}
 																		</div>
@@ -10915,22 +10562,22 @@ export default function ProfilesClient({
 															:	null}
 
 															{militaryRows.length > 0 ?
-																<div className='rounded-lg border border-emerald-700/45 bg-gradient-to-br from-emerald-950/50 via-slate-900/40 to-emerald-900/30 p-4 shadow-sm'>
-																	<div className='mb-2.5 flex flex-wrap items-center gap-2'>
-																		<span className='rounded bg-emerald-600/25 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200'>Military Service</span>
-																		<span className='text-[10px] opacity-60'>
+																<div className='p-military'>
+																	<div className='p-military__head'>
+																		<span className='p-military__badge'>Military Service</span>
+																		<span className='p-military__count'>
 																			{militaryRows.length} field{militaryRows.length === 1 ? '' : 's'}
 																		</span>
 																	</div>
-																	<div className='grid gap-2.5 text-[12px] sm:grid-cols-2 lg:grid-cols-3'>
+																	<div className='p-military__grid'>
 																		{militaryRows.map((row) => (
 																			<div
 																				key={row.key}
-																				className={`rounded-md border px-3 py-2.5 ${
-																					row.key === 'battlesWars' || row.key === 'militaryCommands' ? 'sm:col-span-2 lg:col-span-3' : ''
-																				} border-emerald-600/35 bg-emerald-950/40`}>
-																				<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-300/80'>{row.label}</div>
-																				<div className='mt-1 break-words leading-snug text-emerald-50'>{row.text}</div>
+																				className={`p-military__card ${
+																					row.key === 'battlesWars' || row.key === 'militaryCommands' ? 'p-military__card--wide' : ''
+																				}`.trim()}>
+																				<div className='p-military__label'>{row.label}</div>
+																				<div className='p-military__val'>{row.text}</div>
 																			</div>
 																		))}
 																	</div>
@@ -11040,8 +10687,6 @@ export default function ProfilesClient({
 													const hasSicMeta = (meta.sic != null && String(meta.sic).trim() !== '') || (typeof meta.sicDescription === 'string' && meta.sicDescription.trim() !== '');
 													const showCombinedSources = true;
 													const showLocations = true;
-													const cardCount = 3;
-													const gridCols = 'md:grid-cols-3';
 													const editableIdentSchemes = [
 														'ticker',
 														'finra_crd',
@@ -11060,29 +10705,27 @@ export default function ProfilesClient({
 														'driver_license',
 													] as const;
 													return (
-														<div className={`grid gap-3 ${gridCols}`}>
+														<div className='p-meta-cards-grid'>
 															{showAliases ?
-																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
+																<div className='p-section-card'>
+																	<h3 className='p-section-card__title'>
 																		Aliases / other names (
 																		{profileEditing ? aliasRowsDraft.filter((r) => !r.deleted).length : detail.aliases.filter((a) => a.aliasKind !== 'slug').length})
 																	</h3>
-																	<ul className='m-0 mb-2 list-none space-y-1.5 p-0'>
+																	<ul className='p-section-card__list'>
 																		{profileEditing ?
 																			aliasRowsDraft.filter((r) => !r.deleted).length === 0 ?
-																				<li className='text-[11px] italic opacity-60'>No other names yet.</li>
+																				<li className='p-section-card__empty'>No other names yet.</li>
 																			:	aliasRowsDraft
 																					.filter((r) => !r.deleted)
 																					.slice(0, 32)
 																					.map((row) => (
-																						<li
-																							key={row.key}
-																							className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5 text-[11px]'>
-																							<div className='flex flex-wrap items-center gap-1.5'>
+																						<li key={row.key} className='p-section-card__item'>
+																							<div className='p-section-card__row'>
 																								<input
 																									value={row.alias}
 																									onChange={(e) => setAliasRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, alias: e.target.value } : r)))}
-																									className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-[11px]'
+																									className='p-input p-input--xs p-section-card__flex-input--bg'
 																								/>
 																								<select
 																									value={row.aliasKind}
@@ -11098,7 +10741,7 @@ export default function ProfilesClient({
 																											),
 																										)
 																									}
-																									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																									className='p-input p-input--xs'>
 																									<option value='other_name'>Other name</option>
 																									<option value='name'>Alias</option>
 																									<option value='former_name'>Former name</option>
@@ -11107,7 +10750,7 @@ export default function ProfilesClient({
 																								<button
 																									type='button'
 																									onClick={() => setAliasRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, deleted: true } : r)))}
-																									className='cursor-pointer rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px]'
+																									className='p-btn p-btn--2xs'
 																									title={`Remove ${row.alias}`}>
 																									×
 																								</button>
@@ -11116,7 +10759,7 @@ export default function ProfilesClient({
 																					))
 
 																		: detail.aliases.filter((a) => a.aliasKind !== 'slug').length === 0 ?
-																			<li className='text-[11px] italic opacity-60'>No other names yet.</li>
+																			<li className='p-section-card__empty'>No other names yet.</li>
 																		:	detail.aliases
 																				.filter((a) => a.aliasKind !== 'slug')
 																				.slice(0, 32)
@@ -11127,11 +10770,9 @@ export default function ProfilesClient({
 																						: a.aliasKind === 'acronym' ? 'acronym'
 																						: 'alias';
 																					return (
-																						<li
-																							key={a.id}
-																							className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5 text-[11px]'>
+																						<li key={a.id} className='p-section-card__item'>
 																							<span>
-																								{a.alias} <span className='text-[10px] opacity-55'>· {kindLabel}</span>
+																								{a.alias} <span className='p-section-card__kind-tag'>· {kindLabel}</span>
 																							</span>
 																						</li>
 																					);
@@ -11139,12 +10780,12 @@ export default function ProfilesClient({
 																		}
 																	</ul>
 																	{profileEditing ?
-																		<div className='flex flex-wrap gap-1'>
+																		<div className='p-section-card__inline-add'>
 																			<input
 																				value={aliasDraft}
 																				onChange={(e) => setAliasDraft(e.target.value)}
 																				placeholder='Append other name…'
-																				className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
+																				className='p-input p-input--xs p-section-card__flex-input'
 																				onKeyDown={(e) => {
 																					if (e.key === 'Enter') {
 																						e.preventDefault();
@@ -11172,7 +10813,7 @@ export default function ProfilesClient({
 																			<select
 																				value={aliasKindDraft}
 																				onChange={(e) => setAliasKindDraft(e.target.value as AliasKind)}
-																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'
+																				className='p-input p-input--xs p-section-card__select-surface'
 																				title='Name type'>
 																				<option value='other_name'>Other name</option>
 																				<option value='name'>Alias</option>
@@ -11202,7 +10843,7 @@ export default function ProfilesClient({
 																					}
 																					setAliasDraft('');
 																				}}
-																				className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
+																				className='p-btn p-btn--xs p-btn--surface'>
 																				Add
 																			</button>
 																		</div>
@@ -11211,26 +10852,18 @@ export default function ProfilesClient({
 															:	null}
 
 															{showCombinedSources ?
-																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
+																<div className='p-section-card'>
+																	<h3 className='p-section-card__title'>
 																		Sources &amp; Identifiers
 																		{totalPublicIdCount > 0 ? ` (${totalPublicIdCount})` : ''}
 																	</h3>
 																	{hasRegistryLinks ?
-																		<div className='mb-2 flex flex-wrap items-center gap-2.5'>
+																		<div className='p-sources__hosts'>
 																			{typeof meta.wikipediaUrl === 'string' ?
-																				<span
-																					className='text-[11px] font-medium'
-																					title={meta.wikipediaUrl}>
-																					{wikiHost || 'en.wikipedia.org'}
-																				</span>
+																				<span title={meta.wikipediaUrl}>{wikiHost || 'en.wikipedia.org'}</span>
 																			:	null}
 																			{preferredWebsite ?
-																				<span
-																					className='text-[11px] font-medium'
-																					title={preferredWebsite}>
-																					{preferredWebsiteHost || preferredWebsite}
-																				</span>
+																				<span title={preferredWebsite}>{preferredWebsiteHost || preferredWebsite}</span>
 																			:	null}
 																		</div>
 																	:	null}
@@ -11242,20 +10875,20 @@ export default function ProfilesClient({
 																		meta.sic != null ||
 																		meta.sicDescription != null
 																	) ?
-																		<ul className='m-0 list-none space-y-1 p-0 text-[11px]'>
+																		<ul className='p-section-card__list p-section-card__list--tight'>
 																			{hasMetaOnlyCrd && finraCrd ?
 																				<li key='meta-finra-crd'>
-																					<span className='opacity-70'>CRD:</span> <strong>{finraCrd}</strong>
+																					<span className='p-sources__label'>CRD:</span> <strong>{finraCrd}</strong>
 																				</li>
 																			:	null}
 																			{displayBdSec ?
 																				<li key='meta-bd-sec-file'>
-																					<span className='opacity-70'>SEC File:</span> <strong>{displayBdSec}</strong>
+																					<span className='p-sources__label'>SEC File:</span> <strong>{displayBdSec}</strong>
 																				</li>
 																			:	null}
 																			{displayIaSec ?
 																				<li key='meta-ia-sec-file'>
-																					<span className='opacity-70'>IA SEC File:</span> <strong>{displayIaSec}</strong>
+																					<span className='p-sources__label'>IA SEC File:</span> <strong>{displayIaSec}</strong>
 																				</li>
 																			:	null}
 																			{publicIds
@@ -11268,17 +10901,15 @@ export default function ProfilesClient({
 																						display = formatTickerListing(display, typeof meta.exchange === 'string' ? meta.exchange : null);
 																					}
 																					return (
-																						<li
-																							key={idItem.id}
-																							className='flex flex-wrap items-center gap-1.5'>
+																						<li key={idItem.id} className='p-section-card__row'>
 																							<span>
-																								<span className='opacity-70'>{label}:</span> <strong>{display}</strong>
+																								<span className='p-sources__label'>{label}:</span> <strong>{display}</strong>
 																							</span>
 																							{profileEditing ?
 																								<button
 																									type='button'
 																									onClick={() => setPendingDeleteIdentIds((ids) => (ids.includes(idItem.id) ? ids : [...ids, idItem.id]))}
-																									className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px] opacity-70 hover:opacity-100'
+																									className='p-btn p-btn--2xs p-btn--dismiss'
 																									title={`Remove ${label}`}>
 																									Remove
 																								</button>
@@ -11287,24 +10918,22 @@ export default function ProfilesClient({
 																					);
 																				})}
 																			{pendingNewIdents.map((ident) => (
-																				<li
-																					key={ident.key}
-																					className='flex flex-wrap items-center gap-1.5 opacity-80'>
+																				<li key={ident.key} className='p-section-card__row p-section-card__row--pending'>
 																					<span>
-																						<span className='opacity-70'>{IDENTIFIER_SCHEME_LABELS[ident.scheme] || ident.scheme}:</span> <strong>{ident.value}</strong>{' '}
-																						<span className='text-[10px] italic opacity-60'>(pending)</span>
+																						<span className='p-sources__label'>{IDENTIFIER_SCHEME_LABELS[ident.scheme] || ident.scheme}:</span> <strong>{ident.value}</strong>{' '}
+																						<span className='p-section-card__pending-tag'>(pending)</span>
 																					</span>
 																					<button
 																						type='button'
 																						onClick={() => setPendingNewIdents((rows) => rows.filter((r) => r.key !== ident.key))}
-																						className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px]'>
+																						className='p-btn p-btn--2xs'>
 																						Remove
 																					</button>
 																				</li>
 																			))}
 																			{meta.sic != null && String(meta.sic).trim() ?
 																				<li key='meta-sic'>
-																					<span className='opacity-70'>SIC:</span>{' '}
+																					<span className='p-sources__label'>SIC:</span>{' '}
 																					<strong>
 																						{String(meta.sic).trim()}
 																						{typeof meta.sicDescription === 'string' && meta.sicDescription.trim() ? ` (${meta.sicDescription.trim()})` : ''}
@@ -11313,18 +10942,16 @@ export default function ProfilesClient({
 																			:	null}
 																		</ul>
 																	: !(hasRegistryLinks || finraCrd || sourceLabels.length > 0 || urlIds.length > 0 || newsDomainLabels.length > 0) ?
-																		<p className='m-0 mb-2 text-[11px] italic opacity-60'>No sources or identifiers yet.</p>
+																		<p className='p-section-card__empty'>No sources or identifiers yet.</p>
 																	:	null}
 																	{profileEditing ?
-																		<div className='mt-2 flex flex-wrap gap-1 border-t border-[var(--app-border)] pt-2'>
+																		<div className='p-section-card__inline-add p-section-card__inline-add--bordered'>
 																			<select
 																				value={identSchemeDraft}
 																				onChange={(e) => setIdentSchemeDraft(e.target.value)}
-																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'>
+																				className='p-input p-input--xs p-section-card__select-surface'>
 																				{editableIdentSchemes.map((s) => (
-																					<option
-																						key={s}
-																						value={s}>
+																					<option key={s} value={s}>
 																						{IDENTIFIER_SCHEME_LABELS[s] || s}
 																					</option>
 																				))}
@@ -11333,7 +10960,7 @@ export default function ProfilesClient({
 																				value={identValueDraft}
 																				onChange={(e) => setIdentValueDraft(e.target.value)}
 																				placeholder='Value…'
-																				className='min-w-[8rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
+																				className='p-input p-input--xs p-section-card__flex-input'
 																				onKeyDown={(e) => {
 																					if (e.key === 'Enter') {
 																						e.preventDefault();
@@ -11365,7 +10992,7 @@ export default function ProfilesClient({
 																					]);
 																					setIdentValueDraft('');
 																				}}
-																				className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
+																				className='p-btn p-btn--xs p-btn--surface'>
 																				Add
 																			</button>
 																		</div>
@@ -11373,7 +11000,6 @@ export default function ProfilesClient({
 																	{sourceLabels.length > 0 || urlIds.length > 0 || newsDomainLabels.length > 0 ?
 																		(() => {
 																			const coveredLabels = new Set<string>(urlIds.map((idItem) => sourceLabelFromUrl(String(idItem.value || ''))).filter(Boolean) as string[]);
-																			// Meta Wikipedia / FINRA / Website entries already cover these labels.
 																			if (preferredWebsiteHost) {
 																				coveredLabels.add(preferredWebsiteHost);
 																				const shortWeb = sourceLabelFromUrl(`https://${preferredWebsiteHost}`);
@@ -11387,7 +11013,6 @@ export default function ProfilesClient({
 																				coveredLabels.add('finra');
 																				if (hasValidSecIaScope(meta.finraIaScope)) coveredLabels.add('sec');
 																			}
-																			// Full domains already listed for news RSS (bbc.co.uk) cover short labels (bbc).
 																			for (const domain of newsDomainLabels) {
 																				coveredLabels.add(domain);
 																				const short = sourceLabelFromUrl(`https://${domain}`);
@@ -11396,16 +11021,16 @@ export default function ProfilesClient({
 																			const extraLabels = [...newsDomainLabels, ...sourceLabels.filter((label) => !coveredLabels.has(label) && !newsDomainLabels.includes(label))];
 																			return (
 																				<div
-																					className={`text-[11px] leading-relaxed ${
-																						publicIds.length > 0 || hasRegistryLinks || finraCrd ? 'mt-2 border-t border-[var(--app-border)] pt-2' : ''
-																					}`}>
+																					className={`p-sources__extra ${
+																						publicIds.length > 0 || hasRegistryLinks || finraCrd ? 'p-sources__extra--bordered' : ''
+																					}`.trim()}>
 																					{extraLabels.length > 0 ?
-																						<p className='m-0'>
-																							<span className='opacity-70'>Sources:</span> {extraLabels.join(', ')}
+																						<p className='p-sources__extra-p'>
+																							<span className='p-sources__label'>Sources:</span> {extraLabels.join(', ')}
 																						</p>
 																					:	null}
 																					{urlIds.length > 0 ?
-																						<ul className={`m-0 list-none space-y-1 p-0 ${extraLabels.length > 0 ? 'mt-1.5' : ''}`}>
+																						<ul className={`p-sources__url-list ${extraLabels.length > 0 ? 'p-sources__url-list--mt' : ''}`.trim()}>
 																							{urlIds
 																								.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id))
 																								.slice(0, 8)
@@ -11413,19 +11038,13 @@ export default function ProfilesClient({
 																									const href = String(idItem.value || '').trim();
 																									const label = hostnameFromUrl(href) || href.slice(0, 48);
 																									return (
-																										<li
-																											key={idItem.id}
-																											className='flex flex-wrap items-center gap-1.5'>
-																											<span
-																												className='font-medium'
-																												title={href}>
-																												{label}
-																											</span>
+																										<li key={idItem.id} className='p-section-card__row'>
+																											<span title={href}>{label}</span>
 																											{profileEditing ?
 																												<button
 																													type='button'
 																													onClick={() => setPendingDeleteIdentIds((ids) => (ids.includes(idItem.id) ? ids : [...ids, idItem.id]))}
-																													className='cursor-pointer rounded border border-[var(--app-border)] px-1 py-0 text-[10px] opacity-70 hover:opacity-100'>
+																													className='p-btn p-btn--2xs p-btn--dismiss'>
 																													Remove
 																												</button>
 																											:	null}
@@ -11442,34 +11061,32 @@ export default function ProfilesClient({
 															:	null}
 
 															{showLocations ?
-																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>
+																<div className='p-section-card'>
+																	<h3 className='p-section-card__title'>
 																		Locations ({profileEditing ? locationRowsDraft.filter((r) => !r.deleted).length : detail.locations.length})
 																	</h3>
 																	{profileEditing ?
 																		locationRowsDraft.filter((r) => !r.deleted).length === 0 ?
-																			<p className='m-0 mb-2 text-[11px] italic opacity-60'>No locations yet.</p>
+																			<p className='p-section-card__empty'>No locations yet.</p>
 																		:	null
 																	: detail.locations.length === 0 ?
-																		<p className='m-0 mb-2 text-[11px] italic opacity-60'>No locations yet.</p>
+																		<p className='p-section-card__empty'>No locations yet.</p>
 																	:	null}
-																	<ul className='m-0 mb-2 list-none space-y-2 p-0 text-[11px]'>
+																	<ul className='p-section-card__list p-section-card__list--loose'>
 																		{profileEditing ?
 																			locationRowsDraft
 																				.filter((r) => !r.deleted)
 																				.slice(0, 20)
 																				.map((row) => (
-																					<li
-																						key={row.key}
-																						className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5'>
-																						<div className='space-y-1.5'>
+																					<li key={row.key} className='p-section-card__item'>
+																						<div className='p-section-card__loc-stack'>
 																							<input
 																								value={row.raw}
 																								onChange={(e) => setLocationRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, raw: e.target.value } : r)))}
-																								className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-[11px]'
+																								className='p-input p-input--xs p-section-card__loc-full'
 																								placeholder='Address…'
 																							/>
-																							<div className='flex flex-wrap items-center gap-1.5'>
+																							<div className='p-section-card__row'>
 																								<select
 																									value={row.role}
 																									onChange={(e) =>
@@ -11484,16 +11101,14 @@ export default function ProfilesClient({
 																											),
 																										)
 																									}
-																									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'>
+																									className='p-input p-input--xs'>
 																									{LOCATION_ROLES.map((r) => (
-																										<option
-																											key={r}
-																											value={r}>
+																										<option key={r} value={r}>
 																											{r.replace(/_/g, ' ')}
 																										</option>
 																									))}
 																								</select>
-																								<label className='flex items-center gap-1 text-[10px]'>
+																								<label className='p-section-card__check'>
 																									<input
 																										type='checkbox'
 																										checked={row.confirmed}
@@ -11515,7 +11130,7 @@ export default function ProfilesClient({
 																								<button
 																									type='button'
 																									onClick={() => setLocationRowsDraft((rows) => rows.map((r) => (r.key === row.key ? { ...r, deleted: true } : r)))}
-																									className='cursor-pointer rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200'>
+																									className='p-btn p-btn--2xs p-btn--rose'>
 																									Delete
 																								</button>
 																							</div>
@@ -11523,20 +11138,16 @@ export default function ProfilesClient({
 																					</li>
 																				))
 																		:	detail.locations.slice(0, 20).map((loc) => (
-																				<li
-																					key={loc.id}
-																					className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1.5'>
-																					<div className='flex flex-wrap items-center gap-1.5'>
+																				<li key={loc.id} className='p-section-card__item'>
+																					<div className='p-section-card__row'>
 																						<span>
-																							📍 {loc.raw} <span className='text-[10px] opacity-60'>({loc.role.replace(/_/g, ' ')})</span>
+																							📍 {loc.raw} <span className='p-section-card__loc-role'>({loc.role.replace(/_/g, ' ')})</span>
 																						</span>
 																						{loc.confirmed ?
-																							<span className='rounded border border-emerald-500/40 bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-800 dark:text-emerald-200'>
-																								confirmed
-																							</span>
+																							<span className='p-section-card__tiny-badge p-section-card__tiny-badge--ok'>confirmed</span>
 																						: loc.role === 'residence' ?
 																							<span
-																								className='rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-800 dark:text-amber-200'
+																								className='p-section-card__tiny-badge p-section-card__tiny-badge--warn'
 																								title='Residence is not shown as primary until confirmed'>
 																								unconfirmed
 																							</span>
@@ -11552,14 +11163,10 @@ export default function ProfilesClient({
 																							if (!mapsUrl) return null;
 																							const hasCoords = isValidCoordinatePair(loc.lat, loc.lon);
 																							return (
-																								<GoogleMapsLink
-																									opts={mapsOpts}
-																									href={mapsUrl}
-																									title='Open in Google Maps'
-																									className='inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300'>
+																								<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open in Google Maps' className='p-detail-head__gmaps-btn'>
 																									<span>Google Maps</span>
 																									{hasCoords ?
-																										<span className='font-mono opacity-75'>
+																										<span className='p-detail-head__gmaps-coords'>
 																											({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
 																										</span>
 																									:	null}
@@ -11573,26 +11180,24 @@ export default function ProfilesClient({
 																		}
 																	</ul>
 																	{profileEditing ?
-																		<div className='flex flex-wrap gap-1'>
+																		<div className='p-section-card__inline-add'>
 																			<input
 																				value={locationDraft}
 																				onChange={(e) => setLocationDraft(e.target.value)}
 																				placeholder='Add location (e.g. 123 Main St, Dallas, TX)…'
-																				className='min-w-[12rem] flex-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px]'
+																				className='p-input p-input--xs p-section-card__flex-input--loc'
 																			/>
 																			<select
 																				value={locationRoleDraft}
 																				onChange={(e) => setLocationRoleDraft(e.target.value as LocationRole)}
-																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-[11px]'>
+																				className='p-input p-input--xs p-section-card__select-surface'>
 																				{LOCATION_ROLES.map((r) => (
-																					<option
-																						key={r}
-																						value={r}>
+																					<option key={r} value={r}>
 																						{r.replace(/_/g, ' ')}
 																					</option>
 																				))}
 																			</select>
-																			<label className='flex items-center gap-1 px-1 text-[10px]'>
+																			<label className='p-section-card__check'>
 																				<input
 																					type='checkbox'
 																					checked={locationConfirmDraft}
@@ -11619,7 +11224,7 @@ export default function ProfilesClient({
 																					setLocationDraft('');
 																					setLocationConfirmDraft(false);
 																				}}
-																				className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-surface-hover)] px-2 py-1 text-[11px] font-semibold disabled:opacity-50'>
+																				className='p-btn p-btn--xs p-btn--surface'>
 																				Add
 																			</button>
 																		</div>
@@ -11650,78 +11255,53 @@ export default function ProfilesClient({
 																:	null;
 															const isCurrentEmp = emp.isCurrent === true;
 															return (
-																<div
-																	key={emp.id}
-																	className={isCurrentEmp ? EMP_CARD_CURRENT : EMP_CARD_PREVIOUS}>
-																	<div className='flex flex-wrap items-center justify-between gap-2'>
-																		<div className='flex flex-wrap items-center gap-1.5'>
+																<div key={emp.id} className={isCurrentEmp ? EMP_CARD_CURRENT : EMP_CARD_PREVIOUS}>
+																	<div className='p-emp-row__top'>
+																		<div className='p-emp-row__main'>
 																			{hasSpan ?
 																				<span className={isCurrentEmp ? EMP_CHIP_CURRENT : EMP_CHIP_PREVIOUS}>
-																					<ProfileDateSpanText
-																						startDate={emp.startDate}
-																						endDate={emp.endDate}
-																						isCurrent={emp.isCurrent}
-																						employedSince
-																					/>
+																					<ProfileDateSpanText startDate={emp.startDate} endDate={emp.endDate} isCurrent={emp.isCurrent} employedSince />
 																				</span>
 																			:	null}
 																			{emp.orgProfileId ?
-																				<button
-																					type='button'
-																					onClick={() => jumpToProfile(emp.orgProfileId!)}
-																					className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-app-accent underline'>
+																				<button type='button' onClick={() => jumpToProfile(emp.orgProfileId!)} className='p-emp-row__link'>
 																					{emp.orgName}
 																				</button>
-																			:	<span className='font-semibold'>{emp.orgName}</span>}
-																			<CountryFlags
-																				codes={emp.orgCountryCodes}
-																				size='sm'
-																			/>
+																			:	<span>{emp.orgName}</span>}
+																			<CountryFlags codes={emp.orgCountryCodes} size='sm' />
 																			{emp.firmCrd ?
-																				<span
-																					className={
-																						isCurrentEmp ?
-																							'rounded border border-[rgb(18_161_158_/0.35)] bg-[lab(17_-16.7_1.95)] px-1.5 py-0.5 font-mono text-[10px] text-emerald-50 opacity-90'
-																						:	'rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] opacity-85'
-																					}>
+																				<span className={isCurrentEmp ? 'p-emp-row__crd--current' : 'p-emp-row__crd--prev'}>
 																					CRD# <strong>{emp.firmCrd}</strong>
 																				</span>
 																			:	null}
 																			{emp.secNumber ?
-																				<span
-																					className={
-																						isCurrentEmp ?
-																							'rounded border border-[rgb(18_161_158_/0.35)] bg-[lab(17_-16.7_1.95)] px-1.5 py-0.5 font-mono text-[10px] text-emerald-50 opacity-90'
-																						:	'rounded bg-zinc-500/15 px-1.5 py-0.5 font-mono text-[10px] opacity-85'
-																					}>
+																				<span className={isCurrentEmp ? 'p-emp-row__crd--current' : 'p-emp-row__crd--prev'}>
 																					SEC# <strong>{emp.secNumber}</strong>
 																				</span>
 																			:	null}
 																			{!emp.firmCrd ?
-																				<span className={`rounded border px-1.5 py-0.2 text-[10px] font-semibold ${TYPE_META[emp.orgCategory].badge}`}>
-																					{TYPE_META[emp.orgCategory].label}
-																				</span>
+																				<span className={`p-badge ${TYPE_META[emp.orgCategory].badge}`}>{TYPE_META[emp.orgCategory].label}</span>
 																			:	null}
 																			{cleanRole ?
-																				<span className='text-[11px] opacity-85'>— {cleanRole}</span>
+																				<span className='p-emp-row__role'>— {cleanRole}</span>
 																			:	null}
 																		</div>
 																		{emp.isCurrent === false ?
-																			<div className='flex flex-wrap items-center gap-1.5 text-[10px]'>
-																				<span className='rounded bg-zinc-500/20 px-1.5 py-0.5 font-semibold opacity-80'>Old</span>
+																			<div className='p-emp-row__old-wrap'>
+																				<span className='p-emp-row__old-tag'>Old</span>
 																			</div>
 																		:	null}
 																	</div>
 																	{emp.location || emp.iaOnly || showFinraScope ?
-																		<div className='mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] opacity-75'>
+																		<div className='p-emp-row__sub'>
 																			{emp.location ?
 																				<span>📍 {emp.location}</span>
 																			:	null}
 																			{emp.iaOnly ?
-																				<span className='rounded bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>IA only</span>
+																				<span className='p-emp-row__ia'>IA only</span>
 																			:	null}
 																			{showFinraScope ?
-																				<span className='text-[10px] opacity-85'>Firm FINRA: {showFinraScope}</span>
+																				<span className='p-emp-row__scope'>Firm FINRA: {showFinraScope}</span>
 																			:	null}
 																		</div>
 																	:	null}
@@ -11733,43 +11313,37 @@ export default function ProfilesClient({
 															<>
 																{/* Employment History — hidden when empty */}
 																{workEntries.length > 0 ?
-																	<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																		<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>Employment History ({workEntries.length})</h3>
-																		<div className='mb-3 space-y-3'>
+																	<div className='p-section-card'>
+																		<h3 className='p-section-card__title'>Employment History ({workEntries.length})</h3>
+																		<div className='p-emp-groups'>
 																			{currentWork.length > 0 ?
 																				<div>
-																					<div className='mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>
-																						Current Employment ({currentWork.length})
-																					</div>
-																					<div className='space-y-1.5'>{currentWork.map(renderWorkRow)}</div>
+																					<div className='p-emp-group__head p-emp-group__head--current'>Current Employment ({currentWork.length})</div>
+																					<div className='p-emp-group__list'>{currentWork.map(renderWorkRow)}</div>
 																				</div>
 																			:	null}
 																			{previousWork.length > 0 ?
 																				<div>
-																					<div className='mb-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-70'>Previous Employment ({previousWork.length})</div>
-																					<div className='space-y-1.5'>{previousWork.map(renderWorkRow)}</div>
+																					<div className='p-emp-group__head'>Previous Employment ({previousWork.length})</div>
+																					<div className='p-emp-group__list'>{previousWork.map(renderWorkRow)}</div>
 																				</div>
 																			:	null}
 																		</div>
 
-																		<form
-																			onSubmit={(e) => void handleAddEmployment(e)}
-																			className='grid gap-2 border-t border-[var(--app-border)] pt-2.5 sm:grid-cols-6'>
+																		<form onSubmit={(e) => void handleAddEmployment(e)} className='p-emp-form'>
 																			<input
 																				required
 																				value={empOrgName}
 																				onChange={(e) => setEmpOrgName(e.target.value)}
 																				placeholder='Employer / School *'
-																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-2'
+																				className='p-input p-input--compact p-section-card__select-surface p-emp-form__org'
 																			/>
 																			<select
 																				value={empOrgCategory}
 																				onChange={(e) => setEmpOrgCategory(e.target.value as ProfileType)}
-																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
+																				className='p-input p-input--compact p-section-card__select-surface'>
 																				{EMPLOYER_CATEGORY_TYPES.map((t) => (
-																					<option
-																						key={t}
-																						value={t}>
+																					<option key={t} value={t}>
 																						{TYPE_META[t].label}
 																					</option>
 																				))}
@@ -11778,22 +11352,22 @@ export default function ProfilesClient({
 																				value={empRole}
 																				onChange={(e) => setEmpRole(e.target.value)}
 																				placeholder='Role / Degree'
-																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																				className='p-input p-input--compact p-section-card__select-surface'
 																			/>
 																			<input
 																				value={empLocation}
 																				onChange={(e) => setEmpLocation(e.target.value)}
 																				placeholder='Location'
-																				className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																				className='p-input p-input--compact p-section-card__select-surface'
 																			/>
-																			<div className='flex gap-1'>
+																			<div className='p-emp-form__dates'>
 																				<input
 																					value={empStart}
 																					onChange={(e) => setEmpStart(e.target.value)}
 																					onBlur={() => setEmpStart((v) => formatDateDraftOnBlur(v))}
 																					placeholder={DATE_INPUT_PLACEHOLDER}
 																					title={DATE_INPUT_TITLE}
-																					className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
+																					className='p-input p-input--compact p-emp-form__date-input'
 																				/>
 																				<input
 																					value={empEnd}
@@ -11801,14 +11375,11 @@ export default function ProfilesClient({
 																					onBlur={() => setEmpEnd((v) => formatDateDraftOnBlur(v))}
 																					placeholder={DATE_INPUT_PLACEHOLDER}
 																					title={DATE_INPUT_TITLE}
-																					className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
+																					className='p-input p-input--compact p-emp-form__date-input'
 																				/>
 																			</div>
-																			<div className='flex justify-end sm:col-span-6'>
-																				<button
-																					type='submit'
-																					disabled={savingEmp}
-																					className='cursor-pointer rounded border-none bg-app-accent px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50'>
+																			<div className='p-emp-form__submit-wrap'>
+																				<button type='submit' disabled={savingEmp} className='p-btn p-btn--primary'>
 																					{savingEmp ? 'Adding…' : '+ Add Entry'}
 																				</button>
 																			</div>
@@ -11818,18 +11389,16 @@ export default function ProfilesClient({
 
 																{/* Education — hidden when empty */}
 																{educationEntries.length > 0 ?
-																	<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																		<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>Education ({educationEntries.length})</h3>
-																		<div className='space-y-1.5'>
+																	<div className='p-section-card'>
+																		<h3 className='p-section-card__title'>Education ({educationEntries.length})</h3>
+																		<div className='p-emp-group__list'>
 																			{educationEntries.map((edu) => {
 																				const hasEduSpan = Boolean(formatDateSpan(edu.startDate, edu.endDate, edu.isCurrent, true));
 																				return (
-																					<div
-																						key={edu.id}
-																						className='flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'>
-																						<div className='flex flex-wrap items-center gap-1.5'>
+																					<div key={edu.id} className='p-edu-row'>
+																						<div className='p-emp-row__main'>
 																							{hasEduSpan ?
-																								<span className='shrink-0 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold'>
+																								<span className='p-edu-row__span'>
 																									<ProfileDateSpanText
 																										startDate={edu.startDate}
 																										endDate={edu.endDate}
@@ -11839,22 +11408,16 @@ export default function ProfilesClient({
 																								</span>
 																							:	null}
 																							{edu.orgProfileId ?
-																								<button
-																									type='button'
-																									onClick={() => jumpToProfile(edu.orgProfileId!)}
-																									className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-app-accent underline'>
+																								<button type='button' onClick={() => jumpToProfile(edu.orgProfileId!)} className='p-emp-row__link'>
 																									{edu.orgName}
 																								</button>
-																							:	<span className='font-semibold'>{edu.orgName}</span>}
-																							<CountryFlags
-																								codes={edu.orgCountryCodes}
-																								size='sm'
-																							/>
+																							:	<span>{edu.orgName}</span>}
+																							<CountryFlags codes={edu.orgCountryCodes} size='sm' />
 																							{edu.role ?
-																								<span className='text-[11px] opacity-85'>— {edu.role}</span>
+																								<span className='p-emp-row__role'>— {edu.role}</span>
 																							:	null}
 																						</div>
-																						<div className='flex flex-wrap items-center gap-2 text-[11px] opacity-75'>
+																						<div className='p-edu-row__loc'>
 																							{edu.location ?
 																								<span>📍 {edu.location}</span>
 																							:	null}
@@ -11987,11 +11550,11 @@ export default function ProfilesClient({
 													const disabledSectionExpanded = disabledFinraOpen || connStatusFilter === 'old';
 
 													return (
-														<div className='space-y-4'>
+														<div className='p-overview-stack'>
 															{historicEventAndRegionLinks.length > 0 ?
-																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																	<h3 className='m-0 mb-2 text-xs font-semibold uppercase opacity-75'>Historic Events &amp; Regions ({historicEventAndRegionLinks.length})</h3>
-																	<div className='space-y-2'>
+																<div className='p-section-card'>
+																	<h3 className='p-section-card__title'>Historic Events &amp; Regions ({historicEventAndRegionLinks.length})</h3>
+																	<div className='p-event-list'>
 																		{historicEventAndRegionLinks.map((l) => {
 																			const isOut = l.fromProfileId === detail.profile.id;
 																			const peerId = isOut ? l.toProfileId : l.fromProfileId;
@@ -12003,33 +11566,22 @@ export default function ProfilesClient({
 																			const noteClean = scrubEvidenceNoteSourceTags(l.evidenceNote || '');
 																			const cardDesc = noteClean || l.peerSummary || '';
 																			return (
-																				<button
-																					key={l.id}
-																					type='button'
-																					onClick={() => jumpToProfile(peerId)}
-																					className='block w-full cursor-pointer rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2.5 text-left transition hover:border-app-accent/60 hover:bg-[var(--app-surface-hover)]'>
-																					<div className='flex flex-wrap items-center gap-2'>
+																				<button key={l.id} type='button' onClick={() => jumpToProfile(peerId)} className='p-event-card'>
+																					<div className='p-event-card__head'>
 																						{hasDateSpan ?
-																							<span className='shrink-0 rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-800 dark:text-amber-200'>
-																								<ProfileDateSpanText
-																									startDate={evStart}
-																									endDate={evEnd}
-																									isCurrent={false}
-																								/>
+																							<span className='p-event-card__date'>
+																								<ProfileDateSpanText startDate={evStart} endDate={evEnd} isCurrent={false} />
 																							</span>
 																						:	null}
-																						<span className='text-xs font-semibold text-app-accent underline'>{peerName}</span>
-																						<CountryFlags
-																							codes={l.peerCountryCodes}
-																							size='sm'
-																						/>
-																						<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[peerType].badge}`}>{TYPE_META[peerType].label}</span>
+																						<span className='p-event-card__name'>{peerName}</span>
+																						<CountryFlags codes={l.peerCountryCodes} size='sm' />
+																						<span className={`p-badge ${TYPE_META[peerType].badge}`}>{TYPE_META[peerType].label}</span>
 																						{l.peerPrimaryLocation ?
-																							<span className='text-[11px] opacity-70'>📍 {l.peerPrimaryLocation}</span>
+																							<span className='p-event-card__loc'>📍 {l.peerPrimaryLocation}</span>
 																						:	null}
 																					</div>
 																					{cardDesc ?
-																						<p className='mt-1 mb-0 line-clamp-2 text-[11px] leading-relaxed opacity-80'>
+																						<p className='p-event-card__desc'>
 																							{isStructuredRecordText(cardDesc) ?
 																								<HighlightProfileText text={cardDesc} />
 																							:	cardDesc}
@@ -12044,9 +11596,9 @@ export default function ProfilesClient({
 
 															{/* Court Filings, CFPB Complaints & OCR Documents */}
 															{detail.profile.profileType !== 'historic_event' ?
-																<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																	<div className='flex flex-wrap items-center justify-between gap-2'>
-																		<h3 className='m-0 text-xs font-semibold uppercase opacity-75'>
+																<div className='p-section-card'>
+																	<div className='p-section-card__head'>
+																		<h3 className='p-section-card__title p-section-card__title--inline'>
 																			Court Filings, CFPB &amp; OCR Documents
 																			{legalDocsReport?.documents?.length ? ` (${legalDocsReport.documents.length})` : ''}
 																		</h3>
@@ -12054,7 +11606,7 @@ export default function ProfilesClient({
 																			type='button'
 																			disabled={fetchingLegalDocs}
 																			onClick={() => void handleFetchLegalDocs()}
-																			className='cursor-pointer rounded border border-app-accent/50 bg-app-accent/12 px-2 py-0.5 text-[10px] font-semibold text-app-accent hover:bg-app-accent/20 disabled:opacity-50'>
+																			className='p-btn p-btn--2xs p-btn--accent'>
 																			{fetchingLegalDocs ?
 																				'Fetching & OCRing…'
 																			: legalDocsReport?.documents?.length ?
@@ -12064,25 +11616,23 @@ export default function ProfilesClient({
 																	</div>
 
 																	{legalDocsReport && legalDocsReport.documents.length > 0 ?
-																		<div className='mt-2.5 space-y-3'>
+																		<div className='p-legal__body'>
 																			{/* CFPB State & Issue Breakdown */}
 																			{legalDocsReport.cfpbSummary ?
-																				<div className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-[11px]'>
-																					<div className='flex flex-wrap items-center gap-1.5'>
-																						<span className='font-semibold'>CFPB Complaints: {legalDocsReport.cfpbSummary.totalMatching.toLocaleString()}</span>
+																				<div className='p-legal__cfpb'>
+																					<div className='p-legal__cfpb-row'>
+																						<span>CFPB Complaints: {legalDocsReport.cfpbSummary.totalMatching.toLocaleString()}</span>
 																						{Object.entries(legalDocsReport.cfpbSummary.byState)
 																							.sort((a, b) => b[1] - a[1])
 																							.slice(0, 8)
 																							.map(([st, cnt]) => (
-																								<span
-																									key={st}
-																									className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px]'>
+																								<span key={st} className='p-legal__cfpb-chip'>
 																									{st}: {cnt}
 																								</span>
 																							))}
 																					</div>
 																					{legalDocsReport.cfpbSummary.topIssues.length > 0 ?
-																						<div className='mt-1 text-[10px] opacity-75'>
+																						<div className='p-legal__cfpb-issues'>
 																							Top issues:{' '}
 																							{legalDocsReport.cfpbSummary.topIssues
 																								.slice(0, 4)
@@ -12096,8 +11646,8 @@ export default function ProfilesClient({
 																			{/* Extracted Typed Litigation / Counterparty Edges */}
 																			{legalDocsReport.edges.filter((e) => e.edgeType !== 'CFPB_COMPLAINT_LINKED_STATE').length > 0 ?
 																				<div>
-																					<div className='mb-1 text-[10px] font-semibold uppercase opacity-65'>Extracted Filing Relationships</div>
-																					<div className='flex flex-wrap gap-1.5'>
+																					<div className='p-legal__subhead'>Extracted Filing Relationships</div>
+																					<div className='p-legal__edges'>
 																						{legalDocsReport.edges
 																							.filter((e) => e.edgeType !== 'CFPB_COMPLAINT_LINKED_STATE')
 																							.slice(0, 16)
@@ -12105,11 +11655,11 @@ export default function ProfilesClient({
 																								<span
 																									key={`${edge.targetEntity}-${edge.edgeType}-${idx}`}
 																									title={edge.evidenceSummary}
-																									className='inline-flex items-center gap-1 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-0.5 text-[10px]'>
-																									<span className='font-semibold'>{edge.targetEntity}</span>
-																									<span className='opacity-65'>· {edge.edgeType.toLowerCase().replace(/_/g, ' ')}</span>
+																									className='p-legal__edge-chip'>
+																									<span>{edge.targetEntity}</span>
+																									<span className='p-legal__edge-type'>· {edge.edgeType.toLowerCase().replace(/_/g, ' ')}</span>
 																									{edge.jurisdiction ?
-																										<span className='rounded bg-[var(--app-bg)] px-1 font-mono text-[9px] opacity-75'>{edge.jurisdiction}</span>
+																										<span className='p-legal__edge-jur'>{edge.jurisdiction}</span>
 																									:	null}
 																								</span>
 																							))}
@@ -12118,65 +11668,50 @@ export default function ProfilesClient({
 																			:	null}
 
 																			{/* Downloaded & OCR'd Court Documents */}
-																			<div className='space-y-1.5'>
+																			<div className='p-emp-group__list'>
 																				{legalDocsReport.documents.map((doc) => {
 																					const isOpen = expandedOcrDocId === doc.id;
 																					const fullText = ocrDocTextById[doc.id];
 																					return (
-																						<div
-																							key={doc.id}
-																							className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'>
-																							<div className='flex flex-wrap items-center justify-between gap-2'>
-																								<div className='min-w-0 flex-1'>
-																									<div className='flex flex-wrap items-center gap-1.5'>
-																										<span className='rounded border border-sky-500/40 bg-sky-500/12 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-sky-800 dark:text-sky-200'>
-																											{doc.source}
-																										</span>
+																						<div key={doc.id} className='p-legal__doc'>
+																							<div className='p-legal__doc-top'>
+																								<div className='p-legal__doc-main'>
+																									<div className='p-legal__doc-head'>
+																										<span className='p-legal__src-pill'>{doc.source}</span>
 																										{doc.dateIssued ?
-																											<span className='font-mono text-[10px] opacity-70'>{doc.dateIssued}</span>
+																											<span className='p-legal__doc-date'>{doc.dateIssued}</span>
 																										:	null}
-																										<span className='font-semibold'>
+																										<span>
 																											<HighlightProfileText text={doc.title} />
 																										</span>
 																									</div>
-																									<div className='mt-0.5 flex flex-wrap items-center gap-2 text-[10px] opacity-70'>
+																									<div className='p-legal__doc-meta'>
 																										<span>{doc.courtOrSource}</span>
 																										<span>· {doc.caseOrRecordId}</span>
 																										<span>
 																											· {doc.extractionMethod} ({doc.textChars.toLocaleString()} chars)
 																										</span>
 																										{doc.pdfPath ?
-																											<span className='rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0 text-[9px] font-semibold text-emerald-800 dark:text-emerald-200'>
-																												PDF cached
-																											</span>
+																											<span className='p-section-card__tiny-badge p-section-card__tiny-badge--ok'>PDF cached</span>
 																										:	null}
 																										{doc.matchedVia ?
-																											<span className='rounded border border-amber-500/40 bg-amber-500/12 px-1 py-0 text-[9px] font-semibold text-amber-800 dark:text-amber-200'>
-																												{doc.matchedVia}
-																											</span>
+																											<span className='p-section-card__tiny-badge p-section-card__tiny-badge--warn'>{doc.matchedVia}</span>
 																										:	null}
 																									</div>
 																								</div>
-																								<div className='flex shrink-0 items-center gap-1.5'>
-																									<button
-																										type='button'
-																										onClick={() => void handleToggleOcrDoc(doc.id)}
-																										className='cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] font-semibold hover:bg-[var(--app-surface-hover)]'>
+																								<div className='p-legal__doc-actions'>
+																									<button type='button' onClick={() => void handleToggleOcrDoc(doc.id)} className='p-btn p-btn--2xs'>
 																										{isOpen ? 'Hide text' : 'Read OCR text'}
 																									</button>
 																									{SHOW_PROFILE_SOURCE_LINKS && doc.sourceUrl ?
-																										<a
-																											href={doc.sourceUrl}
-																											target='_blank'
-																											rel='noreferrer'
-																											className='text-[10px] font-semibold text-app-accent underline'>
+																										<a href={doc.sourceUrl} target='_blank' rel='noreferrer' className='p-legal__src-link'>
 																											Source ↗
 																										</a>
 																									:	null}
 																								</div>
 																							</div>
 																							{isOpen ?
-																								<pre className='mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded border border-[var(--app-border)] bg-[var(--app-bg)] p-2.5 font-mono text-[11px] leading-relaxed'>
+																								<pre className='p-legal__ocr-pre'>
 																									{loadingOcrDocId === doc.id && !fullText ?
 																										'Loading full extracted text…'
 																									:	<HighlightProfileText text={fullText || doc.textExcerpt || 'No text extracted.'} />}
@@ -12188,10 +11723,10 @@ export default function ProfilesClient({
 																			</div>
 
 																			{legalDocsReport.sources?.courtlistener?.status === 'auth_required' ?
-																				<p className='m-0 text-[10px] opacity-60'>CourtListener / RECAP: {legalDocsReport.sources.courtlistener.note}</p>
+																				<p className='p-legal__note'>CourtListener / RECAP: {legalDocsReport.sources.courtlistener.note}</p>
 																			:	null}
 																		</div>
-																	:	<p className='m-0 mt-1.5 text-[11px] opacity-65'>
+																	:	<p className='p-legal__empty'>
 																			No cached court filings or CFPB documents yet. Click <strong>Fetch Court Docs &amp; OCR</strong> to query CFPB, GovInfo USCOURTS (PDFs), OSCN,
 																			and CourtListener/RECAP.
 																		</p>
@@ -12199,18 +11734,18 @@ export default function ProfilesClient({
 																</div>
 															:	null}
 
-															<div className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-																<div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
-																	<h3 className='m-0 text-xs font-semibold uppercase opacity-75'>
+															<div className='p-section-card'>
+																<div className='p-section-card__head p-section-card__head--mb'>
+																	<h3 className='p-section-card__title p-section-card__title--inline'>
 																		Connected Profiles (
 																		{detail.counts.links > detail.links.length ?
 																			`showing ${activeConnectedCount.toLocaleString()} of ${detail.counts.links.toLocaleString()}`
 																		:	activeConnectedCount.toLocaleString()}
 																		{profileEditing && pendingLinkDelete.size > 0 ? ` · ${pendingLinkDelete.size} pending remove` : ''})
 																	</h3>
-																	<div className='flex flex-wrap items-center gap-1.5'>
+																	<div className='p-conn__controls'>
 																		{currentCount > 0 || oldCount > 0 ?
-																			<div className='flex items-center gap-1'>
+																			<div className='p-conn__filter-tabs'>
 																				{(
 																					[
 																						{
@@ -12236,11 +11771,7 @@ export default function ProfilesClient({
 																							key={tab.id}
 																							type='button'
 																							onClick={() => setConnStatusFilter(tab.id)}
-																							className={`cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-																								connStatusFilter === tab.id ?
-																									'border-app-accent bg-app-accent text-white'
-																								:	'border-[var(--app-border)] bg-[var(--app-surface)] hover:bg-[var(--app-surface-hover)]'
-																							}`}>
+																							className={`p-conn__filter-btn ${connStatusFilter === tab.id ? 'p-conn__filter-btn--active' : ''}`.trim()}>
 																							{tab.label}
 																						</button>
 																					))}
@@ -12251,19 +11782,19 @@ export default function ProfilesClient({
 																				type='button'
 																				disabled={hydratingDates}
 																				onClick={() => void handleHydrateFirmDates()}
-																				className='cursor-pointer rounded border border-app-accent/50 bg-app-accent/12 px-2 py-0.5 text-[10px] font-semibold text-app-accent hover:bg-app-accent/20 disabled:opacity-50'
+																				className='p-btn p-btn--2xs p-btn--accent'
 																				title='Fetch FINRA BrokerCheck & SEC IAPD employment start/end dates for connected people'>
 																				{hydratingDates ? 'Fetching Hire Dates…' : `Fetch Hire Dates (${undatedFinraCount.toLocaleString()})`}
 																			</button>
 																		:	null}
 																	</div>
 																</div>
-																<p className='m-0 mb-2 text-[10px] leading-snug opacity-65'>
+																<p className='p-conn__hint'>
 																	Family members stay under Family / Relatives above. Link people, firms, schools, and events here with a typed relationship.
 																	{profileEditing ? ' Edit relation, role, dates, and note on each row — or Remove — then Apply.' : ''}
 																</p>
 																{filteredLinks.length === 0 ?
-																	<p className='text-xs opacity-70'>
+																	<p className='p-muted-note'>
 																		{activeConnectedCount > 0 ?
 																			`No ${connStatusFilter} connections recorded.`
 																		: detail.profile.profileType === 'person' && detail.employmentHistory.length > 0 ?
@@ -12316,20 +11847,20 @@ export default function ProfilesClient({
 																			return (
 																				<div
 																					key={l.id}
-																					className={`${markedRemove ? 'opacity-50 ' : ''}${
+																					className={`${markedRemove ? 'p-conn__card--removed ' : ''}${
 																						connStatus === 'current' ? EMP_CARD_CURRENT
 																						: connStatus === 'old' ? EMP_CARD_PREVIOUS
-																						: 'rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs'
+																						: 'p-conn__card'
 																					}`}>
-																					<div className='flex flex-wrap items-center justify-between gap-2'>
-																						<div className={`flex min-w-0 flex-wrap items-center gap-1.5 ${markedRemove ? 'line-through' : ''}`}>
+																					<div className='p-emp-row__top'>
+																						<div className={`p-conn__main ${markedRemove ? 'p-conn__main--removed' : ''}`.trim()}>
 																							{!profileEditing && hasConnDateSpan ?
 																								<span
 																									className={
 																										connStatus === 'current' ? EMP_CHIP_CURRENT
 																										: connStatus === 'old' ?
 																											EMP_CHIP_PREVIOUS
-																										:	'shrink-0 rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold'
+																										:	'p-edu-row__span'
 																									}>
 																									<ProfileDateSpanText
 																										startDate={spanStart}
@@ -12340,53 +11871,45 @@ export default function ProfilesClient({
 																								</span>
 																							:	null}
 																							{!profileEditing && connStatus === 'old' ?
-																								<span className='shrink-0 rounded bg-zinc-500/20 px-1.5 py-0.5 text-[10px] font-semibold opacity-80'>Old</span>
+																								<span className='p-emp-row__old-tag'>Old</span>
 																							:	null}
 																							{!profileEditing ?
-																								<span className='text-[10px] opacity-60'>
+																								<span className='p-conn__rel'>
 																									{isOut ? '→' : '←'} {displayRelation.replace(/_/g, ' ')}
 																								</span>
 																							:	null}
 																							<button
 																								type='button'
 																								onClick={() => jumpToProfile(peerId)}
-																								className={`${PROFILE_PEER_JUMP_LINK_CLASS} text-xs`}>
+																								className={`${PROFILE_PEER_JUMP_LINK_CLASS} p-conn__peer-link`}>
 																								{peerName}
 																							</button>
-																							<CountryFlags
-																								codes={l.peerCountryCodes}
-																								size='sm'
-																							/>
-																							<span className={`rounded border px-1.5 py-0.2 text-[10px] ${TYPE_META[peerType].badge}`}>{TYPE_META[peerType].label}</span>
+																							<CountryFlags codes={l.peerCountryCodes} size='sm' />
+																							<span className={`p-badge ${TYPE_META[peerType].badge}`}>{TYPE_META[peerType].label}</span>
 																							{!profileEditing && roleClean ?
-																								<span className='text-[11px] opacity-75'>({roleClean})</span>
+																								<span className='p-conn__role'>({roleClean})</span>
 																							:	null}
 																							{l.peerPrimaryLocation ?
-																								<span className='text-[11px] opacity-70'>📍 {l.peerPrimaryLocation}</span>
+																								<span className='p-conn__loc'>📍 {l.peerPrimaryLocation}</span>
 																							:	null}
 																						</div>
 																						{profileEditing ?
-																							<button
-																								type='button'
-																								onClick={() => patchDraft({ deleted: !markedRemove })}
-																								className='shrink-0 cursor-pointer rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px] font-semibold opacity-80 hover:opacity-100'>
+																							<button type='button' onClick={() => patchDraft({ deleted: !markedRemove })} className='p-btn p-btn--2xs p-btn--dismiss'>
 																								{markedRemove ? 'Undo' : 'Remove'}
 																							</button>
 																						:	null}
 																					</div>
 																					{profileEditing && draft && !markedRemove ?
-																						<div className='mt-2 grid gap-1.5 sm:grid-cols-6'>
+																						<div className='p-conn__edit-grid'>
 																							<select
 																								value={draft.relationType}
 																								onChange={(e) => patchDraft({ relationType: e.target.value as ProfileRelationType })}
-																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-2'>
+																								className='p-input p-input--xs p-conn__span-2'>
 																								{(CONNECTED_ADD_RELATIONS.includes(draft.relationType) ? CONNECTED_ADD_RELATIONS : (
 																									([draft.relationType, ...CONNECTED_ADD_RELATIONS] as ProfileRelationType[])
 																								)
 																								).map((rel) => (
-																									<option
-																										key={rel}
-																										value={rel}>
+																									<option key={rel} value={rel}>
 																										{rel.replace(/_/g, ' ')}
 																									</option>
 																								))}
@@ -12395,7 +11918,7 @@ export default function ProfilesClient({
 																								value={draft.roleLabel}
 																								onChange={(e) => patchDraft({ roleLabel: e.target.value })}
 																								placeholder='Role / title'
-																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-2'
+																								className='p-input p-input--xs p-conn__span-2'
 																							/>
 																							<input
 																								value={draft.startDate}
@@ -12403,7 +11926,7 @@ export default function ProfilesClient({
 																								onBlur={(e) => patchDraft({ startDate: formatDateDraftOnBlur(e.target.value) })}
 																								placeholder={DATE_INPUT_PLACEHOLDER}
 																								title={DATE_INPUT_TITLE}
-																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'
+																								className='p-input p-input--xs'
 																							/>
 																							<input
 																								value={draft.endDate}
@@ -12411,18 +11934,18 @@ export default function ProfilesClient({
 																								onBlur={(e) => patchDraft({ endDate: formatDateDraftOnBlur(e.target.value) })}
 																								placeholder={DATE_INPUT_PLACEHOLDER}
 																								title={DATE_INPUT_TITLE}
-																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px]'
+																								className='p-input p-input--xs'
 																							/>
 																							<input
 																								value={draft.evidenceNote}
 																								onChange={(e) => patchDraft({ evidenceNote: e.target.value })}
 																								placeholder='Note'
-																								className='rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-1.5 py-1 text-[11px] sm:col-span-6'
+																								className='p-input p-input--xs p-conn__span-6'
 																							/>
 																						</div>
 																					:	null}
 																					{showRelNote ?
-																						<p className='m-0 mt-1.5 text-[11px] leading-snug opacity-70'>
+																						<p className='p-conn__note'>
 																							{isStructuredRecordText(displayNote) ?
 																								<HighlightProfileText text={displayNote} />
 																							:	displayNote}
@@ -12433,14 +11956,14 @@ export default function ProfilesClient({
 																		};
 
 																		if (!useCrdConnGrouping) {
-																			return <div className='mb-3 space-y-1.5'>{filteredLinks.map(renderConnectedLinkRow)}</div>;
+																			return <div className='p-conn__list'>{filteredLinks.map(renderConnectedLinkRow)}</div>;
 																		}
 
 																		return (
-																			<div className='mb-3 space-y-3'>
+																			<div className='p-conn__groups'>
 																				{finraSecActiveLinks.length > 0 ?
-																					<div className='space-y-1.5'>
-																						<div className='text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300'>
+																					<div className='p-emp-group__list'>
+																						<div className='p-emp-group__head p-emp-group__head--current'>
 																							FINRA / SEC Active ({finraSecActiveLinks.length.toLocaleString()})
 																						</div>
 																						{finraSecActiveLinks.map(renderConnectedLinkRow)}
@@ -12448,26 +11971,26 @@ export default function ProfilesClient({
 																				:	null}
 
 																				{finraSecDisabledLinks.length > 0 ?
-																					<div className='rounded-md border border-[var(--app-border)] bg-[var(--app-surface)]/50'>
+																					<div className='p-conn__disabled-box'>
 																						<button
 																							type='button'
 																							onClick={() => setDisabledFinraOpen((v) => !v)}
 																							aria-expanded={disabledSectionExpanded}
-																							className='flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent px-2.5 py-2 text-left text-[11px] font-semibold opacity-80 hover:opacity-100'>
+																							className='p-conn__disabled-toggle'>
 																							<span>
 																								{disabledSectionExpanded ? '▾' : '▸'} Disabled / Inactive FINRA &amp; SEC ({finraSecDisabledLinks.length.toLocaleString()})
 																							</span>
-																							<span className='text-[10px] font-normal opacity-65'>{disabledSectionExpanded ? 'Hide' : 'Show'}</span>
+																							<span className='p-conn__disabled-hint'>{disabledSectionExpanded ? 'Hide' : 'Show'}</span>
 																						</button>
 																						{disabledSectionExpanded ?
-																							<div className='space-y-1.5 border-t border-[var(--app-border)] p-2'>{finraSecDisabledLinks.map(renderConnectedLinkRow)}</div>
+																							<div className='p-conn__disabled-body'>{finraSecDisabledLinks.map(renderConnectedLinkRow)}</div>
 																						:	null}
 																					</div>
 																				:	null}
 
 																				{otherConnectedLinks.length > 0 ?
-																					<div className='space-y-1.5'>
-																						<div className='text-[10px] font-semibold uppercase tracking-wide opacity-65'>
+																					<div className='p-emp-group__list'>
+																						<div className='p-emp-group__head'>
 																							Other Connected Profiles ({otherConnectedLinks.length.toLocaleString()})
 																						</div>
 																						{otherConnectedLinks.map(renderConnectedLinkRow)}
@@ -12478,10 +12001,8 @@ export default function ProfilesClient({
 																	})()
 																}
 
-																<form
-																	onSubmit={(e) => void handleAddConnection(e)}
-																	className='grid gap-2 border-t border-[var(--app-border)] pt-2.5 sm:grid-cols-6'>
-																	<div className='relative sm:col-span-2'>
+																<form onSubmit={(e) => void handleAddConnection(e)} className='p-emp-form'>
+																	<div className='p-conn__search-wrap p-emp-form__org'>
 																		<input
 																			required
 																			value={connPeer ? connPeer.name : connSearch}
@@ -12494,11 +12015,11 @@ export default function ProfilesClient({
 																				if (connHits.length > 0) setConnSearchOpen(true);
 																			}}
 																			placeholder='Search existing profile *'
-																			className='w-full rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																			className='p-input p-input--compact p-conn__search-input'
 																			autoComplete='off'
 																		/>
 																		{connSearchOpen && !connPeer && connHits.length > 0 ?
-																			<ul className='absolute z-20 m-0 mt-0.5 max-h-48 w-full list-none overflow-auto rounded border border-[var(--app-border)] bg-[var(--app-surface)] p-0 shadow-lg'>
+																			<ul className='p-conn__search-hits'>
 																				{connHits.map((hit) => (
 																					<li key={hit.id}>
 																						<button
@@ -12519,23 +12040,21 @@ export default function ProfilesClient({
 																									setConnRelation('employed_by');
 																								}
 																							}}
-																							className='flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-2 py-1.5 text-left text-xs hover:bg-[var(--app-surface-hover)]'>
-																							<span className='min-w-0 flex-1 truncate font-medium'>{hit.name}</span>
-																							<span className={`shrink-0 rounded border px-1 py-0.5 text-[9px] ${TYPE_META[hit.profileType].badge}`}>
-																								{TYPE_META[hit.profileType].label}
-																							</span>
+																							className='p-conn__search-btn'>
+																							<span className='p-conn__search-name'>{hit.name}</span>
+																							<span className={`p-badge ${TYPE_META[hit.profileType].badge}`}>{TYPE_META[hit.profileType].label}</span>
 																						</button>
 																					</li>
 																				))}
 																			</ul>
 																		:	null}
 																		{connPeer ?
-																			<p className='m-0 mt-0.5 text-[10px] opacity-70'>
+																			<p className='p-conn__search-selected'>
 																				Selected: {connPeer.name}{' '}
-																				<span className={`rounded border px-1 py-0.5 ${TYPE_META[connPeer.profileType].badge}`}>{TYPE_META[connPeer.profileType].label}</span>{' '}
+																				<span className={`p-badge ${TYPE_META[connPeer.profileType].badge}`}>{TYPE_META[connPeer.profileType].label}</span>{' '}
 																				<button
 																					type='button'
-																					className='cursor-pointer border-0 bg-transparent p-0 text-[10px] text-app-accent underline'
+																					className='p-conn__clear-btn'
 																					onClick={() => {
 																						setConnPeer(null);
 																						setConnSearch('');
@@ -12548,11 +12067,9 @@ export default function ProfilesClient({
 																	<select
 																		value={connRelation}
 																		onChange={(e) => setConnRelation(e.target.value as ProfileRelationType)}
-																		className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
+																		className='p-input p-input--compact p-section-card__select-surface'>
 																		{CONNECTED_ADD_RELATIONS.map((rel) => (
-																			<option
-																				key={rel}
-																				value={rel}>
+																			<option key={rel} value={rel}>
 																				{rel.replace(/_/g, ' ')}
 																			</option>
 																		))}
@@ -12561,16 +12078,16 @@ export default function ProfilesClient({
 																		value={connRole}
 																		onChange={(e) => setConnRole(e.target.value)}
 																		placeholder='Role / title'
-																		className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																		className='p-input p-input--compact p-section-card__select-surface'
 																	/>
-																	<div className='flex gap-1'>
+																	<div className='p-emp-form__dates'>
 																		<input
 																			value={connStart}
 																			onChange={(e) => setConnStart(e.target.value)}
 																			onBlur={() => setConnStart((v) => formatDateDraftOnBlur(v))}
 																			placeholder={DATE_INPUT_PLACEHOLDER}
 																			title={DATE_INPUT_TITLE}
-																			className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
+																			className='p-input p-input--compact p-emp-form__date-input'
 																		/>
 																		<input
 																			value={connEnd}
@@ -12578,20 +12095,17 @@ export default function ProfilesClient({
 																			onBlur={() => setConnEnd((v) => formatDateDraftOnBlur(v))}
 																			placeholder={DATE_INPUT_PLACEHOLDER}
 																			title={DATE_INPUT_TITLE}
-																			className='w-1/2 rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-1.5 py-1 text-xs'
+																			className='p-input p-input--compact p-emp-form__date-input'
 																		/>
 																	</div>
 																	<input
 																		value={connNote}
 																		onChange={(e) => setConnNote(e.target.value)}
 																		placeholder='Note (optional)'
-																		className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-5'
+																		className='p-input p-input--compact p-section-card__select-surface p-conn__span-5'
 																	/>
-																	<div className='flex justify-end sm:col-span-1'>
-																		<button
-																			type='submit'
-																			disabled={savingConn || !connPeer}
-																			className='cursor-pointer rounded border-none bg-app-accent px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50'>
+																	<div className='p-emp-form__submit-wrap p-conn__span-1'>
+																		<button type='submit' disabled={savingConn || !connPeer} className='p-btn p-btn--primary'>
 																			{savingConn ? 'Linking…' : '+ Add'}
 																		</button>
 																	</div>
@@ -12613,65 +12127,53 @@ export default function ProfilesClient({
 																			summary: '',
 																			metadata: {},
 																		});
-																		// Deceased people / defunct firms: same zinc gray chip as inactive firm badges.
 																		const typeBadgeClass =
 																			peerCurrent ? CURRENT_ACTOR_BADGE
-																			: item.profileType === 'firm' || item.profileType === 'person' || ORG_TYPES_DEFAULT_CURRENT.has(item.profileType) ?
-																				INACTIVE_FIRM_BADGE
-																			:	TYPE_META[item.profileType].badge;
-																		const rowTone = peerCurrent ? 'bg-[var(--app-surface)]' : 'bg-zinc-500/20';
+																			: item.profileType === 'firm' || item.profileType === 'person' || ORG_TYPES_DEFAULT_CURRENT.has(item.profileType) ? INACTIVE_FIRM_BADGE
+																			: TYPE_META[item.profileType].badge;
+																		const rowTone = peerCurrent ? 'p-prox__row--current' : 'p-prox__row--inactive';
 																		return (
 																			<div
 																				key={item.profileId}
-																				className={`flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--app-border)] px-2.5 py-2 text-xs ${rowTone} ${markedRemove ? 'opacity-50' : ''}`}>
-																				<div className={`min-w-0 flex-1 ${markedRemove ? 'line-through' : ''}`}>
-																					<div className='flex flex-wrap items-center gap-1.5'>
-																						<button
-																							type='button'
-																							onClick={() => jumpToProfile(item.slug || item.profileId)}
-																							className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-app-accent underline'>
+																				className={`p-prox__row ${rowTone} ${markedRemove ? 'p-conn__card--removed' : ''}`.trim()}>
+																				<div className={`p-prox__main ${markedRemove ? 'p-conn__main--removed' : ''}`.trim()}>
+																					<div className='p-emp-row__main'>
+																						<button type='button' onClick={() => jumpToProfile(item.slug || item.profileId)} className='p-emp-row__link'>
 																							{item.name}
 																						</button>
-																						<CountryFlags
-																							codes={item.countryCodes}
-																							size='sm'
-																						/>
-																						<span className={`rounded border px-1.5 py-0.2 text-[10px] ${typeBadgeClass}`}>
-																							{TYPE_META[item.profileType].label}
-																						</span>
+																						<CountryFlags codes={item.countryCodes} size='sm' />
+																						<span className={`p-badge ${typeBadgeClass}`}>{TYPE_META[item.profileType].label}</span>
 																						<span
-																							className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-																								item.proximity === 'same_building' ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+																							className={`p-badge ${
+																								item.proximity === 'same_building' ? 'p-prox__pill--same'
 																								: item.proximity === 'linked_nearby' || item.proximity === 'same_street' || item.proximity === 'nearby_coords' ?
-																									'border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200'
-																								:	'border-[var(--app-border)] bg-[var(--app-bg)] opacity-80'
+																									'p-prox__pill--near'
+																								:	'p-prox__pill--other'
 																							}`}>
 																							{item.proximityLabel}
 																						</span>
 																						{item.linkRoleLabel ?
-																							<span className='text-[11px] opacity-75'>({item.linkRoleLabel})</span>
+																							<span className='p-conn__role'>({item.linkRoleLabel})</span>
 																						:	null}
 																					</div>
 																					{item.address ?
-																						<div className='mt-0.5 text-[11px] opacity-75'>📍 {item.address}</div>
+																						<div className='p-prox__addr'>📍 {item.address}</div>
 																					:	null}
 																				</div>
 																				{profileEditing && item.linkId && linkedDraft ?
 																					<button
 																						type='button'
 																						onClick={() => setConnLinkDrafts((rows) => rows.map((r) => (r.id === item.linkId ? { ...r, deleted: !markedRemove } : r)))}
-																						className='shrink-0 cursor-pointer rounded border border-[var(--app-border)] px-1.5 py-0.5 text-[10px] font-semibold opacity-80 hover:opacity-100'>
+																						className='p-btn p-btn--2xs p-btn--dismiss'>
 																						{markedRemove ? 'Undo' : 'Remove'}
 																					</button>
 																				: item.alreadyConnected ?
-																					<span className='shrink-0 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-200'>
-																						Connected
-																					</span>
+																					<span className='p-badge p-badge--emerald'>Connected</span>
 																				:	<button
 																						type='button'
 																						disabled={linkingNearbyId === item.profileId}
 																						onClick={() => void handleQuickLinkNearby(item)}
-																						className='shrink-0 cursor-pointer rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] font-semibold hover:bg-[var(--app-surface-hover)] disabled:opacity-50'>
+																						className='p-btn p-btn--2xs'>
 																						{linkingNearbyId === item.profileId ? 'Linking…' : '+ Link'}
 																					</button>
 																				}
@@ -12679,28 +12181,28 @@ export default function ProfilesClient({
 																		);
 																	};
 																	return (
-																		<div className='mt-3 space-y-3 border-t border-[var(--app-border)] pt-3'>
+																		<div className='p-prox__wrap'>
 																			{sameBldg.length > 0 ?
 																				<div>
-																					<div className='mb-1.5 flex items-center justify-between gap-2'>
-																						<h4 className='m-0 text-xs font-semibold uppercase opacity-75'>
+																					<div className='p-prox__head'>
+																						<h4 className='p-section-card__title p-section-card__title--inline'>
 																							Same Building Complex ({(nearbyData?.counts.sameBuilding ?? sameBldg.length).toLocaleString()})
 																						</h4>
-																						<span className='text-[10px] opacity-60'>Closest first</span>
+																						<span className='p-prox__sub'>Closest first</span>
 																					</div>
-																					<div className='space-y-1.5'>{sameBldg.map(renderProximityRow)}</div>
+																					<div className='p-emp-group__list'>{sameBldg.map(renderProximityRow)}</div>
 																				</div>
 																			:	null}
 
 																			{nearList.length > 0 ?
-																				<div className={sameBldg.length > 0 ? 'border-t border-[var(--app-border)]/70 pt-2.5' : ''}>
-																					<div className='mb-1.5 flex items-center justify-between gap-2'>
-																						<h4 className='m-0 text-xs font-semibold uppercase opacity-75'>
+																				<div className={sameBldg.length > 0 ? 'p-prox__section--bordered' : undefined}>
+																					<div className='p-prox__head'>
+																						<h4 className='p-section-card__title p-section-card__title--inline'>
 																							Nearby ({(nearbyData?.counts.nearby ?? nearList.length).toLocaleString()})
 																						</h4>
-																						<span className='text-[10px] opacity-60'>Closest first · street, corridor, ZIP &amp; distance</span>
+																						<span className='p-prox__sub'>Closest first · street, corridor, ZIP &amp; distance</span>
 																					</div>
-																					<div className='space-y-1.5'>{nearList.map(renderProximityRow)}</div>
+																					<div className='p-emp-group__list'>{nearList.map(renderProximityRow)}</div>
 																				</div>
 																			:	null}
 																		</div>
@@ -12715,13 +12217,13 @@ export default function ProfilesClient({
 
 										{/* TAB 2: Timeline (year sections) */}
 										{profileTab === 'timeline' ?
-											<div className='space-y-4'>
+											<div className='p-overview-stack'>
 												{loadingTimeline ?
-													<p className='text-xs opacity-70'>Loading timeline…</p>
+													<p className='p-muted-note'>Loading timeline…</p>
 												: timeline ?
 													<>
 														{timeline.entries.length === 0 ?
-															<p className='text-xs opacity-70'>No timeline entries yet. Add one below or link dated historic events to this profile.</p>
+															<p className='p-muted-note'>No timeline entries yet. Add one below or link dated historic events to this profile.</p>
 														:	(() => {
 																const sourceDate = detail?.profile?.startDate || null;
 																const profileName = String(detail?.profile?.name || '').trim();
@@ -12737,7 +12239,6 @@ export default function ProfilesClient({
 																	if (!t) return false;
 																	return t === profileNorm || t.startsWith(profileNorm) || profileNorm.startsWith(t) || t.includes(profileNorm);
 																};
-																// Highlight only when this card’s title appears among other, different rows.
 																const matchCount = profileNorm ? timeline.entries.filter((e) => titleMatchesProfile(e.title || '')).length : 0;
 																const highlightCurrent = timeline.entries.length > 1 && matchCount > 0 && matchCount < timeline.entries.length;
 																const isCurrentArticle = (title: string) => Boolean(highlightCurrent && titleMatchesProfile(title));
@@ -12759,7 +12260,7 @@ export default function ProfilesClient({
 																		return b.localeCompare(a);
 																	});
 																	return (
-																		<div className='space-y-5'>
+																		<div className='p-tl-stack'>
 																			{years.map((year) => {
 																				const yearEntries = byYear.get(year) || [];
 																				const dateGroups: Array<{
@@ -12785,17 +12286,15 @@ export default function ProfilesClient({
 																					});
 																				}
 																				return (
-																					<section
-																						key={`${prefix}${year}`}
-																						className='space-y-2'>
-																						<div className='sticky top-0 z-[1] -mx-0.5 flex items-baseline gap-2 border-b border-[var(--app-border)] bg-[var(--app-surface)] px-0.5 py-1.5'>
-																							<h3 className='m-0 text-sm font-bold tracking-wide text-app-accent'>{year}</h3>
-																							<span className='text-[10px] opacity-60'>
+																					<section key={`${prefix}${year}`} className='p-summary-year-sec'>
+																						<div className='p-tl-year-head'>
+																							<h3 className='p-tl-year-title'>{year}</h3>
+																							<span className='p-summary-year-count'>
 																								{yearEntries.length} {yearEntries.length === 1 ? 'entry' : 'entries'}
 																								{dateGroups.length !== yearEntries.length ? ` · ${dateGroups.length} dates` : ''}
 																							</span>
 																						</div>
-																						<div className='relative ml-1.5 space-y-0 border-l-2 border-[var(--app-border)] pl-3.5'>
+																						<div className='p-tl-rail'>
 																							{dateGroups.map((group) => {
 																								const geos = group.entries
 																									.map((e) => e.geoLabel)
@@ -12808,42 +12307,30 @@ export default function ProfilesClient({
 																								const multiEntryGroup = group.entries.length > 1;
 																								const showMeta = Boolean(group.label) || (!multiEntryGroup && (geos.length > 0 || urls.length > 0));
 																								return (
-																									<article
-																										key={`${prefix}${year}-${group.key}`}
-																										className='relative pb-3.5 last:pb-1'>
-																										<span
-																											aria-hidden
-																											className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-app-accent bg-[var(--app-surface)]'
-																										/>
+																									<article key={`${prefix}${year}-${group.key}`} className='p-summary-rail__item'>
+																										<span aria-hidden className='p-tl-dot' />
 																										{showMeta ?
-																											<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
+																											<div className='p-summary-rail__meta'>
 																												{group.label ?
-																													<span className='font-mono font-semibold opacity-90'>{group.label}</span>
+																													<span className='p-summary-rail__date'>{group.label}</span>
 																												:	null}
 																												{!multiEntryGroup ?
 																													geos.map((geo) => (
-																														<span
-																															key={String(geo)}
-																															className='opacity-65'>
+																														<span key={String(geo)} className='p-tl-geo'>
 																															📍 {geo}
 																														</span>
 																													))
 																												:	null}
 																												{SHOW_PROFILE_SOURCE_LINKS && !multiEntryGroup ?
 																													urls.map((url) => (
-																														<a
-																															key={String(url)}
-																															href={String(url)}
-																															target='_blank'
-																															rel='noreferrer'
-																															className='text-sky-600 underline dark:text-sky-300'>
+																														<a key={String(url)} href={String(url)} target='_blank' rel='noreferrer' className='p-tl-src'>
 																															Source ↗
 																														</a>
 																													))
 																												:	null}
 																											</div>
 																										:	null}
-																										<div className={multiEntryGroup ? 'mt-1.5 space-y-2.5' : 'mt-0.5'}>
+																										<div className={multiEntryGroup ? 'p-tl-entries--multi' : 'p-tl-entries'}>
 																											{group.entries.map((entry) => renderPointCard(entry, multiEntryGroup))}
 																										</div>
 																									</article>
@@ -12910,46 +12397,34 @@ export default function ProfilesClient({
 																	}
 
 																	return (
-																		<section
-																			key={key}
-																			className={
-																				depth > 0 ?
-																					'overflow-hidden rounded-lg border border-amber-500/30 bg-amber-500/[0.04]'
-																				:	'overflow-hidden rounded-lg border border-app-accent/35 bg-app-accent/[0.05]'
-																			}>
-																			<header className='border-b border-[var(--app-border)] px-3 py-2.5'>
-																				<div className='mb-1.5 flex flex-wrap items-center justify-between gap-2'>
-																					<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5'>
-																						<span className='font-mono text-sm font-bold tracking-wide text-app-accent'>{spanLabel}</span>
+																		<section key={key} className={`p-tl-span ${depth > 0 ? 'p-tl-span--nested' : ''}`.trim()}>
+																			<header className='p-tl-span__head'>
+																				<div className='p-tl-span__head-row'>
+																					<div className='p-tl-span__head-left'>
+																						<span className='p-tl-span__label'>{spanLabel}</span>
 																						{duration ?
-																							<span className='text-[11px] font-medium opacity-65'>{duration}</span>
+																							<span className='p-tl-span__meta'>{duration}</span>
 																						:	null}
 																						{chapter.span.geoLabel ?
-																							<span className='text-[11px] opacity-65'>📍 {chapter.span.geoLabel}</span>
+																							<span className='p-tl-span__meta'>📍 {chapter.span.geoLabel}</span>
 																						:	null}
 																						{SHOW_PROFILE_SOURCE_LINKS && chapter.span.sourceUrl ?
-																							<a
-																								href={String(chapter.span.sourceUrl)}
-																								target='_blank'
-																								rel='noreferrer'
-																								className='text-[11px] text-sky-600 underline dark:text-sky-300'>
+																							<a href={String(chapter.span.sourceUrl)} target='_blank' rel='noreferrer' className='p-tl-src p-tl-src--xs'>
 																								Source ↗
 																							</a>
 																						:	null}
 																					</div>
-																					<span className='rounded border border-app-accent/35 bg-app-accent/10 px-1.5 py-0.5 text-[10px] font-semibold text-app-accent '>
+																					<span className='p-tl-span__count'>
 																						{chapter.totalNestedCount} {chapter.totalNestedCount === 1 ? 'milestone' : 'milestones'}
 																					</span>
 																				</div>
 																				{renderPointCard(chapter.span)}
 																			</header>
-																			<div className='relative ml-3.5 space-y-0 border-l-2 border-app-accent/45 py-2.5 pl-3.5 pr-3'>
+																			<div className='p-summary-span__rail'>
 																				{groupedInner.map((node, ni) => {
 																					if (node.kind === 'child') {
 																						return (
-																							<div
-																								key={`${key}-child-${ni}`}
-																								className='pb-3 last:pb-1'>
+																							<div key={`${key}-child-${ni}`} className='p-summary-span__child'>
 																								{renderTimelineSpanCard(node.chapter, `${key}-c-${ni}`, depth + 1)}
 																							</div>
 																						);
@@ -12963,38 +12438,26 @@ export default function ProfilesClient({
 																						.filter(Boolean)
 																						.filter((u, i, arr) => arr.indexOf(u) === i);
 																					return (
-																						<article
-																							key={`${key}-pt-${node.dateKey}-${ni}`}
-																							className='relative pb-3.5 last:pb-1'>
-																							<span
-																								aria-hidden
-																								className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-app-accent bg-[var(--app-surface)]'
-																							/>
-																							<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]'>
-																								<span className='font-mono font-semibold text-app-accent '>{node.label}</span>
+																						<article key={`${key}-pt-${node.dateKey}-${ni}`} className='p-summary-rail__item'>
+																							<span aria-hidden className='p-tl-dot' />
+																							<div className='p-summary-rail__meta'>
+																								<span className='p-tl-span__date'>{node.label}</span>
 																								{node.entries.length <= 1 ?
 																									geos.map((geo) => (
-																										<span
-																											key={String(geo)}
-																											className='opacity-65'>
+																										<span key={String(geo)} className='p-tl-geo'>
 																											📍 {geo}
 																										</span>
 																									))
 																								:	null}
 																								{SHOW_PROFILE_SOURCE_LINKS && node.entries.length <= 1 ?
 																									urls.map((url) => (
-																										<a
-																											key={String(url)}
-																											href={String(url)}
-																											target='_blank'
-																											rel='noreferrer'
-																											className='text-sky-600 underline dark:text-sky-300'>
+																										<a key={String(url)} href={String(url)} target='_blank' rel='noreferrer' className='p-tl-src'>
 																											Source ↗
 																										</a>
 																									))
 																								:	null}
 																							</div>
-																							<div className={node.entries.length > 1 ? 'mt-1.5 space-y-2.5' : 'mt-0.5'}>
+																							<div className={node.entries.length > 1 ? 'p-tl-entries--multi' : 'p-tl-entries'}>
 																								{node.entries.map((entry) => renderPointCard(entry, node.entries.length > 1))}
 																							</div>
 																						</article>
@@ -13030,7 +12493,7 @@ export default function ProfilesClient({
 																		nodes.push(renderTimelineSpanCard(item.chapter, `tl-span-${idx}`));
 																	});
 																	flushPending('tl-pts-tail');
-																	return <div className='space-y-5'>{nodes}</div>;
+																	return <div className='p-tl-stack'>{nodes}</div>;
 																};
 
 																const renderPointCard = (entry: (typeof timeline.entries)[number], showInlineMeta = false) => {
@@ -13052,7 +12515,6 @@ export default function ProfilesClient({
 																	const focusMatch =
 																		Boolean(timelineFocusTitle) &&
 																		(normTitle(displayTitle) === normTitle(timelineFocusTitle || '') || normTitle(entry.title || '') === normTitle(timelineFocusTitle || ''));
-																	const titleClass = 'text-sm font-semibold leading-snug text-left';
 																	const isEmpSpan = entry.entryKind === 'employment' || String(entry.metadata?.kind || '') === 'employment_span';
 																	const highlightEntry = isHighlightableTimelineEntry(entry, displayTitle, displaySummary);
 																	const isMatchedDeedOrFirm =
@@ -13062,16 +12524,13 @@ export default function ProfilesClient({
 																			key={entry.id}
 																			data-timeline-focus={focusMatch ? '1' : undefined}
 																			className={
-																				focusMatch ? 'rounded-md border border-sky-500/70 bg-sky-500/15 px-2 py-1.5 ring-1 ring-sky-400/40'
-																				: current ?
-																					'rounded-md border border-app-accent/60 bg-app-accent/10 px-2 py-1.5 ring-1 ring-[#F97316]/35'
-																				: isEmpSpan ?
-																					'rounded-md border border-emerald-500/35 bg-emerald-500/8 px-2 py-1.5'
-																				: isMatchedDeedOrFirm ?
-																					'rounded border-l-2 border-app-accent/75 bg-app-accent/[0.06] px-2 py-1'
-																				:	undefined
+																				focusMatch ? 'p-tl-point--focus'
+																				: current ? 'p-tl-point--current'
+																				: isEmpSpan ? 'p-tl-point--emp'
+																				: isMatchedDeedOrFirm ? 'p-tl-point--matched'
+																				: undefined
 																			}>
-																			<div className='flex flex-wrap items-center gap-x-2 gap-y-0.5'>
+																			<div className='p-tl-point__head'>
 																				{canJump && jumpKey ?
 																					<button
 																						type='button'
@@ -13083,55 +12542,43 @@ export default function ProfilesClient({
 																							})
 																						}
 																						title={entry.linkedProfileName ? `Open profile: ${entry.linkedProfileName}` : 'Open related event profile'}
-																						className={`${titleClass} text-sky-700 underline decoration-sky-700/40 underline-offset-2 hover:text-sky-900 dark:text-sky-300 dark:decoration-sky-300/40 dark:hover:text-sky-200`}>
+																						className='p-tl-point__title-btn'>
 																						{highlightEntry ?
 																							<HighlightProfileText text={displayTitle} />
 																						:	displayTitle}
 																					</button>
-																				:	<div className={titleClass}>
+																				:	<div className='p-tl-point__title'>
 																						{highlightEntry ?
 																							<HighlightProfileText text={displayTitle} />
 																						:	displayTitle}
 																					</div>
 																				}
 																				{entry.entryKind === 'employment' ?
-																					<span className='rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-emerald-800 dark:text-emerald-200'>
-																						Employment
-																					</span>
+																					<span className='p-tl-point__tag p-tl-point__tag--emp'>Employment</span>
 																				: entry.entryKind === 'filing' ?
-																					<span className='rounded border border-amber-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-900 dark:text-amber-200'>
-																						Disclosure
-																					</span>
+																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Disclosure</span>
 																				: entry.entryKind === 'milestone' ?
-																					<span className='rounded border border-violet-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-violet-900 dark:text-violet-200'>
-																						Milestone
-																					</span>
+																					<span className='p-tl-point__tag p-tl-point__tag--milestone'>Milestone</span>
 																				:	null}
 																				{display.isResearchDrive ?
-																					<span className='rounded border border-white/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide opacity-70'>
-																						Research Drive
-																					</span>
+																					<span className='p-tl-point__tag p-tl-point__tag--rd'>Research Drive</span>
 																				:	null}
 																				{focusMatch ?
-																					<span className='rounded-full bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white'>Jumped here</span>
+																					<span className='p-tl-point__pill p-tl-point__pill--focus'>Jumped here</span>
 																				: current ?
-																					<span className='rounded-full bg-app-accent px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white'>This event</span>
+																					<span className='p-tl-point__pill p-tl-point__pill--current'>This event</span>
 																				:	null}
 																				{showInlineMeta && entry.geoLabel ?
-																					<span className='text-[11px] opacity-65'>📍 {entry.geoLabel}</span>
+																					<span className='p-tl-span__meta'>📍 {entry.geoLabel}</span>
 																				:	null}
 																				{SHOW_PROFILE_SOURCE_LINKS && showInlineMeta && entry.sourceUrl ?
-																					<a
-																						href={String(entry.sourceUrl)}
-																						target='_blank'
-																						rel='noreferrer'
-																						className='text-[11px] text-sky-600 underline dark:text-sky-300'>
+																					<a href={String(entry.sourceUrl)} target='_blank' rel='noreferrer' className='p-tl-src p-tl-src--xs'>
 																						Source ↗
 																					</a>
 																				:	null}
 																			</div>
 																			{displaySummary && displaySummary !== displayTitle ?
-																				<p className='m-0 mt-1 whitespace-pre-wrap text-xs leading-relaxed opacity-80'>
+																				<p className='p-tl-point__summary'>
 																					{highlightEntry ?
 																						<HighlightProfileText text={displaySummary.length > 900 ? `${displaySummary.slice(0, 900).trim()}…` : displaySummary} />
 																					: displaySummary.length > 900 ?
@@ -13140,9 +12587,9 @@ export default function ProfilesClient({
 																				</p>
 																			:	null}
 																			{isEmpSpan && entry.endDate ?
-																				<p className='m-0 mt-1 text-[11px] font-mono opacity-70'>Through {entry.endDate}</p>
+																				<p className='p-tl-point__through'>Through {entry.endDate}</p>
 																			: isEmpSpan && entry.metadata?.isCurrent ?
-																				<p className='m-0 mt-1 text-[11px] font-mono opacity-70'>Through Present</p>
+																				<p className='p-tl-point__through'>Through Present</p>
 																			:	null}
 																		</div>
 																	);
@@ -13167,11 +12614,9 @@ export default function ProfilesClient({
 														}
 
 														{/* Add Manual Timeline Observation */}
-														<form
-															onSubmit={(e) => void handleAddObservation(e)}
-															className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3'>
-															<h4 className='m-0 mb-2 text-xs font-semibold'>+ Add Timeline Observation</h4>
-															<div className='grid gap-2 sm:grid-cols-3'>
+														<form onSubmit={(e) => void handleAddObservation(e)} className='p-section-card'>
+															<h4 className='p-obs-form__title'>+ Add Timeline Observation</h4>
+															<div className='p-obs-form__grid'>
 																<input
 																	value={obsDate}
 																	onChange={(e) => setObsDate(e.target.value)}
@@ -13181,12 +12626,12 @@ export default function ProfilesClient({
 																		const next = formatDateDraftOnBlur(e.target.value);
 																		if (next !== e.target.value) setObsDate(next);
 																	}}
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																	className='p-input p-input--compact p-section-card__select-surface'
 																/>
 																<select
 																	value={obsAngle}
 																	onChange={(e) => setObsAngle(e.target.value)}
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'>
+																	className='p-input p-input--compact p-section-card__select-surface'>
 																	<option value='general'>General</option>
 																	<option value='civilian_health'>Civilian Health</option>
 																	<option value='defense_dod'>Defense / DoD</option>
@@ -13203,34 +12648,31 @@ export default function ProfilesClient({
 																	value={obsGeo}
 																	onChange={(e) => setObsGeo(e.target.value)}
 																	placeholder='Location (e.g. Dallas, TX)'
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																	className='p-input p-input--compact p-section-card__select-surface'
 																/>
 																<input
 																	required
 																	value={obsTitle}
 																	onChange={(e) => setObsTitle(e.target.value)}
 																	placeholder='Observation title *'
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-2'
+																	className='p-input p-input--compact p-section-card__select-surface p-field--span-2'
 																/>
 																<input
 																	value={obsUrl}
 																	onChange={(e) => setObsUrl(e.target.value)}
 																	placeholder='Source URL (optional)'
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs'
+																	className='p-input p-input--compact p-section-card__select-surface'
 																/>
 																<textarea
 																	rows={2}
 																	value={obsSummary}
 																	onChange={(e) => setObsSummary(e.target.value)}
 																	placeholder='Details / evidence / alternative angle notes…'
-																	className='rounded border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-xs sm:col-span-3'
+																	className='p-input p-input--compact p-section-card__select-surface p-field--span-3'
 																/>
 															</div>
-															<div className='mt-2 flex justify-end'>
-																<button
-																	type='submit'
-																	disabled={savingObs}
-																	className='cursor-pointer rounded border-none bg-app-accent px-3 py-1 text-xs font-semibold text-white disabled:opacity-50'>
+															<div className='p-obs-form__actions'>
+																<button type='submit' disabled={savingObs} className='p-btn p-btn--primary'>
 																	{savingObs ? 'Saving…' : 'Add to Timeline'}
 																</button>
 															</div>
@@ -13242,13 +12684,13 @@ export default function ProfilesClient({
 
 										{/* TAB 3: Profile Alignments */}
 										{profileTab === 'alignments' ?
-											<div className='space-y-2.5'>
+											<div className='p-align-list'>
 												{detail.alignments.length === 0 ?
-													<p className='text-xs opacity-70'>
+													<p className='p-muted-note'>
 														No alignment candidates recorded for this profile yet. Try clicking <strong>Sync &amp; Align All Data</strong> to scan all corpora.
 													</p>
 												:	<>
-														<p className='text-[11px] leading-relaxed opacity-70'>
+														<p className='p-tab-align-note'>
 															<strong>Accept</strong> marks a candidate as reviewed/valid; <strong>Dismiss</strong> rejects it. Name-only Research Drive hits stay as notes until
 															you confirm addresses or other facts separately — Accept does not auto-merge document fields onto the dossier.
 														</p>
@@ -13256,28 +12698,24 @@ export default function ProfilesClient({
 															const peerId = al.leftProfileId === detail.profile.id ? al.rightProfileId : al.leftProfileId;
 															const peerName = al.leftProfileId === detail.profile.id ? al.rightName : al.leftName;
 															return (
-																<div
-																	key={al.id}
-																	className='rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-3 text-xs'>
-																	<div className='flex flex-wrap items-center justify-between gap-2'>
-																		<div className='flex flex-wrap items-center gap-1.5'>
-																			<span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${CAUTION_BADGE[al.cautionTier]}`}>
+																<div key={al.id} className='p-align-card'>
+																	<div className='p-align-card__top'>
+																		<div className='p-align-card__badges'>
+																			<span className={`p-badge p-badge--upper ${CAUTION_BADGE[al.cautionTier]}`}>
 																				{al.cautionTier.replace(/_/g, ' ')}
 																			</span>
 																			<span
-																				className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-																					al.alignmentKind === 'possible_match_name_only' ?
-																						'border border-amber-500/40 bg-amber-500/15 text-amber-900 dark:text-amber-200'
-																					:	'bg-[var(--app-surface-hover)]'
+																				className={`p-badge ${
+																					al.alignmentKind === 'possible_match_name_only' ? 'p-badge--amber' : 'p-badge--neutral'
 																				}`}>
 																				{al.alignmentKind === 'possible_match_name_only' ? 'Name-only match' : al.alignmentKind.replace(/_/g, ' ')}
 																			</span>
-																			<span className='opacity-70'>score {al.score.toFixed(2)}</span>
+																			<span className='p-tab-align-peer__label'>score {al.score.toFixed(2)}</span>
 																			<span
-																				className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-																					al.status === 'confirmed' ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
-																					: al.status === 'dismissed' ? 'border border-rose-500/35 bg-rose-500/10 text-rose-800 dark:text-rose-200'
-																					: 'border border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+																				className={`p-badge p-badge--upper ${
+																					al.status === 'confirmed' ? 'p-badge--emerald'
+																					: al.status === 'dismissed' ? 'p-badge--rose'
+																					: 'p-badge--amber'
 																				}`}>
 																				{al.status === 'confirmed' ?
 																					'accepted'
@@ -13286,12 +12724,12 @@ export default function ProfilesClient({
 																				:	'needs review'}
 																			</span>
 																		</div>
-																		<div className='flex gap-1.5'>
+																		<div className='p-align-card__actions'>
 																			{(al.alignmentKind === 'same_entity_alias' || al.alignmentKind === 'shared_identifier') && peerId && peerName ?
 																				<button
 																					type='button'
 																					onClick={() => void handleMergeProfiles(detail.profile.id, peerId, detail.profile.name, peerName)}
-																					className='cursor-pointer rounded border border-app-accent/50 bg-app-accent/15 px-2 py-0.5 text-[11px] font-semibold text-app-accent'>
+																					className='p-btn p-btn--xs p-btn--accent'>
 																					Merge into this
 																				</button>
 																			:	null}
@@ -13300,7 +12738,7 @@ export default function ProfilesClient({
 																					type='button'
 																					disabled={savingAlignmentId === al.id}
 																					onClick={() => void handleTriageAlignment(al.id, 'confirmed')}
-																					className='cursor-pointer rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 disabled:opacity-50 dark:text-emerald-200'>
+																					className='p-btn p-btn--xs p-btn--emerald'>
 																					{savingAlignmentId === al.id ? 'Saving…' : 'Accept'}
 																				</button>
 																			:	null}
@@ -13309,7 +12747,7 @@ export default function ProfilesClient({
 																					type='button'
 																					disabled={savingAlignmentId === al.id}
 																					onClick={() => void handleTriageAlignment(al.id, 'dismissed')}
-																					className='cursor-pointer rounded border border-[var(--app-border)] bg-transparent px-2 py-0.5 text-[11px] opacity-75 disabled:opacity-50'>
+																					className='p-btn p-btn--xs p-btn--dismiss'>
 																					Dismiss
 																				</button>
 																			:	null}
@@ -13317,18 +12755,15 @@ export default function ProfilesClient({
 																	</div>
 
 																	{peerId && peerName ?
-																		<div className='mt-1.5'>
-																			<span className='opacity-70'>Aligned with: </span>
-																			<button
-																				type='button'
-																				onClick={() => jumpToProfile(peerId)}
-																				className='cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-app-accent underline'>
+																		<div className='p-tab-align-peer'>
+																			<span className='p-tab-align-peer__label'>Aligned with: </span>
+																			<button type='button' onClick={() => jumpToProfile(peerId)} className='p-align-card__link'>
 																				{peerName}
 																			</button>
 																		</div>
 																	:	null}
 
-																	<p className='my-1.5 leading-relaxed opacity-85'>{scrubEpsteinSourceLabels(al.rationale)}</p>
+																	<p className='p-align-card__rationale'>{scrubEpsteinSourceLabels(al.rationale)}</p>
 
 																	{al.evidence.length > 0 ?
 																		<AlignmentEvidenceList
@@ -13365,27 +12800,21 @@ export default function ProfilesClient({
 					role='menu'
 					aria-label='Selected text profile actions'
 					style={{ left: `${selectionMenu.x}px`, top: `${selectionMenu.y}px` }}
-					className='fixed z-50 w-[21rem] max-w-[calc(100vw-24px)] rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] p-2.5 text-xs text-[var(--app-text)] shadow-2xl'>
-					<div className='mb-2 flex items-start justify-between gap-2 border-b border-[var(--app-border)] pb-1.5'>
-						<div className='min-w-0'>
-							<div className='text-[10px] font-semibold uppercase tracking-wide opacity-60'>Selected text</div>
-							<div
-								className='truncate font-semibold text-app-accent'
-								title={selectionMenu.text}>
+					className='p-sel-menu'>
+					<div className='p-sel-menu__head'>
+						<div className='p-sel-menu__head-text'>
+							<div className='p-sel-menu__kicker'>Selected text</div>
+							<div className='p-sel-menu__quote' title={selectionMenu.text}>
 								“{selectionMenu.text}”
 							</div>
 						</div>
-						<button
-							type='button'
-							onClick={() => setSelectionMenu(null)}
-							className='cursor-pointer rounded border-0 bg-transparent px-1.5 py-0.5 text-xs opacity-60 hover:opacity-100'
-							aria-label='Close selection menu'>
+						<button type='button' onClick={() => setSelectionMenu(null)} className='p-btn p-btn--ghost' aria-label='Close selection menu'>
 							✕
 						</button>
 					</div>
 
 					{selectionMenu.mode === 'menu' ?
-						<div className='flex flex-col gap-1'>
+						<div className='p-sel-menu__list'>
 							<button
 								type='button'
 								onClick={() => {
@@ -13393,9 +12822,9 @@ export default function ProfilesClient({
 									setSelCreateConflict(null);
 									setSelectionMenu((prev) => (prev ? { ...prev, mode: 'create' } : null));
 								}}
-								className='flex w-full cursor-pointer items-center justify-between rounded border border-transparent px-2.5 py-1.5 text-left hover:border-app-accent/40 hover:bg-app-accent/10'>
-								<span className='font-semibold'>+ Create new profile page…</span>
-								<span className='text-[10px] opacity-65'>{TYPE_META[selCreateType]?.label}</span>
+								className='p-sel-menu__item p-sel-menu__item--accent'>
+								<span>+ Create new profile page…</span>
+								<span className='p-sel-menu__item-hint'>{TYPE_META[selCreateType]?.label}</span>
 							</button>
 
 							<button
@@ -13404,9 +12833,9 @@ export default function ProfilesClient({
 									setSelActionError(null);
 									setSelectionMenu((prev) => (prev ? { ...prev, mode: 'connect' } : null));
 								}}
-								className='flex w-full cursor-pointer items-center justify-between rounded border border-transparent px-2.5 py-1.5 text-left hover:border-sky-500/40 hover:bg-sky-500/10'>
-								<span className='font-semibold'>Connect to existing profile…</span>
-								<span className='text-[10px] opacity-65'>Add to Other names</span>
+								className='p-sel-menu__item p-sel-menu__item--sky'>
+								<span>Connect to existing profile…</span>
+								<span className='p-sel-menu__item-hint'>Add to Other names</span>
 							</button>
 
 							{detail?.profile && selectionMenu.text.toLowerCase() !== detail.profile.name.trim().toLowerCase() ?
@@ -13421,13 +12850,13 @@ export default function ProfilesClient({
 											profileType: detail.profile.profileType,
 										})
 									}
-									className='flex w-full cursor-pointer items-center justify-between rounded border border-transparent px-2.5 py-1.5 text-left hover:border-emerald-500/40 hover:bg-emerald-500/10 disabled:opacity-50'>
+									className='p-sel-menu__item p-sel-menu__item--emerald'>
 									<span>Add to this profile’s Other names</span>
-									<span className='text-[10px] opacity-65'>Alias</span>
+									<span className='p-sel-menu__item-hint'>Alias</span>
 								</button>
 							:	null}
 
-							<div className='my-0.5 border-t border-[var(--app-border)]' />
+							<div className='p-sel-menu__divider' />
 
 							<button
 								type='button'
@@ -13435,107 +12864,97 @@ export default function ProfilesClient({
 									void navigator.clipboard?.writeText(selectionMenu.text).catch(() => {});
 									setSelectionMenu(null);
 								}}
-								className='flex w-full cursor-pointer items-center justify-between rounded border border-transparent px-2.5 py-1 text-left opacity-80 hover:bg-[var(--app-bg)] hover:opacity-100'>
+								className='p-sel-menu__item p-sel-menu__item--copy'>
 								<span>Copy text</span>
 							</button>
 						</div>
 					: selectionMenu.mode === 'create' ?
-						<div className='space-y-2'>
+						<div className='p-sel-menu__form'>
 							<div>
-								<label className='mb-0.5 block text-[10px] font-semibold uppercase tracking-wide opacity-65'>Page title</label>
+								<label className='p-sel-menu__label'>Page title</label>
 								<input
 									type='text'
 									value={selCreateName}
 									onChange={(e) => setSelCreateName(e.target.value)}
 									autoFocus
-									className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs focus:border-app-accent focus:outline-none'
+									className='p-input p-input--compact p-sel-menu__input'
 								/>
 							</div>
 							<div>
-								<label className='mb-0.5 block text-[10px] font-semibold uppercase tracking-wide opacity-65'>Profile type</label>
+								<label className='p-sel-menu__label'>Profile type</label>
 								<select
 									value={selCreateType}
 									onChange={(e) => setSelCreateType(e.target.value as ProfileType)}
-									className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs focus:border-app-accent focus:outline-none'>
+									className='p-input p-input--compact p-sel-menu__input'>
 									{ALL_TYPES.map((t) => (
-										<option
-											key={t}
-											value={t}>
+										<option key={t} value={t}>
 											{TYPE_META[t].label}
 										</option>
 									))}
 								</select>
 							</div>
-							<div className='flex flex-col gap-1 text-[11px]'>
+							<div className='p-sel-menu__checks'>
 								{detail?.profile ?
-									<label className='flex cursor-pointer items-center gap-1.5'>
-										<input
-											type='checkbox'
-											checked={selCreateLinkCurrent}
-											onChange={(e) => setSelCreateLinkCurrent(e.target.checked)}
-										/>
+									<label className='p-sel-menu__check'>
+										<input type='checkbox' checked={selCreateLinkCurrent} onChange={(e) => setSelCreateLinkCurrent(e.target.checked)} />
 										<span>Link to “{detail.profile.name}”</span>
 									</label>
 								:	null}
-								<label className='flex cursor-pointer items-center gap-1.5'>
-									<input
-										type='checkbox'
-										checked={selCreateAutoResearch}
-										onChange={(e) => setSelCreateAutoResearch(e.target.checked)}
-									/>
+								<label className='p-sel-menu__check'>
+									<input type='checkbox' checked={selCreateAutoResearch} onChange={(e) => setSelCreateAutoResearch(e.target.checked)} />
 									<span>Run auto-research on new page</span>
 								</label>
 							</div>
 							{selActionError ?
-								<div className='rounded border border-red-500/40 bg-red-500/10 px-2 py-1.5 text-[11px] text-red-700 dark:text-red-300'>
+								<div className='p-sel-menu__err'>
 									<div>{selActionError}</div>
 									{selCreateConflict ?
-										<div className='mt-1.5 flex flex-wrap gap-1.5'>
+										<div className='p-sel-menu__err-btns'>
 											<button
 												type='button'
 												disabled={selActionBusy}
 												onClick={() => void handleSelectionConnectToProfile(selCreateConflict)}
-												className='cursor-pointer rounded border border-sky-500/50 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:text-sky-200'>
+												className='p-btn p-btn--xs p-btn--sky'>
 												Connect to “{selCreateConflict.name}” instead
 											</button>
 											<button
 												type='button'
 												disabled={selActionBusy}
 												onClick={() => void handleSelectionCreateProfile(false, true)}
-												className='cursor-pointer rounded border border-[var(--app-border)] px-2 py-0.5 text-[11px]'>
+												className='p-btn p-btn--xs'>
 												Create anyway
 											</button>
 										</div>
 									:	null}
 								</div>
 							:	null}
-							<div className='flex items-center justify-between gap-1.5 pt-1'>
+							<div className='p-sel-menu__footer'>
 								<button
 									type='button'
 									onClick={() => setSelectionMenu((prev) => (prev ? { ...prev, mode: 'menu' } : null))}
-									className='cursor-pointer rounded border border-[var(--app-border)] px-2 py-1 text-[11px] opacity-75 hover:opacity-100'>
+									className='p-btn p-btn--xs p-btn--dismiss'>
 									← Back
 								</button>
-								<div className='flex items-center gap-1.5'>
+								<div className='p-sel-menu__footer-right'>
 									<button
 										type='button'
 										disabled={selActionBusy}
 										onClick={() => void handleSelectionCreateProfile(false)}
-										className='cursor-pointer rounded border border-app-accent/50 bg-app-accent/15 px-2.5 py-1 text-[11px] font-semibold text-[#9a3412] hover:bg-app-accent/25 disabled:opacity-50 dark:text-orange-200'>
+										className='p-btn p-btn--xs p-btn--accent'>
 										{selActionBusy ? 'Creating…' : 'Create & Stay'}
 									</button>
 									<button
 										type='button'
 										disabled={selActionBusy}
 										onClick={() => void handleSelectionCreateProfile(true)}
-										className='cursor-pointer rounded border border-app-accent bg-app-accent px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50'>
+										className='p-btn p-btn--xs p-btn--primary'>
 										Create & Open
 									</button>
 								</div>
 							</div>
 						</div>
-					:	<div className='space-y-2'>
-							<div className='rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-900 dark:text-sky-200'>
+					:	<div className='p-sel-menu__form'>
+							<div className='p-sel-menu__info'>
 								Saves <strong>“{selectionMenu.text}”</strong> into the chosen profile’s <strong>Other names</strong> so it auto-matches later.
 							</div>
 							<div>
@@ -13545,32 +12964,28 @@ export default function ProfilesClient({
 									onChange={(e) => setSelConnectQuery(e.target.value)}
 									placeholder='Search existing profile by name, alias, slug…'
 									autoFocus
-									className='w-full rounded border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1 text-xs focus:border-app-accent focus:outline-none'
+									className='p-input p-input--compact p-sel-menu__input'
 								/>
 							</div>
 							{detail?.profile ?
-								<label className='flex cursor-pointer items-center gap-1.5 text-[11px]'>
-									<input
-										type='checkbox'
-										checked={selConnectLinkCurrent}
-										onChange={(e) => setSelConnectLinkCurrent(e.target.checked)}
-									/>
+								<label className='p-sel-menu__check'>
+									<input type='checkbox' checked={selConnectLinkCurrent} onChange={(e) => setSelConnectLinkCurrent(e.target.checked)} />
 									<span>Also link to “{detail.profile.name}”</span>
 								</label>
 							:	null}
 							{selActionError ?
-								<div className='rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-700 dark:text-red-300'>{selActionError}</div>
+								<div className='p-sel-menu__err'>{selActionError}</div>
 							:	null}
-							<div className='max-h-52 space-y-1 overflow-y-auto rounded border border-[var(--app-border)] bg-[var(--app-bg)] p-1'>
+							<div className='p-sel-menu__hits'>
 								{selConnectLoading ?
-									<div className='px-2 py-2 text-center text-[11px] opacity-65'>Searching profiles…</div>
+									<div className='p-sel-menu__hits-empty'>Searching profiles…</div>
 								: selConnectHits.length === 0 ?
-									<div className='px-2 py-2 text-center text-[11px] opacity-65'>
+									<div className='p-sel-menu__hits-empty'>
 										No matching profiles found. Try another search or{' '}
 										<button
 											type='button'
 											onClick={() => setSelectionMenu((prev) => (prev ? { ...prev, mode: 'create' } : null))}
-											className='cursor-pointer border-0 bg-transparent p-0 font-semibold text-app-accent underline'>
+											className='p-align-card__link'>
 											create a new page
 										</button>
 										.
@@ -13583,28 +12998,25 @@ export default function ProfilesClient({
 												type='button'
 												disabled={selActionBusy}
 												onClick={() => void handleSelectionConnectToProfile(hit)}
-												className='flex w-full cursor-pointer items-start justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-app-accent/15 disabled:opacity-50'>
-												<div className='min-w-0'>
-													<div className='truncate text-xs font-semibold'>{hit.name}</div>
-													<div className='truncate text-[10px] opacity-65'>{hit.slug}</div>
+												className='p-sel-menu__hit-btn'>
+												<div className='p-sel-menu__hit-text'>
+													<div className='p-sel-menu__hit-name'>{hit.name}</div>
+													<div className='p-sel-menu__hit-slug'>{hit.slug}</div>
 												</div>
-												<span className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-semibold ${tm?.badge || ''}`}>{tm?.label || hit.profileType}</span>
+												<span className={`p-badge ${tm?.badge || ''}`}>{tm?.label || hit.profileType}</span>
 											</button>
 										);
 									})
 								}
 							</div>
-							<div className='flex items-center justify-between pt-0.5'>
+							<div className='p-sel-menu__footer'>
 								<button
 									type='button'
 									onClick={() => setSelectionMenu((prev) => (prev ? { ...prev, mode: 'menu' } : null))}
-									className='cursor-pointer rounded border border-[var(--app-border)] px-2 py-1 text-[11px] opacity-75 hover:opacity-100'>
+									className='p-btn p-btn--xs p-btn--dismiss'>
 									← Back
 								</button>
-								<button
-									type='button'
-									onClick={() => setSelectionMenu(null)}
-									className='cursor-pointer rounded border border-[var(--app-border)] px-2 py-1 text-[11px] opacity-75 hover:opacity-100'>
+								<button type='button' onClick={() => setSelectionMenu(null)} className='p-btn p-btn--xs p-btn--dismiss'>
 									Cancel
 								</button>
 							</div>

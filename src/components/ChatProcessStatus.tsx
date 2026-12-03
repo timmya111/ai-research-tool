@@ -135,27 +135,29 @@ export default function ChatProcessStatus({ state }: { state: ChatProcessState }
 
 	return (
 		<div className="chat-term-process" role="status" aria-live="polite">
-			<pre className="chat-term-process-head m-0 whitespace-pre-wrap">
+			<pre className="chat-term-process-head">
 				{`${spin} ${icon} ${state.label}`}
 				{state.model ? `  [${state.model}]` : ''}
 				{`  ·  ${elapsed}`}
 			</pre>
 			{state.detail ? (
-				<p className="chat-term-process-detail m-0 mt-1">{state.detail}</p>
+				<p className="chat-term-process-detail">{state.detail}</p>
 			) : null}
 			{recentSteps.length > 0 ? (
-				<ul className="chat-term-process-steps m-0 mt-2 list-none space-y-0.5 p-0">
+				<ul className="chat-term-process-steps">
 					{recentSteps.map((step) => (
 						<li key={step.id} className="chat-term-process-step">
 							<span aria-hidden>{step.icon}</span>
 							<span>{step.label}</span>
-							{step.detail ? <span className="opacity-60"> · {step.detail}</span> : null}
+							{step.detail ? (
+								<span className="chat-term-process-step__detail"> · {step.detail}</span>
+							) : null}
 						</li>
 					))}
 				</ul>
 			) : null}
 			{state.partialAnswer ? (
-				<pre className="chat-term-process-partial mt-2 max-h-40 overflow-auto whitespace-pre-wrap">
+				<pre className="chat-term-process-partial">
 					{state.partialAnswer}
 					<span className="chat-term-process-caret" aria-hidden>
 						{' '}
@@ -163,7 +165,7 @@ export default function ChatProcessStatus({ state }: { state: ChatProcessState }
 					</span>
 				</pre>
 			) : (
-				<pre className="chat-term-process-bar m-0 mt-2 overflow-hidden whitespace-pre">
+				<pre className="chat-term-process-bar">
 					{`[${'='.repeat((frame % 12) + 1)}${' '.repeat(12 - (frame % 12))}]`}
 				</pre>
 			)}

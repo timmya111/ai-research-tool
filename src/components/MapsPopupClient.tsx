@@ -32,16 +32,16 @@ export default function MapsPopupClient() {
 
 	if (!query) {
 		return (
-			<main className='flex min-h-dvh items-center justify-center bg-[var(--app-bg)] p-6 text-sm text-[var(--app-fg)]'>
-				<p className='opacity-80'>Missing place query. Close this window and open Maps from a profile again.</p>
+			<main className='maps-popup-fallback'>
+				<p className='maps-popup-fallback__text'>Missing place query. Close this window and open Maps from a profile again.</p>
 			</main>
 		);
 	}
 
 	return (
-		<div className='flex h-dvh flex-col overflow-hidden bg-[var(--app-bg)] text-[var(--app-fg)]'>
-			<header className='flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--app-border)] px-3 py-2 text-xs'>
-				<div className='min-w-0 truncate font-semibold' title={query}>
+		<div className='maps-popup'>
+			<header className='maps-popup__header'>
+				<div className='maps-popup__query' title={query}>
 					🗺️ {query}
 				</div>
 				{fullMapsUrl ?
@@ -49,7 +49,7 @@ export default function MapsPopupClient() {
 						href={fullMapsUrl}
 						target='_blank'
 						rel='noopener noreferrer'
-						className='shrink-0 rounded border border-sky-500/40 bg-sky-500/15 px-2 py-1 font-semibold text-sky-800 hover:bg-sky-500/25 dark:text-sky-200'>
+						className='maps-popup__open-link'>
 						Open full Google Maps ↗
 					</a>
 				:	null}
@@ -59,7 +59,7 @@ export default function MapsPopupClient() {
 					key={embedUrl}
 					title={`Map: ${query}`}
 					src={embedUrl}
-					className='min-h-0 w-full flex-1 border-0'
+					className='maps-popup__frame'
 					loading='eager'
 					referrerPolicy='no-referrer-when-downgrade'
 				/>

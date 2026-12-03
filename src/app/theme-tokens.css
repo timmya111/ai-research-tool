@@ -1,171 +1,188 @@
 /*
-  Single source of truth for app colors / chrome tokens.
-  Change values here — uiTheme + chrome components consume via Tailwind `app-*` / `term-*` utilities.
+  Single source of truth for app typography, colors, spacing, and chrome tokens.
+  Adjust any font size, color, border, or spacing token here — all stylesheets consume these variables.
 */
 
-@layer base {
-	:root,
-	html.dark {
-		/* ── Fonts ── */
-		--font-app: 'SUSE Mono', ui-monospace, monospace;
-		--font-summary: 'Noto Sans Mono', ui-monospace, monospace;
-		/* Profiles detail Font picker optics (overridden inline per face). */
-		--font-profile-detail: var(--font-app);
-		--font-detail-scale: 1;
-		--font-detail-size: 15.5px;
-		--font-detail-tracking: 0em;
-
-		/* ── Shell (deep navy) ── */
-		--app-bg: #050a1c;
-		--app-bg-deep: #040812;
-		--app-fg: #e8eeff;
-		--app-fg-soft: #c5d4ff;
-		--app-surface: #0a1228;
-		--app-surface-hover: #121c38;
-		--app-panel: #000000;
-		--app-summary-panel: #0b1220;
-		--app-border: rgba(59, 130, 246, 0.4);
-		--app-border-strong: rgba(30, 58, 138, 0.5);
-		--app-border-soft: rgba(59, 130, 246, 0.35);
-		--app-muted: #a8b4cc;
-		--app-muted-2: #6b8499;
-		--app-chat-user: rgba(249, 115, 22, 0.26);
-		--app-chat-assistant: rgba(232, 238, 255, 0.08);
-		--app-ask-bar-bg: rgba(5, 10, 28, 0.96);
-		--app-ask-bar-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
-
-		/* ── Controls (shared fill used by buttons / inputs / chips) ── */
-		--app-control-bg: lab(5 4.06 -17.11 / 0.55);
-		--app-control-bg-hover: lab(5 4.06 -17.11 / 0.75);
-		--app-control-bg-soft: lab(5 4.06 -17.11 / 0.45);
-		--app-control-bg-faint: lab(5 4.06 -17.11 / 0.35);
-		--app-control-bg-row: lab(5 4.06 -17.11 / 0.62);
-		--app-control-bg-row-hover: lab(5 4.06 -17.11 / 0.72);
-		--app-control-border: rgba(59, 130, 246, 0.4);
-		--app-control-border-strong: lab(5 4.06 -17.11 / 0.8);
-		--app-input-placeholder: rgba(232, 238, 255, 0.5);
-
-		/* ── Accent (orange CTA / rails) ── */
-		--app-accent: #f97316;
-		--app-accent-fg: #ffffff;
-		--app-accent-soft: rgba(249, 115, 22, 0.15);
-		--app-accent-soft-2: rgba(249, 115, 22, 0.25);
-		--app-accent-border: rgba(249, 115, 22, 0.5);
-		--app-accent-border-strong: rgba(249, 115, 22, 0.45);
-		--app-accent-rail: #ff5f00;
-		--app-accent-rail-2: #ff6a00;
-		--app-accent-chip-fg: #ffedd5;
-		--app-accent-warm: #fdba74;
-		--app-accent-active-row: lab(32 45.99 -92.35 / 0.85);
-		--app-mark-entity: #ff8c00;
-
-		/* ── Status (Ollama bar) ── */
-		--app-status-sky-border: rgba(56, 189, 248, 0.5);
-		--app-status-sky-bg: rgba(14, 165, 233, 0.15);
-		--app-status-sky-fg: #f0f9ff;
-		--app-status-sky-muted: #e0f2fe;
-		--app-status-sky-dot: #7dd3fc;
-		--app-status-emerald-border: rgba(52, 211, 153, 0.45);
-		--app-status-emerald-bg: rgba(16, 185, 129, 0.15);
-		--app-status-emerald-fg: #ecfdf5;
-		--app-status-emerald-muted: #d1fae5;
-		--app-status-emerald-dot: #6ee7b7;
-		--app-status-amber-border: rgba(251, 191, 36, 0.5);
-		--app-status-amber-bg: rgba(245, 158, 11, 0.15);
-		--app-status-amber-fg: #fffbeb;
-		--app-status-amber-muted: #fef3c7;
-		--app-status-amber-dot: #fcd34d;
-
-		/* ── Chat terminal ── */
-		--term-bg: #02080f;
-		--term-bg-elev: #061018;
-		--term-line: rgba(94, 234, 212, 0.22);
-		--term-line-soft: rgba(94, 234, 212, 0.14);
-		--term-line-strong: rgba(94, 234, 212, 0.45);
-		--term-fg: #d5dee8;
-		--term-muted: #7a8fa3;
-		--term-user: var(--chat-term-user-color, #f0b27a);
-		--term-asst: #2dd4bf;
-		--term-sys: #7dd3fc;
-		--term-mint: #99f6e4;
-		--term-titlebar-top: #0a1628;
-		--term-titlebar-bot: #07101c;
-		--term-dot: #34d399;
-		--term-font: var(--chat-term-font, var(--font-app));
-		--term-font-weight: var(--chat-term-font-weight, 300);
-		--term-font-size: 13px;
-		--term-line-height: 1.5;
-
-		color-scheme: dark;
-	}
-}
-
-/* Tailwind v4 color utilities: bg-app-bg, text-app-fg, border-app-border, … */
-@theme inline {
-	--font-sans: var(--font-app);
+:root,
+html.dark {
+	/* ── Font families ── */
+	--font-app: 'SUSE Mono', ui-monospace, monospace;
+	--font-summary: 'Noto Sans Mono', ui-monospace, monospace;
 	--font-mono: var(--font-app);
+	--font-sans: var(--font-app);
 
-	--color-app-bg: var(--app-bg);
-	--color-app-bg-deep: var(--app-bg-deep);
-	--color-app-fg: var(--app-fg);
-	--color-app-fg-soft: var(--app-fg-soft);
-	--color-app-surface: var(--app-surface);
-	--color-app-surface-hover: var(--app-surface-hover);
-	--color-app-panel: var(--app-panel);
-	--color-app-summary-panel: var(--app-summary-panel);
-	--color-app-border: var(--app-border);
-	--color-app-border-strong: var(--app-border-strong);
-	--color-app-border-soft: var(--app-border-soft);
-	--color-app-muted: var(--app-muted);
-	--color-app-muted-2: var(--app-muted-2);
+	/* Profiles detail Font picker optics (scaled per-face via --font-detail-scale). */
+	--font-profile-detail: var(--font-app);
+	--font-detail-scale: 1;
+	--font-detail-tracking: 0em;
 
-	--color-app-control-bg: var(--app-control-bg);
-	--color-app-control-bg-hover: var(--app-control-bg-hover);
-	--color-app-control-bg-soft: var(--app-control-bg-soft);
-	--color-app-control-bg-faint: var(--app-control-bg-faint);
-	--color-app-control-bg-row: var(--app-control-bg-row);
-	--color-app-control-bg-row-hover: var(--app-control-bg-row-hover);
-	--color-app-control-border: var(--app-control-border);
-	--color-app-control-border-strong: var(--app-control-border-strong);
-	--color-app-input-placeholder: var(--app-input-placeholder);
+	/* ── Font sizes (edit here to scale typography across the app) ── */
+	--text-2xs: 10px;
+	--text-xs: 11px;
+	--text-sm: 12px;
+	--text-chrome: 13px;
+	--text-base: 14.5px;
+	--text-md: 15px;
+	--text-lg: 18px;
+	--text-xl: 22px;
+	--text-h2: 24px;
 
-	--color-app-accent: var(--app-accent);
-	--color-app-accent-fg: var(--app-accent-fg);
-	--color-app-accent-soft: var(--app-accent-soft);
-	--color-app-accent-soft-2: var(--app-accent-soft-2);
-	--color-app-accent-border: var(--app-accent-border);
-	--color-app-accent-border-strong: var(--app-accent-border-strong);
-	--color-app-accent-rail: var(--app-accent-rail);
-	--color-app-accent-rail-2: var(--app-accent-rail-2);
-	--color-app-accent-chip-fg: var(--app-accent-chip-fg);
-	--color-app-accent-warm: var(--app-accent-warm);
-	--color-app-accent-active-row: var(--app-accent-active-row);
-	--color-app-mark-entity: var(--app-mark-entity);
+	/* Context-specific body sizes */
+	--text-profiles-base: var(--text-base);
+	--text-detail-base: 15.5px;
+	--font-detail-size: calc(var(--text-detail-base) * var(--font-detail-scale, 1));
+	--text-summary-base: 16.5px;
+	--text-summary-size: calc(var(--text-summary-base) * var(--font-detail-scale, 1));
+	--text-dashboard: 13px;
+	--text-dashboard-ascii: 14px;
+	--text-status-bar: 12px;
 
-	--color-app-status-sky-border: var(--app-status-sky-border);
-	--color-app-status-sky-bg: var(--app-status-sky-bg);
-	--color-app-status-sky-fg: var(--app-status-sky-fg);
-	--color-app-status-sky-muted: var(--app-status-sky-muted);
-	--color-app-status-sky-dot: var(--app-status-sky-dot);
-	--color-app-status-emerald-border: var(--app-status-emerald-border);
-	--color-app-status-emerald-bg: var(--app-status-emerald-bg);
-	--color-app-status-emerald-fg: var(--app-status-emerald-fg);
-	--color-app-status-emerald-muted: var(--app-status-emerald-muted);
-	--color-app-status-emerald-dot: var(--app-status-emerald-dot);
-	--color-app-status-amber-border: var(--app-status-amber-border);
-	--color-app-status-amber-bg: var(--app-status-amber-bg);
-	--color-app-status-amber-fg: var(--app-status-amber-fg);
-	--color-app-status-amber-muted: var(--app-status-amber-muted);
-	--color-app-status-amber-dot: var(--app-status-amber-dot);
+	/* ── Line heights ── */
+	--leading-none: 1;
+	--leading-tight: 1.25;
+	--leading-snug: 1.375;
+	--leading-normal: 1.45;
+	--leading-relaxed: 1.6;
 
-	--color-term-bg: var(--term-bg);
-	--color-term-bg-elev: var(--term-bg-elev);
-	--color-term-fg: var(--term-fg);
-	--color-term-muted: var(--term-muted);
-	--color-term-user: var(--term-user);
-	--color-term-asst: var(--term-asst);
-	--color-term-sys: var(--term-sys);
-	--color-term-mint: var(--term-mint);
-	--color-term-line: var(--term-line);
-	--color-term-line-strong: var(--term-line-strong);
+	/* ── Radii ── */
+	--radius-sm: 4px;
+	--radius-md: 6px;
+	--radius-lg: 8px;
+	--radius-full: 9999px;
+
+	/* ── Shell (deep navy) ── */
+	--app-bg: #050a1c;
+	--app-bg-deep: #040812;
+	--app-fg: #e8eeff;
+	--app-fg-soft: #c5d4ff;
+	--app-surface: #0a1228;
+	--app-surface-hover: #121c38;
+	--app-panel: #000000;
+	--app-summary-panel: #0b1220;
+	--app-border: rgba(59, 130, 246, 0.4);
+	--app-border-strong: rgba(30, 58, 138, 0.5);
+	--app-border-soft: rgba(59, 130, 246, 0.35);
+	--app-border-subtle: rgba(255, 255, 255, 0.1);
+	--app-muted: #a8b4cc;
+	--app-muted-2: #6b8499;
+	--app-chat-user: rgba(249, 115, 22, 0.26);
+	--app-chat-assistant: rgba(232, 238, 255, 0.08);
+	--app-ask-bar-bg: rgba(5, 10, 28, 0.96);
+	--app-ask-bar-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
+
+	/* ── Controls (shared fill used by buttons / inputs / chips) ── */
+	--app-control-bg: lab(5 4.06 -17.11 / 0.55);
+	--app-control-bg-hover: lab(5 4.06 -17.11 / 0.75);
+	--app-control-bg-soft: lab(5 4.06 -17.11 / 0.45);
+	--app-control-bg-faint: lab(5 4.06 -17.11 / 0.35);
+	--app-control-bg-row: lab(5 4.06 -17.11 / 0.62);
+	--app-control-bg-row-hover: lab(5 4.06 -17.11 / 0.72);
+	--app-control-border: rgba(59, 130, 246, 0.4);
+	--app-control-border-strong: lab(5 4.06 -17.11 / 0.8);
+	--app-input-placeholder: rgba(232, 238, 255, 0.5);
+
+	/* ── Accent (orange CTA / rails) ── */
+	--app-accent: #f97316;
+	--app-accent-fg: #ffffff;
+	--app-accent-soft: rgba(249, 115, 22, 0.15);
+	--app-accent-soft-2: rgba(249, 115, 22, 0.25);
+	--app-accent-border: rgba(249, 115, 22, 0.5);
+	--app-accent-border-strong: rgba(249, 115, 22, 0.45);
+	--app-accent-rail: #f97316;
+	--app-accent-rail-2: #f97316;
+	--app-accent-chip-fg: #ffedd5;
+	--app-accent-warm: #f97316;
+	--app-accent-active-row: lab(32 45.99 -92.35 / 0.85);
+	--app-mark-entity: #f97316;
+
+	/* ── Semantic tone palette (dark UI) ── */
+	--tone-emerald-fg: #d1fae5;
+	--tone-emerald-strong: #6ee7b7;
+	--tone-emerald-bg: rgba(16, 185, 129, 0.15);
+	--tone-emerald-border: rgba(16, 185, 129, 0.4);
+
+	--tone-sky-fg: #bae6fd;
+	--tone-sky-strong: #7dd3fc;
+	--tone-sky-bg: rgba(14, 165, 233, 0.15);
+	--tone-sky-border: rgba(14, 165, 233, 0.4);
+
+	--tone-amber-fg: #fef3c7;
+	--tone-amber-strong: #fcd34d;
+	--tone-amber-bg: rgba(245, 158, 11, 0.14);
+	--tone-amber-border: rgba(245, 158, 11, 0.4);
+
+	--tone-rose-fg: #fecdd3;
+	--tone-rose-strong: #fda4af;
+	--tone-rose-bg: rgba(244, 63, 94, 0.14);
+	--tone-rose-border: rgba(244, 63, 94, 0.4);
+
+	--tone-violet-fg: #ddd6fe;
+	--tone-violet-strong: #c4b5fd;
+	--tone-violet-bg: rgba(139, 92, 246, 0.16);
+	--tone-violet-border: rgba(139, 92, 246, 0.4);
+
+	--tone-indigo-fg: #c7d2fe;
+	--tone-indigo-bg: rgba(99, 102, 241, 0.16);
+	--tone-indigo-border: rgba(99, 102, 241, 0.4);
+
+	--tone-teal-fg: #ccfbf1;
+	--tone-teal-bg: rgba(20, 184, 166, 0.16);
+	--tone-teal-border: rgba(20, 184, 166, 0.4);
+
+	--tone-cyan-fg: #cffafe;
+	--tone-cyan-bg: rgba(6, 182, 212, 0.16);
+	--tone-cyan-border: rgba(6, 182, 212, 0.4);
+
+	--tone-fuchsia-fg: #f5d0fe;
+	--tone-fuchsia-bg: rgba(217, 70, 239, 0.15);
+	--tone-fuchsia-border: rgba(217, 70, 239, 0.4);
+
+	--tone-lime-fg: #ecfccb;
+	--tone-lime-bg: rgba(132, 204, 22, 0.15);
+	--tone-lime-border: rgba(132, 204, 22, 0.4);
+
+	--tone-zinc-fg: #d4d4d8;
+	--tone-zinc-bg: rgba(113, 113, 122, 0.2);
+	--tone-zinc-border: rgba(113, 113, 122, 0.4);
+
+	/* ── Status (Ollama bar) ── */
+	--app-status-sky-border: rgba(56, 189, 248, 0.5);
+	--app-status-sky-bg: rgba(14, 165, 233, 0.15);
+	--app-status-sky-fg: #f0f9ff;
+	--app-status-sky-muted: #e0f2fe;
+	--app-status-sky-dot: #7dd3fc;
+
+	--app-status-emerald-border: rgba(52, 211, 153, 0.45);
+	--app-status-emerald-bg: rgba(16, 185, 129, 0.15);
+	--app-status-emerald-fg: #ecfdf5;
+	--app-status-emerald-muted: #d1fae5;
+	--app-status-emerald-dot: #6ee7b7;
+
+	--app-status-amber-border: rgba(251, 191, 36, 0.5);
+	--app-status-amber-bg: rgba(245, 158, 11, 0.15);
+	--app-status-amber-fg: #fffbeb;
+	--app-status-amber-muted: #fef3c7;
+	--app-status-amber-dot: #fcd34d;
+
+	/* ── Chat terminal ── */
+	--term-bg: #02080f;
+	--term-bg-elev: #061018;
+	--term-line: rgba(94, 234, 212, 0.22);
+	--term-line-soft: rgba(94, 234, 212, 0.14);
+	--term-line-strong: rgba(94, 234, 212, 0.45);
+	--term-fg: #d5dee8;
+	--term-muted: #7a8fa3;
+	--term-user: var(--chat-term-user-color, #f0b27a);
+	--term-asst: #2dd4bf;
+	--term-sys: #7dd3fc;
+	--term-mint: #99f6e4;
+	--term-titlebar-top: #0a1628;
+	--term-titlebar-bot: #07101c;
+	--term-dot: #34d399;
+	--term-font: var(--chat-term-font, var(--font-app));
+	--term-font-weight: var(--chat-term-font-weight, 300);
+	--term-font-size: 13px;
+	--term-line-height: 1.5;
+
+	color-scheme: dark;
 }

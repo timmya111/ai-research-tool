@@ -91,7 +91,7 @@ export function colorizeTerminalPlain(text: string, keyOffset = 0): ReactNode[] 
 export function TerminalPlain({ text }: { text: string }) {
 	const lines = String(text || '').split('\n');
 	return (
-		<span className="chat-term-plain whitespace-pre-wrap">
+		<span className="chat-term-plain">
 			{lines.map((line, i) => (
 				<Fragment key={i}>
 					{colorizeTerminalPlain(line, i * 100)}

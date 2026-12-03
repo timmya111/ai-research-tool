@@ -258,17 +258,15 @@ function paintFontVars(el: HTMLElement, id: string, stack: string, opts?: { deta
 	el.style.setProperty('--font-sans', stack);
 	el.style.setProperty('--font-summary', stack);
 	el.style.setProperty('--font-profile-detail', stack);
-	el.style.fontFamily = stack;
 	if (opts?.detailOptics) {
 		const preset = appFontPreset(id);
 		const scale = typeof preset.detailSizeScale === 'number' && preset.detailSizeScale > 0 ? preset.detailSizeScale : 1;
 		const tracking = preset.detailLetterSpacing || '0em';
-		const sizePx = PROFILE_DETAIL_FONT_BASE_PX * scale;
 		el.style.setProperty('--font-detail-scale', String(scale));
-		el.style.setProperty('--font-detail-size', `${sizePx}px`);
 		el.style.setProperty('--font-detail-tracking', tracking);
-		el.style.fontSize = `${sizePx}px`;
-		el.style.letterSpacing = tracking;
+		el.style.removeProperty('--font-detail-size');
+		el.style.removeProperty('font-size');
+		el.style.removeProperty('letter-spacing');
 	}
 }
 

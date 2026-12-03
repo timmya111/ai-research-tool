@@ -9,7 +9,7 @@ import {
 	loadAppFontId,
 	loadProfileDetailFontId,
 } from '@/lib/research/appFonts';
-import { TOP_CHROME_BTN } from '@/lib/research/uiTheme';
+import { CONTROL_INPUT, TOP_CHROME_BTN } from '@/lib/research/uiTheme';
 
 type AppFontPickerProps = {
 	/** Compact select for top chrome; `panel` for chat options. */
@@ -60,13 +60,13 @@ export default function AppFontPicker({
 
 	if (variant === 'panel') {
 		return (
-			<label className={`flex flex-wrap items-center gap-2 text-[12px] text-term-fg ${className}`.trim()}>
-				<span className='text-app-muted-2'>{scope === 'profile-detail' ? 'detail face' : 'app face'}</span>
+			<label className={`font-picker-panel ${className}`.trim()}>
+				<span className='font-picker-panel__label'>{scope === 'profile-detail' ? 'detail face' : 'app face'}</span>
 				<select
 					value={ready ? fontId : DEFAULT_APP_FONT_ID}
 					onChange={(e) => onChange(e.target.value)}
 					aria-label={ariaLabel}
-					className='min-w-[200px] rounded-md border border-app-control-border bg-app-control-bg px-2 py-1 font-mono text-[12px] text-app-fg'>
+					className={`${CONTROL_INPUT} font-picker-panel__select`}>
 					{APP_FONT_PRESETS.map((p) => (
 						<option key={p.id} value={p.id}>
 							{p.label}
@@ -78,17 +78,15 @@ export default function AppFontPicker({
 	}
 
 	return (
-		<label
-			className={`inline-flex h-8 max-w-[20rem] shrink-0 items-center gap-1.5 ${TOP_CHROME_BTN} ${className}`.trim()}
-			title={title}>
-			<span className='hidden text-[10px] uppercase tracking-wide opacity-70 sm:inline'>Font</span>
+		<label className={`${TOP_CHROME_BTN} font-picker-chrome ${className}`.trim()} title={title}>
+			<span className='font-picker-chrome__label'>Font</span>
 			<select
 				value={ready ? fontId : DEFAULT_APP_FONT_ID}
 				onChange={(e) => onChange(e.target.value)}
 				aria-label={ariaLabel}
-				className='max-w-[17rem] cursor-pointer border-0 bg-transparent py-0 text-[12px] text-app-fg outline-none'>
+				className='font-picker-chrome__select'>
 				{APP_FONT_PRESETS.map((p) => (
-					<option key={p.id} value={p.id} className='bg-app-surface text-app-fg'>
+					<option key={p.id} value={p.id} className='font-picker-chrome__option'>
 						{p.label}
 					</option>
 				))}

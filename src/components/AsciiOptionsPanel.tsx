@@ -6,7 +6,7 @@ import {
 	CHAT_FONT_PRESETS,
 	type ChatFontSelection,
 } from '@/lib/research/chatFonts';
-import { CONTROL_BTN, CONTROL_INPUT, PANEL_DIVIDER } from '@/lib/research/uiTheme';
+import { CONTROL_BTN, CONTROL_INPUT } from '@/lib/research/uiTheme';
 
 type AsciiOptionsPanelProps = {
 	persistChat: boolean;
@@ -84,13 +84,13 @@ function AsciiToggle({
 					e.preventDefault();
 				}
 			}}
-			className={`flex w-full cursor-pointer items-baseline gap-2 border-0 px-1.5 py-0.5 text-left font-mono text-[12px] text-term-fg disabled:cursor-not-allowed disabled:opacity-40 ${
-				selected ? 'bg-[#3b82f6]/30 text-app-fg' : 'bg-transparent'
-			}`}
+			className={`ascii-options__toggle${selected ? ' ascii-options__toggle--selected' : ''}`}
 		>
-			<span className={checked ? 'text-[#86efac]' : 'text-app-muted-2'}>{mark}</span>
-			<span className="text-app-fg">{label}</span>
-			{hint ? <span className="truncate text-[11px] text-app-muted-2">· {hint}</span> : null}
+			<span className={`ascii-options__mark${checked ? ' ascii-options__mark--checked' : ''}`}>
+				{mark}
+			</span>
+			<span className="ascii-options__label">{label}</span>
+			{hint ? <span className="ascii-options__hint">· {hint}</span> : null}
 		</button>
 	);
 }
@@ -288,15 +288,15 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 			aria-activedescendant={optionIds[selectedIndex] ? `opt-${optionIds[selectedIndex]}` : undefined}
 			onKeyDown={onKeyDown}
 			onKeyUp={onKeyUp}
-			className="overflow-visible font-mono text-[12px] leading-relaxed outline-none focus-visible:ring-1 focus-visible:ring-[#2dd4bf]/35"
+			className="ascii-options"
 		>
-			<pre className={`m-0 border-b px-0 py-2 text-app-muted-2 ${PANEL_DIVIDER}`}>
+			<pre className="ascii-options__banner">
 {`┌─ options ─────────────────────────────────────────
 │  ↑↓ select · Enter/Space toggle · / for slash cmds
 └───────────────────────────────────────────────────`}
 			</pre>
-			<div className="space-y-0.5 px-0 py-2">
-				<p className="m-0 text-[10px] uppercase tracking-wide text-app-muted-2">knowledge</p>
+			<div className="ascii-options__group">
+				<p className="ascii-options__heading">knowledge</p>
 				<div id="opt-persistChat" ref={bindRef('persistChat')}>
 					<AsciiToggle
 						checked={persistChat}
@@ -331,14 +331,14 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 					/>
 				</div>
 			</div>
-			<div className={`space-y-1 border-t px-0 py-2 ${PANEL_DIVIDER}`}>
-				<p className="m-0 text-[10px] uppercase tracking-wide text-app-muted-2">app ui font</p>
+			<div className="ascii-options__group ascii-options__group--bordered">
+				<p className="ascii-options__heading">app ui font</p>
 				<AppFontPicker variant="panel" />
 			</div>
-			<div className={`space-y-1 border-t px-0 py-2 ${PANEL_DIVIDER}`}>
-				<p className="m-0 text-[10px] uppercase tracking-wide text-app-muted-2">chat font</p>
-				<label className="flex flex-wrap items-center gap-2 text-[12px] text-term-fg">
-					<span className="text-app-muted-2">face</span>
+			<div className="ascii-options__group ascii-options__group--bordered">
+				<p className="ascii-options__heading">chat font</p>
+				<label className="ascii-options__field">
+					<span className="ascii-options__field-label">face</span>
 					<select
 						value={chatFont.presetId}
 						onChange={(e) =>
@@ -347,7 +347,7 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 								presetId: e.target.value,
 							})
 						}
-						className={`min-w-[200px] px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
+						className={`ascii-options__select ${CONTROL_INPUT}`}
 					>
 						{CHAT_FONT_PRESETS.map((p) => (
 							<option key={p.id} value={p.id}>
@@ -358,8 +358,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 					</select>
 				</label>
 				{chatFont.presetId === 'custom' ? (
-					<label className="flex w-full flex-wrap items-center gap-2 text-[12px] text-term-fg">
-						<span className="text-app-muted-2">family</span>
+					<label className="ascii-options__field ascii-options__field--full">
+						<span className="ascii-options__field-label">family</span>
 						<input
 							type="text"
 							value={chatFont.customFamily}
@@ -371,12 +371,12 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 									customFamily: e.target.value,
 								})
 							}
-							className={`min-w-[200px] flex-1 px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
+							className={`ascii-options__input ${CONTROL_INPUT}`}
 						/>
 					</label>
 				) : null}
-				<label className="flex flex-wrap items-center gap-2 text-[12px] text-term-fg">
-					<span className="text-app-muted-2">your color</span>
+				<label className="ascii-options__field">
+					<span className="ascii-options__field-label">your color</span>
 					<input
 						type="color"
 						value={/^#[0-9a-fA-F]{6}$/.test(chatFont.userColor) ? chatFont.userColor : '#f0b27a'}
@@ -386,7 +386,7 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 								userColor: e.target.value,
 							})
 						}
-						className="h-7 w-10 cursor-pointer border border-[#2dd4bf]/30 bg-transparent p-0"
+						className="ascii-options__color"
 						title="Your message color"
 					/>
 					<input
@@ -399,15 +399,15 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 							})
 						}
 						placeholder="#f0b27a"
-						className={`w-[7.5rem] px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
+						className={`ascii-options__hex-input ${CONTROL_INPUT}`}
 					/>
 				</label>
-				<p className="m-0 text-[10px] text-app-muted-2">
+				<p className="ascii-options__note">
 					chat only · lighter weight · your prompts use “your color” · saved in this browser
 				</p>
 			</div>
-			<div className={`space-y-0.5 border-t px-0 py-2 ${PANEL_DIVIDER}`}>
-				<p className="m-0 text-[10px] uppercase tracking-wide text-app-muted-2">session</p>
+			<div className="ascii-options__group ascii-options__group--bordered">
+				<p className="ascii-options__heading">session</p>
 				<div id="opt-aboutNodeGraph" ref={bindRef('aboutNodeGraph')}>
 					<AsciiToggle
 						checked={aboutNodeGraph}
@@ -431,13 +431,13 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 					/>
 				</div>
 				{showModelPicker ? (
-					<label className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-term-fg">
-						<span className="text-app-muted-2">model</span>
+					<label className="ascii-options__field ascii-options__field--spaced">
+						<span className="ascii-options__field-label">model</span>
 						<select
 							value={model}
 							onChange={(e) => onModel(e.target.value)}
 							disabled={busy}
-							className={`min-w-[180px] px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
+							className={`ascii-options__select ascii-options__select--model ${CONTROL_INPUT}`}
 						>
 							{preferredModels.map((m) => (
 								<option key={m} value={m}>
@@ -456,19 +456,19 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						disabled={busy}
 						onClick={() => activate('advancedModel')}
 						onMouseEnter={() => focusItem('advancedModel')}
-						className={`mt-1 cursor-pointer px-2 py-1 text-[11px] ${CONTROL_BTN} ${
-							isSelected('advancedModel') ? 'ring-1 ring-[#3b82f6]/60' : ''
+						className={`ascii-options__btn ascii-options__btn--mt ${CONTROL_BTN}${
+							isSelected('advancedModel') ? ' ascii-options__btn--selected' : ''
 						}`}
 					>
 						[ advanced model… ]
 					</button>
 				)}
 			</div>
-			<div className={`space-y-1 border-t px-0 py-2 text-[11px] text-app-muted-2 ${PANEL_DIVIDER}`}>
-				<p className="m-0 truncate text-term-mint">{ollamaLine}</p>
-				<p className="m-0 truncate">{canvasInfo}</p>
+			<div className="ascii-options__group ascii-options__group--bordered ascii-options__group--meta">
+				<p className="ascii-options__status-mint">{ollamaLine}</p>
+				<p className="ascii-options__status-line">{canvasInfo}</p>
 
-				<div className="flex flex-wrap gap-2 pt-1">
+				<div className="ascii-options__btn-row">
 					<button
 						id="opt-connectLive"
 						ref={bindRef('connectLive')}
@@ -478,8 +478,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						disabled={busy}
 						onClick={() => activate('connectLive')}
 						onMouseEnter={() => focusItem('connectLive')}
-						className={`cursor-pointer px-2 py-1 text-[11px] ${CONTROL_BTN} ${
-							isSelected('connectLive') ? 'ring-1 ring-[#3b82f6]/60' : ''
+						className={`ascii-options__btn ${CONTROL_BTN}${
+							isSelected('connectLive') ? ' ascii-options__btn--selected' : ''
 						}`}
 					>
 						[ connect live graph ]
@@ -493,8 +493,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						disabled={busy}
 						onClick={() => activate('refreshCanvas')}
 						onMouseEnter={() => focusItem('refreshCanvas')}
-						className={`cursor-pointer px-2 py-1 text-[11px] ${CONTROL_BTN} ${
-							isSelected('refreshCanvas') ? 'ring-1 ring-[#3b82f6]/60' : ''
+						className={`ascii-options__btn ${CONTROL_BTN}${
+							isSelected('refreshCanvas') ? ' ascii-options__btn--selected' : ''
 						}`}
 					>
 						[ refresh canvas ]
@@ -508,21 +508,21 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						disabled={busy}
 						onClick={() => activate('pasteSnapshot')}
 						onMouseEnter={() => focusItem('pasteSnapshot')}
-						className={`cursor-pointer px-2 py-1 text-[11px] ${CONTROL_BTN} ${
-							isSelected('pasteSnapshot') ? 'ring-1 ring-[#3b82f6]/60' : ''
+						className={`ascii-options__btn ${CONTROL_BTN}${
+							isSelected('pasteSnapshot') ? ' ascii-options__btn--selected' : ''
 						}`}
 					>
 						{showPaste ? '[ hide paste ]' : '[ paste snapshot ]'}
 					</button>
 				</div>
 				{showPaste ? (
-					<div className="pt-2">
+					<div className="ascii-options__paste">
 						<textarea
 							value={pastedJson}
 							onChange={(e) => onPastedJson(e.target.value)}
 							rows={4}
 							placeholder='{"nodeCount":…,"nodes":[…],…}'
-							className={`mb-2 w-full resize-y p-2 font-mono text-[11px] ${CONTROL_INPUT}`}
+							className={`ascii-options__textarea ${CONTROL_INPUT}`}
 						/>
 						<button
 							id="opt-applyPaste"
@@ -532,8 +532,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 							aria-selected={isSelected('applyPaste')}
 							onClick={() => activate('applyPaste')}
 							onMouseEnter={() => focusItem('applyPaste')}
-							className={`cursor-pointer px-2 py-1 text-[11px] ${CONTROL_BTN} ${
-								isSelected('applyPaste') ? 'ring-1 ring-[#3b82f6]/60' : ''
+							className={`ascii-options__btn ${CONTROL_BTN}${
+								isSelected('applyPaste') ? ' ascii-options__btn--selected' : ''
 							}`}
 						>
 							[ apply pasted snapshot ]

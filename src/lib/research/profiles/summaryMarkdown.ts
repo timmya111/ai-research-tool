@@ -16,7 +16,7 @@ renderer.strong = function strong(this: Renderer, { tokens }: Tokens.Strong) {
 renderer.em = function em(this: Renderer, { tokens }: Tokens.Em) {
 	const inner = tokens?.length ? this.parser.parseInline(tokens) : '';
 	// Keep italics subtle; no weight bump.
-	return `<em class="font-normal not-italic text-inherit">${inner}</em>`;
+	return `<em class="summary-md__em">${inner}</em>`;
 };
 
 renderer.link = function link(this: Renderer, { href, title, tokens }: Tokens.Link) {
@@ -26,30 +26,31 @@ renderer.link = function link(this: Renderer, { href, title, tokens }: Tokens.Li
 		return inner;
 	}
 	const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
-	return `<a href="${escapeAttr(safeHref)}" target="_blank" rel="noreferrer" class="break-all text-sky-300 underline"${titleAttr}>${inner}</a>`;
+	return `<a href="${escapeAttr(safeHref)}" target="_blank" rel="noreferrer" class="summary-md__link"${titleAttr}>${inner}</a>`;
 };
 
 renderer.paragraph = function paragraph(this: Renderer, { tokens }: Tokens.Paragraph) {
 	const inner = tokens?.length ? this.parser.parseInline(tokens) : '';
-	return `<p class="m-0 text-[12px] leading-relaxed text-white">${inner}</p>`;
+	return `<p class="summary-md__p">${inner}</p>`;
 };
 
 renderer.list = function list(this: Renderer, token: Tokens.List) {
 	const body = token.items.map((item) => this.listitem(item)).join('');
 	const tag = token.ordered ? 'ol' : 'ul';
-	return `<${tag} class="m-0 list-disc space-y-1 pl-4 text-[12px] text-white/90">${body}</${tag}>`;
+	const cls = token.ordered ? 'summary-md__list summary-md__list--ordered' : 'summary-md__list';
+	return `<${tag} class="${cls}">${body}</${tag}>`;
 };
 
 renderer.listitem = function listitem(this: Renderer, item: Tokens.ListItem) {
 	const inner = item.tokens?.length ? this.parser.parse(item.tokens) : '';
-	return `<li class="leading-snug">${inner.replace(/^<p class="[^"]*">/, '').replace(/<\/p>$/, '')}</li>`;
+	return `<li class="summary-md__item">${inner.replace(/^<p class="[^"]*">/, '').replace(/<\/p>$/, '')}</li>`;
 };
 
 renderer.codespan = ({ text }: Tokens.Codespan) =>
-	`<code class="rounded bg-white/10 px-1 py-0.5 font-mono text-[11px] text-sky-200">${escapeHtml(text)}</code>`;
+	`<code class="summary-md__code">${escapeHtml(text)}</code>`;
 
 renderer.code = ({ text }: Tokens.Code) =>
-	`<pre class="m-0 whitespace-pre rounded border border-white/10 bg-black/35 p-2.5 font-mono text-[11px] leading-snug text-sky-100/95"><code class="font-mono text-[11px] text-sky-100/95">${escapeHtml(text)}</code></pre>`;
+	`<pre class="summary-md__pre"><code class="summary-md__pre-code">${escapeHtml(text)}</code></pre>`;
 
 marked.use({
 	renderer,

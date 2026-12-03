@@ -83,24 +83,24 @@ export default function PwaClient() {
 	}
 
 	return (
-		<div className="pointer-events-none fixed bottom-3 left-3 z-[60] flex max-w-[min(100vw-1.5rem,20rem)] flex-col gap-1">
-			<div className="pointer-events-auto rounded-lg border border-[#3b82f6]/40 bg-[#0a1430]/95 px-3 py-2 text-[11px] text-[#e8eeff] shadow-lg backdrop-blur">
-				<p className="m-0 font-semibold">Job notifications</p>
-				<p className="m-0 mt-0.5 opacity-75">
+		<div className="pwa-toast-wrap">
+			<div className="pwa-toast">
+				<p className="pwa-toast__title">Job notifications</p>
+				<p className="pwa-toast__body">
 					Get a desktop notice when long enrich / research jobs finish. Stays on this
 					device — Ollama tools unchanged.
 				</p>
-				<div className="mt-2 flex flex-wrap gap-1.5">
+				<div className="pwa-toast__actions">
 					<button
 						type="button"
-						className="cursor-pointer rounded-md border-none bg-[#F97316] px-2 py-1 text-[11px] font-semibold text-white"
+						className="primary-btn pwa-toast__btn-primary"
 						onClick={() => void enableNotifications()}
 					>
 						Enable
 					</button>
 					<button
 						type="button"
-						className="cursor-pointer rounded-md border border-[#3b82f6]/40 bg-transparent px-2 py-1 text-[11px] text-[#e8eeff]"
+						className="pwa-toast__btn-secondary"
 						onClick={dismiss}
 					>
 						Not now

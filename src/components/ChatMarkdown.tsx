@@ -133,7 +133,7 @@ function renderInline(text: string): ReactNode[] {
 		const token = m[0];
 		if (token.startsWith('**')) {
 			nodes.push(
-				<strong key={key++} className="chat-term-strong font-semibold">
+				<strong key={key++} className="chat-term-strong">
 					{token.slice(2, -2)}
 				</strong>,
 			);
@@ -177,16 +177,14 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
 	});
 
 	return (
-		<div className="chat-md-table-wrap my-2 max-w-full overflow-x-auto">
-			<table className="chat-md-table w-max min-w-full border-collapse text-[length:var(--term-font-size,13px)] leading-snug">
+		<div className="chat-md-table-wrap">
+			<table className="chat-md-table">
 				<thead>
 					<tr>
 						{headers.map((h, i) => (
 							<th
 								key={`h-${i}`}
-								className={`whitespace-nowrap px-2 py-1 font-semibold ${
-									numericCols[i] ? 'text-right' : 'text-left'
-								}`}
+								className={numericCols[i] ? 'is-num' : undefined}
 							>
 								{renderInline(h)}
 							</th>
@@ -201,11 +199,7 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
 								return (
 									<td
 										key={`c-${ri}-${ci}`}
-										className={`px-2 py-1 align-top ${
-											numericCols[ci]
-												? 'whitespace-nowrap text-right tabular-nums'
-												: 'text-left'
-										}`}
+										className={numericCols[ci] ? 'is-num' : undefined}
 									>
 										{renderInline(cell)}
 									</td>
@@ -220,23 +214,23 @@ function TableBlock({ headers, rows }: { headers: string[]; rows: string[][] }) 
 }
 
 const headingClass: Record<1 | 2 | 3 | 4, string> = {
-	1: 'chat-term-h mt-2.5 mb-1 text-[1.05em]',
-	2: 'chat-term-h mt-2.5 mb-1 text-[1.02em]',
-	3: 'chat-term-h mt-2 mb-1 text-[1em]',
-	4: 'chat-term-h mt-1.5 mb-0.5 text-[0.98em]',
+	1: 'chat-term-h chat-term-h--1',
+	2: 'chat-term-h chat-term-h--2',
+	3: 'chat-term-h chat-term-h--3',
+	4: 'chat-term-h chat-term-h--4',
 };
 
 export default function ChatMarkdown({ content }: { content: string }) {
 	const blocks = parseBlocks(content);
 
 	return (
-		<div className="chat-md chat-term-md text-[length:var(--term-font-size,13px)] leading-[var(--term-line-height,1.45)]">
+		<div className="chat-md chat-term-md">
 			{blocks.map((block, i) => {
 				if (block.type === 'blank') {
-					return <div key={i} className="h-1.5" aria-hidden />;
+					return <div key={i} className="chat-term-md__spacer" aria-hidden />;
 				}
 				if (block.type === 'hr') {
-					return <hr key={i} className="chat-term-hr my-2.5" />;
+					return <hr key={i} className="chat-term-hr" />;
 				}
 				if (block.type === 'heading') {
 					const Tag = `h${block.level}` as 'h1' | 'h2' | 'h3' | 'h4';
@@ -257,10 +251,10 @@ export default function ChatMarkdown({ content }: { content: string }) {
 					return (
 						<ListTag
 							key={i}
-							className={`chat-term-list my-1 pl-4 ${block.ordered ? 'list-decimal' : 'list-disc'}`}
+							className={`chat-term-list ${block.ordered ? 'chat-term-list--ol' : 'chat-term-list--ul'}`}
 						>
 							{block.items.map((item, j) => (
-								<li key={j} className="my-0.5 pl-0.5">
+								<li key={j} className="chat-term-list__item">
 									{renderInline(item)}
 								</li>
 							))}
@@ -268,7 +262,7 @@ export default function ChatMarkdown({ content }: { content: string }) {
 					);
 				}
 				return (
-					<p key={i} className="my-1 whitespace-pre-wrap">
+					<p key={i} className="chat-term-md__p">
 						{block.text.split('\n').map((line, li, arr) => (
 							<Fragment key={li}>
 								{renderInline(line)}

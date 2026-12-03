@@ -45,14 +45,14 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
 		<html
 			lang="en"
 			suppressHydrationWarning
-			className="dark h-full antialiased"
+			className="dark"
 			data-app-font="suse-mono"
 		>
 			<head>
 				<script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
 				<script dangerouslySetInnerHTML={{ __html: fontInitScript }} />
 			</head>
-			<body className="flex min-h-full flex-col bg-app-bg font-mono text-app-fg">
+			<body>
 				{children}
 				<PwaClient />
 			</body>

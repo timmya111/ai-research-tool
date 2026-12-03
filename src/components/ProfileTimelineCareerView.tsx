@@ -40,7 +40,7 @@ function PointEntryCard<T extends NestableTimelineEntry>({
 	entry: T;
 	renderEntry: (entry: T) => ReactNode;
 }) {
-	return <div className='relative'>{renderEntry(entry)}</div>;
+	return <div className='career-point__card'>{renderEntry(entry)}</div>;
 }
 
 function StreamPoint<T extends NestableTimelineEntry>({
@@ -52,16 +52,10 @@ function StreamPoint<T extends NestableTimelineEntry>({
 }) {
 	const day = timelineDateSortable(entry.eventDate) || entry.eventDate || '';
 	return (
-		<article className='relative pb-3 last:pb-1'>
-			<span
-				aria-hidden
-				className='absolute -left-[1.03rem] top-1.5 h-2 w-2 rounded-full border-2 border-emerald-500 bg-[var(--app-surface)]'
-			/>
-			<div className='mb-0.5 font-mono text-[11px] font-semibold opacity-80'>{day}</div>
-			<PointEntryCard
-				entry={entry}
-				renderEntry={renderPointEntry}
-			/>
+		<article className='career-point'>
+			<span aria-hidden className='career-point__dot' />
+			<div className='career-point__date'>{day}</div>
+			<PointEntryCard entry={entry} renderEntry={renderPointEntry} />
 		</article>
 	);
 }
@@ -93,53 +87,46 @@ function CareerChapterCard<T extends NestableTimelineEntry>({
 		chapter.nested.length +
 		chapter.children.reduce((n, c) => n + c.nested.length + c.children.length + 1, 0);
 
+	const chapterMod =
+		chapter.isCurrent ? 'career-chapter--current'
+		: depth > 0 ? 'career-chapter--nested'
+		: '';
+
 	return (
-		<section
-			className={
-				chapter.isCurrent ?
-					'overflow-hidden rounded-lg border border-emerald-500/40 bg-emerald-500/8'
-				: depth > 0 ?
-					'overflow-hidden rounded-lg border border-sky-500/30 bg-sky-500/5'
-				:	'overflow-hidden rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)]'
-			}>
-			<header className='flex flex-wrap items-start gap-x-3 gap-y-1 border-b border-[var(--app-border)] px-3 py-2.5'>
-				<div className='min-w-0 flex-1'>
-					<div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
-						<h3 className={`m-0 font-semibold leading-snug ${depth > 0 ? 'text-xs' : 'text-sm'}`}>
+		<section className={`career-chapter ${chapterMod}`.trim()}>
+			<header className='career-chapter__header'>
+				<div className='career-chapter__main'>
+					<div className='career-chapter__title-row'>
+						<h3
+							className={`career-chapter__title ${depth > 0 ? 'career-chapter__title--nested' : ''}`.trim()}>
 							{org}
 						</h3>
 						{chapter.isCurrent ?
-							<span className='rounded-full bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-white'>
-								Current
-							</span>
+							<span className='career-chapter__badge--current'>Current</span>
 						:	null}
 						{depth > 0 ?
-							<span className='rounded border border-sky-500/40 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-sky-800 opacity-80 dark:text-sky-200'>
-								Within career
-							</span>
+							<span className='career-chapter__badge--nested'>Within career</span>
 						:	null}
 						{firmCrd ?
-							<span className='rounded border border-[var(--app-border)] px-1.5 py-0.5 font-mono text-[10px] opacity-75'>
-								CRD {firmCrd}
-							</span>
+							<span className='career-chapter__crd'>CRD {firmCrd}</span>
 						:	null}
 					</div>
 					{role ?
-						<p className='m-0 mt-0.5 text-[11px] leading-snug opacity-80'>{role}</p>
+						<p className='career-chapter__role'>{role}</p>
 					:	null}
-					<div className='mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] opacity-80'>
-						<span className='font-mono font-semibold tabular-nums'>{spanLabel}</span>
+					<div className='career-chapter__meta'>
+						<span className='career-chapter__span'>{spanLabel}</span>
 						{years != null ?
-							<span className='opacity-70'>
+							<span className='career-chapter__meta-muted'>
 								{years < 1 ? `${Math.round(years * 12)} mo` : `${years} yr${years === 1 ? '' : 's'}`}
 							</span>
 						:	null}
 						{loc ?
-							<span className='opacity-70'>📍 {loc}</span>
+							<span className='career-chapter__meta-muted'>📍 {loc}</span>
 						:	null}
 					</div>
 				</div>
-				<div className='text-[10px] font-medium opacity-65'>
+				<div className='career-chapter__count'>
 					{nestedCount === 0 ?
 						'No milestones in span'
 					:	`${nestedCount} item${nestedCount === 1 ? '' : 's'} inside`}
@@ -147,12 +134,10 @@ function CareerChapterCard<T extends NestableTimelineEntry>({
 			</header>
 
 			{innerStream.length > 0 ?
-				<div className='relative ml-3 space-y-2 border-l-2 border-emerald-500/35 py-2 pl-3.5 pr-2.5'>
+				<div className='career-chapter__rail'>
 					{innerStream.map((item) =>
 						item.kind === 'chapter' ?
-							<div
-								key={item.chapter.span.id}
-								className='pb-1'>
+							<div key={item.chapter.span.id} className='career-chapter__child'>
 								<CareerChapterCard
 									chapter={item.chapter}
 									renderPointEntry={renderPointEntry}
@@ -166,7 +151,7 @@ function CareerChapterCard<T extends NestableTimelineEntry>({
 							/>,
 					)}
 				</div>
-			:	<p className='m-0 px-3 py-2 text-[11px] opacity-60'>
+			:	<p className='career-chapter__empty'>
 					Registration span with no dated exams or disclosures in this window.
 					{jumpSlug ? ' Open the firm card from Employment History for roster context.' : ''}
 				</p>}
@@ -185,9 +170,7 @@ function renderStreamItems<T extends NestableTimelineEntry>(
 	const flushPoints = (key: string) => {
 		if (!pendingPoints.length) return;
 		nodes.push(
-			<div
-				key={key}
-				className='space-y-2'>
+			<div key={key} className='career-view__points'>
 				{renderUnassignedYearSections(pendingPoints)}
 			</div>,
 		);
@@ -229,8 +212,8 @@ export function ProfileTimelineCareerView<T extends NestableTimelineEntry>({
 	}
 
 	return (
-		<div className='space-y-5'>
-			<p className='m-0 text-[11px] leading-snug opacity-70'>
+		<div className='career-view'>
+			<p className='career-view__intro'>
 				Career chapters in dated order — longer employment ranges encapsulate shorter stints and
 				milestones that fall inside them.
 			</p>

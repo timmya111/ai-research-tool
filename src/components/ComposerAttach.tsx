@@ -224,7 +224,7 @@ export const ComposerAttach = forwardRef<ComposerAttachHandle, Props>(
 		);
 
 		return (
-			<div className="relative flex flex-col items-stretch">
+			<div className="composer-attach">
 				{!hideButton ? (
 					<button
 						type="button"
@@ -232,7 +232,7 @@ export const ComposerAttach = forwardRef<ComposerAttachHandle, Props>(
 						aria-label={`Attach file or image for this question (max ${MAX_UPLOAD_LABEL}). Or drag onto the ask box.`}
 						title={`Attach for this question (max ${MAX_UPLOAD_LABEL}). Images are OCR’d automatically.`}
 						onClick={openFilePicker}
-						className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] text-sm font-bold leading-none text-[#e8eeff] hover:bg-[lab(5_4.06_-17.11_/0.75)] disabled:cursor-wait disabled:opacity-60"
+						className="composer-attach__btn"
 					>
 						{busy ? '…' : '📎'}
 					</button>
@@ -242,7 +242,7 @@ export const ComposerAttach = forwardRef<ComposerAttachHandle, Props>(
 					type="file"
 					multiple
 					accept={ACCEPT}
-					className="hidden"
+					className="sr-hidden-input"
 					onChange={(e) => void uploadFiles(e.target.files)}
 				/>
 			</div>

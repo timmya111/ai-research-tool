@@ -58,6 +58,7 @@
 		"profiles:import-stem-universities": "node scripts/import-stem-universities.mjs",
 		"profiles:import-global-education": "node scripts/import-global-education.mjs",
 		"profiles:import-global-nonprofits": "node scripts/import-global-nonprofits.mjs",
+		"profiles:import-nyc-museums": "node scripts/import-nyc-museums.mjs",
 		"profiles:import-hematology": "node scripts/import-hematology.mjs",
 		"profiles:import-epstein-dialog": "node scripts/import-epstein-dialog.mjs",
 		"profiles:import-stem-focus-orgs": "node scripts/import-stem-focus-orgs.mjs",
@@ -191,7 +192,9 @@
 		"bridges:ollama-worker": "node scripts/enrich-us-bridges-ollama.mjs",
 		"bridges:ollama-worker-fra": "node scripts/enrich-us-bridges-ollama.mjs --bridge-source=fra-railroad",
 		"mcp:research": "node scripts/mcp-research-server.mjs",
-		"news:rss:daily": "NEWS_RSS_DAILY=1 NEWS_RSS_REQUIRE_SIGNIFICANCE=1 NEWS_RSS_MAX_PER_FEED=10 NEWS_RSS_DAILY_MAX=40 NEWS_RSS_MATCH_PROFILES=1 node scripts/news-rss-ingest.mjs"
+		"news:rss:daily": "NEWS_RSS_DAILY=1 NEWS_RSS_REQUIRE_SIGNIFICANCE=1 NEWS_RSS_MAX_PER_FEED=10 NEWS_RSS_DAILY_MAX=40 NEWS_RSS_MATCH_PROFILES=1 node scripts/news-rss-ingest.mjs",
+		"news:hn": "node scripts/news-hn-ingest.mjs",
+		"news:hn:dry": "NEWS_HN_DRY_RUN=1 node scripts/news-hn-ingest.mjs"
 	},
 	"dependencies": {
 		"ioredis": "^6.1.0",

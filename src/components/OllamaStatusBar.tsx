@@ -66,14 +66,8 @@ function Shell({
 	className?: string;
 	children: ReactNode;
 }) {
-	const tones = {
-		amber: 'border-app-status-amber-border bg-app-status-amber-bg text-app-status-amber-fg',
-		emerald: 'border-app-status-emerald-border bg-app-status-emerald-bg text-app-status-emerald-fg',
-		sky: 'border-app-status-sky-border bg-app-status-sky-bg text-app-status-sky-fg',
-	} as const;
 	return (
-		<div
-			className={`ollama-status-bar sticky top-0 z-30 mb-3 flex h-8 w-full min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap rounded-lg border px-3 !text-[12px] backdrop-blur-sm ${tones[tone]} ${className || ''}`.trim()}>
+		<div className={`ollama-status-bar ollama-status-bar--${tone} ${className || ''}`.trim()}>
 			{children}
 		</div>
 	);
@@ -153,9 +147,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	if (!snap.reachable && !hasWork) {
 		return (
 			<Shell tone='amber' className={className}>
-				<span className='inline-block h-2 w-2 shrink-0 rounded-full bg-app-status-amber-dot' />
-				<span className='shrink-0 font-semibold tracking-tight text-app-status-amber-fg'>Ollama Offline</span>
-				<span className='min-w-0 flex-1 truncate text-app-status-amber-muted'>Start local Ollama on :11434</span>
+				<span className='ollama-status-bar__dot ollama-status-bar__dot--amber' />
+				<span className='ollama-status-bar__label'>Ollama Offline</span>
+				<span className='ollama-status-bar__msg'>Start local Ollama on :11434</span>
 			</Shell>
 		);
 	}
@@ -171,9 +165,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		const readyText = clean(`${modelBit}${extra} · Idle`);
 		return (
 			<Shell tone='emerald' className={className}>
-				<span className='inline-block h-2 w-2 shrink-0 rounded-full bg-app-status-emerald-dot' />
-				<span className='shrink-0 font-semibold tracking-tight text-app-status-emerald-fg'>Ollama Ready</span>
-				<span className='min-w-0 flex-1 truncate text-app-status-emerald-muted' title={readyText}>
+				<span className='ollama-status-bar__dot ollama-status-bar__dot--emerald' />
+				<span className='ollama-status-bar__label'>Ollama Ready</span>
+				<span className='ollama-status-bar__msg' title={readyText}>
 					{readyText}
 				</span>
 			</Shell>
@@ -186,26 +180,22 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 
 	return (
 		<Shell tone='sky' className={className}>
-			<span className='relative flex h-2.5 w-2.5 shrink-0'>
-				<span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-app-status-sky-dot opacity-75' />
-				<span className='relative inline-flex h-2.5 w-2.5 rounded-full bg-app-status-sky-dot' />
+			<span className='ollama-status-bar__pulse-wrap'>
+				<span className='ollama-status-bar__pulse-ring' />
+				<span className='ollama-status-bar__pulse-core' />
 			</span>
-			<span className='shrink-0 font-semibold tracking-tight text-app-status-sky-fg'>Ollama</span>
-			<span className='shrink-0 rounded bg-app-status-sky-dot/30 px-1.5 py-0.5 font-mono !text-[11px] font-semibold text-app-status-sky-fg'>
-				{totalActive} active
-			</span>
+			<span className='ollama-status-bar__label'>Ollama</span>
+			<span className='ollama-status-bar__count'>{totalActive} active</span>
 			{primaryModel ?
-				<span
-					className='hidden max-w-[10rem] shrink truncate rounded border border-app-status-sky-border bg-app-status-sky-bg px-1.5 py-0.5 font-mono !text-[11px] text-app-status-sky-muted sm:inline'
-					title={primaryModel}>
+				<span className='ollama-status-bar__model' title={primaryModel}>
 					{primaryModel}
 				</span>
 			:	null}
-			<span className='min-w-0 flex-1 truncate text-app-status-sky-muted' title={activeChunk.text}>
+			<span className='ollama-status-bar__msg' title={activeChunk.text}>
 				{activeChunk.text}
 			</span>
 			{totalActive > 1 ?
-				<span className='shrink-0 font-mono !text-[10px] text-app-status-sky-muted/80'>
+				<span className='ollama-status-bar__pager'>
 					{((chunkIdx % totalActive) + 1).toLocaleString()}/{totalActive.toLocaleString()}
 				</span>
 			:	null}
