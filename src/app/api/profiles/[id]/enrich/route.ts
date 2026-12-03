@@ -81,7 +81,7 @@ export async function POST(request: Request, context: Ctx) {
 					existingQid: cur.identifiers.find((i) => i.scheme === 'wikidata')?.value || null,
 					existingWikiUrl:
 						cur.identifiers.find((i) => i.scheme === 'url' && /wikipedia\.org/i.test(i.value))?.value || null,
-					allowWebLookup: cur.profile.profileType !== 'region',
+					allowWebLookup: cur.profile.profileType !== 'region' && cur.profile.profileType !== 'structure',
 				});
 				const addStart = !cur.profile.startDate && dateHit.startDate ? dateHit.startDate : null;
 				const addEnd = !cur.profile.endDate && dateHit.endDate ? dateHit.endDate : null;
@@ -243,7 +243,7 @@ export async function POST(request: Request, context: Ctx) {
 		}
 
 		// Stage 6: Court Filings, CFPB & OCR Documents + Counterparty Link Sync
-		if (body.includeLegalDocs !== false && report.profileType !== 'historic_event' && report.profileType !== 'region') {
+		if (body.includeLegalDocs !== false && report.profileType !== 'historic_event' && report.profileType !== 'region' && report.profileType !== 'structure') {
 			try {
 				const legal = await ingestLegalDocsForProfile(profileId, {
 					sources: ['cfpb', 'govinfo', 'oscn'],

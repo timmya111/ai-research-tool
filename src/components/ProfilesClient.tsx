@@ -99,6 +99,12 @@ const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: str
 		badge: 'bg-lime-500/15 text-lime-200 border-lime-500/35',
 		group: 'actor',
 	},
+	structure: {
+		label: 'Structure',
+		plural: 'Structures',
+		badge: 'bg-orange-500/15 text-orange-200 border-orange-500/35',
+		group: 'actor',
+	},
 	historic_event: {
 		label: 'Historic Event',
 		plural: 'Historic Events',
@@ -422,7 +428,7 @@ function personHasInactiveFinraSecScopes(p: Pick<Profile, 'profileType' | 'summa
  *   known-inactive (matches Truist-style mint Firm badge for CRD firms)
  * - education / nonprofit / hospital / government: green by default; gray when
  *   endDate or closed/archived/dissolved clues appear
- * - region / historic_event: always current — corridors and events have no
+ * - region / structure / historic_event: always current — corridors, built works, and events have no
  *   operating status (left-rail stays blue active)
  */
 function isCurrentPersonOrFirm(
@@ -432,7 +438,7 @@ function isCurrentPersonOrFirm(
 	>,
 	identifiers?: Array<{ scheme: string; value: string }> | null,
 ): boolean {
-	if (p.profileType === 'region' || p.profileType === 'historic_event') return true;
+	if (p.profileType === 'region' || p.profileType === 'structure' || p.profileType === 'historic_event') return true;
 	if (profileHasEnded(p)) return false;
 	if (p.profileType === 'person') return !personHasInactiveFinraSecScopes(p);
 	if (p.profileType === 'firm') {
@@ -508,7 +514,7 @@ const CURRENT_ACTOR_DETAIL_OUTLINE = `border border-app-border-strong border-t-2
 /** Left-list top controls (match count / Prev / Next). */
 const LEFT_PANEL_TOP_CONTROLS = `border-b border-app-border-strong ${CURRENT_ACTOR_PANEL_BG}`;
 
-const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
+const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'structure', 'person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
 const HISTORY_FILTER = 'history';
 const HISTORY_STORAGE_KEY = 'profiles.viewHistory.v1';
@@ -2667,7 +2673,11 @@ function buildProfileHighlightMatcher(
 
 	const addTerm = (raw: string, opts?: { exactCase?: boolean; suffixOptional?: boolean }) => addTermInto(terms, raw, opts);
 
-	const activeIsOrg = detail.profile.profileType !== 'person' && detail.profile.profileType !== 'historic_event' && detail.profile.profileType !== 'region';
+	const activeIsOrg =
+		detail.profile.profileType !== 'person' &&
+		detail.profile.profileType !== 'historic_event' &&
+		detail.profile.profileType !== 'region' &&
+		detail.profile.profileType !== 'structure';
 	const rawActiveName = detail.profile.name.replace(/\s+/g, ' ').trim();
 	// Preserve full active title including optional leading "The " and parenthetical acronym
 	// (e.g. "The Housing Authority of the Choctaw Nation of Oklahoma (HACNO)") as the longest active span
@@ -2826,7 +2836,7 @@ function buildProfileHighlightMatcher(
 			name: peerName,
 			href: profileSlugToHref(targetKey),
 		};
-		const isOrg = peerType !== 'person' && peerType !== 'historic_event' && peerType !== 'region';
+		const isOrg = peerType !== 'person' && peerType !== 'historic_event' && peerType !== 'region' && peerType !== 'structure';
 		const isShortAcronymName = /^[A-Z][A-Z0-9&-]{1,11}$/.test(peerName);
 		const peerNameWordCount = normalizePeerLookupKey(peerName).split(' ').filter(Boolean).length;
 		const isDistinctiveSingleWordName = peerNameWordCount === 1 && !isShortAcronymName && peerName.length >= 8;
@@ -6130,7 +6140,14 @@ export default function ProfilesClient({
 		if (/\b(?:act\b|law\b|laws\b|treaty\b|treaties\b|statute\b|compact\b|litigation\b|lawsuit\b|settlement\b|water plan\b|doctrine\b|war\b|crisis\b|v\.|vs\.?)\b/i.test(s)) {
 			return 'historic_event';
 		}
-		if (/\b(?:aquifer|lake|reservoir|dam|creek|river|basin|watershed|valley|canyon|fault|shale|reservation|corridor|national park|state park|trail|island)\b/i.test(s)) {
+		if (
+			/\b(?:bridge|culvert|viaduct|overpass|underpass|dam\b|lock and dam|spillway|powerhouse|courthouse|skyscraper|stadium|arena|tower|tunnel|warehouse|terminal|pier|wharf|jetty|causeway|aqueduct|substation|monument|memorial building|built work)\b/i.test(
+				s,
+			)
+		) {
+			return 'structure';
+		}
+		if (/\b(?:aquifer|lake|reservoir|creek|river|basin|watershed|valley|canyon|fault|shale|reservation|corridor|national park|state park|trail|island)\b/i.test(s)) {
 			return 'region';
 		}
 		if (
@@ -7237,7 +7254,7 @@ export default function ProfilesClient({
 					if (l.relationType === 'family_or_associate') return false;
 					const peerId = l.fromProfileId === detail.profile.id ? l.toProfileId : l.fromProfileId;
 					const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
-					if (peerType === 'historic_event' || peerType === 'region') return false;
+					if (peerType === 'historic_event' || peerType === 'region' || peerType === 'structure') return false;
 					if (empPeerIds.has(peerId)) return false;
 					return true;
 				})
@@ -8945,6 +8962,7 @@ export default function ProfilesClient({
 									<optgroup label='Events &amp; Timelines'>
 										<option value='historic_event'>Historic Event / Topic</option>
 										<option value='region'>Region (corridor / basin / tectonic zone)</option>
+										<option value='structure'>Structure (bridge / dam / building / built work)</option>
 									</optgroup>
 								</select>
 							</label>
@@ -8980,7 +8998,13 @@ export default function ProfilesClient({
 								<span className='opacity-75'>
 									{newType === 'person' ?
 										'Birth date (optional)'
-									: newType === 'firm' || newType === 'education' || newType === 'nonprofit' || newType === 'medical_hospital' || newType === 'government' || newType === 'region' ?
+									: newType === 'firm' ||
+										  newType === 'education' ||
+										  newType === 'nonprofit' ||
+										  newType === 'medical_hospital' ||
+										  newType === 'government' ||
+										  newType === 'region' ||
+										  newType === 'structure' ?
 										'Founded / start (optional)'
 									:	'Event date (optional)'}
 								</span>
@@ -8997,7 +9021,13 @@ export default function ProfilesClient({
 								<span className='opacity-75'>
 									{newType === 'person' ?
 										'Death date (optional)'
-									: newType === 'firm' || newType === 'education' || newType === 'nonprofit' || newType === 'medical_hospital' || newType === 'government' || newType === 'region' ?
+									: newType === 'firm' ||
+										  newType === 'education' ||
+										  newType === 'nonprofit' ||
+										  newType === 'medical_hospital' ||
+										  newType === 'government' ||
+										  newType === 'region' ||
+										  newType === 'structure' ?
 										'Dissolved / end (optional)'
 									:	'End date (optional)'}
 								</span>
@@ -11659,14 +11689,14 @@ export default function ProfilesClient({
 													const historicEventAndRegionLinks = nonEmpLinks
 														.filter((l) => {
 															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
-															return peerType === 'historic_event' || peerType === 'region';
+															return peerType === 'historic_event' || peerType === 'region' || peerType === 'structure';
 														})
 														.sort((a, b) => {
 															const da = a.startDate || a.peerStartDate || a.endDate || a.peerEndDate || '';
 															const dbDate = b.startDate || b.peerStartDate || b.endDate || b.peerEndDate || '';
 															if (da && !dbDate) return -1;
 															if (!da && dbDate) return 1;
-															// Newest historic events and regions first on overview.
+															// Newest historic events, regions, and structures first on overview.
 															if (da !== dbDate) return dbDate.localeCompare(da);
 															const na = (a.fromProfileId === detail.profile.id ? a.toName : a.fromName) || '';
 															const nb = (b.fromProfileId === detail.profile.id ? b.toName : b.fromName) || '';
@@ -11678,7 +11708,7 @@ export default function ProfilesClient({
 															if (l.relationType === 'family_or_associate') return false;
 															if (classifyLinkProximityCue(l) !== null) return false;
 															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
-															return peerType !== 'historic_event' && peerType !== 'region';
+															return peerType !== 'historic_event' && peerType !== 'region' && peerType !== 'structure';
 														})
 														.map((l) => ({ link: l, connStatus: getConnStatus(l) }))
 														.sort((a, b) => {

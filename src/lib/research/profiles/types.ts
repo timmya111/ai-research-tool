@@ -7,6 +7,8 @@ export const ACTOR_PROFILE_TYPES = [
 	'government',
 	/** Geographic / geophysical corridors (electrotelluric, tectonic, basin descriptions). Prefer region names over city lists. */
 	'region',
+	/** Built works: bridges, dams, buildings, locks, towers, and other constructed infrastructure. */
+	'structure',
 ] as const;
 
 export const NARRATIVE_PROFILE_TYPES = [

@@ -617,7 +617,7 @@ export function inferMissingProfileDatesFromEvidence(input: {
 		newestYear >= recentCutoffYear &&
 		input.profileType !== 'person' &&
 		input.profileType !== 'historic_event' &&
-		input.profileType !== 'region'
+		input.profileType !== 'region' && input.profileType !== 'structure'
 	) {
 		startDate = earliest;
 		startDateSource = 'timeline_earliest';
@@ -904,7 +904,7 @@ export async function resolveEntityStartEndDates(input: {
 				source = source || 'wikidata';
 			}
 		}
-		if (startDate && (endDate || input.profileType === 'region')) {
+		if (startDate && (endDate || input.profileType === 'region' || input.profileType === 'structure')) {
 			return { startDate, endDate, qid, wikiUrl, wikiTitle, wikiExtract, source };
 		}
 	}
@@ -1054,7 +1054,7 @@ export async function resolveEntityStartEndDates(input: {
 	}
 
 	// 4. Verified official registry fallback for orgs: Texas Comptroller / SOS Open Data + ProPublica Nonprofits
-	if (!startDate && input.profileType !== 'person' && input.profileType !== 'historic_event' && input.profileType !== 'region') {
+	if (!startDate && input.profileType !== 'person' && input.profileType !== 'historic_event' && input.profileType !== 'region' && input.profileType !== 'structure') {
 		const tx = await lookupTexasComptrollerEntity(input.name);
 		if (tx?.startDate) {
 			startDate = tx.startDate;

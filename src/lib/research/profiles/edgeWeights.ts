@@ -21,6 +21,7 @@ export const EDGE_WEIGHT_PROFILE_TYPES: readonly ProfileType[] = [
 	'medical_hospital',
 	'government',
 	'region',
+	'structure',
 	'historic_event',
 ] as const;
 

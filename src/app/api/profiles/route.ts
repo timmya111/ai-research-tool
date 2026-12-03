@@ -155,11 +155,11 @@ export async function POST(request: Request) {
 						{ status: 400 },
 					);
 				}
-			} else if ((profileType === 'region' || profileType === 'historic_event') && !/\s/.test(name)) {
+			} else if ((profileType === 'region' || profileType === 'structure' || profileType === 'historic_event') && !/\s/.test(name)) {
 				return NextResponse.json(
 					{
 						ok: false,
-						error: `${profileType === 'region' ? 'Region' : 'Historic event'} profiles require a specific multi-word name — single-word profiles are not allowed.`,
+						error: `${profileType === 'region' ? 'Region' : profileType === 'structure' ? 'Structure' : 'Historic event'} profiles require a specific multi-word name — single-word profiles are not allowed.`,
 					},
 					{ status: 400 },
 				);
@@ -326,7 +326,7 @@ export async function POST(request: Request) {
 					name,
 					profileType: effectiveType,
 					summary: initialSummary,
-					allowWebLookup: effectiveType !== 'region',
+					allowWebLookup: effectiveType !== 'region' && effectiveType !== 'structure',
 				});
 				if (!resolvedStartDate && dateHit.startDate) {
 					resolvedStartDate = dateHit.startDate;

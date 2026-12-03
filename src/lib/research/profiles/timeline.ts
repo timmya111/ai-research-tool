@@ -722,6 +722,7 @@ function lookupAnyProfileByTitle(
            CASE WHEN status = 'pinned' THEN 0 ELSE 1 END ASC,
            CASE profile_type
              WHEN 'region' THEN 0
+             WHEN 'structure' THEN 0
              WHEN 'historic_event' THEN 1
              WHEN 'person' THEN 3
              ELSE 2
@@ -756,6 +757,7 @@ function lookupAnyProfileByTitle(
            CASE WHEN p.status = 'pinned' THEN 0 ELSE 1 END ASC,
            CASE p.profile_type
              WHEN 'region' THEN 0
+             WHEN 'structure' THEN 0
              WHEN 'historic_event' THEN 1
              WHEN 'person' THEN 3
              ELSE 2
@@ -783,7 +785,7 @@ function lookupAnyProfileByTitle(
            WHERE profiles_fts MATCH ?
              AND p.status IN ('active', 'pinned')
              AND (? IS NULL OR p.id != ?)
-             AND p.profile_type NOT IN ('person', 'region')
+             AND p.profile_type NOT IN ('person', 'region', 'structure')
              AND instr(p.name, ?) > 0
            ORDER BY
              CASE WHEN p.status = 'pinned' THEN 0 ELSE 1 END ASC,
@@ -810,7 +812,7 @@ function lookupAnyProfileByTitle(
            WHERE profile_aliases_fts MATCH ?
              AND p.status IN ('active', 'pinned')
              AND (? IS NULL OR p.id != ?)
-             AND p.profile_type NOT IN ('person', 'region')
+             AND p.profile_type NOT IN ('person', 'region', 'structure')
              AND instr(pa.alias, ?) > 0
            ORDER BY
              CASE WHEN p.status = 'pinned' THEN 0 ELSE 1 END ASC,
@@ -852,6 +854,7 @@ function lookupAnyProfileByTitle(
              CASE WHEN status = 'pinned' THEN 0 ELSE 1 END ASC,
              CASE profile_type
                WHEN 'region' THEN 0
+               WHEN 'structure' THEN 0
                WHEN 'historic_event' THEN 1
                ELSE 2
              END ASC,
@@ -880,7 +883,7 @@ function lookupAnyProfileByTitle(
 				if (dbNorm.startsWith(norm) && dbNorm.length - norm.length <= 28) {
 					// Never prefix-match a bare geographic/short name (e.g. "Kentucky", "Perry County")
 					// onto a different specific facility/dam/center region profile.
-					if (String(r.profile_type || '') === 'region') {
+					if (String(r.profile_type || '') === 'region' || String(r.profile_type || '') === 'structure') {
 						continue;
 					}
 					const hit = acceptRow(r);
@@ -1152,7 +1155,7 @@ function loadMatchingKnowledgeDeedsForTimeline(
 	profile: { id: string; name: string; slug: string; profileType: string },
 	opts: { from?: string; to?: string; maxDocs?: number },
 ): TimelineEntry[] {
-	if (profile.profileType === 'historic_event' || profile.profileType === 'region') return [];
+	if (profile.profileType === 'historic_event' || profile.profileType === 'region' || profile.profileType === 'structure') return [];
 
 	const aliasRows = pdb
 		.prepare(

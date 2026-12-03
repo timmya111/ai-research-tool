@@ -311,7 +311,7 @@ async function main() {
          AND coalesce(p.summary, '') NOT LIKE 'FINRA%'
          AND coalesce(p.summary, '') NOT LIKE 'Listed in a Murray College%'
          AND coalesce(p.summary, '') NOT LIKE 'Listed in mom''s personal phone book%'
-         AND p.profile_type != 'region'
+         AND p.profile_type NOT IN ('region', 'structure')
        )
        OR (
          p.id IN (SELECT profile_id FROM profile_identifiers WHERE scheme = 'url' AND lower(value) LIKE '%wikipedia.org/wiki/%')

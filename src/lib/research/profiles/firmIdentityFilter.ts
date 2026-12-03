@@ -109,6 +109,7 @@ export const INVALID_TYPES_FOR_PUBLIC_FIRM = new Set<ProfileType>([
 	'person',
 	'historic_event',
 	'region',
+	'structure',
 	'education',
 	'medical_hospital',
 ]);

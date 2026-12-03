@@ -241,6 +241,7 @@ const ORG_DEDUPE_TYPES = new Set<ProfileType>([
 	'medical_hospital',
 	'government',
 	'region',
+	'structure',
 ]);
 
 const GENERIC_ORG_DEDUPE_WORDS = new Set([
@@ -686,7 +687,7 @@ export function findExistingProfileDuplicate(
            LEFT JOIN profile_aliases pa ON pa.profile_id = p.id
            WHERE p.status IN ('active', 'pinned')
              AND p.id != ?
-             AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region')
+             AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region','structure')
              AND (
                p.normalized_name IN (${ph})
                OR pa.normalized_alias IN (${ph})
@@ -722,7 +723,7 @@ export function findExistingProfileDuplicate(
            FROM profiles p
            WHERE p.status IN ('active', 'pinned')
              AND p.id != ?
-             AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region')
+             AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region','structure')
              AND (${clauses})
            LIMIT 20`,
 				)
@@ -917,7 +918,7 @@ export function recordDuplicateAlignmentCandidates(
            LEFT JOIN profile_aliases pa ON pa.profile_id = p.id
            WHERE p.status IN ('active', 'pinned')
              AND p.id != ?
-             AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region')
+             AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region','structure')
              AND (p.normalized_name IN (${ph}) OR pa.normalized_alias IN (${ph}))
            LIMIT 8`,
 				)
@@ -4864,6 +4865,7 @@ export function getProfileStats(opts?: { fresh?: boolean }): ProfileStats {
 		medical_hospital: 0,
 		government: 0,
 		region: 0,
+		structure: 0,
 		historic_event: 0,
 	};
 
