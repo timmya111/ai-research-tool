@@ -1136,7 +1136,7 @@
 	vertical-align: baseline;
 	margin: 0;
 	background: transparent;
-	color: #ff8c00;
+	color: var(--app-accent);
 	border-radius: 3px;
 	padding: 0;
 	font-size: inherit;
@@ -1392,7 +1392,7 @@
 }
 
 .p-summary-card__label--accent {
-	color: #fdba74;
+	color: var(--app-accent);
 }
 
 .p-summary-card__body {
@@ -2562,7 +2562,7 @@
 }
 
 .p-sidebar__name {
-	font-size: var(--text-sm);
+	font-size: var(--text-sidebar-name);
 	line-height: var(--leading-snug);
 }
 
@@ -2573,7 +2573,7 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: var(--text-2xs);
+	font-size: var(--text-sidebar-sub);
 }
 
 .p-sidebar__crd {

@@ -30,6 +30,8 @@ html.dark {
 
 	/* Context-specific body sizes */
 	--text-profiles-base: var(--text-base);
+	--text-sidebar-name: 14.5px;
+	--text-sidebar-sub: 13.5px;
 	--text-detail-base: 14.5px;
 	--font-detail-size: calc(var(--text-detail-base) * var(--font-detail-scale, 1));
 	--text-summary-base: 15.5px;

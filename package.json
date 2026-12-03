@@ -145,6 +145,7 @@
 		"profiles:import-frontier-science": "node scripts/import-frontier-unorthodox-science.mjs",
 		"profiles:import-krupp-multifamily": "node scripts/import-krupp-multifamily-ecosystem.mjs",
 		"profiles:import-krupp-family-dossier": "node scripts/import-krupp-family-dossier.mjs",
+		"profiles:import-apex-fintech-clearing": "node scripts/import-apex-fintech-clearing.mjs",
 		"profiles:import-berkshire-medical-district": "node scripts/import-berkshire-medical-district.mjs",
 		"profiles:import-lpl-hierarchy": "node scripts/import-lpl-financial-hierarchy.mjs",
 		"profiles:import-cetera-hierarchy": "node scripts/import-cetera-financial-hierarchy.mjs",
