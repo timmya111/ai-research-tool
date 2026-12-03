@@ -2,7 +2,6 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import AppFontPicker from '@/components/AppFontPicker';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
 import {
@@ -223,7 +222,6 @@ export default function ArchitectureDashboard() {
 							/>
 							Auto 5s
 						</label>
-						<AppFontPicker />
 					</div>
 				</header>
 

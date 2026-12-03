@@ -82,7 +82,7 @@ export const CHAT_FONT_PRESETS: readonly ChatFontPreset[] = [
 	},
 ] as const;
 
-export const DEFAULT_CHAT_FONT_ID = 'atkinson-mono';
+export const DEFAULT_CHAT_FONT_ID = 'suse-mono';
 /** Soft amber for your prompts — distinct from assistant teal/gray. */
 export const DEFAULT_CHAT_USER_COLOR = '#f0b27a';
 

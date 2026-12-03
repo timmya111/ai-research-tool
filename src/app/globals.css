@@ -1,59 +1,10 @@
 @import 'tailwindcss';
 @import './theme-tokens.css';
+/* Self-hosted UI faces from ~/.local/share/fonts/ai-research-tool (Jakarta excluded). */
+@import './profile-fonts.css';
 
 /* Class-based dark mode for the header toggle. */
 @custom-variant dark (&:where(.dark, .dark *));
-
-/* Self-hosted UI faces (public/fonts). Variable files cover the weight range. */
-@font-face {
-	font-family: 'Atkinson Hyperlegible Mono';
-	src: url('/fonts/Atkinson_Hyperlegible_Mono/AtkinsonHyperlegibleMono-VariableFont_wght.ttf') format('truetype');
-	font-weight: 200 800;
-	font-style: normal;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'Atkinson Hyperlegible Mono';
-	src: url('/fonts/Atkinson_Hyperlegible_Mono/AtkinsonHyperlegibleMono-Italic-VariableFont_wght.ttf') format('truetype');
-	font-weight: 200 800;
-	font-style: italic;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'Intel One Mono';
-	src: url('/fonts/Intel_One_Mono/IntelOneMono-VariableFont_wght.ttf') format('truetype');
-	font-weight: 200 800;
-	font-style: normal;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'Intel One Mono';
-	src: url('/fonts/Intel_One_Mono/IntelOneMono-Italic-VariableFont_wght.ttf') format('truetype');
-	font-weight: 200 800;
-	font-style: italic;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'SUSE Mono';
-	src: url('/fonts/SUSE_Mono/SUSEMono-VariableFont_wght.ttf') format('truetype');
-	font-weight: 100 800;
-	font-style: normal;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'SUSE Mono';
-	src: url('/fonts/SUSE_Mono/SUSEMono-Italic-VariableFont_wght.ttf') format('truetype');
-	font-weight: 100 800;
-	font-style: italic;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'Maven Pro';
-	src: url('/fonts/Maven_Pro/MavenPro-VariableFont_wght.ttf') format('truetype');
-	font-weight: 400 900;
-	font-style: normal;
-	font-display: swap;
-}
 
 @layer base {
 	body {
@@ -68,8 +19,16 @@
    Ollama status bar keeps its own sizes so Dashboard + Profiles match. */
 .profiles-ui {
 	font-weight: normal !important;
-	font-size: 15px;
+	font-size: calc(29px / 2);
 	line-height: 1.45;
+}
+
+/* Font select scopes to the right-hand dossier only (--font-* + optical size/tracking).
+   Base 15.5px × per-face --font-detail-scale; Atkinson uses tighter --font-detail-tracking. */
+.profiles-ui .profile-detail-font-root {
+	font-family: var(--font-profile-detail);
+	font-size: var(--font-detail-size);
+	letter-spacing: var(--font-detail-tracking);
 }
 
 .profiles-ui *:not(.ollama-status-bar, .ollama-status-bar *) {
@@ -99,7 +58,7 @@
 }
 
 /*
-  Overview summary top panel — Intel One Mono Light (softer than Atkinson).
+  Overview summary top panel (nudge+1) — Intel One Mono Light (softer than Atkinson).
   Triple-class + descendant beat `.profiles-ui * { font-weight: normal !important }`.
 */
 .profiles-ui div.overview-summary-panel.overview-summary-panel,
@@ -107,8 +66,8 @@
 .profiles-ui div.overview-summary-panel.overview-summary-panel .summary-md-prose {
 	font-family: var(--font-summary) !important;
 	font-weight: 300 !important;
-	letter-spacing: 0 !important;
-	font-size: 12px !important;
+	letter-spacing: var(--font-detail-tracking) !important;
+	font-size: calc(13px * var(--font-detail-scale)) !important;
 }
 
 .profiles-ui div.overview-summary-panel.overview-summary-panel *,
@@ -116,8 +75,8 @@
 .profiles-ui div.overview-summary-panel.overview-summary-panel *::after {
 	font-family: var(--font-summary) !important;
 	font-weight: 300 !important;
-	letter-spacing: 0 !important;
-	font-size: 12px !important;
+	letter-spacing: var(--font-detail-tracking) !important;
+	font-size: calc(13px * var(--font-detail-scale)) !important;
 }
 
 /* Assistant markdown tables: compact mono grid */

@@ -1,0 +1,155 @@
+/* Auto-generated profile/app UI faces from ~/.local/share/fonts/ai-research-tool (trimmed set). */
+@font-face {
+	font-family: 'Atkinson Hyperlegible Mono';
+	src: url('/fonts/Atkinson_Hyperlegible_Mono/AtkinsonHyperlegibleMono-VariableFont_wght.ttf') format('truetype');
+	font-weight: 200 800;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Intel One Mono';
+	src: url('/fonts/Intel_One_Mono/IntelOneMono-VariableFont_wght.ttf') format('truetype');
+	font-weight: 200 800;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'SUSE Mono';
+	src: url('/fonts/SUSE_Mono/SUSEMono-VariableFont_wght.ttf') format('truetype');
+	font-weight: 100 800;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Fantasque Sans Mono';
+	src: url('/fonts/FantasqueSansMono-Normal/OTF/FantasqueSansMono-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Fragment Mono';
+	src: url('/fonts/fragment-mono/FragmentMono-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Hermit';
+	src: url('/fonts/hermit/Hermit-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Victor Mono';
+	src: url('/fonts/victor-mono/VictorMono-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Recursive Mono Linear';
+	src: url('/fonts/recursive-desktop/RecursiveMonoLnrSt-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Proggy Vector';
+	src: url('/fonts/proggy/ProggyVector-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Maven Pro';
+	src: url('/fonts/Maven_Pro/MavenPro-VariableFont_wght.ttf') format('truetype');
+	font-weight: 400 900;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Barlow';
+	src: url('/fonts/Barlow/Barlow-Regular.ttf') format('truetype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Montserrat';
+	src: url('/fonts/Montserrat/Montserrat-VariableFont_wght.ttf') format('truetype');
+	font-weight: 100 900;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Space Grotesk';
+	src: url('/fonts/Space_Grotesk/SpaceGrotesk-VariableFont_wght.ttf') format('truetype');
+	font-weight: 300 700;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Titillium Web';
+	src: url('/fonts/Titillium_Web/TitilliumWeb-Regular.ttf') format('truetype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Work Sans';
+	src: url('/fonts/Work_Sans/WorkSans-VariableFont_wght.ttf') format('truetype');
+	font-weight: 100 900;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Cantarell';
+	src: url('/fonts/cantarell/Cantarell-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'League Spartan';
+	src: url('/fonts/league-spartan/LeagueSpartan-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Recursive Sans Linear';
+	src: url('/fonts/recursive-desktop/RecursiveSansLnrSt-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'M PLUS 1';
+	src: url('/fonts/mplus/Mplus1-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Chilanka';
+	src: url('/fonts/malayalam/Chilanka-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Gayathri';
+	src: url('/fonts/malayalam/Gayathri-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Manjari';
+	src: url('/fonts/malayalam/Manjari-Regular.otf') format('opentype');
+	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}

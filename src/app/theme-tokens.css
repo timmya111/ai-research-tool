@@ -7,8 +7,13 @@
 	:root,
 	html.dark {
 		/* ── Fonts ── */
-		--font-app: 'Atkinson Hyperlegible Mono', ui-monospace, monospace;
+		--font-app: 'SUSE Mono', ui-monospace, monospace;
 		--font-summary: 'Noto Sans Mono', ui-monospace, monospace;
+		/* Profiles detail Font picker optics (overridden inline per face). */
+		--font-profile-detail: var(--font-app);
+		--font-detail-scale: 1;
+		--font-detail-size: 15.5px;
+		--font-detail-tracking: 0em;
 
 		/* ── Shell (deep navy) ── */
 		--app-bg: #050a1c;

@@ -7,6 +7,7 @@ import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerVie
 
 import AppFontPicker from '@/components/AppFontPicker';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
+import { applyProfileDetailFont, loadProfileDetailFontId } from '@/lib/research/appFonts';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
 import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN, TOP_CHROME_PRIMARY_BTN } from '@/lib/research/uiTheme';
@@ -6724,6 +6725,15 @@ export default function ProfilesClient({
 		};
 	}, [mainView, detail?.profile?.name]);
 
+	// Re-paint detail face when returning from Alignments (detail root remounts).
+	useEffect(() => {
+		if (mainView !== 'profile') return;
+		const timer = window.setTimeout(() => {
+			applyProfileDetailFont(loadProfileDetailFontId());
+		}, 0);
+		return () => window.clearTimeout(timer);
+	}, [mainView]);
+
 	useEffect(() => {
 		if (!selectedId || mainView !== 'profile' || profileTab !== 'timeline') return;
 		const timer = setTimeout(() => {
@@ -8651,7 +8661,7 @@ export default function ProfilesClient({
 							className={TOP_CHROME_PRIMARY_BTN}>
 							{syncing ? 'Syncing & Aligning…' : 'Sync & Align All Data'}
 						</button>
-						<AppFontPicker />
+						<AppFontPicker scope='profile-detail' />
 						<form
 							className='flex h-8 min-w-[14rem] max-w-md flex-1 items-center gap-1.5 sm:min-w-[18rem]'
 							onSubmit={(e) => {
@@ -9623,10 +9633,11 @@ export default function ProfilesClient({
 							</div>
 						</aside>
 
-						{/* Right Workspace: only this column scrolls; left menu stays pinned */}
+						{/* Right Workspace: only this column scrolls; left menu stays pinned.
+						    profile-detail-font-root: Font select scopes face here only (not chrome / left list). */}
 						<section
 							ref={detailScrollRef}
-							className={`min-h-0 min-w-0 overflow-y-auto rounded-lg border p-4 ${
+							className={`profile-detail-font-root min-h-0 min-w-0 overflow-y-auto rounded-lg border p-4 ${
 								detail && isCurrentPersonOrFirm(detail.profile, detail.identifiers) ? CURRENT_ACTOR_DETAIL_OUTLINE : DETAIL_PANEL_OUTLINE
 							}`}>
 							{loadingDetail && !detail ?

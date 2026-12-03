@@ -46,7 +46,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
 			lang="en"
 			suppressHydrationWarning
 			className="dark h-full antialiased"
-			data-app-font="atkinson-mono"
+			data-app-font="suse-mono"
 		>
 			<head>
 				<script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
