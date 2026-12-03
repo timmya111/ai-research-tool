@@ -67,9 +67,9 @@ function Shell({
 	children: ReactNode;
 }) {
 	const tones = {
-		amber: 'border-amber-400/50 bg-amber-500/15 text-amber-100',
-		emerald: 'border-emerald-400/45 bg-emerald-500/15 text-emerald-50',
-		sky: 'border-sky-400/50 bg-sky-500/15 text-sky-50',
+		amber: 'border-app-status-amber-border bg-app-status-amber-bg text-app-status-amber-fg',
+		emerald: 'border-app-status-emerald-border bg-app-status-emerald-bg text-app-status-emerald-fg',
+		sky: 'border-app-status-sky-border bg-app-status-sky-bg text-app-status-sky-fg',
 	} as const;
 	return (
 		<div
@@ -153,9 +153,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	if (!snap.reachable && !hasWork) {
 		return (
 			<Shell tone='amber' className={className}>
-				<span className='inline-block h-2 w-2 shrink-0 rounded-full bg-amber-300' />
-				<span className='shrink-0 font-semibold tracking-tight text-amber-50'>Ollama Offline</span>
-				<span className='min-w-0 truncate text-amber-100/90'>Start local Ollama on :11434</span>
+				<span className='inline-block h-2 w-2 shrink-0 rounded-full bg-app-status-amber-dot' />
+				<span className='shrink-0 font-semibold tracking-tight text-app-status-amber-fg'>Ollama Offline</span>
+				<span className='min-w-0 flex-1 truncate text-app-status-amber-muted'>Start local Ollama on :11434</span>
 			</Shell>
 		);
 	}
@@ -171,9 +171,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		const readyText = clean(`${modelBit}${extra} · Idle`);
 		return (
 			<Shell tone='emerald' className={className}>
-				<span className='inline-block h-2 w-2 shrink-0 rounded-full bg-emerald-300' />
-				<span className='shrink-0 font-semibold tracking-tight text-emerald-50'>Ollama Ready</span>
-				<span className='min-w-0 flex-1 truncate text-emerald-100/95' title={readyText}>
+				<span className='inline-block h-2 w-2 shrink-0 rounded-full bg-app-status-emerald-dot' />
+				<span className='shrink-0 font-semibold tracking-tight text-app-status-emerald-fg'>Ollama Ready</span>
+				<span className='min-w-0 flex-1 truncate text-app-status-emerald-muted' title={readyText}>
 					{readyText}
 				</span>
 			</Shell>
@@ -187,25 +187,25 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	return (
 		<Shell tone='sky' className={className}>
 			<span className='relative flex h-2.5 w-2.5 shrink-0'>
-				<span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-300 opacity-75' />
-				<span className='relative inline-flex h-2.5 w-2.5 rounded-full bg-sky-300' />
+				<span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-app-status-sky-dot opacity-75' />
+				<span className='relative inline-flex h-2.5 w-2.5 rounded-full bg-app-status-sky-dot' />
 			</span>
-			<span className='shrink-0 font-semibold tracking-tight text-sky-50'>Ollama</span>
-			<span className='shrink-0 rounded bg-sky-400/30 px-1.5 py-0.5 font-mono !text-[11px] font-semibold text-sky-50'>
+			<span className='shrink-0 font-semibold tracking-tight text-app-status-sky-fg'>Ollama</span>
+			<span className='shrink-0 rounded bg-app-status-sky-dot/30 px-1.5 py-0.5 font-mono !text-[11px] font-semibold text-app-status-sky-fg'>
 				{totalActive} active
 			</span>
 			{primaryModel ?
 				<span
-					className='hidden max-w-[10rem] shrink truncate rounded border border-sky-300/40 bg-sky-400/15 px-1.5 py-0.5 font-mono !text-[11px] text-sky-100 sm:inline'
+					className='hidden max-w-[10rem] shrink truncate rounded border border-app-status-sky-border bg-app-status-sky-bg px-1.5 py-0.5 font-mono !text-[11px] text-app-status-sky-muted sm:inline'
 					title={primaryModel}>
 					{primaryModel}
 				</span>
 			:	null}
-			<span className='min-w-0 flex-1 truncate text-sky-100' title={activeChunk.text}>
+			<span className='min-w-0 flex-1 truncate text-app-status-sky-muted' title={activeChunk.text}>
 				{activeChunk.text}
 			</span>
 			{totalActive > 1 ?
-				<span className='shrink-0 font-mono !text-[10px] text-sky-200/80'>
+				<span className='shrink-0 font-mono !text-[10px] text-app-status-sky-muted/80'>
 					{((chunkIdx % totalActive) + 1).toLocaleString()}/{totalActive.toLocaleString()}
 				</span>
 			:	null}

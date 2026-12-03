@@ -84,13 +84,13 @@ function AsciiToggle({
 					e.preventDefault();
 				}
 			}}
-			className={`flex w-full cursor-pointer items-baseline gap-2 border-0 px-1.5 py-0.5 text-left font-mono text-[12px] text-[#c8d7e6] disabled:cursor-not-allowed disabled:opacity-40 ${
-				selected ? 'bg-[#3b82f6]/30 text-[#e8eeff]' : 'bg-transparent'
+			className={`flex w-full cursor-pointer items-baseline gap-2 border-0 px-1.5 py-0.5 text-left font-mono text-[12px] text-term-fg disabled:cursor-not-allowed disabled:opacity-40 ${
+				selected ? 'bg-[#3b82f6]/30 text-app-fg' : 'bg-transparent'
 			}`}
 		>
-			<span className={checked ? 'text-[#86efac]' : 'text-[#6b8499]'}>{mark}</span>
-			<span className="text-[#e8eeff]">{label}</span>
-			{hint ? <span className="truncate text-[11px] text-[#6b8499]">· {hint}</span> : null}
+			<span className={checked ? 'text-[#86efac]' : 'text-app-muted-2'}>{mark}</span>
+			<span className="text-app-fg">{label}</span>
+			{hint ? <span className="truncate text-[11px] text-app-muted-2">· {hint}</span> : null}
 		</button>
 	);
 }
@@ -290,13 +290,13 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 			onKeyUp={onKeyUp}
 			className="overflow-visible font-mono text-[12px] leading-relaxed outline-none focus-visible:ring-1 focus-visible:ring-[#2dd4bf]/35"
 		>
-			<pre className={`m-0 border-b px-0 py-2 text-[#6b8499] ${PANEL_DIVIDER}`}>
+			<pre className={`m-0 border-b px-0 py-2 text-app-muted-2 ${PANEL_DIVIDER}`}>
 {`┌─ options ─────────────────────────────────────────
 │  ↑↓ select · Enter/Space toggle · / for slash cmds
 └───────────────────────────────────────────────────`}
 			</pre>
 			<div className="space-y-0.5 px-0 py-2">
-				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">knowledge</p>
+				<p className="m-0 text-[10px] uppercase tracking-wide text-app-muted-2">knowledge</p>
 				<div id="opt-persistChat" ref={bindRef('persistChat')}>
 					<AsciiToggle
 						checked={persistChat}
@@ -332,13 +332,13 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 				</div>
 			</div>
 			<div className={`space-y-1 border-t px-0 py-2 ${PANEL_DIVIDER}`}>
-				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">app ui font</p>
+				<p className="m-0 text-[10px] uppercase tracking-wide text-app-muted-2">app ui font</p>
 				<AppFontPicker variant="panel" />
 			</div>
 			<div className={`space-y-1 border-t px-0 py-2 ${PANEL_DIVIDER}`}>
-				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">chat font</p>
-				<label className="flex flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6]">
-					<span className="text-[#6b8499]">face</span>
+				<p className="m-0 text-[10px] uppercase tracking-wide text-app-muted-2">chat font</p>
+				<label className="flex flex-wrap items-center gap-2 text-[12px] text-term-fg">
+					<span className="text-app-muted-2">face</span>
 					<select
 						value={chatFont.presetId}
 						onChange={(e) =>
@@ -358,8 +358,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 					</select>
 				</label>
 				{chatFont.presetId === 'custom' ? (
-					<label className="flex w-full flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6]">
-						<span className="text-[#6b8499]">family</span>
+					<label className="flex w-full flex-wrap items-center gap-2 text-[12px] text-term-fg">
+						<span className="text-app-muted-2">family</span>
 						<input
 							type="text"
 							value={chatFont.customFamily}
@@ -375,8 +375,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						/>
 					</label>
 				) : null}
-				<label className="flex flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6]">
-					<span className="text-[#6b8499]">your color</span>
+				<label className="flex flex-wrap items-center gap-2 text-[12px] text-term-fg">
+					<span className="text-app-muted-2">your color</span>
 					<input
 						type="color"
 						value={/^#[0-9a-fA-F]{6}$/.test(chatFont.userColor) ? chatFont.userColor : '#f0b27a'}
@@ -402,12 +402,12 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						className={`w-[7.5rem] px-2 py-1 font-mono text-[12px] ${CONTROL_INPUT}`}
 					/>
 				</label>
-				<p className="m-0 text-[10px] text-[#6b8499]">
+				<p className="m-0 text-[10px] text-app-muted-2">
 					chat only · lighter weight · your prompts use “your color” · saved in this browser
 				</p>
 			</div>
 			<div className={`space-y-0.5 border-t px-0 py-2 ${PANEL_DIVIDER}`}>
-				<p className="m-0 text-[10px] uppercase tracking-wide text-[#6b8499]">session</p>
+				<p className="m-0 text-[10px] uppercase tracking-wide text-app-muted-2">session</p>
 				<div id="opt-aboutNodeGraph" ref={bindRef('aboutNodeGraph')}>
 					<AsciiToggle
 						checked={aboutNodeGraph}
@@ -431,8 +431,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 					/>
 				</div>
 				{showModelPicker ? (
-					<label className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6]">
-						<span className="text-[#6b8499]">model</span>
+					<label className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-term-fg">
+						<span className="text-app-muted-2">model</span>
 						<select
 							value={model}
 							onChange={(e) => onModel(e.target.value)}
@@ -464,8 +464,8 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 					</button>
 				)}
 			</div>
-			<div className={`space-y-1 border-t px-0 py-2 text-[11px] text-[#6b8499] ${PANEL_DIVIDER}`}>
-				<p className="m-0 truncate text-[#99f6e4]">{ollamaLine}</p>
+			<div className={`space-y-1 border-t px-0 py-2 text-[11px] text-app-muted-2 ${PANEL_DIVIDER}`}>
+				<p className="m-0 truncate text-term-mint">{ollamaLine}</p>
 				<p className="m-0 truncate">{canvasInfo}</p>
 
 				<div className="flex flex-wrap gap-2 pt-1">

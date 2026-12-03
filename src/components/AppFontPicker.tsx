@@ -36,13 +36,13 @@ export default function AppFontPicker({ variant = 'chrome', className = '' }: Ap
 
 	if (variant === 'panel') {
 		return (
-			<label className={`flex flex-wrap items-center gap-2 text-[12px] text-[#c8d7e6] ${className}`.trim()}>
-				<span className='text-[#6b8499]'>app face</span>
+			<label className={`flex flex-wrap items-center gap-2 text-[12px] text-term-fg ${className}`.trim()}>
+				<span className='text-app-muted-2'>app face</span>
 				<select
 					value={ready ? fontId : DEFAULT_APP_FONT_ID}
 					onChange={(e) => onChange(e.target.value)}
 					aria-label='App UI font'
-					className='min-w-[200px] rounded-md border border-[#3b82f6]/40 bg-[lab(5_4.06_-17.11_/0.55)] px-2 py-1 font-mono text-[12px] text-[#e8eeff]'>
+					className='min-w-[200px] rounded-md border border-app-control-border bg-app-control-bg px-2 py-1 font-mono text-[12px] text-app-fg'>
 					{APP_FONT_PRESETS.map((p) => (
 						<option key={p.id} value={p.id}>
 							{p.label}
@@ -62,9 +62,9 @@ export default function AppFontPicker({ variant = 'chrome', className = '' }: Ap
 				value={ready ? fontId : DEFAULT_APP_FONT_ID}
 				onChange={(e) => onChange(e.target.value)}
 				aria-label='App UI font'
-				className='max-w-[11rem] cursor-pointer border-0 bg-transparent py-0 text-[12px] text-[#e8eeff] outline-none'>
+				className='max-w-[11rem] cursor-pointer border-0 bg-transparent py-0 text-[12px] text-app-fg outline-none'>
 				{APP_FONT_PRESETS.map((p) => (
-					<option key={p.id} value={p.id} className='bg-[#0a1430] text-[#e8eeff]'>
+					<option key={p.id} value={p.id} className='bg-app-surface text-app-fg'>
 						{p.label}
 					</option>
 				))}

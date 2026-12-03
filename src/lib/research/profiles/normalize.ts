@@ -1175,13 +1175,31 @@ export function normalizeIsoDate(raw?: string | null): {
 	}
 
 	const monthMatch = s.match(/^(\d{4})-(\d{2})$/);
-	if (monthMatch) return { date: `${monthMatch[1]}-${monthMatch[2]}`, precision: 'month' };
+	if (monthMatch) {
+		const mm = Number(monthMatch[2]);
+		if (mm >= 1 && mm <= 12) return { date: `${monthMatch[1]}-${monthMatch[2]}`, precision: 'month' };
+	}
 
-	const yearMatch = s.match(/^(1[6-9]\d{2}|20\d{2})$/);
-	if (yearMatch) return { date: yearMatch[1], precision: 'year' };
+	// Bare CE year 1–9999 (historic_event cards often use year-only; day detail lives in timeline).
+	const yearMatch = s.match(/^(\d{1,4})$/);
+	if (yearMatch) {
+		const y = Number(yearMatch[1]);
+		if (y >= 1 && y <= 9999) {
+			return { date: String(y).padStart(4, '0'), precision: 'year' };
+		}
+	}
 
-	const yearEmbedded = s.match(/\b(1[6-9]\d{2}|20\d{2})\b/);
-	if (yearEmbedded) return { date: yearEmbedded[1], precision: 'year' };
+	// Embedded 3–4 digit CE year in free text (prefer 4-digit when present).
+	const yearEmbedded4 = s.match(/\b([1-9]\d{3})\b/);
+	if (yearEmbedded4) {
+		const y = Number(yearEmbedded4[1]);
+		if (y >= 1 && y <= 9999) return { date: String(y).padStart(4, '0'), precision: 'year' };
+	}
+	const yearEmbedded3 = s.match(/\b([1-9]\d{2})\b/);
+	if (yearEmbedded3 && !/\d{4}/.test(s)) {
+		const y = Number(yearEmbedded3[1]);
+		if (y >= 100 && y <= 999) return { date: String(y).padStart(4, '0'), precision: 'year' };
+	}
 
 	return { date: null, precision: 'unknown' };
 }

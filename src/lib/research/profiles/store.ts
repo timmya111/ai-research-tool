@@ -1290,6 +1290,8 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 			/* ownership linking is best-effort */
 		}
 	}
+	// New row — drop cached header totals so /profiles stats tick immediately.
+	if (!dbOverride) invalidateProfileStatsCache();
 	return createdProfile;
 }
 
@@ -4843,6 +4845,7 @@ export function mergeProfiles(
 
 	const kept = getProfile(keep.id, db);
 	if (!kept) return null;
+	if (!dbOverride) invalidateProfileStatsCache();
 	return { kept, mergedId: merge.id, mergedName: merge.name };
 }
 

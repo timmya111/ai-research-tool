@@ -1320,7 +1320,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				void ask();
 			}}
 			className={`chat-term-composer relative mx-auto w-full ${
-				dragOverAsk ? 'outline outline-1 outline-[#2dd4bf]/70 outline-offset-2' : ''
+				dragOverAsk ? 'outline outline-1 outline-term-asst/70 outline-offset-2' : ''
 			}`}
 			{...askDropHandlers}
 		>
@@ -1338,11 +1338,11 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			{dragOverAsk ? (
 				<div
 					aria-hidden="true"
-					className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border border-dashed border-[#2dd4bf] bg-[#02080f]/92"
+					className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border border-dashed border-term-asst bg-term-bg/92"
 				>
-					<p className="m-0 px-3 text-center font-mono text-[13px] text-[#99f6e4]">
+					<p className="m-0 px-3 text-center font-mono text-[13px] text-term-mint">
 						drop → attach
-						<span className="mt-1 block text-[11px] font-normal text-[#6b8499]">
+						<span className="mt-1 block text-[11px] font-normal text-app-muted-2">
 							OCR / extract · max {MAX_UPLOAD_LABEL}
 						</span>
 					</p>
@@ -1351,14 +1351,14 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			{pendingAttachments.length > 0 || attachBusy ? (
 				<div className="mb-2 flex flex-wrap items-center gap-1.5">
 					{attachBusy ? (
-						<span className="chat-term-composer-chip border border-[#2dd4bf]/35 bg-[#2dd4bf]/10 px-2 py-0.5 text-[#99f6e4]">
+						<span className="chat-term-composer-chip border border-term-asst/35 bg-term-asst/10 px-2 py-0.5 text-term-mint">
 							analyzing…
 						</span>
 					) : null}
 					{pendingAttachments.map((a, idx) => (
 						<span
 							key={`${a.fileName}-${idx}`}
-							className="chat-term-composer-chip inline-flex max-w-full items-center gap-1 border border-[#7dd3fc]/35 bg-[#061018] px-2 py-0.5 text-[#bae6fd]"
+							className="chat-term-composer-chip inline-flex max-w-full items-center gap-1 border border-term-sys/35 bg-term-bg-elev px-2 py-0.5 text-term-sys"
 							title={a.analysisSummary || a.extractedText?.slice(0, 240) || a.fileName}
 						>
 							<span className="truncate">
@@ -1394,7 +1394,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					title={`Attach · max ${MAX_UPLOAD_LABEL}`}
 					disabled={busy || !sessionReady || attachBusy}
 					onClick={() => attachRef.current?.openFilePicker()}
-					className="chat-term-composer-icon mb-1 ml-0.5 flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-transparent text-[#6b8499] hover:border-[#2dd4bf]/30 hover:text-[#99f6e4] disabled:opacity-40"
+					className="chat-term-composer-icon mb-1 ml-0.5 flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center border border-transparent text-app-muted-2 hover:border-term-asst/30 hover:text-term-mint disabled:opacity-40"
 				>
 					+
 				</button>
@@ -1412,7 +1412,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 							? `slash-cmd-${slashItems[slashSelectedIndex].id}`
 							: undefined
 					}
-					className="chat-term-composer-input max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent py-2.5 pr-1 text-[#c8d7e6] outline-none placeholder:text-[#6b8499]"
+					className="chat-term-composer-input max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent py-2.5 pr-1 text-term-fg outline-none placeholder:text-app-muted-2"
 					onKeyDown={(e) => {
 						if (slashMenuOpen) {
 							if (e.key === 'ArrowDown') {
@@ -1504,11 +1504,11 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			{dragOverChat ? (
 				<div
 					aria-hidden="true"
-					className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-[#2dd4bf] bg-[#02080f]/90"
+					className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-term-asst bg-term-bg/90"
 				>
-					<p className="m-0 px-4 text-center font-mono text-sm text-[#99f6e4]">
+					<p className="m-0 px-4 text-center font-mono text-sm text-term-mint">
 						drop → attach to next prompt
-						<span className="mt-1 block text-xs font-normal text-[#6b8499]">
+						<span className="mt-1 block text-xs font-normal text-app-muted-2">
 							images OCR · PDFs/text extract · max {MAX_UPLOAD_LABEL}
 						</span>
 					</p>
@@ -1520,7 +1520,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			>
 				{history.length === 0 ? (
 					<div className="flex flex-1 flex-col items-center justify-center px-4 py-10 text-center">
-						<p className="m-0 font-mono text-[13px] tracking-tight text-[#99f6e4]">
+						<p className="m-0 font-mono text-[13px] tracking-tight text-term-mint">
 							$ research-chat
 						</p>
 						<pre className="chat-term-empty mt-3 max-w-md whitespace-pre-wrap text-left">
@@ -1636,10 +1636,10 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				<div className="flex min-w-0 items-center gap-2.5">
 					<span className="chat-term-titlebar-dot shrink-0" title="Active" aria-hidden />
 					<div className="min-w-0">
-						<p className="m-0 truncate font-mono text-[13px] font-semibold tracking-tight text-[#e8eeff]">
+						<p className="m-0 truncate font-mono text-[13px] font-semibold tracking-tight text-app-fg">
 							AI Research
 						</p>
-						<p className="m-0 truncate font-mono text-[10px] text-[#6b8499]">
+						<p className="m-0 truncate font-mono text-[10px] text-app-muted-2">
 							{sessionReady
 								? history.length
 									? `${history.length} line${history.length === 1 ? '' : 's'} · / commands`
@@ -1661,7 +1661,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						onClick={() => void startNewSession()}
 						disabled={busy || !sessionReady}
 						title="New session"
-						className="cursor-pointer border-0 bg-transparent px-1.5 py-1 font-mono text-[11px] text-[#99f6e4] hover:text-[#ccfbf1] disabled:opacity-40"
+						className="cursor-pointer border-0 bg-transparent px-1.5 py-1 font-mono text-[11px] text-term-mint hover:text-term-mint disabled:opacity-40"
 					>
 						New
 					</button>
@@ -1673,7 +1673,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						title="Knowledge + ASCII options"
 						onClick={toggleControls}
 						className={`flex h-7 w-7 cursor-pointer items-center justify-center border-0 bg-transparent font-mono text-sm leading-none ${
-							controlsOpen ? 'text-[#FDBA74]' : 'text-[#99f6e4] hover:text-[#ccfbf1]'
+							controlsOpen ? 'text-app-accent-warm' : 'text-term-mint hover:text-term-mint'
 						}`}
 					>
 						⚙
@@ -1685,10 +1685,10 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				{controlsOpen ? (
 					<div
 						id="research-chat-controls"
-						className="relative z-40 mb-2 shrink-0 px-0 py-2 text-[#c8d7e6]"
+						className="relative z-40 mb-2 shrink-0 px-0 py-2 text-term-fg"
 					>
 						<div className="mb-2 flex items-center justify-between gap-2">
-							<pre className="m-0 font-mono text-[11px] text-[#99f6e4]">┌─ control panel ─┐</pre>
+							<pre className="m-0 font-mono text-[11px] text-term-mint">┌─ control panel ─┐</pre>
 							<button
 								type="button"
 								onClick={() => setControlsOpen(false)}
@@ -1780,19 +1780,19 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						<div
 							role="status"
 							aria-live="polite"
-							className="mb-2 flex w-full items-start justify-between gap-3 border border-[#2dd4bf]/30 bg-[#02080f] px-3 py-2 font-mono text-[13px] text-[#c8d7e6]"
+							className="mb-2 flex w-full items-start justify-between gap-3 border border-term-asst/30 bg-term-bg px-3 py-2 font-mono text-[13px] text-term-fg"
 						>
 							<div>
 								<p className="m-0">
 									{uploadIndicator.title || `${uploadIndicator.count} file${uploadIndicator.count === 1 ? '' : 's'}`}
 								</p>
-								<p className="m-0 mt-0.5 text-[11px] text-[#6b8499]">attached for next prompt</p>
+								<p className="m-0 mt-0.5 text-[11px] text-app-muted-2">attached for next prompt</p>
 							</div>
 							<button
 								type="button"
 								aria-label="Dismiss"
 								onClick={() => setUploadIndicator(null)}
-								className="shrink-0 cursor-pointer border-0 bg-transparent px-1 text-[13px] leading-none text-[#6b8499] hover:text-[#99f6e4]"
+								className="shrink-0 cursor-pointer border-0 bg-transparent px-1 text-[13px] leading-none text-app-muted-2 hover:text-term-mint"
 							>
 								×
 							</button>

@@ -28,6 +28,11 @@ export type NearbyProfileItem = {
 	slug: string;
 	name: string;
 	profileType: ProfileType;
+	/** ISO start / birth / founded — used for active vs ended chip styling. */
+	startDate?: string | null;
+	/** ISO end / death / dissolved — deceased people & defunct firms get gray chips. */
+	endDate?: string | null;
+	status?: string | null;
 	countryCodes: string[];
 	address: string;
 	matchedSourceAddress: string;
@@ -339,6 +344,8 @@ export function findNearbyProfilesForProfile(
 				status: string;
 				summary: string | null;
 				metadataJson: string | null;
+				startDate: string | null;
+				endDate: string | null;
 			};
 		}
 	>();
@@ -346,7 +353,8 @@ export function findNearbyProfilesForProfile(
 		.prepare(
 			`SELECT pl.id AS link_id, pl.from_profile_id, pl.to_profile_id, pl.relation_type, pl.role_label, pl.evidence_note,
               p.id AS peer_id, p.slug AS peer_slug, p.name AS peer_name, p.profile_type AS peer_type,
-              p.status AS peer_status, p.summary AS peer_summary, p.metadata_json AS peer_meta
+              p.status AS peer_status, p.summary AS peer_summary, p.metadata_json AS peer_meta,
+              p.start_date AS peer_start, p.end_date AS peer_end
        FROM profile_links pl
        JOIN profiles p ON p.id = CASE WHEN pl.from_profile_id = ? THEN pl.to_profile_id ELSE pl.from_profile_id END
        WHERE (pl.from_profile_id = ? OR pl.to_profile_id = ?)
@@ -367,6 +375,8 @@ export function findNearbyProfilesForProfile(
 		peer_status: string;
 		peer_summary: string | null;
 		peer_meta: string | null;
+		peer_start: string | null;
+		peer_end: string | null;
 	}>) {
 		const pid = String(r.peer_id);
 		connectedIds.add(pid);
@@ -391,6 +401,8 @@ export function findNearbyProfilesForProfile(
 					status: String(r.peer_status),
 					summary: r.peer_summary ? String(r.peer_summary) : null,
 					metadataJson: r.peer_meta ? String(r.peer_meta) : null,
+					startDate: r.peer_start != null ? String(r.peer_start) : null,
+					endDate: r.peer_end != null ? String(r.peer_end) : null,
 				},
 			});
 		}
@@ -447,6 +459,7 @@ export function findNearbyProfilesForProfile(
 			? (db
 					.prepare(
 						`SELECT p.id, p.slug, p.name, p.profile_type, p.status, p.summary, p.metadata_json,
+              p.start_date, p.end_date,
               pl.raw, pl.city, pl.state, pl.country, pl.geo_key, pl.lat, pl.lon, pl.role, pl.confirmed
        FROM profile_locations pl
        JOIN profiles p ON p.id = pl.profile_id
@@ -464,6 +477,8 @@ export function findNearbyProfilesForProfile(
 					status: string;
 					summary: string | null;
 					metadata_json: string | null;
+					start_date: string | null;
+					end_date: string | null;
 					raw: string;
 					city: string | null;
 					state: string | null;
@@ -527,6 +542,8 @@ export function findNearbyProfilesForProfile(
 			status: string;
 			summary: string | null;
 			metadata_json: string | null;
+			start_date: string | null;
+			end_date: string | null;
 			raw: string;
 			city: string | null;
 			state: string | null;
@@ -596,6 +613,9 @@ export function findNearbyProfilesForProfile(
 					slug: row.slug,
 					name: row.name,
 					profileType: row.profile_type,
+					startDate: row.start_date != null ? String(row.start_date) : null,
+					endDate: row.end_date != null ? String(row.end_date) : null,
+					status: row.status != null ? String(row.status) : null,
 					countryCodes,
 					address: peerLoc.raw,
 					matchedSourceAddress: src.raw,
@@ -793,6 +813,8 @@ export function findNearbyProfilesForProfile(
 					status: info.peer.status,
 					summary: info.peer.summary,
 					metadata_json: info.peer.metadataJson,
+					start_date: info.peer.startDate,
+					end_date: info.peer.endDate,
 					...plRow,
 				},
 				parsed,
@@ -829,6 +851,9 @@ export function findNearbyProfilesForProfile(
 			slug: info.peer.slug,
 			name: info.peer.name,
 			profileType: info.peer.profileType,
+			startDate: info.peer.startDate,
+			endDate: info.peer.endDate,
+			status: info.peer.status,
 			countryCodes,
 			address: topLoc?.raw || '',
 			matchedSourceAddress: srcParsed[0]?.raw || '',

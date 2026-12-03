@@ -30,12 +30,13 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
+	/** Keep in sync with `--app-bg` in `theme-tokens.css`. */
 	themeColor: '#050a1c',
 	colorScheme: 'dark',
 };
 
-/** Dark-only: always apply navy tokens; clear any legacy light preference. */
-const themeInitScript = `(function(){try{var r=document.documentElement;r.classList.add('dark');r.style.colorScheme='dark';try{localStorage.setItem('research.theme','dark');}catch(e){}var D={'--app-bg':'#050a1c','--app-fg':'#e8eeff','--app-surface':'#0a1228','--app-surface-hover':'#121c38','--app-border':'rgba(59, 130, 246, 0.4)','--app-muted':'#a8b4cc','--app-chat-user':'rgba(249, 115, 22, 0.26)','--app-chat-assistant':'rgba(232, 238, 255, 0.08)','--app-ask-bar-bg':'rgba(5, 10, 28, 0.96)','--app-ask-bar-shadow':'0 -8px 24px rgba(0, 0, 0, 0.4)'};for(var p in D)r.style.setProperty(p,D[p]);}catch(e){}})();`;
+/** Dark-only class + storage — colors come from theme-tokens.css (no boot hex overrides). */
+const themeInitScript = `(function(){try{var r=document.documentElement;r.classList.add('dark');r.style.colorScheme='dark';try{localStorage.setItem('research.theme','dark');}catch(e){}}catch(e){}})();`;
 
 const fontInitScript = appFontInitScript();
 
@@ -51,7 +52,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
 				<script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
 				<script dangerouslySetInnerHTML={{ __html: fontInitScript }} />
 			</head>
-			<body className="flex min-h-full flex-col bg-[var(--app-bg)] font-mono text-[var(--app-fg)]">
+			<body className="flex min-h-full flex-col bg-app-bg font-mono text-app-fg">
 				{children}
 				<PwaClient />
 			</body>

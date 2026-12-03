@@ -114,8 +114,8 @@ const LANE_LABEL: Record<PipelineStep['lane'], string> = {
 };
 
 const LANE_TONE: Record<PipelineStep['lane'], string> = {
-	chat: 'border-[#F97316]/50 bg-[#F97316]/10 text-[#FFEDD5]',
-	profiles: 'border-[#3b82f6]/50 bg-[#3b82f6]/10 text-[#bfdbfe]',
+	chat: 'border-app-accent-border bg-app-accent-soft text-app-accent-chip-fg',
+	profiles: 'border-app-border bg-app-control-bg-faint text-app-fg-soft',
 	data: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-100',
 	infra: 'border-zinc-400/40 bg-zinc-500/10 text-zinc-200',
 };
@@ -337,7 +337,7 @@ export default function ArchitectureDashboard() {
 						<section className='grid items-start gap-3 lg:grid-cols-3'>
 							<div className={`min-w-0 p-2.5 lg:col-span-2 ${PANEL_OUTLINE}`}>
 								<h2 className='mb-2 mt-0 text-sm font-semibold'>Architecture</h2>
-								<pre className='architecture-ascii m-0 max-w-full overflow-x-auto whitespace-pre rounded-md border border-[#1e3a8a]/40 bg-[#040812] p-2.5 font-mono text-[14px] leading-snug text-[#c7d2fe]'>
+								<pre className='architecture-ascii m-0 max-w-full overflow-x-auto whitespace-pre rounded-md border border-app-border-strong bg-app-bg-deep p-2.5 font-mono text-[14px] leading-snug text-app-fg-soft'>
 									{data.architectureAscii}
 								</pre>
 							</div>
@@ -458,7 +458,7 @@ export default function ArchitectureDashboard() {
 										<p className='mb-0 mt-1 text-xs leading-snug opacity-85'>{s.detail}</p>
 										<p className='mb-0 mt-1 font-mono text-[10px] opacity-55'>{s.codePath}</p>
 										{s.perfNote ? (
-											<p className='mb-0 mt-1 text-[11px] text-[#FDBA74]'>{s.perfNote}</p>
+											<p className='mb-0 mt-1 text-[11px] text-app-accent-warm'>{s.perfNote}</p>
 										) : null}
 									</li>
 								))}
@@ -489,7 +489,7 @@ export default function ArchitectureDashboard() {
 												<td className='py-1.5 pr-3 whitespace-nowrap'>
 													<code className='text-[10px]'>{k.env}</code>
 													{k.ollamaSensitive ? (
-														<span className='ml-1 rounded border border-[#F97316]/50 bg-[#F97316]/15 px-1 text-[9px] font-semibold text-[#FFEDD5]'>
+														<span className='ml-1 rounded border border-app-accent-border bg-app-accent-soft px-1 text-[9px] font-semibold text-app-accent-chip-fg'>
 															Ollama
 														</span>
 													) : null}

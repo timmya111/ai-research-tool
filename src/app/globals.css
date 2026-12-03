@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './theme-tokens.css';
 
 /* Class-based dark mode for the header toggle. */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -54,34 +55,7 @@
 	font-display: swap;
 }
 
-@theme inline {
-	--font-sans: var(--font-app);
-	--font-mono: var(--font-app);
-}
-
-/*
-  App theme tokens live in @layer base so Tailwind/LightningCSS keeps them
-  (bare :root custom props were being dropped from the compiled CSS).
-*/
 @layer base {
-	:root,
-	html.dark {
-		/* Default UI face — Atkinson Hyperlegible Mono (overridden by font init script / picker). */
-		--font-app: 'Atkinson Hyperlegible Mono', ui-monospace, monospace;
-		/* Dark-only navy shell */
-		--app-bg: #1938ab;
-		--app-fg: #e8eeff;
-		--app-surface: #0a1228;
-		--app-surface-hover: #121c38;
-		--app-border: rgba(59, 130, 246, 0.4);
-		--app-muted: #a8b4cc;
-		--app-chat-user: rgba(249, 115, 22, 0.26);
-		--app-chat-assistant: rgba(232, 238, 255, 0.08);
-		--app-ask-bar-bg: rgba(5, 10, 28, 0.96);
-		--app-ask-bar-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
-		color-scheme: dark;
-	}
-
 	body {
 		background-color: var(--app-bg);
 		color: var(--app-fg);
@@ -131,7 +105,7 @@
 .profiles-ui div.overview-summary-panel.overview-summary-panel,
 .profiles-ui div.overview-summary-panel.overview-summary-panel .profile-summary,
 .profiles-ui div.overview-summary-panel.overview-summary-panel .summary-md-prose {
-	font-family: 'Noto Sans Mono', ui-monospace, monospace !important;
+	font-family: var(--font-summary) !important;
 	font-weight: 300 !important;
 	letter-spacing: 0 !important;
 	font-size: 12px !important;
@@ -140,7 +114,7 @@
 .profiles-ui div.overview-summary-panel.overview-summary-panel *,
 .profiles-ui div.overview-summary-panel.overview-summary-panel *::before,
 .profiles-ui div.overview-summary-panel.overview-summary-panel *::after {
-	font-family: 'Noto Sans Mono', ui-monospace, monospace !important;
+	font-family: var(--font-summary) !important;
 	font-weight: 300 !important;
 	letter-spacing: 0 !important;
 	font-size: 12px !important;
@@ -162,20 +136,8 @@
 
 /* ── Research chat terminal panel (Q&A window only; shell stays navy) ── */
 .chat-term {
-	--term-bg: #02080f;
 	--term-bg-elev: transparent;
-	--term-line: rgba(94, 234, 212, 0.22);
-	--term-line-strong: rgba(94, 234, 212, 0.45);
-	--term-fg: #d5dee8;
-	--term-muted: #7a8fa3;
-	--term-user: var(--chat-term-user-color, #f0b27a);
-	--term-asst: #2dd4bf;
-	--term-sys: #7dd3fc;
-	/* Overridable via --chat-term-font from chat font picker (localStorage). */
-	--term-font: var(--chat-term-font, 'Atkinson Hyperlegible Mono', ui-monospace, monospace);
-	--term-font-weight: var(--chat-term-font-weight, 300);
-	--term-font-size: 13px;
-	--term-line-height: 1.5;
+	/* --term-* colors/fonts come from theme-tokens.css; font picker overrides --chat-term-*. */
 	font-family: var(--term-font);
 	font-weight: var(--term-font-weight);
 	font-size: var(--term-font-size);
@@ -188,7 +150,7 @@
 
 .chat-term-titlebar {
 	border-bottom: 1px solid var(--term-line-strong);
-	background: linear-gradient(180deg, #0a1628 0%, #07101c 100%);
+	background: linear-gradient(180deg, var(--term-titlebar-top) 0%, var(--term-titlebar-bot) 100%);
 }
 
 .chat-term-titlebar-dot {
@@ -196,8 +158,8 @@
 	width: 0.45rem;
 	height: 0.45rem;
 	border-radius: 999px;
-	background: #34d399;
-	box-shadow: 0 0 6px rgba(52, 211, 153, 0.7);
+	background: var(--term-dot);
+	box-shadow: 0 0 6px color-mix(in srgb, var(--term-dot) 70%, transparent);
 }
 
 .chat-term-body {
@@ -474,16 +436,7 @@
   prompt-row chrome so it reads as one AI chat terminal.
 */
 .chat-term-composer {
-	--term-bg: #02080f;
-	--term-bg-elev: #061018;
-	--term-line: rgba(94, 234, 212, 0.22);
-	--term-line-strong: rgba(94, 234, 212, 0.45);
-	--term-fg: #d5dee8;
-	--term-muted: #7a8fa3;
-	--term-font: var(--chat-term-font, 'Atkinson Hyperlegible Mono', ui-monospace, monospace);
-	--term-font-weight: var(--chat-term-font-weight, 300);
-	--term-font-size: 13px;
-	--term-line-height: 1.5;
+	/* --term-* from theme-tokens.css */
 	font-family: var(--term-font);
 	font-weight: var(--term-font-weight);
 	font-size: var(--term-font-size);
