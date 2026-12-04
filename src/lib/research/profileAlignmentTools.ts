@@ -29,7 +29,13 @@ import {
 	ensureSummaryTimelineNewestFirst,
 	syncSummaryTimelineToEntries,
 } from '@/lib/research/profiles/syncSummaryTimeline';
+import {
+	acceptTimelineMilestoneCandidate,
+	dismissTimelineMilestoneCandidate,
+	listTimelineMilestoneCandidates,
+} from '@/lib/research/profiles/appendMatchedMilestones';
 import { getProfileTimeline } from '@/lib/research/profiles/timeline';
+import type { TimelineMilestoneCandidateStatus } from '@/lib/research/profiles/types';
 import {
 	formatVisualsForChat,
 	readProfileVisuals,
@@ -1221,6 +1227,65 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 				uiPath: `/profiles/${profile.slug.replace(':', '/')}`,
 			},
 		};
+	} catch (error: unknown) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { ok: false, result: { ok: false, error: message } };
+	}
+}
+
+export async function listTimelineMilestoneCandidatesTool(args: {
+	status?: string;
+	profileId?: string;
+	limit?: number;
+	offset?: number;
+}): Promise<{ ok: boolean; result: Record<string, unknown> }> {
+	try {
+		const statusRaw = String(args.status || 'proposed').trim();
+		const status = (['proposed', 'accepted', 'dismissed', 'all'].includes(statusRaw)
+			? statusRaw
+			: 'proposed') as TimelineMilestoneCandidateStatus | 'all';
+		let profileId: string | undefined;
+		if (args.profileId) {
+			const p = getProfile(String(args.profileId));
+			profileId = p ? p.id : String(args.profileId);
+		}
+		const res = listTimelineMilestoneCandidates({
+			status,
+			profileId,
+			limit: args.limit,
+			offset: args.offset,
+		});
+		return {
+			ok: true,
+			result: {
+				ok: true,
+				total: res.total,
+				returned: res.candidates.length,
+				candidates: res.candidates,
+				hint: 'Accept/dismiss via triage_timeline_milestone or POST /api/profiles/timeline-milestones',
+			},
+		};
+	} catch (error: unknown) {
+		const message = error instanceof Error ? error.message : String(error);
+		return { ok: false, result: { ok: false, error: message } };
+	}
+}
+
+export async function triageTimelineMilestoneTool(args: {
+	action: string;
+	id?: string;
+}): Promise<{ ok: boolean; result: Record<string, unknown> }> {
+	try {
+		const action = String(args.action || '').trim();
+		const id = String(args.id || '').trim();
+		if (!id) return { ok: false, result: { ok: false, error: 'id required' } };
+		if (action === 'accept') {
+			return { ok: true, result: { ok: true, ...acceptTimelineMilestoneCandidate(id) } };
+		}
+		if (action === 'dismiss') {
+			return { ok: true, result: { ok: true, ...dismissTimelineMilestoneCandidate(id) } };
+		}
+		return { ok: false, result: { ok: false, error: 'action must be accept or dismiss' } };
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
 		return { ok: false, result: { ok: false, error: message } };

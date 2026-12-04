@@ -30,6 +30,8 @@ import {
 	searchProfilesTool,
 	triageProfileAlignmentTool,
 	upsertProfileTool,
+	listTimelineMilestoneCandidatesTool,
+	triageTimelineMilestoneTool,
 } from '@/lib/research/profileAlignmentTools';
 import { verifyPersonIdentityTool } from '@/lib/research/profiles/ollamaIdentityVerify';
 import { resolveKnowledgeProjectId } from '@/lib/research/knowledge/projects';
@@ -55,6 +57,8 @@ export type ResearchToolName =
 	| 'find_profile_alignments'
 	| 'triage_profile_alignment'
 	| 'apply_gemini_alignment_triage'
+	| 'list_timeline_milestone_candidates'
+	| 'triage_timeline_milestone'
 	| 'enrich_profile'
 	| 'upsert_profile'
 	| 'verify_person_identity'
@@ -241,6 +245,43 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					},
 				},
 				required: [],
+			},
+		},
+	},
+	{
+		type: 'function' as const,
+		function: {
+			name: 'list_timeline_milestone_candidates',
+			description:
+				'List proposed (default) timeline milestone appends from news/enrich matching. High-confidence matches auto-append; medium land here for review. Same as GET /api/profiles/timeline-milestones.',
+			parameters: {
+				type: 'object',
+				properties: {
+					status: {
+						type: 'string',
+						description: 'proposed | accepted | dismissed | all (default proposed)',
+					},
+					profileId: { type: 'string', description: 'Filter by target profile id/slug' },
+					limit: { type: 'number', description: 'Max rows (default 50, max 250)' },
+					offset: { type: 'number', description: 'Pagination offset' },
+				},
+				required: [],
+			},
+		},
+	},
+	{
+		type: 'function' as const,
+		function: {
+			name: 'triage_timeline_milestone',
+			description:
+				'Accept (append Overview+Timeline rail) or dismiss a medium-confidence timeline milestone candidate. Same as POST /api/profiles/timeline-milestones.',
+			parameters: {
+				type: 'object',
+				properties: {
+					action: { type: 'string', description: 'accept | dismiss' },
+					id: { type: 'string', description: 'timeline_milestone_candidates id' },
+				},
+				required: ['action', 'id'],
 			},
 		},
 	},
@@ -1647,6 +1688,8 @@ const CORE_TOOLS = new Set<ResearchToolName>([
 	'find_profile_alignments',
 	'triage_profile_alignment',
 	'apply_gemini_alignment_triage',
+	'list_timeline_milestone_candidates',
+	'triage_timeline_milestone',
 	'enrich_profile',
 	'upsert_profile',
 	'fetch_url',
@@ -1933,6 +1976,22 @@ export async function runResearchTool(
 			limit: args.limit as number | undefined,
 			includeRules: args.includeRules === undefined ? undefined : Boolean(args.includeRules),
 			reviewFormat: args.reviewFormat === undefined ? undefined : Boolean(args.reviewFormat),
+		});
+	}
+
+	if (tool === 'list_timeline_milestone_candidates') {
+		return listTimelineMilestoneCandidatesTool({
+			status: args.status != null ? String(args.status) : undefined,
+			profileId: args.profileId != null ? String(args.profileId) : undefined,
+			limit: args.limit as number | undefined,
+			offset: args.offset as number | undefined,
+		});
+	}
+
+	if (tool === 'triage_timeline_milestone') {
+		return triageTimelineMilestoneTool({
+			action: String(args.action || ''),
+			id: args.id != null ? String(args.id) : undefined,
 		});
 	}
 

@@ -69,6 +69,12 @@ import {
 	ensureSummaryTimelineNewestFirst,
 	syncSummaryTimelineToEntries,
 } from '@/lib/research/profiles/syncSummaryTimeline';
+import {
+	ingestMatchedMilestone,
+	loadNotableProfilesForMatching,
+	resolveCandidateProfiles,
+	type NotableProfileRef,
+} from '@/lib/research/profiles/appendMatchedMilestones';
 import { summaryAlreadyHasTimelinedView } from '@/lib/research/profiles/historicEventTimeline';
 import type {
 	ProfileDetail,
@@ -306,6 +312,8 @@ export type AutoResearchStatus = {
 			dataLayersFound: number;
 			milestonesAdded: number;
 			agentFallbackUsed: boolean;
+			/** Peer entity Timeline appends/proposes from extracted milestones (Stage 5 fan-out). */
+			peerMilestones?: { writes: number; cap: number };
 		};
 		entitiesDiscovered: {
 			extracted: number;
@@ -1926,6 +1934,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 ): Promise<{
 	action: 'updated' | 'created' | 'skipped_ambiguous' | 'skipped_missing_dates';
 	slug: string | null;
+	profileId?: string | null;
 }> {
 	const db = getProfilesDb();
 	// Collect verified start/end dates + Wikipedia/Wikidata/TX-SOS/ProPublica IDs BEFORE merging or creating
@@ -2233,7 +2242,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 				metadata: { linkedProfileId: parentDetail.profile.id },
 			});
 		}
-		return { action: 'updated', slug: existing.slug };
+		return { action: 'updated', slug: existing.slug, profileId: existing.id };
 	}
 
 	let customSlug: string | undefined;
@@ -2443,7 +2452,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	} catch {
 		/* non-fatal */
 	}
-	return { action: 'created', slug: created.slug };
+	return { action: 'created', slug: created.slug, profileId: created.id };
 }
 
 function saveStatusMetadata(profileId: string, status: AutoResearchStatus): void {
@@ -2985,15 +2994,18 @@ export async function runAutoProfileResearchPipeline(
 		setStep(6, `Verifying & linking ${extracted.entities.length} discovered entities`, autoModel);
 		detail = getProfileDetail(profileId) || detail;
 		status.stages.entitiesDiscovered.extracted = extracted.entities.length;
+		const resolvedPeerIds: string[] = [];
 		for (const ent of extracted.entities) {
 			try {
 				const res = await matchUpdateOrCreateDiscoveredEntity(ent, detail);
 				if (res.action === 'updated') {
 					status.stages.entitiesDiscovered.matchedUpdated += 1;
 					if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);
+					if (res.profileId) resolvedPeerIds.push(res.profileId);
 				} else if (res.action === 'created') {
 					status.stages.entitiesDiscovered.created += 1;
 					if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);
+					if (res.profileId) resolvedPeerIds.push(res.profileId);
 				} else if (res.action === 'skipped_missing_dates') {
 					status.stages.entitiesDiscovered.skippedMissingDates =
 						(status.stages.entitiesDiscovered.skippedMissingDates || 0) + 1;
@@ -3003,6 +3015,67 @@ export async function runAutoProfileResearchPipeline(
 			} catch {
 				/* continue on single entity failure */
 			}
+		}
+
+		// 6b. Append subject milestones onto strongly matched peer entity Timelines
+		// (high → auto-append rail+Overview; medium → proposed queue). Cap fan-out.
+		try {
+			const peerAppendCap = Math.max(
+				0,
+				Number(process.env.AUTO_RESEARCH_PEER_MILESTONE_CAP || 20),
+			);
+			if (peerAppendCap > 0 && extracted.milestones.length > 0) {
+				const notable = loadNotableProfilesForMatching(1500);
+				const byId = new Map(notable.map((n) => [n.id, n]));
+				for (const pid of resolvedPeerIds) {
+					if (byId.has(pid)) continue;
+					const p = getProfile(pid);
+					if (!p || p.id === profileId) continue;
+					byId.set(p.id, {
+						id: p.id,
+						slug: p.slug,
+						name: p.name,
+						profileType: p.profileType,
+						status: p.status,
+						identifiers: [],
+						aliases: [],
+					} satisfies NotableProfileRef);
+				}
+				const peerPool = [...byId.values()].filter((n) => n.id !== profileId);
+				let peerWrites = 0;
+				for (const m of extracted.milestones) {
+					if (peerWrites >= peerAppendCap) break;
+					const hay = `${m.title}\n${m.summary}\n${m.date}`;
+					const matches = resolveCandidateProfiles(hay, peerPool).slice(0, 4);
+					for (const match of matches) {
+						if (peerWrites >= peerAppendCap) break;
+						if (match.profile.id === profileId) continue;
+						const disposition = ingestMatchedMilestone(
+							{
+								eventDate: normalizeIsoDate(m.date).date,
+								dateLabel: m.date,
+								title: m.title,
+								summary: m.summary,
+								sourceCorpus: 'auto-research-peer-milestone',
+								sourceUrl: m.sourceUrl || null,
+								evidenceText: hay,
+								historicEventProfileId:
+									detail.profile.profileType === 'historic_event' ? profileId : null,
+							},
+							match,
+						);
+						if (disposition.action === 'appended' || disposition.action === 'proposed') {
+							peerWrites += 1;
+						}
+					}
+				}
+				status.stages.internetCrawl.peerMilestones = {
+					writes: peerWrites,
+					cap: peerAppendCap,
+				};
+			}
+		} catch {
+			/* peer append is best-effort */
 		}
 
 		status.status = 'completed';

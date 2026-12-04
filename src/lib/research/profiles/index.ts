@@ -13,5 +13,6 @@ export * from '@/lib/research/profiles/freeOrgBulk';
 export * from '@/lib/research/profiles/freeOrgEnrich';
 export * from '@/lib/research/profiles/timeline';
 export * from '@/lib/research/profiles/syncSummaryTimeline';
+export * from '@/lib/research/profiles/appendMatchedMilestones';
 export * from '@/lib/research/profiles/align';
 export * from '@/lib/research/profiles/backfill';

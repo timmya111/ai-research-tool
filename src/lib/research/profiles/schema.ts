@@ -127,6 +127,25 @@ CREATE TABLE IF NOT EXISTS alignment_candidates (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS timeline_milestone_candidates (
+  id TEXT PRIMARY KEY,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  historic_event_profile_id TEXT REFERENCES profiles(id) ON DELETE SET NULL,
+  event_date TEXT,
+  date_precision TEXT NOT NULL DEFAULT 'day',
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  score REAL NOT NULL DEFAULT 0.5,
+  status TEXT NOT NULL DEFAULT 'proposed',
+  rationale TEXT NOT NULL,
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  source_corpus TEXT NOT NULL,
+  source_url TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS profile_field_audit (
   id TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -169,6 +188,9 @@ CREATE INDEX IF NOT EXISTS idx_align_left ON alignment_candidates(left_profile_i
 CREATE INDEX IF NOT EXISTS idx_align_right ON alignment_candidates(right_profile_id);
 CREATE INDEX IF NOT EXISTS idx_align_status_score ON alignment_candidates(status, score DESC);
 CREATE INDEX IF NOT EXISTS idx_align_kind ON alignment_candidates(alignment_kind);
+CREATE INDEX IF NOT EXISTS idx_tml_cand_profile ON timeline_milestone_candidates(profile_id);
+CREATE INDEX IF NOT EXISTS idx_tml_cand_status_score ON timeline_milestone_candidates(status, score DESC);
+CREATE INDEX IF NOT EXISTS idx_tml_cand_event ON timeline_milestone_candidates(historic_event_profile_id);
 CREATE INDEX IF NOT EXISTS idx_field_audit_profile_time ON profile_field_audit(profile_id, changed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_field_audit_run ON profile_field_audit(run_id);
 CREATE INDEX IF NOT EXISTS idx_field_audit_path ON profile_field_audit(field_path);

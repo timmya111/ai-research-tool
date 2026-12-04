@@ -1354,3 +1354,78 @@ export async function ensureSummaryTimelineNewestFirst(
 		method: 'none',
 	};
 }
+
+export type AppendOverviewTimelineBulletResult = {
+	summary: string;
+	changed: boolean;
+	reason?: 'duplicate' | 'empty' | 'inserted' | 'created_section';
+};
+
+/**
+ * Append-only insert of one dated Overview ## Timeline bullet (newest-first).
+ * Does not rewrite the lead or non-timeline sections. Skips duplicates by
+ * normalized date label + claim text.
+ */
+export function appendOverviewTimelineBullet(
+	summary: string,
+	input: { dateLabel: string; claim: string },
+): AppendOverviewTimelineBulletResult {
+	const dateLabel = stripMd(String(input.dateLabel || '')).replace(/\s+/g, ' ').trim();
+	const claim = stripMd(String(input.claim || ''))
+		.replace(/\s+/g, ' ')
+		.trim()
+		.slice(0, 400);
+	if (!dateLabel || !claim) {
+		return { summary: String(summary || ''), changed: false, reason: 'empty' };
+	}
+
+	const bullet = `- **${dateLabel}** — ${claim}`;
+	const src = String(summary || '');
+	const normKey = `${dateLabel.toLowerCase()}|${claim.toLowerCase()}`;
+
+	const lines = src.split(/\n/);
+	const spans = findTimelineSectionSpans(lines);
+	if (spans.length) {
+		const span = spans[0]!;
+		const body = lines.slice(span.bodyStart, span.bodyEnd);
+		for (const line of body) {
+			const m = line.trim().match(BULLET_RE);
+			if (!m) continue;
+			const dated = matchDatedBullet(m[1]!.trim());
+			if (!dated) continue;
+			const existingDate = stripMd(dated[1] || '').replace(/\s+/g, ' ').trim().toLowerCase();
+			const existingClaim = stripMd(dated[2] || '').replace(/\s+/g, ' ').trim().toLowerCase();
+			if (`${existingDate}|${existingClaim}` === normKey) {
+				return { summary: src, changed: false, reason: 'duplicate' };
+			}
+			// Also treat same date + high claim overlap as duplicate.
+			if (
+				existingDate === dateLabel.toLowerCase() &&
+				(existingClaim.includes(claim.toLowerCase().slice(0, 48)) ||
+					claim.toLowerCase().includes(existingClaim.slice(0, 48)))
+			) {
+				return { summary: src, changed: false, reason: 'duplicate' };
+			}
+		}
+		const insertAt = span.bodyStart;
+		const next = [...lines];
+		// Keep a blank line after the heading when inserting at body start.
+		if (insertAt > 0 && String(next[insertAt - 1] || '').trim() !== '') {
+			next.splice(insertAt, 0, '', bullet);
+		} else {
+			next.splice(insertAt, 0, bullet);
+		}
+		// Ensure a blank line after the new bullet when the next line is non-empty prose/bullet.
+		const afterIdx = next.indexOf(bullet) + 1;
+		if (afterIdx < next.length && String(next[afterIdx] || '').trim() !== '') {
+			next.splice(afterIdx, 0, '');
+		}
+		return { summary: next.join('\n'), changed: true, reason: 'inserted' };
+	}
+
+	const lead = src.trim();
+	const next = lead
+		? `${lead}\n\n## Timeline\n\n${bullet}\n`
+		: `## Timeline\n\n${bullet}\n`;
+	return { summary: next, changed: true, reason: 'created_section' };
+}
