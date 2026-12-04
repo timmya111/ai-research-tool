@@ -272,6 +272,14 @@ export default function ArchitectureDashboard() {
 										{data.models.plannerEnabled ? 'on' : 'off'} · heavy reason{' '}
 										{data.models.heavyReasonEnabled ? 'on' : 'off'}
 									</p>
+									{data.live.ollama.error ? (
+										<p className='dashboard-card__line--mt-muted' title={data.live.ollama.error}>
+											{data.live.ollama.ok ? 'tags probe delayed' : 'tags probe failed'}:{' '}
+											{data.live.ollama.error.length > 96
+												? `${data.live.ollama.error.slice(0, 96)}…`
+												: data.live.ollama.error}
+										</p>
+									) : null}
 								</div>
 								<div className={`dashboard-card ${INNER_SURFACE}`}>
 									<div className='dashboard-card__head'>
@@ -323,12 +331,30 @@ export default function ArchitectureDashboard() {
 								<div className={`dashboard-card ${INNER_SURFACE}`}>
 									<div className='dashboard-card__head'>Sidecars · PWA</div>
 									<p className='dashboard-card__sidecar'>
-										<StatusDot ok={data.live.sidecars.kiwix.ok} />
+										<StatusDot
+											ok={
+												!data.live.sidecars.kiwix.ok ? false
+												: data.live.sidecars.kiwix.ms > 800 ? null
+												: true
+											}
+										/>
 										Kiwix {data.live.sidecars.kiwix.ms}ms
+										{data.live.sidecars.kiwix.error ?
+											<span className='dashboard-card__line--muted'> · {data.live.sidecars.kiwix.error}</span>
+										:	null}
 									</p>
 									<p className='dashboard-card__sidecar dashboard-card__sidecar--mt'>
-										<StatusDot ok={data.live.sidecars.searxng.ok} />
+										<StatusDot
+											ok={
+												!data.live.sidecars.searxng.ok ? false
+												: data.live.sidecars.searxng.ms > 800 ? null
+												: true
+											}
+										/>
 										SearXNG {data.live.sidecars.searxng.ms}ms
+										{data.live.sidecars.searxng.error ?
+											<span className='dashboard-card__line--muted'> · {data.live.sidecars.searxng.error}</span>
+										:	null}
 									</p>
 									<p className='dashboard-card__line--mt-muted'>
 										SW {data.pwa.swVersionHint} · data cache {data.pwa.dataApiCache}

@@ -276,8 +276,10 @@ export function associateDeedsToProfiles(
     SELECT d.id, d.title, d.url, d.raw_text, d.updated_at, p.name AS project_name
     FROM documents d
     JOIN projects p ON p.id = d.project_id
-    WHERE d.raw_text LIKE '%Grantor:%' OR d.raw_text LIKE '%Grantee:%'
-       OR d.raw_text LIKE '%Buyer:%' OR d.raw_text LIKE '%Seller:%'
+    WHERE (
+      d.raw_text LIKE '%Grantor:%' OR d.raw_text LIKE '%Grantee:%'
+      OR d.raw_text LIKE '%Buyer:%' OR d.raw_text LIKE '%Seller:%'
+    )
   `;
 	if (opts.sinceIso) {
 		sql += ` AND datetime(d.updated_at) >= datetime(?)`;

@@ -1604,9 +1604,19 @@ function classifyFamilyKinship(role: string | null | undefined, peerName?: strin
 		.replace(/\s*\(user-confirmed\)\s*$/i, '')
 		.trim();
 	if (!raw) return 'other';
-	if (FAMILY_ROLE_GEN_RE.test(raw)) return 'generation';
+	// Dynasty "Nth Generation · Branch" labels win only when no kinship phrase is present.
+	// Otherwise e.g. a grandfather kept under a Gen·Branch role would hide under Lineage.
+	const genOnly = FAMILY_ROLE_GEN_RE.test(raw);
 	const r = raw.toLowerCase();
 	const aboutPeer = roleMentionsPeer(raw, peerName);
+	if (
+		genOnly &&
+		!/\b(?:grand(?:father|mother|parent|son|daughter|child)|father|mother|parent|son|daughter|child|spouse|wife|husband|uncle|aunt|nephew|niece|cousin|sibling|brother|sister)\b/i.test(
+			raw,
+		)
+	) {
+		return 'generation';
+	}
 
 	if (/\bspouses?\b|\bwife\b|\bhusband\b|\bmarried\b/.test(r)) return 'spouse';
 

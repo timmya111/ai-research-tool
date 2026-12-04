@@ -178,9 +178,12 @@ export async function ollamaTags(
 		return cached.result;
 	}
 	try {
+		// Keep this above a busy runner's stalls: /api/tags is cheap, but under
+		// heavy generate/load Ollama can take >4s to answer and Live health then
+		// falsely reports "0 tags".
 		const res = await fetch(`${baseUrl}/api/tags`, {
 			cache: 'no-store',
-			signal: AbortSignal.timeout(4000),
+			signal: AbortSignal.timeout(12_000),
 		});
 		if (!res.ok) return { ok: false, models: [], error: `ollama tags HTTP ${res.status}` };
 		const data = await res.json();
@@ -192,6 +195,14 @@ export async function ollamaTags(
 		return result;
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);
+		// Prefer last good tag list over a transient timeout while a model is loading.
+		if (cached?.result?.ok && cached.result.models.length) {
+			return {
+				ok: true,
+				models: cached.result.models,
+				error: `stale tags (${message})`,
+			};
+		}
 		return { ok: false, models: [], error: message };
 	}
 }

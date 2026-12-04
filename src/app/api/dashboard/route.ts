@@ -144,21 +144,22 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 	}
 }
 
-async function probeUrl(url: string, timeoutMs = 1200): Promise<{ ok: boolean; ms: number; error?: string }> {
+async function probeUrl(url: string, timeoutMs = 2500): Promise<{ ok: boolean; ms: number; error?: string }> {
 	const started = Date.now();
-	const ctrl = new AbortController();
-	const t = setTimeout(() => ctrl.abort(), timeoutMs);
 	try {
-		const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+		const res = await fetch(url, {
+			cache: 'no-store',
+			signal: AbortSignal.timeout(timeoutMs),
+		});
 		return { ok: res.ok || res.status < 500, ms: Date.now() - started };
 	} catch (err: unknown) {
+		const ms = Date.now() - started;
+		const message = err instanceof Error ? err.message : String(err);
 		return {
 			ok: false,
-			ms: Date.now() - started,
-			error: err instanceof Error ? err.message : String(err),
+			ms,
+			error: message,
 		};
-	} finally {
-		clearTimeout(t);
 	}
 }
 
@@ -276,7 +277,7 @@ export async function GET(request: Request) {
 				},
 			},
 			pwa: {
-				swVersionHint: 'art-sw-v11',
+				swVersionHint: 'art-sw-v12',
 				dataApiCache: 'off',
 				shellCache: 'on (network-first navigations / _next)',
 			},
