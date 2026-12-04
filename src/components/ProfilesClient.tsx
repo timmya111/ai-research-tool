@@ -17,6 +17,7 @@ import { formatPersonNameFirstLast, normalizeIsoDate, normalizeText } from '@/li
 import { formatTickerListing } from '@/lib/research/profiles/tickerListing';
 import { summaryMarkdownToHtml } from '@/lib/research/profiles/summaryMarkdown';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
+import { geometricsHeadingClass, isGeophysicalSectionTitle } from '@/lib/research/profiles/geometrics';
 import {
 	formatRangeSpanDuration,
 	formatTimelineSpanHeaderLabel,
@@ -4844,11 +4845,13 @@ function ProfileSummaryText({
 	const h2Count = sections.length;
 	const collapseCatalogs = h2Count >= 5;
 
-	const renderBlock = (block: SummaryBlock, idx: string): ReactNode => {
+	const renderBlock = (block: SummaryBlock, idx: string, opts?: { geometricsSection?: boolean }): ReactNode => {
 		if (block.kind === 'heading') {
 			const isSub = (block.level ?? 2) >= 3;
+			const geoClass = geometricsHeadingClass(block.text);
+			const base = isSub ? 'overview-summary-panel__h3' : 'overview-summary-panel__h2';
 			return (
-				<h3 key={`h-${idx}`} className={isSub ? 'overview-summary-panel__h3' : 'overview-summary-panel__h2'}>
+				<h3 key={`h-${idx}`} className={[base, geoClass].filter(Boolean).join(' ')}>
 					{block.text}
 				</h3>
 			);
@@ -4898,9 +4901,15 @@ function ProfileSummaryText({
 			const isKeyValueTable =
 				/^(?:attribute|field|property|parameter|metric|specification|spec|key|label|item|category|detail|metadata|legend|column|indicator|variable)s?$/i.test(h0) ||
 				(block.headers.length === 2 && /^(?:value|values|details?|description|data|info|information|reading|measurement)$/i.test(h1));
+			const isGeometricsTable =
+				Boolean(opts?.geometricsSection) ||
+				/^(?:metric|theme|geology|magnetic|aquifer|minerals?|lidar|wmm)$/i.test(h0);
 			return (
 				<div key={`tbl-${idx}`} className='overview-summary-panel__table-wrap'>
-					<table className='overview-summary-panel__table'>
+					<table
+						className={['overview-summary-panel__table', isGeometricsTable ? 'overview-summary-panel__table--geometrics' : '']
+							.filter(Boolean)
+							.join(' ')}>
 						{block.headers.some(Boolean) ?
 							<thead>
 								<tr className='overview-summary-panel__thead-row'>
@@ -5018,18 +5027,39 @@ function ProfileSummaryText({
 				{leadBlocks.map((block, idx) => renderBlock(block, `lead-${idx}`))}
 				{sections.map((section, sIdx) => {
 					const title = section.heading.text;
-					const keepOpen = !collapseCatalogs || OVERVIEW_PRIORITY_SECTION_RE.test(title) || section.body.some((b) => b.kind === 'timeline');
-					const bodyNodes = section.body.map((block, bIdx) => renderBlock(block, `s${sIdx}-${bIdx}`));
+					const geometricsSection = isGeophysicalSectionTitle(title);
+					const keepOpen =
+						!collapseCatalogs ||
+						OVERVIEW_PRIORITY_SECTION_RE.test(title) ||
+						geometricsSection ||
+						section.body.some((b) => b.kind === 'timeline');
+					const bodyNodes = section.body.map((block, bIdx) =>
+						renderBlock(block, `s${sIdx}-${bIdx}`, { geometricsSection }),
+					);
 					if (keepOpen) {
 						return (
-							<div key={`sec-${sIdx}`} className='overview-summary-panel__section'>
-								{renderBlock(section.heading, `sh-${sIdx}`)}
+							<div
+								key={`sec-${sIdx}`}
+								className={[
+									'overview-summary-panel__section',
+									geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
+								]
+									.filter(Boolean)
+									.join(' ')}>
+								{renderBlock(section.heading, `sh-${sIdx}`, { geometricsSection })}
 								{bodyNodes}
 							</div>
 						);
 					}
 					return (
-						<details key={`sec-${sIdx}`} className='overview-summary-panel__details'>
+						<details
+							key={`sec-${sIdx}`}
+							className={[
+								'overview-summary-panel__details',
+								geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
+							]
+								.filter(Boolean)
+								.join(' ')}>
 							<summary className='overview-summary-panel__summary'>
 								<span className='overview-summary-panel__summary-inner'>
 									<span className='overview-summary-panel__summary-caret'>▸</span>

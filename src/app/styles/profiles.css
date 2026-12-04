@@ -1328,6 +1328,27 @@
 	text-transform: uppercase;
 }
 
+/* Geophysical / hydrogeological intro titles — app accent orange */
+.overview-summary-panel__h2--geophysical,
+.overview-summary-panel__h3--geophysical {
+	color: var(--app-accent);
+	border-bottom-color: var(--app-accent-border);
+}
+
+.overview-summary-panel__section--geophysical .overview-summary-panel__h3 {
+	color: var(--app-accent);
+}
+
+.overview-summary-panel__section--geophysical .overview-summary-panel__td-key,
+.overview-summary-panel__table--geometrics .overview-summary-panel__td-key {
+	color: var(--app-accent);
+	font-weight: 600;
+}
+
+.overview-summary-panel__section--geophysical .p-summary-card__label {
+	color: var(--app-accent);
+}
+
 .overview-summary-panel__cite {
 	font-style: italic;
 	line-height: var(--leading-snug);
