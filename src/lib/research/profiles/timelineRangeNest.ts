@@ -174,6 +174,13 @@ function parseSingleDateEndpoint(
 		return { key: y * 10_000 + defaultMonth * 100 + defaultDay, year: y };
 	}
 
+	// Post-1990 / After 2001 / Pre-1980s / Before 1990 — year endpoint for open-ended labels.
+	const directionalYear = s.match(/^(?:Post|Pre|After|Before)(?:-|\s+)((?:1[6-9]|20)\d{2})s?$/i);
+	if (directionalYear) {
+		const y = Number(directionalYear[1]);
+		return { key: y * 10_000 + defaultMonth * 100 + defaultDay, year: y };
+	}
+
 	const namedYear = s.match(/^(?:Early|Mid|Late)(?:-|\s+)((?:1[6-9]|20)\d{2})$/i);
 	if (namedYear) {
 		const y = Number(namedYear[1]);
@@ -220,6 +227,29 @@ export function parseSummaryDateBounds(raw: string | null | undefined): DateRang
 				endKey: 9999_12_31,
 				startYear: singleFirst.year,
 				endYear: null,
+				isOpen: true,
+				isRange: true,
+			};
+		}
+		// Post-1990 / After 2001 → open-ended from that year (same as YYYY+).
+		if (/^(?:Post|After)(?:-|\s+)(?:1[6-9]|20)\d{2}s?$/i.test(s)) {
+			return {
+				startKey: singleFirst.key,
+				endKey: 9999_12_31,
+				startYear: singleFirst.year,
+				endYear: null,
+				isOpen: true,
+				isRange: true,
+			};
+		}
+		// Pre-1980 / Before 1990 → unbounded start through that year.
+		if (/^(?:Pre|Before)(?:-|\s+)(?:1[6-9]|20)\d{2}s?$/i.test(s)) {
+			const end = parseSingleDateEndpoint(s, 'end') || singleFirst;
+			return {
+				startKey: 1,
+				endKey: end.key,
+				startYear: end.year,
+				endYear: end.year,
 				isOpen: true,
 				isRange: true,
 			};

@@ -2380,7 +2380,7 @@ const SUMMARY_BULLET_RE = /^(?:[-*•]|\d+[.)])\s+(.+)$/;
 // Prefer full dates (YYYY-MM-DD / MM-DD-YYYY) before bare years so
 // "2025-06-09 — …" does not split into date=2025 + text="06-09 — …".
 const SUMMARY_DATED_BULLET_RE =
-	/^(?:\*\*)?((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+(?:1[6-9]|20)\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(?:1[6-9]|20)\d{2}|(?:Spring|Summer|Fall|Autumn|Winter)\s+(?:1[6-9]|20)\d{2}|(?:1[6-9]|20)\d{2}-\d{2}-\d{2}|\d{2}-\d{2}-(?:1[6-9]|20)\d{2}|(?:1[6-9]|20)\d{2}-\d{2}(?:-\d{2})?\s*[–—-]\s*(?:(?:1[6-9]|20)\d{2}-\d{2}(?:-\d{2})?|present|Present)|(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?\s*[–—-]\s*(?:(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?|present|Present)|(?:1[6-9]|20)\d{2}\s*[–—-]\s*(?:(?:1[6-9]|20)\d{2}|present|Present)|(?:1[6-9]|20)\d{2}-\d{2}|\d{2}-(?:1[6-9]|20)\d{2}|(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?|(?:1[6-9]|20)\d{2}\+|(?:1[6-9]|20)\d{2})(?:\*\*)?\s*[—–:\-]\s*(.+)$/i;
+	/^(?:\*\*)?((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+(?:1[6-9]|20)\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(?:1[6-9]|20)\d{2}|(?:Spring|Summer|Fall|Autumn|Winter)\s+(?:1[6-9]|20)\d{2}|(?:1[6-9]|20)\d{2}-\d{2}-\d{2}|\d{2}-\d{2}-(?:1[6-9]|20)\d{2}|(?:1[6-9]|20)\d{2}-\d{2}(?:-\d{2})?\s*[–—-]\s*(?:(?:1[6-9]|20)\d{2}-\d{2}(?:-\d{2})?|present|Present)|(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?\s*[–—-]\s*(?:(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?|present|Present)|(?:1[6-9]|20)\d{2}\s*[–—-]\s*(?:(?:1[6-9]|20)\d{2}|present|Present)|(?:1[6-9]|20)\d{2}-\d{2}|\d{2}-(?:1[6-9]|20)\d{2}|(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?|(?:Post|Pre|After|Before)(?:-|\s+)(?:1[6-9]|20)\d{2}s?|(?:1[6-9]|20)\d{2}\+|(?:1[6-9]|20)\d{2})(?:\s*\([^)]*\))?(?:\*\*)?\s*[—–:\-]\s*(.+)$/i;
 const SUMMARY_TITLED_BULLET_RE = /^\*\*([^*]+)\*\*\s*[—–:\-]\s*(.+)$/;
 const SUMMARY_URL_RE = /^(https?:\/\/\S+)$/i;
 
@@ -3729,15 +3729,29 @@ function extractTrailingUrl(text: string): { body: string; href: string | null }
 	};
 }
 
-/** True when a timeline bold label is a real date (not a claim title like "SSA announces COLA"). */
-function looksLikeSummaryDateLabel(raw: string | null | undefined): boolean {
+/** Strip trailing "(title)" so `Post-1990 (FINRA Registration Cancelled)` can validate as a date. */
+function stripTrailingDateParenLabel(raw: string): { date: string; parenTitle: string | null } {
 	const s = String(raw || '')
 		.replace(/\*\*/g, '')
 		.trim();
+	const m = s.match(/^(.*?)(?:\s*\(([^)]*)\))\s*$/);
+	if (!m) return { date: s, parenTitle: null };
+	const date = m[1]!.trim();
+	const parenTitle = m[2]!.trim() || null;
+	// Only peel when the left side still looks date-like enough to bother (year / Post- / range).
+	if (!/(?:1[6-9]|20)\d{2}|^\d{3,4}\b/i.test(date)) return { date: s, parenTitle: null };
+	return { date, parenTitle };
+}
+
+/** True when a timeline bold label is a real date (not a claim title like "SSA announces COLA"). */
+function looksLikeSummaryDateLabel(raw: string | null | undefined): boolean {
+	const s = stripTrailingDateParenLabel(String(raw || '')).date;
 	if (!s || /^undated$/i.test(s)) return false;
 	if (parseSummaryDateBounds(s)?.isRange) return true;
 	if (/^(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?$/.test(s)) return true;
 	if (/^(?:Early|Mid|Late)(?:-|\s+)(?:1[6-9]|20)\d{2}$/i.test(s)) return true;
+	// Open-ended / directional year labels (Post-1990, After 2001, Pre-1980s, 2011+).
+	if (/^(?:Post|Pre|After|Before)(?:-|\s+)(?:1[6-9]|20)\d{2}s?$/i.test(s)) return true;
 	// Decade / open-ended labels used on region synthesis rails (2020s, 2011+, 1980s–2000s).
 	if (/^(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s$/i.test(s)) return true;
 	if (/^(?:1[6-9]|20)\d{2}\+$/.test(s)) return true;
@@ -3779,7 +3793,10 @@ function looksLikeSummaryDateLabel(raw: string | null | undefined): boolean {
 
 /** Prefer a date found in copy; otherwise use the source/publication date on the profile. */
 function resolveSummaryTimelineDate(raw: string | null | undefined, sourceDate: string | null | undefined): string {
-	if (looksLikeSummaryDateLabel(raw)) return String(raw).replace(/\*\*/g, '').trim();
+	if (looksLikeSummaryDateLabel(raw)) {
+		const cleaned = stripTrailingDateParenLabel(String(raw).replace(/\*\*/g, '').trim()).date;
+		return cleaned || String(raw).replace(/\*\*/g, '').trim();
+	}
 	if (sourceDate && String(sourceDate).trim()) return String(sourceDate).trim();
 	return 'Undated';
 }
@@ -3913,19 +3930,31 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 					});
 				} else if (dated) {
 					const split = splitSourceTag(dated[2]);
+					// Date capture omits trailing "(title)"; recover it from the bold label when present.
+					const boldLabel = body.match(/^\*\*([^*]+)\*\*/)?.[1] ?? dated[1];
+					const peeled = stripTrailingDateParenLabel(boldLabel);
+					const text =
+						peeled.parenTitle && split.body
+							? `${peeled.parenTitle} — ${split.body}`
+							: peeled.parenTitle || split.body;
 					timelineEntries.push({
 						date: resolveSummaryTimelineDate(dated[1], sourceDate),
-						text: split.body,
+						text,
 						sourceTag: split.sourceTag,
 					});
 				} else {
 					const titled = body.match(SUMMARY_TITLED_BULLET_RE);
 					const split = splitSourceTag(titled ? titled[2] : body);
 					const bold = titled ? titled[1].trim() : '';
+					const peeled = stripTrailingDateParenLabel(bold);
 					if (looksLikeSummaryDateLabel(bold)) {
+						const text =
+							peeled.parenTitle && split.body
+								? `${peeled.parenTitle} — ${split.body}`
+							: peeled.parenTitle || split.body;
 						timelineEntries.push({
 							date: resolveSummaryTimelineDate(bold, sourceDate),
-							text: split.body,
+							text,
 							sourceTag: split.sourceTag,
 						});
 					} else {
@@ -4203,6 +4232,9 @@ function summaryTimelineYearBucket(date: string | null | undefined): string {
 	if (!raw || raw === 'Undated') return 'Undated';
 	const bce = raw.match(/^(\d{3,4})\s*(?:BCE|BC)\b/i);
 	if (bce) return `${bce[1]} BCE`;
+	// Post-1990 / After 2001 / Pre-1980s / Before 1990 → bucket on the year endpoint.
+	const directional = raw.match(/^(?:Post|Pre|After|Before)(?:-|\s+)((?:1[6-9]|20)\d{2})s?$/i);
+	if (directional) return directional[1];
 	// Mid-1840s / Late 1990s / 2020s / 2011+ — Late/Early/Mid prefix + trailing "s"/"+".
 	const decadeOrPlus = raw.match(/^(?:(?:Late|Early|Mid)(?:-|\s+))?((?:1[6-9]|20)\d{2})(?:s|\+)?/i);
 	if (decadeOrPlus) return decadeOrPlus[1];
