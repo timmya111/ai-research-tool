@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from 'next';
 import PwaClient from '@/components/PwaClient';
-import { appFontInitScript } from '@/lib/research/appFonts';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -35,11 +34,12 @@ export const viewport: Viewport = {
 	colorScheme: 'dark',
 };
 
-/** Dark-only class + storage — colors come from theme-tokens.css (no boot hex overrides). */
-const themeInitScript = `(function(){try{var r=document.documentElement;r.classList.add('dark');r.style.colorScheme='dark';try{localStorage.setItem('research.theme','dark');}catch(e){}}catch(e){}})();`;
-
-const fontInitScript = appFontInitScript();
-
+/**
+ * Boot theme/font runs in `src/instrumentation-client.ts` (after HTML load, before
+ * hydration). Raw `<script>` tags in this layout trip React 19's
+ * "Encountered a script tag while rendering React component" console error.
+ * `className="dark"` + `data-app-font` cover first paint until that boot runs.
+ */
 export default function RootLayout({ children }: LayoutProps<'/'>) {
 	return (
 		<html
@@ -48,10 +48,6 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
 			className="dark"
 			data-app-font="suse-mono"
 		>
-			<head>
-				<script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
-				<script dangerouslySetInnerHTML={{ __html: fontInitScript }} />
-			</head>
 			<body>
 				{children}
 				<PwaClient />

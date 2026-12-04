@@ -315,7 +315,10 @@ export function applyProfileDetailFont(id: string, rootEl?: HTMLElement | null):
 	saveProfileDetailFontId(next);
 }
 
-/** Inline boot script — keeps first paint on the stored face (Atkinson default). */
+/**
+ * @deprecated Prefer `applyAppFont(loadAppFontId())` from `instrumentation-client.ts`.
+ * Kept for any callers that still need a stringified boot snippet.
+ */
 export function appFontInitScript(): string {
 	const key = APP_FONT_LS_KEY;
 	const def = DEFAULT_APP_FONT_ID;
