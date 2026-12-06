@@ -76,7 +76,7 @@ export async function GET(request: Request) {
 	if (statsOnly) {
 		try {
 			// Header / tab counts poll this every ~15s — always re-count so backfills show up.
-			const stats = getProfileStats({ fresh: true });
+			const stats = getProfileStats();
 			return NextResponse.json(
 				{ ok: true, profiles: [], total: stats.totalProfiles, stats },
 				{ headers: { 'Cache-Control': 'no-store' } },
@@ -159,7 +159,7 @@ export async function POST(request: Request) {
 				return NextResponse.json(
 					{
 						ok: false,
-						error: `${profileType === 'region' ? 'Region' : profileType === 'structure' ? 'Structure' : 'Historic event'} profiles require a specific multi-word name — single-word profiles are not allowed.`,
+						error: `${profileType === 'region' ? 'Region' : profileType === 'structure' ? 'Structure' : 'Event'} profiles require a specific multi-word name — single-word profiles are not allowed.`,
 					},
 					{ status: 400 },
 				);

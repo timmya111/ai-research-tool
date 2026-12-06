@@ -54,3 +54,6 @@ data/.local_user_id
 # Local / ops scripts (keep on disk, out of git)
 scripts/*
 *.mjs
+
+# Local Redis dump, source checkout, and runtime files
+/redis-db/

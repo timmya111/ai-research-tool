@@ -99,6 +99,16 @@ type DashboardPayload = {
 		sidecars: {
 			kiwix: { origin: string; ok: boolean; ms: number; error?: string };
 			searxng: { origin: string; ok: boolean; ms: number; error?: string };
+			nbi?: {
+				ok: boolean;
+				dir: string;
+				files: Array<{ name: string; exists: boolean; bytes: number }>;
+			};
+			nid?: {
+				ok: boolean;
+				dir: string;
+				files: Array<{ name: string; exists: boolean; bytes: number }>;
+			};
 		};
 	};
 	pwa: { swVersionHint: string; dataApiCache: string; shellCache: string };
@@ -355,6 +365,20 @@ export default function ArchitectureDashboard() {
 										{data.live.sidecars.searxng.error ?
 											<span className='dashboard-card__line--muted'> · {data.live.sidecars.searxng.error}</span>
 										:	null}
+									</p>
+									<p className='dashboard-card__sidecar dashboard-card__sidecar--mt'>
+										<StatusDot ok={data.live.sidecars.nbi?.ok ?? false} />
+										NBI{' '}
+										{data.live.sidecars.nbi ?
+											`${data.live.sidecars.nbi.files.filter((f) => f.exists).length}/${data.live.sidecars.nbi.files.length} files`
+										:	'missing'}
+									</p>
+									<p className='dashboard-card__sidecar dashboard-card__sidecar--mt'>
+										<StatusDot ok={data.live.sidecars.nid?.ok ?? false} />
+										NID{' '}
+										{data.live.sidecars.nid?.ok ?
+											`${fmtNum(Math.round((data.live.sidecars.nid.files[0]?.bytes || 0) / 1_000_000))} MB nation.csv`
+										:	'missing'}
 									</p>
 									<p className='dashboard-card__line--mt-muted'>
 										SW {data.pwa.swVersionHint} · data cache {data.pwa.dataApiCache}

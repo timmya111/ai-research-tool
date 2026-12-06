@@ -266,6 +266,18 @@ END;
 
 export function migrateProfilesDb(db: DatabaseSync): void {
 	db.exec('PRAGMA foreign_keys = ON;');
+	db.exec(`
+CREATE TABLE IF NOT EXISTS schema_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);`);
+	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
+		| { value?: string }
+		| undefined;
+	if (row?.value === PROFILES_SCHEMA_VERSION) {
+		return;
+	}
+
 	db.exec(PROFILES_SCHEMA_SQL);
 	try {
 		db.exec(PROFILES_FTS_SQL);
@@ -280,12 +292,7 @@ export function migrateProfilesDb(db: DatabaseSync): void {
 		db.exec(`ALTER TABLE profile_locations ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`);
 	}
 
-	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
-		| { value?: string }
-		| undefined;
-	if (row?.value !== PROFILES_SCHEMA_VERSION) {
-		db.exec(`INSERT INTO profile_aliases_fts(profile_aliases_fts) VALUES ('rebuild')`);
-	}
+	// Never FTS-rebuild on open: that scans aliases and can lock a 12 GiB host.
 	db.prepare(
 		`INSERT INTO schema_meta(key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,

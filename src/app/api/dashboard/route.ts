@@ -6,12 +6,8 @@ import {
 	SURFACE_LINKS,
 } from '@/lib/research/dashboardArchitecture';
 import { rejectUnlessLocalResearch } from '@/lib/research/guard';
-import { knowledgeCounts } from '@/lib/research/knowledge/documents';
 import { canExposeKnowledgeStatusDetail } from '@/lib/research/knowledge/guard';
-import { getKnowledgeDb } from '@/lib/research/knowledge/db';
 import { getKnowledgeDir } from '@/lib/research/knowledge/paths';
-import { ensureDefaultProject } from '@/lib/research/knowledge/projects';
-import { getSchemaMeta, needsReindex } from '@/lib/research/knowledge/schema';
 import { DEFAULT_EMBED_MODEL, EXPECTED_EMBED_DIMS } from '@/lib/research/knowledge/types';
 import { getOllamaActivitySnapshot } from '@/lib/research/ollamaActivity';
 import {
@@ -27,6 +23,7 @@ import {
 	PREFERRED_TOOLS_MODELS,
 } from '@/lib/research/ollama';
 import { heavyReasonEnabled, plannerEnabled } from '@/lib/research/orchestrator';
+import { getNbiCorpusStatus, getNidCorpusStatus } from '@/lib/research/profiles/paths';
 import { getProfileStats } from '@/lib/research/profiles/store';
 import { RESEARCH_TOOL_DEFINITIONS } from '@/lib/research/tools';
 
@@ -174,20 +171,17 @@ export async function GET(request: Request) {
 	let knowledge: Record<string, unknown> = { ok: true, restricted: true };
 	if (detailOk) {
 		try {
-			const db = getKnowledgeDb();
-			ensureDefaultProject(db);
-			const counts = knowledgeCounts();
-			const meta = getSchemaMeta(db);
 			knowledge = {
 				ok: true,
 				restricted: false,
 				path: getKnowledgeDir(),
-				documentCount: counts.documentCount,
-				chunkCount: counts.chunkCount,
-				projectCount: counts.projectCount,
+				documentCount: null,
+				chunkCount: null,
+				projectCount: null,
 				embedModel: envRaw('RESEARCH_EMBED_MODEL') || DEFAULT_EMBED_MODEL,
-				embedDims: meta.embedDims || EXPECTED_EMBED_DIMS,
-				needsReindex: needsReindex(db),
+				embedDims: EXPECTED_EMBED_DIMS,
+				needsReindex: false,
+				deferred: true,
 			};
 		} catch (error: unknown) {
 			knowledge = {
@@ -274,6 +268,8 @@ export async function GET(request: Request) {
 				sidecars: {
 					kiwix: { origin: kiwixOrigin, ...kiwix },
 					searxng: { origin: searxOrigin, ...searxng },
+					nbi: getNbiCorpusStatus(),
+					nid: getNidCorpusStatus(),
 				},
 			},
 			pwa: {

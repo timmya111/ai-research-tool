@@ -27,3 +27,58 @@ export function getKnowledgeSqlitePath(): string {
 	if (env) return path.join(path.resolve(env), 'knowledge.sqlite');
 	return path.resolve(process.cwd(), '.data', 'knowledge', 'knowledge.sqlite');
 }
+
+/** FHWA/FRA/USACE/USCG bridge feeds (default `.data/nbi`). */
+export function getNbiDir(): string {
+	const env = String(process.env.RESEARCH_NBI_DIR || '').trim();
+	return env ? path.resolve(env) : path.join(getDataRootDir(), 'nbi');
+}
+
+/** USACE National Inventory of Dams CSV (default `.data/nid`). */
+export function getNidDir(): string {
+	const env = String(process.env.RESEARCH_NID_DIR || '').trim();
+	return env ? path.resolve(env) : path.join(getDataRootDir(), 'nid');
+}
+
+export type LocalCorpusFileStatus = {
+	name: string;
+	path: string;
+	exists: boolean;
+	bytes: number;
+};
+
+export type LocalCorpusDirStatus = {
+	ok: boolean;
+	dir: string;
+	files: LocalCorpusFileStatus[];
+};
+
+function fileStatus(dir: string, name: string): LocalCorpusFileStatus {
+	const p = path.join(dir, name);
+	try {
+		const st = fs.statSync(p);
+		return { name, path: p, exists: st.isFile() || st.isSymbolicLink(), bytes: st.size };
+	} catch {
+		return { name, path: p, exists: false, bytes: 0 };
+	}
+}
+
+export function getNbiCorpusStatus(): LocalCorpusDirStatus {
+	const dir = getNbiDir();
+	const files = [
+		'2025-nbi-featureserver.ndjson',
+		'2025HwyBridgesDelimitedAllStates.txt',
+		'2025-nbi-bridge-elements.ndjson',
+		'fra-railroad-bridges.ndjson',
+		'usace-ienc-bridges.json',
+		'uscg-33cfr117.xml',
+		'national_county2020.txt',
+	].map((name) => fileStatus(dir, name));
+	return { ok: files.filter((f) => f.exists).length >= 4, dir, files };
+}
+
+export function getNidCorpusStatus(): LocalCorpusDirStatus {
+	const dir = getNidDir();
+	const files = ['nation.csv'].map((name) => fileStatus(dir, name));
+	return { ok: files.every((f) => f.exists && f.bytes > 0), dir, files };
+}

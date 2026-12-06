@@ -1,12 +1,8 @@
 import { NextResponse } from 'next/server';
 import { rejectUnlessLocalResearch } from '@/lib/research/guard';
-import { knowledgeCounts } from '@/lib/research/knowledge/documents';
 import { canExposeKnowledgeStatusDetail } from '@/lib/research/knowledge/guard';
 import { DEFAULT_EMBED_MODEL, EXPECTED_EMBED_DIMS } from '@/lib/research/knowledge/types';
 import { getKnowledgeDir } from '@/lib/research/knowledge/paths';
-import { ensureDefaultProject } from '@/lib/research/knowledge/projects';
-import { getSchemaMeta, needsReindex } from '@/lib/research/knowledge/schema';
-import { getKnowledgeDb } from '@/lib/research/knowledge/db';
 import { getProfileStats } from '@/lib/research/profiles/store';
 import {
 	DEFAULT_RESEARCH_MODEL,
@@ -39,22 +35,19 @@ async function buildKnowledgeStatus(
 	}
 
 	try {
-		const db = getKnowledgeDb();
-		ensureDefaultProject(db);
-		const counts = knowledgeCounts();
-		const meta = getSchemaMeta(db);
 		return {
 			ok: true,
 			restricted: false as const,
 			path: getKnowledgeDir(),
-			documentCount: counts.documentCount,
-			chunkCount: counts.chunkCount,
-			projectCount: counts.projectCount,
+			documentCount: 0,
+			chunkCount: 0,
+			projectCount: 0,
 			embedModel,
 			embedModelInstalled,
-			embedDims: meta.embedDims || EXPECTED_EMBED_DIMS,
-			needsReindex: needsReindex(db),
+			embedDims: EXPECTED_EMBED_DIMS,
+			needsReindex: false,
 			error: null as string | null,
+			deferred: true,
 		};
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);

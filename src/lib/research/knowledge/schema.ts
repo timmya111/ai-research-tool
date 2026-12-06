@@ -47,8 +47,6 @@ CREATE INDEX IF NOT EXISTS chunks_document_id ON chunks(document_id);
 CREATE INDEX IF NOT EXISTS documents_project_id ON documents(project_id);
 CREATE INDEX IF NOT EXISTS documents_source_type ON documents(source_type);
 CREATE INDEX IF NOT EXISTS documents_created_at ON documents(created_at);
-CREATE INDEX IF NOT EXISTS documents_project_created ON documents(project_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS documents_project_source ON documents(project_id, source_type);
 `;
 
 const FTS_AND_TRIGGERS_SQL = `
@@ -73,10 +71,14 @@ END;
 `;
 
 function metaGet(db: DatabaseSync, key: string): string | null {
-	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get(key) as
-		| { value?: string }
-		| undefined;
-	return row?.value != null ? String(row.value) : null;
+	try {
+		const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get(key) as
+			| { value?: string }
+			| undefined;
+		return row?.value != null ? String(row.value) : null;
+	} catch {
+		return null;
+	}
 }
 
 export function setSchemaMeta(db: DatabaseSync, key: string, value: string): void {
@@ -111,11 +113,13 @@ function seedDefaultProject(db: DatabaseSync): void {
 /** Apply DDL, FTS triggers, meta, and Default project seed. Idempotent. */
 export function migrate(db: DatabaseSync): void {
 	db.exec('PRAGMA foreign_keys = ON;');
+	if (metaGet(db, 'version')) {
+		return;
+	}
 	db.exec(SCHEMA_SQL);
 	ensureUniqueUrlHashIndex(db);
-	// Composite indexes for large-project retrieve (recent fallback + sourceType filter).
-	db.exec(`CREATE INDEX IF NOT EXISTS documents_project_created ON documents(project_id, created_at DESC);`);
-	db.exec(`CREATE INDEX IF NOT EXISTS documents_project_source ON documents(project_id, source_type);`);
+	// Do not CREATE INDEX on the 7 GiB documents table at boot — missing indexes stay missing
+	// until an explicit reindex. Building them here filled RAM/page cache on this host.
 
 	// FTS virtual table + triggers (IF NOT EXISTS for table; triggers may already exist)
 	try {

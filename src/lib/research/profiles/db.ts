@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDbPath } from '@/lib/research/profiles/paths';
 import { migrateProfilesDb } from '@/lib/research/profiles/schema';
 import { PROFILES_SCHEMA_VERSION } from '@/lib/research/profiles/types';
+import { applyLocalSqlitePragmas } from '@/lib/research/sqlitePragmas';
 
 const g = globalThis as typeof globalThis & {
 	__researchProfilesDb?: DatabaseSync;
@@ -10,13 +11,7 @@ const g = globalThis as typeof globalThis & {
 };
 
 function applyProfilesDbPragmas(db: DatabaseSync): void {
-	db.exec('PRAGMA journal_mode = WAL;');
-	db.exec('PRAGMA foreign_keys = ON;');
-	db.exec('PRAGMA busy_timeout = 5000;');
-	db.exec('PRAGMA synchronous = NORMAL;');
-	db.exec('PRAGMA cache_size = -262144;');
-	db.exec('PRAGMA mmap_size = 2147483648;');
-	db.exec('PRAGMA temp_store = MEMORY;');
+	applyLocalSqlitePragmas(db);
 }
 
 export function getProfilesDb(): DatabaseSync {

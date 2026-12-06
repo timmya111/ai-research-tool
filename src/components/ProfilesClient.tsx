@@ -108,8 +108,8 @@ const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: str
 		group: 'actor',
 	},
 	historic_event: {
-		label: 'Historic Event',
-		plural: 'Historic Events',
+		label: 'Event',
+		plural: 'Events',
 		badge: 'p-type-badge--historic_event',
 		group: 'narrative',
 	},
@@ -9002,7 +9002,7 @@ export default function ProfilesClient({
 										<option value='government'>Government (Domestic / Foreign / Intl)</option>
 									</optgroup>
 									<optgroup label='Events &amp; Timelines'>
-										<option value='historic_event'>Historic Event / Topic</option>
+										<option value='historic_event'>Event / Topic</option>
 										<option value='region'>Region (corridor / basin / tectonic zone)</option>
 										<option value='structure'>Structure (bridge / dam / building / built work)</option>
 									</optgroup>
@@ -9400,8 +9400,8 @@ export default function ProfilesClient({
 								<div className='p-sidebar__controls'>
 									{typeFilter === 'historic_event' || typeFilter === 'narratives' ?
 										<select
-											aria-label='Sort historic events'
-											title='Sort historic events by default (recently updated/created) or latest dated event first'
+											aria-label='Sort events'
+											title='Sort events by default (recently updated/created) or latest dated event first'
 											value={historicSort}
 											onChange={(e) => {
 												const next = e.target.value === 'newest' ? 'newest' : 'default';
@@ -11626,7 +11626,7 @@ export default function ProfilesClient({
 														<div className='p-overview-stack'>
 															{historicEventAndRegionLinks.length > 0 ?
 																<div className='p-section-card'>
-																	<h3 className='p-section-card__title'>Historic Events &amp; Regions ({historicEventAndRegionLinks.length})</h3>
+																	<h3 className='p-section-card__title'>Events &amp; Regions ({historicEventAndRegionLinks.length})</h3>
 																	<div className='p-event-list'>
 																		{historicEventAndRegionLinks.map((l) => {
 																			const isOut = l.fromProfileId === detail.profile.id;
@@ -12296,7 +12296,7 @@ export default function ProfilesClient({
 												: timeline ?
 													<>
 														{timeline.entries.length === 0 ?
-															<p className='p-muted-note'>No timeline entries yet. Add one below or link dated historic events to this profile.</p>
+															<p className='p-muted-note'>No timeline entries yet. Add one below or link dated events to this profile.</p>
 														:	(() => {
 																const sourceDate = detail?.profile?.startDate || null;
 																const profileName = String(detail?.profile?.name || '').trim();

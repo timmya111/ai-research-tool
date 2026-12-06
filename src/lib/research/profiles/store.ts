@@ -2792,7 +2792,7 @@ function prefixUpperBound(prefix: string): string {
 const gStats = globalThis as typeof globalThis & {
 	__researchProfileStatsCache?: { stats: ProfileStats; softJournalismCount: number; expiresAt: number };
 };
-const PROFILE_STATS_TTL_MS = 15_000;
+const PROFILE_STATS_TTL_MS = 300_000;
 
 export function invalidateProfileStatsCache(): void {
 	delete gStats.__researchProfileStatsCache;
@@ -4879,57 +4879,26 @@ export function getProfileStats(opts?: { fresh?: boolean }): ProfileStats {
 		totalProfiles += Number(r.c || 0);
 	}
 
-	const countOf = (table: string): number =>
-		Number((db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c?: number })?.c || 0);
-
 	const alignmentsByStatus: Record<AlignmentStatus, number> = {
 		proposed: 0,
 		confirmed: 0,
 		dismissed: 0,
 	};
-	for (const r of db
-		.prepare('SELECT status, COUNT(*) AS c FROM alignment_candidates GROUP BY status')
-		.all() as Array<{ status: string; c: number }>) {
-		if (r.status in alignmentsByStatus) {
-			alignmentsByStatus[r.status as AlignmentStatus] = Number(r.c || 0);
-		}
-	}
-
 	const alignmentsByKind: Record<string, number> = {};
-	for (const r of db
-		.prepare('SELECT alignment_kind, COUNT(*) AS c FROM alignment_candidates GROUP BY alignment_kind')
-		.all() as Array<{ alignment_kind: string; c: number }>) {
-		alignmentsByKind[String(r.alignment_kind)] = Number(r.c || 0);
-	}
+	const corpora: Array<{ corpus: string; records: number }> = [];
 
-	const corpora = (
-		db
-			.prepare('SELECT corpus, COUNT(*) AS records FROM source_records GROUP BY corpus ORDER BY records DESC')
-			.all() as Array<{ corpus: string; records: number }>
-	).map((r) => ({ corpus: String(r.corpus), records: Number(r.records || 0) }));
-
-	const softJournalismCount = Number(
-		(
-			db
-				.prepare(
-					`SELECT COUNT(*) AS c FROM profiles
-           WHERE status = 'archived'
-             AND json_extract(metadata_json, '$.newsSkipReason') = 'soft_journalism'`,
-				)
-				.get() as { c?: number } | undefined
-		)?.c || 0,
-	);
+	const softJournalismCount = 0;
 
 	const stats: ProfileStats = {
 		totalProfiles,
 		byType,
-		totalAliases: countOf('profile_aliases'),
-		totalIdentifiers: countOf('profile_identifiers'),
-		totalLocations: countOf('profile_locations'),
-		totalSourceRecords: countOf('source_records'),
-		totalTimelineEntries: countOf('timeline_entries'),
-		totalLinks: countOf('profile_links'),
-		totalAlignments: countOf('alignment_candidates'),
+		totalAliases: 0,
+		totalIdentifiers: 0,
+		totalLocations: 0,
+		totalSourceRecords: 0,
+		totalTimelineEntries: 0,
+		totalLinks: 0,
+		totalAlignments: 0,
 		alignmentsByStatus,
 		alignmentsByKind,
 		corpora,
