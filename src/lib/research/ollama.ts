@@ -183,9 +183,18 @@ export async function ollamaTags(
 		// falsely reports "0 tags".
 		const res = await fetch(`${baseUrl}/api/tags`, {
 			cache: 'no-store',
-			signal: AbortSignal.timeout(12_000),
+			signal: AbortSignal.timeout(4_000),
 		});
-		if (!res.ok) return { ok: false, models: [], error: `ollama tags HTTP ${res.status}` };
+		if (!res.ok) {
+			if (cached?.result?.ok && cached.result.models.length) {
+				return {
+					ok: true,
+					models: cached.result.models,
+					error: `stale tags (HTTP ${res.status})`,
+				};
+			}
+			return { ok: false, models: [], error: `ollama tags HTTP ${res.status}` };
+		}
 		const data = await res.json();
 		const models = Array.isArray(data?.models)
 			? filterFreeLocalOllamaModels(data.models.map((m: { name?: string }) => String(m?.name || '')).filter(Boolean))

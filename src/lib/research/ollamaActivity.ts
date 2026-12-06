@@ -338,6 +338,45 @@ async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; mod
 	}
 }
 
+function countManifestFiles(modelsRoot: string): number {
+	const manifests = path.join(modelsRoot, 'manifests');
+	if (!fs.existsSync(manifests)) return 0;
+	let n = 0;
+	const walk = (dir: string) => {
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const ent of entries) {
+			const full = path.join(dir, ent.name);
+			if (ent.isDirectory()) walk(full);
+			else if (ent.isFile() && !ent.name.startsWith('.')) n += 1;
+		}
+	};
+	walk(manifests);
+	return n;
+}
+
+/** Best on-disk tag count; systemd ollama often misses ~/.ollama. */
+function countLocalOllamaManifests(): number {
+	const roots = [
+		process.env.OLLAMA_MODELS,
+		path.join(os.homedir(), '.ollama', 'models'),
+		'/usr/share/ollama/.ollama/models',
+	].filter((p): p is string => Boolean(p));
+	let max = 0;
+	const seen = new Set<string>();
+	for (const root of roots) {
+		const resolved = path.resolve(root);
+		if (seen.has(resolved)) continue;
+		seen.add(resolved);
+		max = Math.max(max, countManifestFiles(resolved));
+	}
+	return max;
+}
+
 export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapshot> {
 	const baseUrl = getActivityOllamaBaseUrl();
 	const [ps, tags, version, gpu] = await Promise.all([
@@ -360,13 +399,18 @@ export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapsho
 		};
 	}
 
+	const daemonCount = tags.ok ? tags.models.length : 0;
+	const diskInstalledCount = countLocalOllamaManifests();
+
 	return {
 		ok: true,
 		reachable: ps.reachable,
 		activeWork,
 		loadedModels: ps.models,
 		gpu: gpuOut,
-		installedCount: tags.ok ? tags.models.length : 0,
+		installedCount: daemonCount,
+		diskInstalledCount,
+		tagsError: tags.error || (!tags.ok ? 'tags probe failed' : null),
 		defaultModel: DEFAULT_RESEARCH_MODEL,
 		version,
 		inAppTasks,

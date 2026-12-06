@@ -53,7 +53,11 @@ export type OllamaActivitySnapshot = {
 	activeWork: boolean;
 	loadedModels: OllamaLoadedModel[];
 	gpu: OllamaGpuStatus | null;
+	/** Models the running daemon reported from GET /api/tags. */
 	installedCount: number;
+	/** Manifests on disk (user ~/.ollama and/or the systemd ollama home). */
+	diskInstalledCount: number;
+	tagsError: string | null;
 	defaultModel: string | null;
 	version: string | null;
 	inAppTasks: OllamaActivityTask[];

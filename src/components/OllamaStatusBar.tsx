@@ -83,11 +83,21 @@ function idleReadyText(snap: OllamaActivitySnapshot): string {
 		const modelBit = [primary.name, primary.parameterSize, primary.quantization].filter(Boolean).join(' · ');
 		return clean(`${modelBit}${extra} · ${where || 'not in VRAM'} · Idle`);
 	}
-	const disk =
-		snap.installedCount > 0 ? `${snap.installedCount} model${snap.installedCount === 1 ? '' : 's'} on disk` : 'no tags yet';
+	const daemon = snap.installedCount;
+	const disk = Number(snap.diskInstalledCount) || 0;
+	let tagsBit: string;
+	if (daemon > 0) {
+		tagsBit = `${daemon} model${daemon === 1 ? '' : 's'} on daemon`;
+	} else if (disk > 0) {
+		tagsBit = `daemon 0 tags · ${disk} in ~/.ollama`;
+	} else if (snap.tagsError) {
+		tagsBit = 'tags probe failed';
+	} else {
+		tagsBit = 'no tags yet';
+	}
 	const def = snap.defaultModel ? `default ${snap.defaultModel}` : null;
 	const ver = snap.version ? `v${snap.version}` : null;
-	return clean([ver, disk, def, where || 'nothing loaded', 'Idle'].filter(Boolean).join(' · '));
+	return clean([ver, tagsBit, def, where || 'nothing loaded', 'Idle'].filter(Boolean).join(' · '));
 }
 
 function describeSteps(snap: OllamaActivitySnapshot): { title: string; body: string } {
@@ -195,7 +205,10 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 			const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
 			let nextMs = hidden ? 8000 : 5000;
 			try {
-				const res = await fetch('/api/ollama/activity', { cache: 'no-store' });
+				const res = await fetch('/api/ollama/activity', {
+					cache: 'no-store',
+					signal: AbortSignal.timeout(8000),
+				});
 				if (res.ok) {
 					const data = (await res.json()) as OllamaActivitySnapshot;
 					if (!cancelled) {
