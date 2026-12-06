@@ -67,8 +67,16 @@ type DashboardPayload = {
 				name: string;
 				parameterSize: string | null;
 				sizeVramGb: number | null;
+				sizeSystemGb?: number | null;
 				expiresAt: string | null;
 			}>;
+			gpu?: {
+				name: string | null;
+				totalGb: number | null;
+				usedGb: number | null;
+				freeGb: number | null;
+				utilPercent: number | null;
+			} | null;
 			inAppTasks: Array<{
 				id: string;
 				kind: string;
@@ -151,7 +159,8 @@ export default function ArchitectureDashboard() {
 	const [laneFilter, setLaneFilter] = useState<'all' | PipelineStep['lane']>('all');
 	const [showTools, setShowTools] = useState(false);
 
-	const load = useCallback(async () => {
+	const load = useCallback(async (opts?: { showSpinner?: boolean }) => {
+		if (opts?.showSpinner) setLoading(true);
 		try {
 			const res = await fetch('/api/dashboard', { cache: 'no-store' });
 			const json = (await res.json()) as DashboardPayload & { error?: string };
@@ -170,6 +179,10 @@ export default function ArchitectureDashboard() {
 
 	useEffect(() => {
 		void load();
+		const id = window.setInterval(() => {
+			void load();
+		}, 8000);
+		return () => window.clearInterval(id);
 	}, [load]);
 
 	const steps =
@@ -190,8 +203,7 @@ export default function ArchitectureDashboard() {
 							aria-label='Refresh'
 							disabled={loading}
 							onClick={() => {
-								setLoading(true);
-								void load();
+								void load({ showSpinner: true });
 							}}
 							className={TOP_CHROME_ICON_BTN}
 						>
@@ -276,6 +288,25 @@ export default function ArchitectureDashboard() {
 									<p className='dashboard-card__line--mt'>
 										{data.live.ollama.modelCount} tags · default{' '}
 										<code className='dashboard-code-sm'>{data.models.defaultResearch}</code>
+									</p>
+									<p className='dashboard-card__line--mt-muted'>
+										VRAM{' '}
+										{data.live.activity.gpu?.totalGb != null
+											? `${data.live.activity.gpu.usedGb ?? '—'}/${data.live.activity.gpu.totalGb} GB${
+													data.live.activity.gpu.utilPercent != null
+														? ` · ${data.live.activity.gpu.utilPercent}%`
+														: ''
+												}${data.live.activity.gpu.name ? ` · ${data.live.activity.gpu.name}` : ''}`
+											: data.live.activity.loadedModels?.length
+												? data.live.activity.loadedModels
+														.map((m) =>
+															[m.name, m.sizeVramGb != null ? `${m.sizeVramGb}GB weights` : null]
+																.filter(Boolean)
+																.join(' '),
+														)
+														.join(', ')
+												: 'empty'}
+										{data.live.activity.activeWork ? ' · working' : ' · idle'}
 									</p>
 									<p className='dashboard-card__line--mt-muted'>
 										ctx {data.models.numCtx} · planner{' '}
@@ -466,7 +497,8 @@ export default function ArchitectureDashboard() {
 													{(data.live.activity.loadedModels || []).map((m) => (
 														<li key={m.name} className={`dashboard-activity-item--compact ${INNER_SURFACE}`}>
 															<code>{m.name}</code>
-															{m.sizeVramGb != null ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
+															{m.sizeVramGb ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
+															{m.sizeSystemGb ? ` · ${m.sizeSystemGb.toFixed(1)} GB RAM` : ''}
 															{m.parameterSize ? ` · ${m.parameterSize}` : ''}
 														</li>
 													))}

@@ -22,6 +22,7 @@ import {
 	type ComposerAttachHandle,
 } from '@/components/ComposerAttach';
 import AsciiOptionsPanel from '@/components/AsciiOptionsPanel';
+import OllamaStatusBar from '@/components/OllamaStatusBar';
 import ChatProcessStatus, {
 	ChatConvoStatusPill,
 	formatElapsedMs,
@@ -1672,6 +1673,9 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					</button>
 				</div>
 			</header>
+			<div className="chat-status-wrap">
+				<OllamaStatusBar />
+			</div>
 
 			<main className={`chat-main ${PANEL_BG}`}>
 				{controlsOpen ? (

@@ -11,6 +11,11 @@
 	overflow: hidden;
 }
 
+.chat-status-wrap {
+	flex-shrink: 0;
+	padding: 0 0.75rem;
+}
+
 .chat-header {
 	margin: 0 auto;
 	display: flex;

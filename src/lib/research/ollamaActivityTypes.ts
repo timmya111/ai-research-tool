@@ -15,9 +15,20 @@ export type OllamaLoadedModel = {
 	name: string;
 	parameterSize: string | null;
 	quantization: string | null;
+	/** Weights currently in GPU VRAM (0 if the runner is on CPU). */
 	sizeVramGb: number | null;
+	/** Weights in system RAM (Ollama size minus size_vram). */
+	sizeSystemGb: number | null;
 	contextLength: number | null;
 	expiresAt: string | null;
+};
+
+export type OllamaGpuStatus = {
+	name: string | null;
+	totalGb: number | null;
+	usedGb: number | null;
+	freeGb: number | null;
+	utilPercent: number | null;
 };
 
 export type OllamaBackgroundWorkerStatus = {
@@ -41,6 +52,10 @@ export type OllamaActivitySnapshot = {
 	reachable: boolean;
 	activeWork: boolean;
 	loadedModels: OllamaLoadedModel[];
+	gpu: OllamaGpuStatus | null;
+	installedCount: number;
+	defaultModel: string | null;
+	version: string | null;
 	inAppTasks: OllamaActivityTask[];
 	workers: OllamaBackgroundWorkerStatus[];
 	checkedAt: string;

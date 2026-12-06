@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { notifyJobComplete } from '@/lib/pwa/serviceWorker';
 import type { OllamaActivitySnapshot } from '@/lib/research/ollamaActivityTypes';
 
 const CHUNK_ROTATE_MS = 3500;
+const LS_NOTIFY = 'research.pwa.notify';
 
 function formatElapsed(startedAt: string): string {
 	const ms = Date.now() - Date.parse(startedAt);
@@ -57,6 +59,107 @@ function buildChunks(snap: OllamaActivitySnapshot): StatusChunk[] {
 	return chunks;
 }
 
+function formatWhereLoaded(snap: OllamaActivitySnapshot): string | null {
+	const vram = snap.loadedModels.reduce((sum, m) => sum + (m.sizeVramGb || 0), 0);
+	const ram = snap.loadedModels.reduce((sum, m) => sum + (m.sizeSystemGb || 0), 0);
+	const bits: string[] = [];
+	if (vram > 0) bits.push(`${vram.toFixed(1)} GB VRAM`);
+	if (ram > 0) bits.push(`${ram.toFixed(1)} GB RAM`);
+	const gpu = snap.gpu;
+	if (gpu?.totalGb != null) {
+		const used = gpu.usedGb != null ? gpu.usedGb : vram;
+		const util = gpu.utilPercent != null ? ` ${gpu.utilPercent}%` : '';
+		const shortName = String(gpu.name || 'GPU').replace(/^NVIDIA GeForce\s+/i, '');
+		bits.push(`${shortName} ${used}/${gpu.totalGb} GB${util}`);
+	}
+	return bits.length ? bits.join(' · ') : null;
+}
+
+function idleReadyText(snap: OllamaActivitySnapshot): string {
+	const primary = snap.loadedModels[0];
+	const where = formatWhereLoaded(snap);
+	if (primary) {
+		const extra = snap.loadedModels.length > 1 ? ` +${snap.loadedModels.length - 1}` : '';
+		const modelBit = [primary.name, primary.parameterSize, primary.quantization].filter(Boolean).join(' · ');
+		return clean(`${modelBit}${extra} · ${where || 'not in VRAM'} · Idle`);
+	}
+	const disk =
+		snap.installedCount > 0 ? `${snap.installedCount} model${snap.installedCount === 1 ? '' : 's'} on disk` : 'no tags yet';
+	const def = snap.defaultModel ? `default ${snap.defaultModel}` : null;
+	const ver = snap.version ? `v${snap.version}` : null;
+	return clean([ver, disk, def, where || 'nothing loaded', 'Idle'].filter(Boolean).join(' · '));
+}
+
+function describeSteps(snap: OllamaActivitySnapshot): { title: string; body: string } {
+	const lines: string[] = [];
+	for (const task of snap.inAppTasks) {
+		const step =
+			task.stepNumber != null && task.totalSteps != null
+				? `Step ${task.stepNumber}/${task.totalSteps}`
+				: 'Active';
+		lines.push(
+			clean(
+				[step, task.title, task.step, task.model ? `[${task.model}]` : '', formatElapsed(task.startedAt)]
+					.filter(Boolean)
+					.join(' · '),
+			),
+		);
+	}
+	for (const w of snap.workers.filter((x) => x.alive)) {
+		const progress =
+			w.total > 0 ? `${w.enrichedTotal.toLocaleString()}/${w.total.toLocaleString()}` : null;
+		lines.push(clean([w.label, w.step, w.currentItem, progress, w.model ? `[${w.model}]` : ''].join(' · ')));
+	}
+	const where = formatWhereLoaded(snap);
+	if (where) lines.push(where);
+	const first = snap.inAppTasks[0];
+	const worker = snap.workers.find((w) => w.alive);
+	const title = first
+		? clean(
+				[
+					first.stepNumber != null && first.totalSteps != null
+						? `Step ${first.stepNumber}/${first.totalSteps}`
+						: 'Ollama',
+					first.step || first.title,
+				].join(' · '),
+			)
+		: worker
+			? clean([worker.label, worker.step || worker.currentItem].filter(Boolean).join(' · '))
+			: 'Ollama';
+	return { title: title.slice(0, 80), body: lines.join('\n') || 'Working' };
+}
+
+function workFingerprint(snap: OllamaActivitySnapshot): string {
+	const tasks = snap.inAppTasks.map((t) => t.id).sort().join(',');
+	const workers = snap.workers.filter((w) => w.alive).map((w) => w.id).sort().join(',');
+	return `${tasks}|${workers}`;
+}
+
+function stepFingerprint(snap: OllamaActivitySnapshot): string {
+	const tasks = snap.inAppTasks
+		.map((t) => `${t.id}:${t.stepNumber}:${t.step}:${t.model}`)
+		.sort()
+		.join(';');
+	const workers = snap.workers
+		.filter((w) => w.alive)
+		.map((w) => `${w.id}:${w.step}:${w.currentItem}:${w.enrichedTotal}`)
+		.sort()
+		.join(';');
+	return `${tasks}|${workers}`;
+}
+
+function notifyEnabled(): boolean {
+	if (typeof window === 'undefined') return false;
+	if (typeof Notification === 'undefined') return false;
+	if (Notification.permission !== 'granted') return false;
+	return localStorage.getItem(LS_NOTIFY) === '1';
+}
+
+function emitOllamaNotice(title: string, body: string, tag: string) {
+	if (!notifyEnabled()) return;
+	void notifyJobComplete({ title, body, url: '/dashboard', tag });
+}
+
 function Shell({
 	tone,
 	className,
@@ -77,27 +180,58 @@ function Shell({
 export default function OllamaStatusBar({ className = '' }: { className?: string }) {
 	const [snap, setSnap] = useState<OllamaActivitySnapshot | null>(null);
 	const [chunkIdx, setChunkIdx] = useState(0);
+	const [canNotify, setCanNotify] = useState(false);
+	const prevRef = useRef<OllamaActivitySnapshot | null>(null);
+
+	useEffect(() => {
+		setCanNotify(notifyEnabled());
+	}, []);
 
 	useEffect(() => {
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
 
 		const poll = async () => {
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-				return;
-			}
-			let nextMs = 5000;
+			const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+			let nextMs = hidden ? 8000 : 5000;
 			try {
 				const res = await fetch('/api/ollama/activity', { cache: 'no-store' });
 				if (res.ok) {
 					const data = (await res.json()) as OllamaActivitySnapshot;
 					if (!cancelled) {
+						const prev = prevRef.current;
+						if (prev) {
+							if (prev.reachable && !data.reachable) {
+								emitOllamaNotice('Ollama offline', 'Local daemon on :11434 stopped answering.', 'ollama-offline');
+							} else if (!prev.reachable && data.reachable) {
+								emitOllamaNotice('Ollama online', 'Daemon is reachable again.', 'ollama-online');
+							}
+							const prevWork = workFingerprint(prev);
+							const nextWork = workFingerprint(data);
+							if (prevWork !== nextWork) {
+								if (!prev.activeWork && data.activeWork) {
+									const { title, body } = describeSteps(data);
+									emitOllamaNotice(title, body, 'ollama-step');
+								} else if (prev.activeWork && !data.activeWork) {
+									const last = describeSteps(prev);
+									emitOllamaNotice(
+										'Ollama idle',
+										['Finished.', last.body].filter(Boolean).join('\n'),
+										'ollama-step',
+									);
+								}
+							} else if (data.activeWork && stepFingerprint(prev) !== stepFingerprint(data)) {
+								const { title, body } = describeSteps(data);
+								emitOllamaNotice(title, body, 'ollama-step');
+							}
+						}
+						prevRef.current = data;
 						setSnap(data);
-						nextMs = data.activeWork ? 2000 : 6000;
+						nextMs = hidden ? 8000 : data.activeWork ? 2000 : 4000;
 					}
 				}
 			} catch {
-				nextMs = 8000;
+				nextMs = hidden ? 12000 : 8000;
 			}
 			if (!cancelled) {
 				timer = setTimeout(() => {
@@ -108,13 +242,8 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 
 		const onVisibilityChange = () => {
 			if (cancelled) return;
-			if (document.visibilityState === 'visible') {
-				if (timer) clearTimeout(timer);
-				void poll();
-			} else if (timer) {
-				clearTimeout(timer);
-				timer = null;
-			}
+			if (timer) clearTimeout(timer);
+			void poll();
 		};
 
 		document.addEventListener('visibilitychange', onVisibilityChange);
@@ -140,9 +269,38 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		return () => window.clearInterval(id);
 	}, [chunks.length]);
 
+	const toggleNotify = async () => {
+		if (canNotify) {
+			localStorage.setItem(LS_NOTIFY, '0');
+			setCanNotify(false);
+			return;
+		}
+		const ok = await notifyJobComplete({
+			title: 'Ollama notifications on',
+			body: 'Step titles, models, and GPU VRAM used/total will appear as the job advances.',
+			url: '/dashboard',
+			tag: 'ollama-notify-test',
+		});
+		if (ok) {
+			localStorage.setItem(LS_NOTIFY, '1');
+			setCanNotify(true);
+		}
+	};
+
 	if (!snap) return null;
 
 	const hasWork = chunks.length > 0;
+	const notifyBtn = (
+		<button
+			type='button'
+			className={`ollama-status-bar__notify${canNotify ? ' ollama-status-bar__notify--on' : ''}`}
+			title={canNotify ? 'Ollama desktop notifications on — click to disable' : 'Enable Ollama desktop notifications'}
+			aria-pressed={canNotify}
+			onClick={() => void toggleNotify()}
+		>
+			{canNotify ? '● notify' : 'notify'}
+		</button>
+	);
 
 	if (!snap.reachable && !hasWork) {
 		return (
@@ -150,19 +308,13 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				<span className='ollama-status-bar__dot ollama-status-bar__dot--amber' />
 				<span className='ollama-status-bar__label'>Ollama Offline</span>
 				<span className='ollama-status-bar__msg'>Start local Ollama on :11434</span>
+				{notifyBtn}
 			</Shell>
 		);
 	}
 
 	if (!hasWork) {
-		const primary = snap.loadedModels[0];
-		const modelBit = primary ?
-			[primary.name, primary.parameterSize, primary.sizeVramGb ? `${primary.sizeVramGb}GB` : null]
-				.filter(Boolean)
-				.join(' · ')
-		:	'no model in VRAM';
-		const extra = snap.loadedModels.length > 1 ? ` +${snap.loadedModels.length - 1}` : '';
-		const readyText = clean(`${modelBit}${extra} · Idle`);
+		const readyText = idleReadyText(snap);
 		return (
 			<Shell tone='emerald' className={className}>
 				<span className='ollama-status-bar__dot ollama-status-bar__dot--emerald' />
@@ -170,6 +322,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				<span className='ollama-status-bar__msg' title={readyText}>
 					{readyText}
 				</span>
+				{notifyBtn}
 			</Shell>
 		);
 	}
@@ -199,6 +352,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 					{((chunkIdx % totalActive) + 1).toLocaleString()}/{totalActive.toLocaleString()}
 				</span>
 			:	null}
+			{notifyBtn}
 		</Shell>
 	);
 }

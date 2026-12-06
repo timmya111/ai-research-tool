@@ -1,6 +1,12 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import {
+	DEFAULT_RESEARCH_MODEL,
+	ollamaTags,
+} from '@/lib/research/ollama';
 import {
 	finishOllamaActivity,
 	listOllamaInAppTasks,
@@ -11,6 +17,7 @@ import type {
 	OllamaActivitySnapshot,
 	OllamaActivityTask,
 	OllamaBackgroundWorkerStatus,
+	OllamaGpuStatus,
 	OllamaLoadedModel,
 } from '@/lib/research/ollamaActivityTypes';
 
@@ -19,6 +26,7 @@ export type {
 	OllamaActivitySnapshot,
 	OllamaActivityTask,
 	OllamaBackgroundWorkerStatus,
+	OllamaGpuStatus,
 	OllamaLoadedModel,
 };
 
@@ -187,6 +195,110 @@ function listBackgroundWorkers(): OllamaBackgroundWorkerStatus[] {
 	return out;
 }
 
+const execFileAsync = promisify(execFile);
+const GIB = 1024 ** 3;
+
+function bytesToGiB(bytes: number): number {
+	return Number((bytes / GIB).toFixed(1));
+}
+
+let versionCache: { at: number; value: string | null } = { at: 0, value: null };
+let gpuCache: { at: number; value: OllamaGpuStatus | null } = { at: 0, value: null };
+
+function gpuTotalFromName(name: string | null): number | null {
+	const n = String(name || '');
+	if (/5060\s*Ti/i.test(n)) return 16;
+	if (/5060/i.test(n)) return 8;
+	if (/5070\s*Ti/i.test(n)) return 16;
+	if (/4070\s*Ti\s*SUPER/i.test(n)) return 16;
+	if (/4070\s*Ti/i.test(n)) return 12;
+	if (/4080/i.test(n)) return 16;
+	return null;
+}
+
+function readGpuFromProcfs(): OllamaGpuStatus | null {
+	try {
+		const root = '/proc/driver/nvidia/gpus';
+		if (!fs.existsSync(root)) return null;
+		for (const id of fs.readdirSync(root)) {
+			const infoPath = path.join(root, id, 'information');
+			if (!fs.existsSync(infoPath)) continue;
+			const raw = fs.readFileSync(infoPath, 'utf8');
+			const model = raw.match(/Model:\s*(.+)/)?.[1]?.trim() || null;
+			if (!model) continue;
+			const totalGb = gpuTotalFromName(model);
+			return {
+				name: model,
+				totalGb,
+				usedGb: null,
+				freeGb: totalGb,
+				utilPercent: null,
+			};
+		}
+	} catch {
+		/* ignore */
+	}
+	return null;
+}
+
+async function fetchGpuStatus(): Promise<OllamaGpuStatus | null> {
+	if (Date.now() - gpuCache.at < 2500) return gpuCache.value;
+	try {
+		const { stdout } = await execFileAsync(
+			'nvidia-smi',
+			[
+				'--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu',
+				'--format=csv,noheader,nounits',
+			],
+			{ timeout: 2000, windowsHide: true },
+		);
+		const line = String(stdout || '')
+			.trim()
+			.split('\n')
+			.find((row) => row.trim() && !/no devices/i.test(row)) || '';
+		if (line && !/no devices/i.test(line)) {
+			const parts = line.split(',').map((s) => s.trim());
+			const mibToGiB = (raw: string): number | null => {
+				const n = Number(raw);
+				if (!Number.isFinite(n) || n < 0) return null;
+				return Number((n / 1024).toFixed(1));
+			};
+			const util = Number(parts[4]);
+			const value: OllamaGpuStatus = {
+				name: parts[0] || null,
+				totalGb: mibToGiB(parts[1]),
+				usedGb: mibToGiB(parts[2]),
+				freeGb: mibToGiB(parts[3]),
+				utilPercent: Number.isFinite(util) ? Math.round(util) : null,
+			};
+			gpuCache = { at: Date.now(), value };
+			return value;
+		}
+	} catch {
+		/* nvidia-smi missing or "No devices were found" */
+	}
+	const fromProc = readGpuFromProcfs();
+	gpuCache = { at: Date.now(), value: fromProc };
+	return fromProc;
+}
+
+async function fetchOllamaVersion(baseUrl: string): Promise<string | null> {
+	if (Date.now() - versionCache.at < 60_000) return versionCache.value;
+	try {
+		const res = await fetch(`${baseUrl}/api/version`, {
+			signal: AbortSignal.timeout(4000),
+			cache: 'no-store',
+		});
+		if (!res.ok) return versionCache.value;
+		const data = (await res.json()) as { version?: string };
+		const value = data.version ? String(data.version) : null;
+		versionCache = { at: Date.now(), value };
+		return value;
+	} catch {
+		return versionCache.value;
+	}
+}
+
 async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; models: OllamaLoadedModel[] }> {
 	try {
 		// Longer timeout while Ollama is mid-inference — /api/ps can stall briefly under load.
@@ -207,12 +319,15 @@ async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; mod
 			}>;
 		};
 		const models: OllamaLoadedModel[] = (Array.isArray(data?.models) ? data.models : []).map((m) => {
-			const vramBytes = typeof m.size_vram === 'number' && m.size_vram > 0 ? m.size_vram : m.size;
+			const totalBytes = typeof m.size === 'number' && m.size > 0 ? m.size : 0;
+			const vramBytes = typeof m.size_vram === 'number' && m.size_vram > 0 ? m.size_vram : 0;
+			const ramBytes = Math.max(0, totalBytes - vramBytes);
 			return {
 				name: String(m.name || m.model || ''),
 				parameterSize: m.details?.parameter_size ? String(m.details.parameter_size) : null,
 				quantization: m.details?.quantization_level ? String(m.details.quantization_level) : null,
-				sizeVramGb: typeof vramBytes === 'number' && vramBytes > 0 ? Number((vramBytes / 1e9).toFixed(1)) : null,
+				sizeVramGb: vramBytes > 0 ? bytesToGiB(vramBytes) : 0,
+				sizeSystemGb: ramBytes > 0 ? bytesToGiB(ramBytes) : 0,
 				contextLength: typeof m.context_length === 'number' ? m.context_length : null,
 				expiresAt: m.expires_at ? String(m.expires_at) : null,
 			};
@@ -225,17 +340,35 @@ async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; mod
 
 export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapshot> {
 	const baseUrl = getActivityOllamaBaseUrl();
-	const ps = await fetchOllamaPs(baseUrl);
+	const [ps, tags, version, gpu] = await Promise.all([
+		fetchOllamaPs(baseUrl),
+		ollamaTags(baseUrl),
+		fetchOllamaVersion(baseUrl),
+		fetchGpuStatus(),
+	]);
 	const inAppTasks = listOllamaInAppTasks();
 	const workers = listBackgroundWorkers();
 
 	const activeWork = inAppTasks.length > 0 || workers.some((w) => w.alive);
+	const ollamaVram = ps.models.reduce((sum, m) => sum + (m.sizeVramGb || 0), 0);
+	let gpuOut = gpu;
+	if (gpuOut && gpuOut.usedGb == null) {
+		gpuOut = {
+			...gpuOut,
+			usedGb: ollamaVram,
+			freeGb: gpuOut.totalGb != null ? Number((gpuOut.totalGb - ollamaVram).toFixed(1)) : gpuOut.freeGb,
+		};
+	}
 
 	return {
 		ok: true,
 		reachable: ps.reachable,
 		activeWork,
 		loadedModels: ps.models,
+		gpu: gpuOut,
+		installedCount: tags.ok ? tags.models.length : 0,
+		defaultModel: DEFAULT_RESEARCH_MODEL,
+		version,
 		inAppTasks,
 		workers,
 		checkedAt: new Date().toISOString(),

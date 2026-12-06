@@ -273,7 +273,7 @@ export async function GET(request: Request) {
 				},
 			},
 			pwa: {
-				swVersionHint: 'art-sw-v12',
+				swVersionHint: 'art-sw-v13',
 				dataApiCache: 'off',
 				shellCache: 'on (network-first navigations / _next)',
 			},

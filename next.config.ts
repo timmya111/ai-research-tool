@@ -12,7 +12,9 @@ const nextConfig: NextConfig = {
 	allowedDevOrigins: [
 		'127.0.0.1',
 		'localhost',
-		// Current Wi‑Fi LAN IP (also set RESEARCH_ALLOWED_DEV_ORIGINS for others)
+		// Ethernet + Wi‑Fi on this host (DHCP can change; override with RESEARCH_ALLOWED_DEV_ORIGINS)
+		'192.168.1.128',
+		'192.168.1.136',
 		'192.168.1.216',
 		...extraDevOrigins,
 	],
