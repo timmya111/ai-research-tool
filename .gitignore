@@ -57,3 +57,6 @@ scripts/*
 
 # Local Redis dump, source checkout, and runtime files
 /redis-db/
+
+# Local Grok agent memory mirror (topics, dream archives, sqlite) — not app source
+/grok-memory-ai-research-tool/

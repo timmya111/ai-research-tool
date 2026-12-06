@@ -17,6 +17,7 @@ import type {
 	OllamaActivitySnapshot,
 	OllamaActivityTask,
 	OllamaBackgroundWorkerStatus,
+	OllamaGpuDeviceStatus,
 	OllamaGpuStatus,
 	OllamaLoadedModel,
 } from '@/lib/research/ollamaActivityTypes';
@@ -26,6 +27,7 @@ export type {
 	OllamaActivitySnapshot,
 	OllamaActivityTask,
 	OllamaBackgroundWorkerStatus,
+	OllamaGpuDeviceStatus,
 	OllamaGpuStatus,
 	OllamaLoadedModel,
 };
@@ -204,7 +206,21 @@ function bytesToGiB(bytes: number): number {
 
 let versionCache: { at: number; value: string | null } = { at: 0, value: null };
 let gpuCache: { at: number; value: OllamaGpuStatus | null } = { at: 0, value: null };
+let ollamaCudaPrefCache: { at: number; value: string | null } = { at: 0, value: null };
 
+type NvidiaGpuRow = OllamaGpuDeviceStatus & {
+	index: number | null;
+	uuid: string | null;
+	totalMib: number | null;
+};
+
+function mibToGiB(raw: string | number | null | undefined): number | null {
+	const n = typeof raw === 'number' ? raw : Number(raw);
+	if (!Number.isFinite(n) || n < 0) return null;
+	return Number((n / 1024).toFixed(1));
+}
+
+/** Last-resort VRAM guess when nvidia-smi is unavailable (procfs has no memory field). */
 function gpuTotalFromName(name: string | null): number | null {
 	const n = String(name || '');
 	if (/5060\s*Ti/i.test(n)) return 16;
@@ -213,73 +229,296 @@ function gpuTotalFromName(name: string | null): number | null {
 	if (/4070\s*Ti\s*SUPER/i.test(n)) return 16;
 	if (/4070\s*Ti/i.test(n)) return 12;
 	if (/4080/i.test(n)) return 16;
+	if (/3060/i.test(n)) return 6;
 	return null;
 }
 
-function readGpuFromProcfs(): OllamaGpuStatus | null {
+/** Read CUDA / NVIDIA visible-device pin from a live `ollama serve` process environ. */
+async function readCudaPrefFromOllamaProcess(): Promise<string | null> {
+	try {
+		const { stdout } = await execFileAsync('pgrep', ['-f', '[o]llama serve'], {
+			timeout: 1500,
+			windowsHide: true,
+		});
+		const pids = String(stdout || '')
+			.trim()
+			.split(/\s+/)
+			.filter(Boolean);
+		for (const pid of pids) {
+			const envPath = `/proc/${pid}/environ`;
+			if (!fs.existsSync(envPath)) continue;
+			const raw = fs.readFileSync(envPath, 'utf8');
+			const map = new Map<string, string>();
+			for (const entry of raw.split('\0')) {
+				const i = entry.indexOf('=');
+				if (i > 0) map.set(entry.slice(0, i), entry.slice(i + 1));
+			}
+			const pin =
+				String(map.get('CUDA_VISIBLE_DEVICES') || map.get('NVIDIA_VISIBLE_DEVICES') || '').trim() ||
+				null;
+			if (pin) return pin;
+		}
+	} catch {
+		/* no matching process or unreadable environ */
+	}
+	return null;
+}
+
+/**
+ * Which GPU Ollama is pinned to: this process env, else the live `ollama serve`
+ * process, else the ollama systemd unit (UUID, index, or name fragment).
+ */
+async function resolveOllamaCudaPreference(): Promise<string | null> {
+	// Keep this short so dual-GPU pin changes (restart / systemd) show up quickly in the status bar.
+	if (Date.now() - ollamaCudaPrefCache.at < 5_000) return ollamaCudaPrefCache.value;
+	const fromEnv =
+		String(process.env.CUDA_VISIBLE_DEVICES || process.env.NVIDIA_VISIBLE_DEVICES || '').trim() ||
+		null;
+	if (fromEnv) {
+		ollamaCudaPrefCache = { at: Date.now(), value: fromEnv };
+		return fromEnv;
+	}
+	const fromLive = await readCudaPrefFromOllamaProcess();
+	if (fromLive) {
+		ollamaCudaPrefCache = { at: Date.now(), value: fromLive };
+		return fromLive;
+	}
+	try {
+		const { stdout } = await execFileAsync(
+			'systemctl',
+			['show', 'ollama', '-p', 'Environment', '--value'],
+			{ timeout: 1500, windowsHide: true },
+		);
+		const envLine = String(stdout || '');
+		const match =
+			envLine.match(/(?:^|\s)CUDA_VISIBLE_DEVICES=([^\s]+)/)?.[1] ||
+			envLine.match(/(?:^|\s)NVIDIA_VISIBLE_DEVICES=([^\s]+)/)?.[1] ||
+			null;
+		const value = match ? match.replace(/^"|"$/g, '') : null;
+		ollamaCudaPrefCache = { at: Date.now(), value };
+		return value;
+	} catch {
+		ollamaCudaPrefCache = { at: Date.now(), value: null };
+		return null;
+	}
+}
+
+/** UUIDs that currently have an ollama / runner process (live inference). */
+async function resolveOllamaActiveGpuUuids(): Promise<Set<string>> {
+	const out = new Set<string>();
+	try {
+		const { stdout } = await execFileAsync(
+			'nvidia-smi',
+			['--query-compute-apps=gpu_uuid,process_name', '--format=csv,noheader,nounits'],
+			{ timeout: 2000, windowsHide: true },
+		);
+		for (const row of String(stdout || '').split('\n')) {
+			const line = row.trim();
+			if (!line || /no running/i.test(line)) continue;
+			const parts = line.split(',').map((s) => s.trim());
+			const uuid = parts[0] || '';
+			const proc = (parts[1] || '').toLowerCase();
+			if (uuid.startsWith('GPU-') && /ollama|runner/.test(proc)) out.add(uuid);
+		}
+	} catch {
+		/* ignore */
+	}
+	return out;
+}
+
+function shortGpuName(name: string | null | undefined): string {
+	return String(name || 'GPU')
+		.replace(/^NVIDIA GeForce\s+/i, '')
+		.replace(/\s+GPU$/i, '')
+		.trim() || 'GPU';
+}
+
+/** Resolve which nvidia-smi rows Ollama is allowed to use (supports multi-UUID / multi-index pins). */
+function selectGpuRows(rows: NvidiaGpuRow[], pref: string | null, activeUuids: Set<string>): NvidiaGpuRow[] {
+	if (!rows.length) return [];
+
+	const prefToken = String(pref || '').trim();
+	if (prefToken) {
+		// UUID pin list (full or prefix), e.g. "GPU-aaa,GPU-bbb"
+		if (/GPU-/i.test(prefToken)) {
+			const tokens = prefToken.split(',').map((s) => s.trim()).filter(Boolean);
+			const matched = rows.filter(
+				(r) => r.uuid && tokens.some((t) => r.uuid!.startsWith(t) || t.startsWith(r.uuid!)),
+			);
+			if (matched.length) {
+				// Preserve CUDA_VISIBLE_DEVICES order when possible.
+				const ordered: NvidiaGpuRow[] = [];
+				for (const t of tokens) {
+					const hit = matched.find((r) => r.uuid && (r.uuid.startsWith(t) || t.startsWith(r.uuid)));
+					if (hit && !ordered.includes(hit)) ordered.push(hit);
+				}
+				for (const r of matched) {
+					if (!ordered.includes(r)) ordered.push(r);
+				}
+				return ordered;
+			}
+		}
+		// Numeric index list, e.g. "1" or "1,0"
+		if (/^\d+(?:\s*,\s*\d+)*$/.test(prefToken)) {
+			const indexes = prefToken.split(',').map((s) => Number(s.trim()));
+			const matched: NvidiaGpuRow[] = [];
+			for (const idx of indexes) {
+				const hit = rows.find((r) => r.index === idx);
+				if (hit) matched.push(hit);
+			}
+			if (matched.length) return matched;
+		}
+		// Name fragment
+		const byName = rows.find((r) => r.name && r.name.toLowerCase().includes(prefToken.toLowerCase()));
+		if (byName) return [byName];
+	}
+
+	if (activeUuids.size) {
+		const active = rows.filter((r) => r.uuid && activeUuids.has(r.uuid));
+		if (active.length) return active;
+	}
+
+	// Default: all discovered GPUs (largest first) — Ollama can see them when unpinned.
+	return [...rows].sort((a, b) => (b.totalMib || 0) - (a.totalMib || 0));
+}
+
+function toGpuDeviceStatus(row: NvidiaGpuRow): OllamaGpuDeviceStatus {
+	return {
+		name: row.name,
+		totalGb: row.totalGb,
+		usedGb: row.usedGb,
+		freeGb: row.freeGb,
+		utilPercent: row.utilPercent,
+	};
+}
+
+function aggregateGpuStatus(selected: NvidiaGpuRow[]): OllamaGpuStatus | null {
+	if (!selected.length) return null;
+	if (selected.length === 1) return toGpuDeviceStatus(selected[0]!);
+
+	const devices = selected.map(toGpuDeviceStatus);
+	const sum = (pick: (d: (typeof devices)[number]) => number | null): number | null => {
+		let total = 0;
+		let any = false;
+		for (const d of devices) {
+			const v = pick(d);
+			if (v == null || !Number.isFinite(v)) continue;
+			total += v;
+			any = true;
+		}
+		return any ? Number(total.toFixed(1)) : null;
+	};
+
+	const totalGb = sum((d) => d.totalGb);
+	const usedGb = sum((d) => d.usedGb);
+	const freeGb = sum((d) => d.freeGb);
+
+	// VRAM-weighted utilization when totals are known; else simple average of reported utils.
+	let utilPercent: number | null = null;
+	const withUtil = devices.filter((d) => d.utilPercent != null);
+	if (withUtil.length) {
+		let weightSum = 0;
+		let weighted = 0;
+		let plain = 0;
+		for (const d of withUtil) {
+			const w = d.totalGb != null && d.totalGb > 0 ? d.totalGb : 1;
+			weighted += (d.utilPercent as number) * w;
+			weightSum += w;
+			plain += d.utilPercent as number;
+		}
+		utilPercent = Math.round(weightSum > 0 ? weighted / weightSum : plain / withUtil.length);
+	}
+
+	return {
+		name: selected.map((r) => shortGpuName(r.name)).join(' + '),
+		totalGb,
+		usedGb,
+		freeGb,
+		utilPercent,
+		devices,
+	};
+}
+
+function readGpusFromProcfs(): NvidiaGpuRow[] {
+	const rows: NvidiaGpuRow[] = [];
 	try {
 		const root = '/proc/driver/nvidia/gpus';
-		if (!fs.existsSync(root)) return null;
+		if (!fs.existsSync(root)) return rows;
 		for (const id of fs.readdirSync(root)) {
 			const infoPath = path.join(root, id, 'information');
 			if (!fs.existsSync(infoPath)) continue;
 			const raw = fs.readFileSync(infoPath, 'utf8');
 			const model = raw.match(/Model:\s*(.+)/)?.[1]?.trim() || null;
+			const uuid = raw.match(/GPU UUID:\s*(GPU-[a-f0-9-]+)/i)?.[1]?.trim() || null;
 			if (!model) continue;
 			const totalGb = gpuTotalFromName(model);
-			return {
+			rows.push({
+				index: null,
+				uuid,
 				name: model,
+				totalMib: totalGb != null ? Math.round(totalGb * 1024) : null,
 				totalGb,
 				usedGb: null,
 				freeGb: totalGb,
 				utilPercent: null,
-			};
+			});
 		}
 	} catch {
 		/* ignore */
 	}
-	return null;
+	return rows;
 }
 
 async function fetchGpuStatus(): Promise<OllamaGpuStatus | null> {
 	if (Date.now() - gpuCache.at < 800) return gpuCache.value;
+
+	const [pref, activeUuids] = await Promise.all([
+		resolveOllamaCudaPreference(),
+		resolveOllamaActiveGpuUuids(),
+	]);
+
 	try {
 		const { stdout } = await execFileAsync(
 			'nvidia-smi',
 			[
-				'--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu',
+				'--query-gpu=index,uuid,name,memory.total,memory.used,memory.free,utilization.gpu',
 				'--format=csv,noheader,nounits',
 			],
 			{ timeout: 2000, windowsHide: true },
 		);
-		const line = String(stdout || '')
-			.trim()
-			.split('\n')
-			.find((row) => row.trim() && !/no devices/i.test(row)) || '';
-		if (line && !/no devices/i.test(line)) {
+		const rows: NvidiaGpuRow[] = [];
+		for (const row of String(stdout || '').split('\n')) {
+			const line = row.trim();
+			if (!line || /no devices/i.test(line)) continue;
 			const parts = line.split(',').map((s) => s.trim());
-			const mibToGiB = (raw: string): number | null => {
-				const n = Number(raw);
-				if (!Number.isFinite(n) || n < 0) return null;
-				return Number((n / 1024).toFixed(1));
-			};
-			const util = Number(parts[4]);
-			const value: OllamaGpuStatus = {
-				name: parts[0] || null,
-				totalGb: mibToGiB(parts[1]),
-				usedGb: mibToGiB(parts[2]),
-				freeGb: mibToGiB(parts[3]),
+			const index = Number(parts[0]);
+			const totalMib = Number(parts[3]);
+			const util = Number(parts[6]);
+			rows.push({
+				index: Number.isFinite(index) ? index : null,
+				uuid: parts[1] || null,
+				name: parts[2] || null,
+				totalMib: Number.isFinite(totalMib) ? totalMib : null,
+				totalGb: mibToGiB(parts[3]),
+				usedGb: mibToGiB(parts[4]),
+				freeGb: mibToGiB(parts[5]),
 				utilPercent: Number.isFinite(util) ? Math.round(util) : null,
-			};
+			});
+		}
+		const selected = selectGpuRows(rows, pref, activeUuids);
+		const value = aggregateGpuStatus(selected);
+		if (value) {
 			gpuCache = { at: Date.now(), value };
 			return value;
 		}
 	} catch {
 		/* nvidia-smi missing or "No devices were found" */
 	}
-	const fromProc = readGpuFromProcfs();
-	gpuCache = { at: Date.now(), value: fromProc };
-	return fromProc;
+
+	const fromProc = selectGpuRows(readGpusFromProcfs(), pref, activeUuids);
+	const value = aggregateGpuStatus(fromProc);
+	gpuCache = { at: Date.now(), value };
+	return value;
 }
 
 async function fetchOllamaVersion(baseUrl: string): Promise<string | null> {

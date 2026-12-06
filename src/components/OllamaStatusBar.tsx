@@ -80,8 +80,19 @@ function formatGpuChip(snap: OllamaActivitySnapshot): string | null {
 function gpuChipTitle(snap: OllamaActivitySnapshot): string {
 	const gpu = snap.gpu;
 	if (!gpu) return 'GPU';
-	const name = String(gpu.name || 'GPU').replace(/^NVIDIA GeForce\s+/i, '');
-	return `${name} utilization`;
+	const devices = gpu.devices?.length ? gpu.devices : [gpu];
+	const lines = devices.map((d) => {
+		const name = String(d.name || 'GPU').replace(/^NVIDIA GeForce\s+/i, '');
+		const used = d.usedGb != null ? d.usedGb.toFixed(1) : '—';
+		const total = d.totalGb != null ? d.totalGb.toFixed(1) : '—';
+		const util = d.utilPercent != null ? `${Math.round(d.utilPercent)}%` : '—%';
+		return `${name}: ${util} · ${used}/${total} GB`;
+	});
+	if (devices.length > 1 && gpu.totalGb != null) {
+		const used = gpu.usedGb != null ? gpu.usedGb.toFixed(1) : '—';
+		lines.push(`Combined: ${used}/${gpu.totalGb.toFixed(1)} GB`);
+	}
+	return lines.join('\n');
 }
 
 function idleReadyText(snap: OllamaActivitySnapshot): string {

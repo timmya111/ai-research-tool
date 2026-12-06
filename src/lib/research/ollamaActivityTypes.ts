@@ -23,12 +23,17 @@ export type OllamaLoadedModel = {
 	expiresAt: string | null;
 };
 
-export type OllamaGpuStatus = {
+export type OllamaGpuDeviceStatus = {
 	name: string | null;
 	totalGb: number | null;
 	usedGb: number | null;
 	freeGb: number | null;
 	utilPercent: number | null;
+};
+
+export type OllamaGpuStatus = OllamaGpuDeviceStatus & {
+	/** Per-device breakdown when Ollama can see more than one GPU (totals are summed). */
+	devices?: OllamaGpuDeviceStatus[];
 };
 
 export type OllamaBackgroundWorkerStatus = {
