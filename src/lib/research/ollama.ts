@@ -5,7 +5,7 @@ export const DEFAULT_RESEARCH_MODEL = 'ornith:latest';
 export const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
 
 /**
- * Ordered picker / auto-route preferences for RTX 5060 ~8GB (+ system RAM offload).
+ * Ordered picker / auto-route preferences for RTX 5060 Ti ~16GB VRAM.
  * DEFAULT_RESEARCH_MODEL should stay near the top of PREFERRED_TOOLS_MODELS.
  */
 export const PREFERRED_CHAT_MODELS: readonly string[] = [
@@ -116,7 +116,7 @@ export type OllamaChatMessage = {
 
 /**
  * Default context window for chat+tools.
- * 16384 fits 7B–9B models + KV cache inside 8GB VRAM (RTX 5060) without CPU layer spill;
+ * 16384 fits 7B–9B models + KV cache on 16GB VRAM (RTX 5060 Ti) without CPU layer spill;
  * override via RESEARCH_OLLAMA_NUM_CTX=32768 when OLLAMA_KV_CACHE_TYPE=q8_0 is enabled.
  */
 export const DEFAULT_OLLAMA_NUM_CTX = 16384;

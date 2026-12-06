@@ -79,7 +79,7 @@ export const PIPELINE_STEPS: PipelineStep[] = [
 		detail:
 			'routeResearchModel picks tools/reason/router; retrieve() embeds query + hybrid FTS/cosine in parallel.',
 		codePath: 'src/lib/research/orchestrator.ts · knowledge/retrieve.ts · agent.ts',
-		perfNote: 'Biggest VRAM risk: planner or heavy reasoner evicts warm tools model on 8GB GPU.',
+		perfNote: 'VRAM risk: planner or heavy reasoner can still evict the warm tools model; 16GB holds ornith + embed together.',
 	},
 	{
 		id: 'tools',
@@ -96,7 +96,7 @@ export const PIPELINE_STEPS: PipelineStep[] = [
 		title: '3 · Answer / merge / fact-check',
 		detail: 'Stream content; optional multi-worker merge; optional bespoke-minicheck fact-check.',
 		codePath: 'src/lib/research/agent.ts',
-		perfNote: 'RESEARCH_HEAVY_REASON=1 and RESEARCH_PLANNER=1 add models; keep off on 8GB unless needed.',
+		perfNote: 'RESEARCH_HEAVY_REASON=1 and RESEARCH_PLANNER=1 add models; 16GB VRAM can hold a second 7–9B, not 25GB reasoners.',
 	},
 	{
 		id: 'persist',
@@ -179,7 +179,7 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 		env: 'RESEARCH_PLANNER',
 		defaultValue: '0',
 		summary: 'Enable second-model planner/router',
-		affects: 'May evict warm tools model on 8GB GPU',
+		affects: 'Second model in VRAM; 16GB can keep tools + small planner resident',
 		ollamaSensitive: true,
 	},
 	{

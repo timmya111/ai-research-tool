@@ -65,14 +65,23 @@ function formatWhereLoaded(snap: OllamaActivitySnapshot): string | null {
 	const bits: string[] = [];
 	if (vram > 0) bits.push(`${vram.toFixed(1)} GB VRAM`);
 	if (ram > 0) bits.push(`${ram.toFixed(1)} GB RAM`);
-	const gpu = snap.gpu;
-	if (gpu?.totalGb != null) {
-		const used = gpu.usedGb != null ? gpu.usedGb : vram;
-		const util = gpu.utilPercent != null ? ` ${gpu.utilPercent}%` : '';
-		const shortName = String(gpu.name || 'GPU').replace(/^NVIDIA GeForce\s+/i, '');
-		bits.push(`${shortName} ${used}/${gpu.totalGb} GB${util}`);
-	}
 	return bits.length ? bits.join(' · ') : null;
+}
+
+function formatGpuChip(snap: OllamaActivitySnapshot): string | null {
+	const gpu = snap.gpu;
+	if (!gpu || gpu.totalGb == null) return null;
+	const used = gpu.usedGb != null ? gpu.usedGb.toFixed(1) : '—';
+	const total = gpu.totalGb.toFixed(1);
+	const util = gpu.utilPercent != null ? `${Math.round(gpu.utilPercent)}%` : '—%';
+	return `${util} · ${used}/${total} GB`;
+}
+
+function gpuChipTitle(snap: OllamaActivitySnapshot): string {
+	const gpu = snap.gpu;
+	if (!gpu) return 'GPU';
+	const name = String(gpu.name || 'GPU').replace(/^NVIDIA GeForce\s+/i, '');
+	return `${name} utilization`;
 }
 
 function idleReadyText(snap: OllamaActivitySnapshot): string {
@@ -240,7 +249,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 						}
 						prevRef.current = data;
 						setSnap(data);
-						nextMs = hidden ? 8000 : data.activeWork ? 2000 : 4000;
+						nextMs = hidden ? 8000 : data.activeWork ? 1000 : 2000;
 					}
 				}
 			} catch {
@@ -303,6 +312,12 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	if (!snap) return null;
 
 	const hasWork = chunks.length > 0;
+	const gpuText = formatGpuChip(snap);
+	const gpuChip = gpuText ? (
+		<span className='ollama-status-bar__gpu' title={gpuChipTitle(snap)}>
+			{gpuText}
+		</span>
+	) : null;
 	const notifyBtn = (
 		<button
 			type='button'
@@ -321,6 +336,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				<span className='ollama-status-bar__dot ollama-status-bar__dot--amber' />
 				<span className='ollama-status-bar__label'>Ollama Offline</span>
 				<span className='ollama-status-bar__msg'>Start local Ollama on :11434</span>
+				{gpuChip}
 				{notifyBtn}
 			</Shell>
 		);
@@ -335,6 +351,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				<span className='ollama-status-bar__msg' title={readyText}>
 					{readyText}
 				</span>
+				{gpuChip}
 				{notifyBtn}
 			</Shell>
 		);
@@ -365,6 +382,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 					{((chunkIdx % totalActive) + 1).toLocaleString()}/{totalActive.toLocaleString()}
 				</span>
 			:	null}
+			{gpuChip}
 			{notifyBtn}
 		</Shell>
 	);

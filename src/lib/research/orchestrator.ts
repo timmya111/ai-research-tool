@@ -102,8 +102,9 @@ function envOn(name: string, fallback: string): boolean {
 }
 
 /**
- * Second-model planner. Default off: on an 8GB GPU the tiny router evicts the
- * warm tools model, and its plan was collapsed back to that same model.
+ * Second-model planner. Default off: a second loaded model still costs VRAM
+ * and used to evict the warm tools model on 8GB; 16GB can hold both, but the
+ * plan was collapsed back to that same model.
  */
 export function plannerEnabled(): boolean {
 	return envOn('RESEARCH_PLANNER', '0');

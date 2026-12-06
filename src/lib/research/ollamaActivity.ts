@@ -242,7 +242,7 @@ function readGpuFromProcfs(): OllamaGpuStatus | null {
 }
 
 async function fetchGpuStatus(): Promise<OllamaGpuStatus | null> {
-	if (Date.now() - gpuCache.at < 2500) return gpuCache.value;
+	if (Date.now() - gpuCache.at < 800) return gpuCache.value;
 	try {
 		const { stdout } = await execFileAsync(
 			'nvidia-smi',
