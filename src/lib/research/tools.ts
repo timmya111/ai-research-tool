@@ -1821,7 +1821,7 @@ export function selectResearchToolsForQuestion(
 		selected.add('make_logo');
 	}
 	if (
-		/\b(generate\s+image|text[- ]to[- ]image|txt2img|draw\s+(me\s+)?(an?\s+)?(image|picture|illustration)|illustrate|comfyui|flux\b|stable\s+diffusion|create\s+(an?\s+)?(image|picture|illustration)|ai\s+image)\b/.test(
+		/\b(generate\s+image|text[- ]to[- ]image|txt2img|draw\s+(me\s+)?(an?\s+)?(image|picture|illustration|diagram|map)|illustrate|comfyui|flux\b|z[- ]?image|stable\s+diffusion|create\s+(an?\s+)?(image|picture|illustration)|ai\s+image|render\s+(an?\s+)?(image|scene)|visualize)\b/.test(
 			q,
 		)
 	) {
@@ -1834,6 +1834,14 @@ export function selectResearchToolsForQuestion(
 	) {
 		selected.add('find_related_images');
 		selected.add('generate_image');
+	}
+	// Profile / dossier questions often benefit from a generated figure when photos are scarce.
+	if (
+		/\b(profile|dossier|hero\s+image|cover\s+image|header\s+image|structure|dam\b|facility|campus|headquarters)\b/.test(q) &&
+		/\b(image|picture|illustration|visual|figure|diagram)\b/.test(q)
+	) {
+		selected.add('generate_image');
+		selected.add('find_related_images');
 	}
 	if (/\b(covid|coronavirus|pandemic|vaccine|pfizer|moderna|remdesivir|fauci|omicron|delta|warp\s+speed|cares\s+act|cdc\b|dod\b|war\.gov|northcom)\b/.test(q)) {
 		selected.add('search_cdc_covid_timeline');

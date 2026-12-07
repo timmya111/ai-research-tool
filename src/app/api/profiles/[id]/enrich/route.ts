@@ -17,6 +17,7 @@ import {
 	updateProfileFields,
 } from '@/lib/research/profiles/store';
 import type { EnrichSourceOutcome } from '@/lib/research/profiles/types';
+import { generateAndAttachProfileHero } from '@/lib/research/profiles/zImageHero';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -283,6 +284,33 @@ export async function POST(request: Request, context: Ctx) {
 			} catch (e: unknown) {
 				report.outcomes.push({
 					source: 'legal_docs_ocr',
+					status: 'error',
+					fieldsUpdated: [],
+					countsAdded: emptyOutcomeCounts(),
+					note: e instanceof Error ? e.message : String(e),
+				});
+			}
+		}
+
+		// Stage 7: Z-Image-Turbo hero illustration (ComfyUI) for dossier gallery
+		const wantHero =
+			body.includeGenerateImage !== false &&
+			process.env.RESEARCH_ENRICH_GENERATE_IMAGE !== '0';
+		if (wantHero) {
+			try {
+				const hero = await generateAndAttachProfileHero({
+					profileId,
+					force: body.forceGenerateImage === true,
+					includePerson: body.includeGenerateImagePerson === true,
+				});
+				report.outcomes.push(hero.outcome);
+				if (hero.outcome.status === 'merged') {
+					fieldsSet.add('visuals');
+					report.validatedSources += 1;
+				}
+			} catch (e: unknown) {
+				report.outcomes.push({
+					source: 'z_image_hero',
 					status: 'error',
 					fieldsUpdated: [],
 					countsAdded: emptyOutcomeCounts(),

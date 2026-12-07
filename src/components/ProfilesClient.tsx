@@ -5563,6 +5563,8 @@ export default function ProfilesClient({
 	const [profileBookmarked, setProfileBookmarked] = useState(false);
 	const [bookmarkBusy, setBookmarkBusy] = useState(false);
 	const [bookmarkCount, setBookmarkCount] = useState(0);
+	/** Mobile (<1024px): left list drawer. Default closed so the profile body can use the full page. */
+	const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
 	// Filters
 	/** Committed list search term (applied only via Search button / Enter). */
@@ -8813,6 +8815,7 @@ export default function ProfilesClient({
 					includeFreeOrgEnrich: true,
 					includeFullFlow: true,
 					includeLegalDocs: true,
+					includeGenerateImage: true,
 				}),
 			});
 			const data = await res.json();
@@ -8925,6 +8928,7 @@ export default function ProfilesClient({
 			setMainView('profile');
 			setProfileTab(opts?.tab || 'overview');
 			setTimelineFocusTitle(opts?.focusTimelineTitle?.trim() || null);
+			setMobileNavOpen(false);
 			const destLabel = String(opts?.label || '').trim();
 			const fromTitle = String(opts?.focusTimelineTitle || '').trim();
 			if (destLabel || fromTitle) {
@@ -8943,7 +8947,21 @@ export default function ProfilesClient({
 		if (!selectedId) return;
 		const panel = detailScrollRef.current;
 		if (panel) panel.scrollTop = 0;
+		// Mobile uses document scroll instead of an internal detail pane scroller.
+		if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches) {
+			window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+		}
 	}, [selectedId]);
+
+	// Prevent background page scroll while the mobile list drawer is open.
+	useEffect(() => {
+		if (!mobileNavOpen) return;
+		const prev = document.body.style.overflow;
+		document.body.style.overflow = 'hidden';
+		return () => {
+			document.body.style.overflow = prev;
+		};
+	}, [mobileNavOpen]);
 
 	// After a timeline-entry jump, scroll the matching destination entry into view.
 	useEffect(() => {
@@ -8958,8 +8976,43 @@ export default function ProfilesClient({
 	}, [timelineFocusTitle, profileTab, loadingTimeline, timeline]);
 
 	return (
-		<div className={`profiles-ui p-shell ${CURRENT_ACTOR_PANEL_BG}`}>
+		<div className={`profiles-ui p-shell ${CURRENT_ACTOR_PANEL_BG}${mobileNavOpen ? ' p-shell--nav-open' : ''}`.trim()}>
 			<main className={`p-main ${CURRENT_ACTOR_PANEL_BG}`}>
+				{/* Mobile-first: sticky Profiles control at the top of the page */}
+				<div className='p-mobile-nav-bar'>
+					<button
+						type='button'
+						className={`p-nav-toggle ${mobileNavOpen ? 'p-nav-toggle--open' : ''}`.trim()}
+						aria-label={mobileNavOpen ? 'Close profile list' : 'Show profile list'}
+						aria-expanded={mobileNavOpen}
+						aria-controls='profiles-sidebar'
+						title={mobileNavOpen ? 'Close profile list' : 'Show the left-hand profile list'}
+						onClick={() => setMobileNavOpen((v) => !v)}>
+						<svg
+							className='icon-sm'
+							viewBox='0 0 24 24'
+							fill='none'
+							stroke='currentColor'
+							strokeWidth='2'
+							strokeLinecap='round'
+							strokeLinejoin='round'
+							aria-hidden='true'>
+							{mobileNavOpen ?
+								<>
+									<path d='M18 6 6 18' />
+									<path d='m6 6 12 12' />
+								</>
+							:	<>
+									<path d='M4 6h16' />
+									<path d='M4 12h16' />
+									<path d='M4 18h16' />
+								</>
+							}
+						</svg>
+						<span className='p-nav-toggle__label'>{mobileNavOpen ? 'Close list' : 'Show profiles'}</span>
+					</button>
+					<span className='p-mobile-nav-bar__hint'>Left-hand list</span>
+				</div>
 				{/* Top Header — action row only */}
 				<header className='p-header'>
 					<div className='p-header__row'>
@@ -9788,9 +9841,18 @@ export default function ProfilesClient({
 							</div>
 						}
 					</section>
-				:	<div className='p-split'>
-						{/* Left menu: pinned in the viewport shell; list scrolls inside */}
-						<aside className={`p-sidebar ${CURRENT_ACTOR_PANEL_BG}`}>
+				:	<>
+					<div className={`p-split${mobileNavOpen ? ' p-split--nav-open' : ''}`.trim()}>
+						{mobileNavOpen ?
+							<button
+								type='button'
+								className='p-nav-backdrop'
+								aria-label='Close profile list'
+								onClick={() => setMobileNavOpen(false)}
+							/>
+						:	null}
+						{/* Left menu: desktop pinned; mobile drawer (toggle, default closed) */}
+						<aside id='profiles-sidebar' className={`p-sidebar ${CURRENT_ACTOR_PANEL_BG}`}>
 							<div className={`p-sidebar__bar ${LEFT_PANEL_TOP_CONTROLS}`}>
 								{loadingList ?
 									<span className='p-sidebar__loading'>Loading…</span>
@@ -9924,6 +9986,7 @@ export default function ProfilesClient({
 													setSelectedId(p.slug || p.id);
 													setLastEnrichReport(null);
 													setTimelineFocusTitle(null);
+													setMobileNavOpen(false);
 												}}
 												className={`p-sidebar__row ${rowTone}`}>
 												{typeFilter === 'all' || typeFilter === 'actors' || typeFilter === HISTORY_FILTER ?
@@ -13279,6 +13342,7 @@ export default function ProfilesClient({
 							}
 						</section>
 					</div>
+					</>
 				}
 			</main>
 

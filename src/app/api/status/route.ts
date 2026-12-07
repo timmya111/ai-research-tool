@@ -104,6 +104,19 @@ export async function GET(request: Request) {
 		}
 	}
 
+	const comfyOrigin = String(process.env.COMFYUI_ORIGIN || 'http://127.0.0.1:8188').replace(/\/$/, '');
+	let comfy: { ok: boolean; origin: string; error?: string } = { ok: false, origin: comfyOrigin };
+	try {
+		const comfyRes = await fetch(`${comfyOrigin}/`, { signal: AbortSignal.timeout(2_500) });
+		comfy = { ok: comfyRes.ok, origin: comfyOrigin };
+	} catch (error: unknown) {
+		comfy = {
+			ok: false,
+			origin: comfyOrigin,
+			error: error instanceof Error ? error.message : String(error),
+		};
+	}
+
 	return NextResponse.json(
 		{
 			ok: tags.ok,
@@ -116,6 +129,12 @@ export async function GET(request: Request) {
 			localOnly: true,
 			knowledge,
 			profiles,
+			comfy,
+			imageGen: {
+				tool: 'generate_image',
+				engine: 'Z-Image-Turbo via ComfyUI',
+				ready: comfy.ok,
+			},
 		},
 		{ headers: { 'Cache-Control': 'no-store' } },
 	);

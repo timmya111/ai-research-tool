@@ -270,7 +270,7 @@ function buildSystemPrompt(
 	}
 	if (has('generate_image')) {
 		rules.push(
-			'- When asked to create/draw/illustrate a new image from words: call generate_image with a grounded prompt. Embed returned imageUrl as ![title](imageUrl). If ComfyUI/checkpoint is missing, say so and fall back to find_related_images when a real photo would work.',
+			'- When asked to create/draw/illustrate/visualize a new image from words: call generate_image with a grounded prompt (subject, setting, style). Embed returned imageUrl as ![title](imageUrl). Prefer generate_image for original diagrams/illustrations; prefer find_related_images for real photos. If ComfyUI/weights are missing, say so and fall back to find_related_images when a real photo would work.',
 		);
 	}
 

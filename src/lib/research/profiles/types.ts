@@ -198,6 +198,8 @@ export type EnrichSourceOutcome = {
 		| 'legal_docs_ocr'
 		| 'internet_crawl'
 		| 'entity_discovery'
+		| 'hydrate_dates'
+		| 'z_image_hero'
 		| 'bryan_ucc';
 	status: 'merged' | 'name_only_note' | 'skipped' | 'not_found' | 'error';
 	candidateTitle?: string;
