@@ -82,7 +82,8 @@ const COUNTRY_PATTERNS: Array<{ code: string; re: RegExp }> = [
 	},
 	{
 		code: 'de',
-		re: /\b(?:Germany|German|West Germany|East Germany|Berlin|Frankfurt|Munich|Hamburg|Cologne|Stuttgart|Düsseldorf|Bundeswehr|Goethe University|Heidelberg University|Siemens|Deutsche Bank)\b/i,
+		// Avoid bare "German" — hydronyms like "German Creek" / "Big German Creek" are not Germany.
+		re: /\b(?:Germany|Germans|West Germany|East Germany|German Democratic Republic|Federal Republic of Germany|Berlin|Frankfurt|Munich|Hamburg|Cologne|Stuttgart|Düsseldorf|Bundeswehr|Goethe University|Heidelberg University|Siemens|Deutsche Bank)\b/i,
 	},
 	{
 		code: 'es',
@@ -116,6 +117,11 @@ const COUNTRY_PATTERNS: Array<{ code: string; re: RegExp }> = [
 	{
 		code: 'au',
 		re: /\b(?:Australia|Australian|Sydney|Melbourne|Canberra|Brisbane|Perth,?\s*Australia)\b/i,
+	},
+	{
+		code: 'aq',
+		// Continental / polar theater (flag-icons `aq`); used heavily by historic_event theater clues.
+		re: /\b(?:Antarctica|Antarctic(?:\s+(?:Peninsula|Circle|Treaty|Program|research))?|South\s+Pole|McMurdo(?:\s+Station)?|Amundsen[-–\s]?Scott|Palmer\s+Station|Ross\s+(?:Ice\s+)?Shelf|Weddell\s+Sea)\b/i,
 	},
 	{
 		code: 'il',
@@ -392,6 +398,9 @@ function getExactNameToCode(): Map<string, string> {
 	m.set('britain', 'gb');
 	m.set('great britain', 'gb');
 	m.set('england', 'gb');
+	m.set('scotland', 'gb');
+	m.set('wales', 'gb');
+	m.set('northern ireland', 'gb');
 	m.set('russia', 'ru');
 	m.set('south korea', 'kr');
 	m.set('north korea', 'kp');
@@ -403,6 +412,9 @@ function getExactNameToCode(): Map<string, string> {
 	m.set('czech republic', 'cz');
 	m.set('bosnia', 'ba');
 	m.set('kosovo', 'xk');
+	m.set('antarctica', 'aq');
+	m.set('antarctic', 'aq');
+	m.set('south pole', 'aq');
 	exactNameToCode = m;
 	return m;
 }
@@ -438,6 +450,11 @@ function scanTextForCountries(text: string, add: (code: string, weight: number) 
 		.replace(/\bNew South Wales\b/gi, 'NSW_AU')
 		.replace(/\bNew Jersey\b/gi, 'New_Jer_US')
 		.replace(/\bBritish Columbia\b/gi, 'BC_Canada')
+		// US place / water names that start with a demonym ("German Creek", "French Broad River")
+		.replace(
+			/\b(?:German|French|Spanish|Dutch|Russian|Indian|Chinese|Irish|Swedish|Norwegian|Danish|Polish|Italian|Mexican)(?:\s+[A-Za-z.]+){0,2}\s+(?:Creek|River|Branch|Brook|Run|Fork|Bayou|Lake|Pond|Hollow|Mountain|Mt\.?|Hill|Valley|Township|County|Road|Rd\.?|Street|St\.?|Avenue|Ave\.?)\b/gi,
+			'DemonymPlace_US',
+		)
 		.replace(
 			/\b(?:Mexican|Irish|Italian|German|Chinese|Japanese|Korean|Polish|Cuban|Vietnamese|Filipino|Indian|French|Spanish|Russian|Ukrainian|Armenian|Lebanese|Greek|Swedish|Norwegian|Danish|Dutch|Portuguese|Brazilian|Colombian|Puerto\s+Rican)[- ]Americans?\b/gi,
 			'EthnicAm_US',
@@ -495,8 +512,12 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 		return [...new Set(meta.manualCountryCodes.map((c) => String(c).toLowerCase()).filter((c) => validMap.has(c)))].slice(0, 8);
 	}
 
+	const isHistoricEvent = input.profileType === 'historic_event';
+
 	// 1. Structured location records establish address-based flags (geoKey / US state / country).
-	// Confirmed is optional — any established address with a consistent country signal counts.
+	// Confirmed is optional for structured fields — any established address with a consistent
+	// country signal counts. Verified basic addresses (e.g. "Cambridge, England") also count
+	// when confirmed, even without a parsed geoKey / country column.
 	for (const loc of input.locations || []) {
 		const gk = String(loc.geoKey || '').toLowerCase();
 		const locationCodes = new Set<string>();
@@ -505,8 +526,7 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 		} else if (gk.startsWith('country:')) {
 			const slug = gk.slice('country:'.length).replace(/-/g, ' ');
 			const mapped = exactNames.get(slug);
-			if (!mapped) continue;
-			locationCodes.add(mapped);
+			if (mapped) locationCodes.add(mapped);
 		} else if (/^[a-z]{2}:/.test(gk)) {
 			const cc = gk.slice(0, 2);
 			if (validMap.has(cc)) locationCodes.add(cc);
@@ -517,13 +537,45 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 		if (loc.country) {
 			const cNorm = String(loc.country).trim().toLowerCase();
 			const mapped = exactNames.get(cNorm);
-			if (!mapped) continue;
-			locationCodes.add(mapped);
+			if (mapped) locationCodes.add(mapped);
 		}
-		if (locationCodes.size !== 1) continue;
-		const code = [...locationCodes][0];
-		addressLocationCodes.add(code);
-		add(code, 10);
+
+		// Verified basic "City, Country/region" rows — parse raw/city when structured fields
+		// did not already resolve a single country code. Prefer the trailing segment
+		// ("Cambridge, England" → England) so city names like Cambridge do not invent a flag.
+		if (locationCodes.size !== 1 && loc.confirmed) {
+			const soft = String(loc.raw || loc.city || '').trim();
+			if (soft) {
+				const parts = soft
+					.split(/[,;/|·]+/)
+					.map((p) => p.trim())
+					.filter(Boolean);
+				const softCodes = new Set<string>();
+				if (parts.length > 0) {
+					const trailing = exactNames.get(parts[parts.length - 1].toLowerCase());
+					if (trailing) softCodes.add(trailing);
+				}
+				if (softCodes.size !== 1) {
+					for (const part of parts) {
+						const mapped = exactNames.get(part.toLowerCase());
+						if (mapped) softCodes.add(mapped);
+					}
+				}
+				if (softCodes.size === 1) locationCodes.add([...softCodes][0]);
+			}
+		}
+
+		if (locationCodes.size === 1) {
+			const code = [...locationCodes][0];
+			addressLocationCodes.add(code);
+			add(code, 10);
+			continue;
+		}
+		// Historic events often have theater/region text (e.g. "Antarctica") without a full address.
+		if (isHistoricEvent) {
+			const soft = [loc.raw, loc.city, loc.country].filter(Boolean).join(' · ');
+			if (soft.trim()) scanTextForCountries(soft, add, 5);
+		}
 	}
 
 	// 2. Structured identifiers (US regulatory IDs & ISIN prefix)
@@ -582,15 +634,19 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 	scanTextForCountries(input.name, add, 4);
 
 	// 5. Lead sentence of Summary ONLY (first sentence for people so bio education/travel doesn't add false flags;
-	// first ~340 chars for orgs/events where HQ and operations appear)
+	// first ~340 chars for orgs; longer lead for historic events where theater/region often appears early)
 	const summaryRaw = String(input.summary || '').trim();
 	if (summaryRaw) {
 		let summaryLead = summaryRaw.slice(0, 340);
+		let summaryWeight = 2.5;
 		if (input.profileType === 'person') {
 			const firstSentMatch = summaryRaw.match(/^.{30,260}?[.!?](?:\s|$)/);
 			summaryLead = firstSentMatch ? firstSentMatch[0] : summaryRaw.slice(0, 200);
+		} else if (isHistoricEvent) {
+			summaryLead = summaryRaw.slice(0, 720);
+			summaryWeight = 4;
 		}
-		scanTextForCountries(summaryLead, add, 2.5);
+		scanTextForCountries(summaryLead, add, summaryWeight);
 		if (input.profileType !== 'person') {
 			for (const sentence of summaryRaw.match(/[^.!?\n]+[.!?]?/g) || []) {
 				if (/\b(?:acquir(?:e|ed|ing)|acquisitions?|bought|takeover|subsidiar(?:y|ies)|parent company|owned by|ownership)\b/i.test(sentence)) {
@@ -614,10 +670,13 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 		}
 	}
 
-	// Keep address-derived codes first; only add non-address flags with multiple signals or a
-	// direct ownership/acquisition reference, which is strong evidence of another country.
+	// Address-derived codes always win. For people/firms/orgs, non-address flags need strong
+	// corroboration (weight >= 6). Historic events without a full address may show clear
+	// regional/country theater clues from name, summary, eventLocation, or soft location text.
+	const minNonAddressWeight =
+		isHistoricEvent && addressLocationCodes.size === 0 ? 2.5 : 6;
 	const ranked = [...weights.entries()]
-		.filter(([code, weight]) => !addressLocationCodes.has(code) && weight >= 6)
+		.filter(([code, weight]) => !addressLocationCodes.has(code) && weight >= minNonAddressWeight)
 		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
 		.map(([code]) => code);
 

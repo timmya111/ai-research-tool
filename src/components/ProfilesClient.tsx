@@ -490,8 +490,36 @@ const LEFT_PANEL_TOP_CONTROLS = 'p-left-controls';
 const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'structure', 'person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
 const HISTORY_FILTER = 'history';
+const BOOKMARKS_FILTER = 'bookmarks';
 const HISTORY_STORAGE_KEY = 'profiles.viewHistory.v1';
 const HISTORY_LIMIT = 10_000;
+
+function BookmarkIcon({ filled }: { filled: boolean }) {
+	return (
+		<svg
+			xmlns='http://www.w3.org/2000/svg'
+			viewBox='0 0 24 24'
+			width='16'
+			height='16'
+			aria-hidden='true'
+			focusable='false'
+			className='p-bookmark-icon'>
+			{filled ?
+				<path
+					fill='currentColor'
+					d='M6 2.75A1.75 1.75 0 0 1 7.75 1h8.5A1.75 1.75 0 0 1 18 2.75v18.1a.75.75 0 0 1-1.175.62L12 17.98l-4.825 3.49A.75.75 0 0 1 6 20.85V2.75Z'
+				/>
+			:	<path
+					fill='none'
+					stroke='currentColor'
+					strokeWidth='1.75'
+					strokeLinejoin='round'
+					d='M7.75 2.5h8.5c.69 0 1.25.56 1.25 1.25v16.35l-5.075-3.67a.75.75 0 0 0-.85 0L6.5 20.1V3.75c0-.69.56-1.25 1.25-1.25Z'
+				/>
+			}
+		</svg>
+	);
+}
 
 type ViewHistoryEntry = {
 	id: string;
@@ -5532,6 +5560,9 @@ export default function ProfilesClient({
 	const [loadingList, setLoadingList] = useState(false);
 	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>(() => (typeof window !== 'undefined' ? readViewHistory() : []));
 	const viewHistoryRef = useRef<ViewHistoryEntry[]>(typeof window !== 'undefined' ? readViewHistory() : []);
+	const [profileBookmarked, setProfileBookmarked] = useState(false);
+	const [bookmarkBusy, setBookmarkBusy] = useState(false);
+	const [bookmarkCount, setBookmarkCount] = useState(0);
 
 	// Filters
 	/** Committed list search term (applied only via Search button / Enter). */
@@ -5866,9 +5897,44 @@ export default function ProfilesClient({
 			setLoadingList(true);
 			setError(null);
 			try {
-				const shouldResetOffset = Boolean(opts?.resetOffset) && typeFilter !== HISTORY_FILTER && typeFilter !== 'historic_event';
+				const shouldResetOffset =
+					Boolean(opts?.resetOffset) &&
+					typeFilter !== HISTORY_FILTER &&
+					typeFilter !== BOOKMARKS_FILTER &&
+					typeFilter !== 'historic_event';
 				const effectiveOffset = shouldResetOffset ? 0 : offset;
 				if (shouldResetOffset && offset !== 0) setOffset(0);
+				if (typeFilter === BOOKMARKS_FILTER) {
+					const params = new URLSearchParams();
+					if (query.trim()) params.set('q', query.trim());
+					params.set('limit', '60');
+					params.set('offset', String(effectiveOffset));
+					const res = await fetch(`/api/profiles/bookmarks?${params.toString()}`, {
+						cache: 'no-store',
+						signal: controller.signal,
+					});
+					const data = await res.json();
+					if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
+					setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
+					const total = Number(data.total || 0);
+					setTotalProfiles(total);
+					setBookmarkCount(total);
+					if (!statsLoadedRef.current) {
+						try {
+							const statsRes = await fetch('/api/profiles?statsOnly=1', {
+								cache: 'no-store',
+								signal: controller.signal,
+							});
+							const statsData = await statsRes.json();
+							if (statsRes.ok && statsData?.ok && statsData.stats) {
+								setStats(statsData.stats as ProfileStats);
+							}
+						} catch {
+							/* non-fatal */
+						}
+					}
+					return;
+				}
 				if (typeFilter === HISTORY_FILTER) {
 					const q = query.trim().toLowerCase();
 					let entries = viewHistoryRef.current;
@@ -5970,6 +6036,21 @@ export default function ProfilesClient({
 					signal: controller.signal,
 				});
 				const data = await res.json();
+				if (res.ok && data?.ok && data?.profile?.id) {
+					try {
+						const bmRes = await fetch(`/api/profiles/${encodeURIComponent(String(data.profile.id))}/bookmark`, {
+							cache: 'no-store',
+							signal: controller.signal,
+						});
+						const bmData = await bmRes.json();
+						if (bmRes.ok && bmData?.ok) setProfileBookmarked(Boolean(bmData.bookmarked));
+						else setProfileBookmarked(false);
+					} catch {
+						if (!(controller.signal.aborted)) setProfileBookmarked(false);
+					}
+				} else {
+					setProfileBookmarked(false);
+				}
 				if (!res.ok || !data?.ok) {
 					// Soft-journalism / removed cards 404 — leave the dead URL.
 					if (res.status === 404) {
@@ -8680,6 +8761,41 @@ export default function ProfilesClient({
 		}
 	}
 
+	async function handleToggleBookmark() {
+		if (!detail?.profile?.id || bookmarkBusy) return;
+		const key = detail.profile.id;
+		const prev = profileBookmarked;
+		setBookmarkBusy(true);
+		setProfileBookmarked(!prev);
+		setBookmarkCount((c) => Math.max(0, c + (prev ? -1 : 1)));
+		try {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/bookmark`, {
+				method: 'POST',
+				cache: 'no-store',
+			});
+			const data = await res.json();
+			if (!res.ok || !data?.ok) throw new Error(data?.error || 'Bookmark failed');
+			setProfileBookmarked(Boolean(data.bookmarked));
+			try {
+				const countRes = await fetch('/api/profiles/bookmarks?countOnly=1', { cache: 'no-store' });
+				const countData = await countRes.json();
+				if (countRes.ok && countData?.ok) setBookmarkCount(Number(countData.total || 0));
+			} catch {
+				/* non-fatal */
+			}
+			if (typeFilter === BOOKMARKS_FILTER) {
+				void loadList();
+			}
+			setBanner(data.bookmarked ? `Bookmarked “${detail.profile.name}”.` : `Removed bookmark for “${detail.profile.name}”.`);
+		} catch (e: unknown) {
+			setProfileBookmarked(prev);
+			setBookmarkCount((c) => Math.max(0, c + (prev ? 1 : -1)));
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setBookmarkBusy(false);
+		}
+	}
+
 	async function handleEnrichProfile() {
 		if (!selectedId) return;
 		setEnriching(true);
@@ -8771,6 +8887,22 @@ export default function ProfilesClient({
 		}, 60);
 		return () => clearTimeout(timer);
 	}, [detail?.profile?.id, profiles, mainView]);
+
+	useEffect(() => {
+		let cancelled = false;
+		(async () => {
+			try {
+				const res = await fetch('/api/profiles/bookmarks?countOnly=1', { cache: 'no-store' });
+				const data = await res.json();
+				if (!cancelled && res.ok && data?.ok) setBookmarkCount(Number(data.total || 0));
+			} catch {
+				/* non-fatal */
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, []);
 
 	const jumpToProfile = useCallback(
 		(
@@ -9088,6 +9220,26 @@ export default function ProfilesClient({
 												typeFilter === HISTORY_FILTER && mainView === 'profile' ? 'p-chrome-btn--active' : ''
 											}`.trim()}>
 											History ({viewHistory.length.toLocaleString()})
+										</button>
+										<button
+											type='button'
+											role='menuitem'
+											title='Saved profile bookmarks (stored in the local profiles database — survives clearing this site’s browser cache)'
+											onClick={() => {
+												setPendingCategorySync(false);
+												setTypeFilter(BOOKMARKS_FILTER);
+												setOffset(0);
+												setMainView('profile');
+												syncUrl({
+													view: 'profile',
+													profile: detail?.profile.slug || selectedId || null,
+												});
+												setShowChromeMenu(false);
+											}}
+											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${
+												typeFilter === BOOKMARKS_FILTER && mainView === 'profile' ? 'p-chrome-btn--active' : ''
+											}`.trim()}>
+											Bookmarks ({bookmarkCount.toLocaleString()})
 										</button>
 										<button
 											type='button'
@@ -9684,6 +9836,7 @@ export default function ProfilesClient({
 										(detail.profile.id === selectedId || detail.profile.slug === selectedId) &&
 										(typeFilter === 'all' ||
 											typeFilter === HISTORY_FILTER ||
+											typeFilter === BOOKMARKS_FILTER ||
 											typeFilter === detail.profile.profileType ||
 											(typeFilter === 'actors' && detail.profile.profileType !== 'historic_event') ||
 											(typeFilter === 'narratives' && detail.profile.profileType === 'historic_event'));
@@ -9778,26 +9931,9 @@ export default function ProfilesClient({
 														<div className='p-sidebar__badge-row'>
 															<span className={`p-badge ${badgeTone}`}>{typeLabel}</span>
 														</div>
-														{/* Inline title+flag so wrapping names keep the flag on the last title line (not a flex wrap orphan). */}
-														<div className='p-sidebar__name p-sidebar__name--mt'>
-															{p.name}
-															{p.countryCodes && p.countryCodes.length > 0 ?
-																<>
-																	{' '}
-																	<CountryFlags codes={p.countryCodes} size='sm' />
-																</>
-															:	null}
-														</div>
+														<div className='p-sidebar__name p-sidebar__name--mt'>{p.name}</div>
 													</>
-												:	<div className='p-sidebar__name'>
-														{p.name}
-														{p.countryCodes && p.countryCodes.length > 0 ?
-															<>
-																{' '}
-																<CountryFlags codes={p.countryCodes} size='sm' />
-															</>
-														:	null}
-													</div>
+												:	<div className='p-sidebar__name'>{p.name}</div>
 												}
 												{(() => {
 													const hasAlts = Boolean(p.alternateNames && p.alternateNames.length > 0);
@@ -9810,8 +9946,11 @@ export default function ProfilesClient({
 														:	null;
 													const hasCrd = Boolean(rowCrd);
 													const loc = p.primaryLocation ? p.primaryLocation : null;
+													// Education: sidebar second line is flag + other names only (no city/state).
+													const showLocText = Boolean(loc) && p.profileType !== 'education';
+													const hasFlags = Boolean(p.countryCodes && p.countryCodes.length > 0);
 													const hasEventDate = p.profileType === 'historic_event' && Boolean(p.startDate || p.endDate);
-													if (!hasCrd && !hasEventDate && !loc && !hasAlts) return null;
+													if (!hasCrd && !hasEventDate && !showLocText && !hasAlts && !hasFlags) return null;
 													const bits: Array<{ key: string; node: ReactNode }> = [];
 													if (hasCrd) {
 														bits.push({
@@ -9829,10 +9968,19 @@ export default function ProfilesClient({
 															),
 														});
 													}
-													if (loc) {
+													if (hasFlags || showLocText) {
 														bits.push({
 															key: 'loc',
-															node: <span className='p-sidebar__loc'>{loc}</span>,
+															node: (
+																<span className='p-sidebar__loc p-sidebar__loc--with-flag'>
+																	{hasFlags ?
+																		<>
+																			<CountryFlags codes={p.countryCodes} size='sm' />{' '}
+																		</>
+																	:	null}
+																	{showLocText ? loc : null}
+																</span>
+															),
 														});
 													}
 													if (hasAlts) {
@@ -9876,7 +10024,23 @@ export default function ProfilesClient({
 									<div ref={detailTopRef} onContextMenu={handleDetailContextMenu}>
 										{/* Profile Header */}
 										<div className='p-detail-head'>
-											<div>
+											<button
+												type='button'
+												disabled={bookmarkBusy || !detail?.profile?.id}
+												onClick={() => void handleToggleBookmark()}
+												aria-pressed={profileBookmarked}
+												aria-label={profileBookmarked ? 'Remove bookmark' : 'Bookmark this profile'}
+												title={
+													profileBookmarked ?
+														'Remove bookmark (saved in the local profiles database)'
+													:	'Bookmark this profile (saved in the local profiles database — survives clearing this site’s browser cache)'
+												}
+												className={`p-btn p-detail-head__bookmark-btn${
+													profileBookmarked ? ' p-detail-head__bookmark-btn--on' : ''
+												}`}>
+												<BookmarkIcon filled={profileBookmarked} />
+											</button>
+											<div className='p-detail-head__main'>
 												<div className='p-detail-head__meta-row'>
 													{(() => {
 														const activeType = profileEditing ? typeDraft : detail.profile.profileType;
@@ -10058,12 +10222,10 @@ export default function ProfilesClient({
 																			className='p-detail-head__name-input'
 																			autoFocus
 																		/>
-																		<CountryFlags codes={countryFlagCodesDraft} size='md' />
 																	</span>
 																:	<span className='p-detail-head__title-view'>
 																		<span className='p-detail-head__title-name'>
 																			<span>{detail.profile.name}</span>
-																			<CountryFlags codes={detail.profile.countryCodes} size='md' />
 																		</span>
 																		{activeOrgs.length > 0 ?
 																			<span className='p-detail-head__org-sub'>
@@ -10196,6 +10358,7 @@ export default function ProfilesClient({
 														};
 														return (
 															<div className='p-detail-head__loc-row'>
+																<CountryFlags codes={countryFlagCodesDraft} size='md' />
 																<span aria-hidden className='p-field__label'>
 																	📍
 																</span>
@@ -10243,7 +10406,9 @@ export default function ProfilesClient({
 												:	(() => {
 														const primary = detail.profile.primaryLocation;
 														const primaryCoords = getProfilePrimaryCoords(detail);
-														if (!primary && !primaryCoords) return null;
+														const flagCodes = detail.profile.countryCodes;
+														const hasFlags = Boolean(flagCodes && flagCodes.length > 0);
+														if (!primary && !primaryCoords && !hasFlags) return null;
 														const match =
 															primary ? detail.locations.find((l) => l.raw === primary) || detail.locations.find((l) => primary.includes(l.raw) || l.raw.includes(primary)) : null;
 														const isConfirmedResidence = match?.role === 'residence' && Boolean(match.confirmed);
@@ -10257,6 +10422,9 @@ export default function ProfilesClient({
 														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
 														return (
 															<div className='p-detail-head__loc-row'>
+																{hasFlags ?
+																	<CountryFlags codes={flagCodes} size='md' />
+																:	null}
 																{primary ?
 																	<span className='p-detail-head__loc-text'>
 																		📍 <strong>{primary}</strong>
@@ -10287,6 +10455,70 @@ export default function ProfilesClient({
 														);
 													})()
 												}
+											</div>
+											<div className='p-detail-head__actions'>
+												{profileEditing ?
+													<>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile || !nameDraft.trim()}
+															onClick={() => void handleApplyProfileEdit()}
+															className='p-btn p-detail-head__btn p-btn--emerald'>
+															{savingCore ? 'Applying…' : 'Apply'}
+														</button>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={cancelProfileEdit}
+															className='p-btn p-detail-head__btn'>
+															Cancel
+														</button>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={() => {
+																setDeleteConfirmOpen((open) => !open);
+																setDeleteConfirmName('');
+																setError(null);
+															}}
+															className='p-btn p-detail-head__btn p-btn--rose'
+															title='Permanently delete this profile and its linked rows'>
+															Delete…
+														</button>
+													</>
+												:	<>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={beginProfileEdit}
+															className='p-btn p-detail-head__btn'
+															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
+															{savingCore ? 'Applying…' : 'Edit'}
+														</button>
+														<button
+															type='button'
+															onClick={() => {
+																setMergePanelOpen((open) => !open);
+																setMergeConflictWarning(null);
+																setMergeForce(false);
+																setError(null);
+															}}
+															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
+															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
+															Merge…
+														</button>
+													</>
+												}
+												<button
+													type='button'
+													disabled={enriching || profileEditing}
+													onClick={() => void handleEnrichProfile()}
+													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+													className='p-btn p-detail-head__btn p-btn--accent'>
+													{enriching ? 'Researching…' : 'Research & Fill Details'}
+												</button>
+											</div>
+											<div className='p-detail-head__body'>
 												{(() => {
 													const ar = (
 														detail.profile.metadata as
@@ -10379,68 +10611,6 @@ export default function ProfilesClient({
 														:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
 													</div>
 												}
-											</div>
-											<div className='p-detail-head__actions'>
-												{profileEditing ?
-													<>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile || !nameDraft.trim()}
-															onClick={() => void handleApplyProfileEdit()}
-															className='p-btn p-detail-head__btn p-btn--emerald'>
-															{savingCore ? 'Applying…' : 'Apply'}
-														</button>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={cancelProfileEdit}
-															className='p-btn p-detail-head__btn'>
-															Cancel
-														</button>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={() => {
-																setDeleteConfirmOpen((open) => !open);
-																setDeleteConfirmName('');
-																setError(null);
-															}}
-															className='p-btn p-detail-head__btn p-btn--rose'
-															title='Permanently delete this profile and its linked rows'>
-															Delete…
-														</button>
-													</>
-												:	<>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={beginProfileEdit}
-															className='p-btn p-detail-head__btn'
-															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
-															{savingCore ? 'Applying…' : 'Edit'}
-														</button>
-														<button
-															type='button'
-															onClick={() => {
-																setMergePanelOpen((open) => !open);
-																setMergeConflictWarning(null);
-																setMergeForce(false);
-																setError(null);
-															}}
-															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
-															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
-															Merge…
-														</button>
-													</>
-												}
-												<button
-													type='button'
-													disabled={enriching || profileEditing}
-													onClick={() => void handleEnrichProfile()}
-													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
-													className='p-btn p-detail-head__btn p-btn--accent'>
-													{enriching ? 'Researching…' : 'Research & Fill Details'}
-												</button>
 											</div>
 											{!profileEditing && mergePanelOpen ?
 												<div className='p-merge-panel'>

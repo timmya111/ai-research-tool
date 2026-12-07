@@ -5,6 +5,7 @@ export * from '@/lib/research/profiles/countries';
 export * from '@/lib/research/profiles/edgeWeights';
 export * from '@/lib/research/profiles/db';
 export * from '@/lib/research/profiles/store';
+export * from '@/lib/research/profiles/bookmarks';
 export * from '@/lib/research/profiles/firmOwnershipLink';
 export * from '@/lib/research/profiles/identity';
 export * from '@/lib/research/profiles/enrich';

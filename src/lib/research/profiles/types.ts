@@ -580,7 +580,7 @@ export type ProfileStats = {
 	path: string;
 };
 
-export const PROFILES_SCHEMA_VERSION = '6';
+export const PROFILES_SCHEMA_VERSION = '7';
 
 /** Medium-confidence timeline append proposals (ingest / enrich). */
 export type TimelineMilestoneCandidateStatus = 'proposed' | 'accepted' | 'dismissed';

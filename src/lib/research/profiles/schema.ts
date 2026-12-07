@@ -158,6 +158,12 @@ CREATE TABLE IF NOT EXISTS profile_field_audit (
   changed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS profile_bookmarks (
+  profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_profiles_type ON profiles(profile_type);
 CREATE INDEX IF NOT EXISTS idx_profiles_norm_name ON profiles(normalized_name);
 CREATE INDEX IF NOT EXISTS idx_profiles_lower_name ON profiles(lower(name));
@@ -178,6 +184,7 @@ CREATE INDEX IF NOT EXISTS idx_loc_lat_lon ON profile_locations(lat, lon) WHERE 
 CREATE INDEX IF NOT EXISTS idx_sources_corpus ON source_records(corpus);
 CREATE INDEX IF NOT EXISTS idx_timeline_profile_date ON timeline_entries(profile_id, event_date);
 CREATE INDEX IF NOT EXISTS idx_timeline_date ON timeline_entries(event_date);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON profile_bookmarks(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_timeline_geo ON timeline_entries(geo_key);
 CREATE INDEX IF NOT EXISTS idx_timeline_corpus ON timeline_entries(source_corpus);
 CREATE INDEX IF NOT EXISTS idx_timeline_angle ON timeline_entries(angle);
@@ -271,6 +278,16 @@ CREATE TABLE IF NOT EXISTS schema_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );`);
+	// Additive tables: create even when schema_meta version already matches
+	// so a partial deploy cannot leave hosts without bookmarks support.
+	db.exec(`
+CREATE TABLE IF NOT EXISTS profile_bookmarks (
+  profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON profile_bookmarks(created_at DESC);
+`);
 	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
 		| { value?: string }
 		| undefined;

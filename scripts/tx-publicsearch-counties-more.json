@@ -6,7 +6,13 @@
   { "label": "Medina County", "host": "medina.tx.publicsearch.us", "out": "medina-deeds" },
   { "label": "Wilson County", "host": "wilson.tx.publicsearch.us", "out": "wilson-deeds" },
   { "label": "Chambers County", "host": "chambers.tx.publicsearch.us", "out": "chambers-deeds" },
-  { "label": "Williamson County", "host": "williamson.tx.publicsearch.us", "out": "williamson-deeds" },
+  {
+    "label": "Williamson County",
+    "host": "williamson.tx.publicsearch.us",
+    "out": "williamson-deeds",
+    "skip": true,
+    "skipReason": "publicsearch tenant only exposes Commissioners Court (CCM); no Official Public Records / RP department for deeds"
+  },
   { "label": "Montgomery County", "host": "montgomery.tx.publicsearch.us", "out": "montgomery-deeds" },
   { "label": "Bexar County", "host": "bexar.tx.publicsearch.us", "out": "bexar-deeds" }
 ]
