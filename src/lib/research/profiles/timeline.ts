@@ -245,6 +245,198 @@ export function normTimelineTitle(s: string): string {
 		.trim();
 }
 
+/** Stopwords ignored when comparing query coverage to article URL / slug path tokens. */
+const ARTICLE_PATH_STOP_TOKENS = new Set([
+	'a',
+	'an',
+	'and',
+	'at',
+	'by',
+	'de',
+	'el',
+	'for',
+	'from',
+	'in',
+	'la',
+	'le',
+	'of',
+	'on',
+	'or',
+	'the',
+	'to',
+	'und',
+	'van',
+	'von',
+	'with',
+]);
+
+/** Legislative / conflict markers that make a short query distinctive enough to link. */
+const HISTORIC_TITLE_MARKERS_RE =
+	/\b(?:act|treaty|agreement|accord|convention|order|law|bill|amendment|proclamation|resolution|directive|compact|war|battle|massacre|revolution|constitution|charter|decree|ordinance|statute|code|executive\s+order|eo)\b/;
+
+/**
+ * Profile route / slug tail as a path title.
+ * `historic_event:water-supply-act-of-1958` → `water supply act of 1958`
+ */
+export function articlePathTitleFromSlug(slug: string): string {
+	const s = String(slug || '').trim();
+	if (!s) return '';
+	const rest = s.includes(':') ? s.slice(s.indexOf(':') + 1) : s;
+	return rest.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Last meaningful path segment from a Wikipedia / source URL.
+ * `…/wiki/Water_Supply_Act_of_1958` → `water supply act of 1958`
+ */
+export function articlePathTitleFromUrl(rawUrl: string): string | null {
+	const raw = String(rawUrl || '').trim();
+	if (!raw) return null;
+	const wiki = raw.match(/\/wiki\/([^#?]+)/i);
+	const decodeSeg = (seg: string): string => {
+		let s = seg.replace(/_/g, ' ');
+		try {
+			s = decodeURIComponent(s);
+		} catch {
+			/* keep */
+		}
+		return s.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim();
+	};
+	if (wiki) {
+		const title = decodeSeg(wiki[1]);
+		return title || null;
+	}
+	try {
+		const path = new URL(raw).pathname;
+		const parts = path.split('/').filter(Boolean);
+		const last = parts[parts.length - 1] || '';
+		if (!last || /^(?:summary|index|home|view|show|id|system|dams|content)$/i.test(last)) return null;
+		// Skip opaque ids (NID codes, bare UUIDs, numeric pks).
+		if (/^[A-Z]{2}\d{3,}$/i.test(last) || /^\d+$/.test(last) || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(last)) {
+			return null;
+		}
+		const title = decodeSeg(last);
+		return title.length >= 3 ? title : null;
+	} catch {
+		return null;
+	}
+}
+
+function distinctivePathTokens(norm: string): string[] {
+	return norm
+		.split(/\s+/)
+		.filter(Boolean)
+		.filter((t) => t.length > 1 && !ARTICLE_PATH_STOP_TOKENS.has(t));
+}
+
+/** True when a URL/wiki path describes the same article identity as the profile name/slug. */
+export function articlePathAlignedWithProfile(profileNorm: string, pathNorm: string): boolean {
+	const base = distinctivePathTokens(profileNorm);
+	const path = distinctivePathTokens(pathNorm);
+	if (!base.length || !path.length) return false;
+	const baseSet = new Set(base);
+	const pathSet = new Set(path);
+	let hit = 0;
+	for (const t of pathSet) if (baseSet.has(t)) hit += 1;
+	const union = new Set([...baseSet, ...pathSet]).size;
+	if (union <= 0) return false;
+	const jaccard = hit / union;
+	const pathCoverage = hit / pathSet.size;
+	const baseCoverage = hit / baseSet.size;
+	return jaccard >= 0.45 || pathCoverage >= 0.6 || baseCoverage >= 0.6;
+}
+
+/**
+ * Identity title for matching: name + slug path, plus aligned Wikipedia/source URL path tokens.
+ * Gives overview auto-link more context than the display name alone.
+ */
+export function buildArticleIdentityNorm(name: string, slug: string, urls: string[] = []): string {
+	const tokens = new Set<string>();
+	const add = (raw: string | null | undefined) => {
+		const n = normTimelineTitle(String(raw || ''));
+		for (const t of n.split(/\s+/).filter(Boolean)) tokens.add(t);
+	};
+	add(name);
+	add(articlePathTitleFromSlug(slug));
+	const profileNorm = [...tokens].join(' ');
+	for (const rawUrl of urls) {
+		const pathTitle = articlePathTitleFromUrl(rawUrl);
+		if (!pathTitle) continue;
+		const pathNorm = normTimelineTitle(pathTitle);
+		if (!pathNorm) continue;
+		if (articlePathAlignedWithProfile(profileNorm || pathNorm, pathNorm)) add(pathNorm);
+	}
+	return [...tokens].join(' ');
+}
+
+function loadProfileArticleUrls(db: DatabaseSync, profileId: string): string[] {
+	const rows = db
+		.prepare(
+			`SELECT value FROM profile_identifiers
+       WHERE profile_id = ?
+         AND lower(scheme) = 'url'
+       LIMIT 8`,
+		)
+		.all(profileId) as Array<{ value?: string }>;
+	return rows.map((r) => String(r.value || '').trim()).filter(Boolean);
+}
+
+/**
+ * True when `queryNorm` is too generic to identify a historic_event title.
+ * Blocks purpose phrases like "water supply" / "flood control" from prefix-matching
+ * "Water Supply Act of 1958" / "Flood Control Act of 1962".
+ * Pass the article identity (name + slug/URL path) as `fullNorm` when available.
+ */
+export function isGenericHistoricTitleQuery(queryNorm: string, fullNorm?: string): boolean {
+	const q = String(queryNorm || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+	if (!q) return true;
+	const full = String(fullNorm || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+	if (full && q === full) return false;
+	if (HISTORIC_TITLE_MARKERS_RE.test(q) || /\b(?:1[6-9]\d{2}|20\d{2})\b/.test(q)) return false;
+
+	// Year-only remainder from name/slug/URL is fine even for short queries
+	// ("Apalachin Meeting" → slug …/apalachin-meeting-1957).
+	if (full && full.startsWith(q)) {
+		const rest = full.slice(q.length).trim();
+		if (rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest)) return false;
+	}
+	if (full) {
+		const qSet = new Set(distinctivePathTokens(q));
+		const missing = distinctivePathTokens(full).filter((t) => !qSet.has(t));
+		if (missing.length === 0) return false;
+		if (missing.length === 1 && /^(?:1[6-9]\d{2}|20\d{2})$/.test(missing[0])) return false;
+	}
+
+	const words = q.split(/\s+/).filter(Boolean);
+	if (words.length <= 2) return true;
+	if (full) {
+		const qSet = new Set(distinctivePathTokens(q));
+		const missing = distinctivePathTokens(full).filter((t) => !qSet.has(t));
+		// URL/slug still carries identity the query omitted (act, battle, …).
+		if (
+			missing.some((t) => HISTORIC_TITLE_MARKERS_RE.test(t) || t.length >= 5) &&
+			missing.length >= 1 &&
+			qSet.size <= Math.max(2, distinctivePathTokens(full).length - 1)
+		) {
+			if (!full.startsWith(q)) return true;
+			const rest = full.slice(q.length).trim();
+			if (!(rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest))) return true;
+		}
+	}
+	if (full && full.startsWith(q)) {
+		const rest = full.slice(q.length).trim();
+		if (rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest)) return false;
+		return true;
+	}
+	return words.length < 3;
+}
+
 function prefixRangeEnd(prefix: string): string {
 	for (let i = prefix.length - 1; i >= 0; i--) {
 		const code = prefix.charCodeAt(i);
@@ -269,17 +461,39 @@ function normalizeSourceUrl(raw?: string | null): string | null {
 	}
 }
 
-/** Exact, prefix, long shared prefix, or shared EO / Operation label. */
-export function historicEventTitlesMatch(a: string, b: string): boolean {
+/**
+ * Exact, prefix, long shared prefix, or shared EO / Operation label.
+ * Optional `articleIdentityNorm` is name+slug/URL path context — rejects thin
+ * queries that only overlap a generic head of a longer article identity.
+ */
+export function historicEventTitlesMatch(a: string, b: string, articleIdentityNorm?: string): boolean {
 	const na = normTimelineTitle(a);
 	const nb = normTimelineTitle(b);
 	if (!na || !nb || na.length < 8 || nb.length < 8) return false;
-	if (na === nb) return true;
-	if (na.startsWith(nb) || nb.startsWith(na)) return true;
+	const identity = normTimelineTitle(articleIdentityNorm || '') || nb;
+	if (na === nb || (identity && na === identity)) return true;
+	if (na.startsWith(nb) || nb.startsWith(na)) {
+		const shorter = na.length <= nb.length ? na : nb;
+		const longer = na.length <= nb.length ? nb : na;
+		if (!isGenericHistoricTitleQuery(shorter, longer) && !isGenericHistoricTitleQuery(shorter, identity)) {
+			return true;
+		}
+	}
+	if (identity && identity !== nb && (na.startsWith(identity) || identity.startsWith(na))) {
+		const shorter = na.length <= identity.length ? na : identity;
+		const longer = na.length <= identity.length ? identity : na;
+		if (!isGenericHistoricTitleQuery(shorter, longer)) return true;
+	}
 	let i = 0;
 	const lim = Math.min(na.length, nb.length);
 	while (i < lim && na[i] === nb[i]) i += 1;
-	if (i >= 36) return true;
+	if (i >= 36) {
+		const shorter = na.length <= nb.length ? na : nb;
+		const longer = na.length <= nb.length ? nb : na;
+		if (!isGenericHistoricTitleQuery(shorter, longer) && !isGenericHistoricTitleQuery(shorter, identity)) {
+			return true;
+		}
+	}
 	const eoA = na.match(/\beo\s*(\d{4,5})\b/);
 	const eoB = nb.match(/\beo\s*(\d{4,5})\b/);
 	if (eoA && eoB && eoA[1] === eoB[1]) return true;
@@ -333,7 +547,11 @@ function lookupHistoricEventByTitle(
 			name: String(r.name),
 		};
 		if (excludeProfileId && hit.id === excludeProfileId) continue;
-		if (historicEventTitlesMatch(stripped, hit.name) || historicEventTitlesMatch(title, hit.name)) {
+		const identity = buildArticleIdentityNorm(hit.name, hit.slug, loadProfileArticleUrls(db, hit.id));
+		if (
+			historicEventTitlesMatch(stripped, hit.name, identity) ||
+			historicEventTitlesMatch(title, hit.name, identity)
+		) {
 			return hit;
 		}
 	}
@@ -875,20 +1093,38 @@ function lookupAnyProfileByTitle(
 			for (const r of prefixRows) {
 				const dbNorm = normTimelineTitle(String(r.name || ''));
 				if (!dbNorm || dbNorm.length < 6) continue;
-				if (dbNorm === norm) {
+				const slug = String(r.slug || '');
+				const identity = buildArticleIdentityNorm(
+					String(r.name || ''),
+					slug,
+					loadProfileArticleUrls(db, String(r.id || '')),
+				);
+				if (dbNorm === norm || (identity && identity === norm)) {
 					const hit = acceptRow(r);
 					if (hit) return hit;
 					continue;
 				}
-				if (dbNorm.startsWith(norm) && dbNorm.length - norm.length <= 28) {
-					// Never prefix-match a bare geographic/short name (e.g. "Kentucky", "Perry County")
-					// onto a different specific facility/dam/center region profile.
-					if (String(r.profile_type || '') === 'region' || String(r.profile_type || '') === 'structure') {
-						continue;
-					}
-					const hit = acceptRow(r);
-					if (hit) return hit;
+				const pType = String(r.profile_type || '');
+				// Never prefix-match a bare geographic/short name (e.g. "Kentucky", "Perry County")
+				// onto a different specific facility/dam/center region profile.
+				if (pType === 'region' || pType === 'structure') {
+					continue;
 				}
+				const identityOrName = identity || dbNorm;
+				const pathAllows =
+					(dbNorm.startsWith(norm) && dbNorm.length - norm.length <= 28) ||
+					(Boolean(identity) && identity.startsWith(norm) && identity.length - norm.length <= 36);
+				if (!pathAllows) continue;
+				// Use slug + Wikipedia/source URL path as article context so thin
+				// phrases like "water supply" cannot bind to …/water-supply-act-of-1958.
+				if (
+					(pType === 'historic_event' || pType === 'firm' || pType === 'org') &&
+					(isGenericHistoricTitleQuery(norm, dbNorm) || isGenericHistoricTitleQuery(norm, identityOrName))
+				) {
+					continue;
+				}
+				const hit = acceptRow(r);
+				if (hit) return hit;
 			}
 		}
 	}

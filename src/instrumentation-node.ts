@@ -14,10 +14,11 @@ export async function ensureLocalSidecarsOnBoot(): Promise<void> {
 	try {
 		const { spawn } = await import('node:child_process');
 		const path = await import('node:path');
-		const scripts = ['ensure-ollama.sh', 'ensure-kiwix-serve.sh'];
+		const scripts = ['ensure-ollama.sh', 'ensure-kiwix-serve.sh', 'ensure-comfyui.sh'];
 		for (const name of scripts) {
 			if (name === 'ensure-kiwix-serve.sh' && process.env.SKIP_KIWIX_ENSURE === '1') continue;
 			if (name === 'ensure-ollama.sh' && process.env.SKIP_OLLAMA_ENSURE === '1') continue;
+			if (name === 'ensure-comfyui.sh' && process.env.SKIP_COMFYUI_ENSURE === '1') continue;
 			const child = spawn('bash', [path.join(process.cwd(), 'scripts', name)], {
 				detached: true,
 				stdio: 'ignore',

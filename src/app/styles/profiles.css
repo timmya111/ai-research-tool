@@ -1608,7 +1608,8 @@
 
 .p-summary-rail__date {
 	font-family: var(--font-mono);
-	opacity: 0.9;
+	color: var(--app-accent);
+	opacity: 0.95;
 }
 
 .p-summary-rail__tag {
@@ -2935,6 +2936,7 @@
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.375rem;
+	color: var(--app-accent);
 }
 
 .p-detail-head__date-span {
@@ -2942,6 +2944,13 @@
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.25rem;
+	color: var(--app-accent);
+	font-variant-numeric: tabular-nums;
+}
+
+.p-detail-head__date-span .p-date-precision-tag {
+	color: var(--app-accent);
+	opacity: 0.75;
 }
 
 .p-detail-head__dates-empty {

@@ -79,7 +79,7 @@ export const PIPELINE_STEPS: PipelineStep[] = [
 		detail:
 			'routeResearchModel picks tools/reason/router; retrieve() embeds query + hybrid FTS/cosine in parallel.',
 		codePath: 'src/lib/research/orchestrator.ts · knowledge/retrieve.ts · agent.ts',
-		perfNote: 'VRAM risk: planner or heavy reasoner can still evict the warm tools model; 16GB holds ornith + embed together.',
+		perfNote: 'VRAM: ornith (~3.4GB) + nomic + qwen3-vl:8b fit the 5060 Ti; heavy reason (r1:14b / 27b) may unload ornith.',
 	},
 	{
 		id: 'tools',
@@ -96,7 +96,7 @@ export const PIPELINE_STEPS: PipelineStep[] = [
 		title: '3 · Answer / merge / fact-check',
 		detail: 'Stream content; optional multi-worker merge; optional bespoke-minicheck fact-check.',
 		codePath: 'src/lib/research/agent.ts',
-		perfNote: 'RESEARCH_HEAVY_REASON=1 and RESEARCH_PLANNER=1 add models; 16GB VRAM can hold a second 7–9B, not 25GB reasoners.',
+		perfNote: 'RESEARCH_HEAVY_REASON=1 prefers deepseek-r1:14b / phi4-reasoning on 5060 Ti; qwen3.8:27b ~18GB across both GPUs. Images: generate_image (ComfyUI) + find_related_images.',
 	},
 	{
 		id: 'persist',

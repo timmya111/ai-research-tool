@@ -60,3 +60,5 @@ scripts/*
 
 # Local Grok agent memory mirror (topics, dream archives, sqlite) — not app source
 /grok-memory-ai-research-tool/
+.data-local/
+.data-on-2tb-orange

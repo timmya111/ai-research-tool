@@ -1,34 +1,97 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+
+type Coord = { lat: number; lon: number };
+
+function parseCoordQuery(query: string): Coord | null {
+	const coord = query.match(/^([+-]?\d{1,3}(?:\.\d+)?)\s*,\s*([+-]?\d{1,3}(?:\.\d+)?)$/);
+	if (!coord) return null;
+	const lat = Number(coord[1]);
+	const lon = Number(coord[2]);
+	if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+	return { lat, lon };
+}
+
+function osmEmbedUrl(lat: number, lon: number, zoomDelta = 0.35): string {
+	const south = lat - zoomDelta;
+	const north = lat + zoomDelta;
+	const west = lon - zoomDelta;
+	const east = lon + zoomDelta;
+	const params = new URLSearchParams({
+		bbox: `${west},${south},${east},${north}`,
+		layer: 'mapnik',
+		marker: `${lat},${lon}`,
+	});
+	return `https://www.openstreetmap.org/export/embed.html?${params.toString()}`;
+}
 
 /**
  * Same-origin Maps popup shell. Stays on localhost so the named window can be
  * reused; Google Maps pages set Cross-Origin-Opener-Policy and break named-window
  * reuse when opened directly.
+ *
+ * Google’s legacy `output=embed` iframe URL now 404s / blocks framing, so the
+ * embedded view uses OpenStreetMap. “Open full map” still goes to Google Maps.
  */
 export default function MapsPopupClient() {
 	const searchParams = useSearchParams();
 	const query = String(searchParams.get('q') || '').trim();
+	const parsed = useMemo(() => (query ? parseCoordQuery(query) : null), [query]);
+	const [resolved, setResolved] = useState<Coord | null>(parsed);
+	const [geocodeError, setGeocodeError] = useState<string | null>(null);
+	const [geocoding, setGeocoding] = useState(false);
+
+	useEffect(() => {
+		setResolved(parsed);
+		setGeocodeError(null);
+		if (!query || parsed) return;
+
+		const ac = new AbortController();
+		setGeocoding(true);
+		const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`;
+		void fetch(url, {
+			signal: ac.signal,
+			headers: { Accept: 'application/json' },
+		})
+			.then(async (res) => {
+				if (!res.ok) throw new Error(`geocode HTTP ${res.status}`);
+				const data = (await res.json()) as Array<{ lat?: string; lon?: string }>;
+				const hit = data?.[0];
+				const lat = Number(hit?.lat);
+				const lon = Number(hit?.lon);
+				if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+					setGeocodeError('No map match for that place.');
+					setResolved(null);
+					return;
+				}
+				setResolved({ lat, lon });
+			})
+			.catch((err: unknown) => {
+				if (ac.signal.aborted) return;
+				setGeocodeError(err instanceof Error ? err.message : 'Geocode failed');
+				setResolved(null);
+			})
+			.finally(() => {
+				if (!ac.signal.aborted) setGeocoding(false);
+			});
+
+		return () => ac.abort();
+	}, [query, parsed]);
 
 	const fullMapsUrl = useMemo(() => {
 		if (!query) return null;
-		const coord = query.match(/^([+-]?\d{1,2}\.\d+)\s*,\s*([+-]?\d{1,3}\.\d+)$/);
-		if (coord) {
-			const lat = Number(coord[1]);
-			const lon = Number(coord[2]);
-			// Pin + explicit zoom (q=&z= often ignored).
-			return `https://www.google.com/maps/place/${lat},${lon}/@${lat},${lon},9z`;
+		if (parsed) {
+			return `https://www.google.com/maps/place/${parsed.lat},${parsed.lon}/@${parsed.lat},${parsed.lon},9z`;
 		}
 		return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=9`;
-	}, [query]);
+	}, [query, parsed]);
 
 	const embedUrl = useMemo(() => {
-		if (!query) return null;
-		// Embeddable map view (no API key). Full web-app search URL is linked above.
-		return `https://maps.google.com/maps?q=${encodeURIComponent(query)}&z=9&output=embed`;
-	}, [query]);
+		if (!resolved) return null;
+		return osmEmbedUrl(resolved.lat, resolved.lon);
+	}, [resolved]);
 
 	if (!query) {
 		return (
@@ -50,7 +113,7 @@ export default function MapsPopupClient() {
 						target='_blank'
 						rel='noopener noreferrer'
 						className='maps-popup__open-link'>
-						Open full Google Maps ↗
+						Open full map ↗
 					</a>
 				:	null}
 			</header>
@@ -63,7 +126,15 @@ export default function MapsPopupClient() {
 					loading='eager'
 					referrerPolicy='no-referrer-when-downgrade'
 				/>
-			:	null}
+			:	<main className='maps-popup-fallback maps-popup-fallback--in-shell'>
+					<p className='maps-popup-fallback__text'>
+						{geocoding ? 'Locating place…'
+						: geocodeError ?
+							`${geocodeError} Use “Open full map” above.`
+						:	'Map preview unavailable. Use “Open full map” above.'}
+					</p>
+				</main>
+			}
 		</div>
 	);
 }

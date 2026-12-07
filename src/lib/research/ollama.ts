@@ -5,15 +5,33 @@ export const DEFAULT_RESEARCH_MODEL = 'ornith:latest';
 export const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
 
 /**
- * Ordered picker / auto-route preferences for RTX 5060 Ti ~16GB VRAM.
+ * Ordered picker / auto-route preferences for dual-GPU ~21.9 GB
+ * (RTX 5060 Ti 16 GB eGPU CUDA0 + RTX 3060 Laptop 6 GB CUDA1).
+ *
+ * Routing table (see also `.data/ollama/STACK.md`):
+ * - Default chat/tools: ornith:latest (~3.4 GB) on 5060 Ti
+ * - Vision/OCR: qwen3-vl:8b (~6.2 GB) co-resident; glm-ocr for noisy scans
+ * - Heavy reason: deepseek-r1:14b / phi4-reasoning (~9 GB) on 5060 Ti;
+ *   qwen3.8:27b (vision+thinking, ~18 GB) when both GPUs free
+ * - Image gen: ComfyUI :8188 (not Ollama); related images via find_related_images tool
+ * - Fast agentic planner: glm-4.7-flash / nemotron-3.5-lightning (~18 GB split)
+ * - Embeddings: nomic-embed-text (~0.3 GB)
+ *
  * DEFAULT_RESEARCH_MODEL should stay near the top of PREFERRED_TOOLS_MODELS.
+ * Vision/OCR tags stay out of chat lists (see orchestrator NON_CHAT_MODEL_RE).
  */
 export const PREFERRED_CHAT_MODELS: readonly string[] = [
 	'ornith:latest',
 	'qwen3.5:9b',
 	'qwen2.5:7b',
 	'granite4.2:8b',
+	'deepseek-r1:14b',
+	'phi4-reasoning:latest',
+	'phi4-reasoning:14b',
+	'glm-4.7-flash:latest',
 	'nemotron-3.5-lightning:latest',
+	'qwen3.8:27b',
+	'qwen3.8:latest',
 	'lfm2.5:8b',
 	'mimo-v2.6:9b',
 	'qwen2.5:14b',
@@ -33,17 +51,25 @@ export const PREFERRED_TOOLS_MODELS: readonly string[] = [
 	'granite4.2:8b',
 	'lfm2.5:8b',
 	'mimo-v2.6:9b',
-	'nemotron-3.5-lightning:latest',
 	'bonsai-2:latest',
 	'llama3.1:8b',
 	'qwen3.6:latest',
 	'llama3.2:latest',
 ];
 
-/** Heavier reason / merge / critique workers. */
+/**
+ * Heavier reason / merge / critique workers.
+ * Prefer 14B on the 5060 Ti alone (no Thunderbolt split); 27B/MoE need both GPUs
+ * and typically unload ornith (OLLAMA_MAX_LOADED_MODELS=1 or auto-evict).
+ */
 export const PREFERRED_REASON_MODELS: readonly string[] = [
-	'nemotron-3.5-lightning:latest',
+	'deepseek-r1:14b',
 	'phi4-reasoning:latest',
+	'phi4-reasoning:14b',
+	'qwen3.8:27b',
+	'qwen3.8:latest',
+	'glm-4.7-flash:latest',
+	'nemotron-3.5-lightning:latest',
 	'qwen2.5:14b',
 	'qwen3.5:9b',
 	'ornith:latest',
@@ -54,15 +80,28 @@ export const PREFERRED_REASON_MODELS: readonly string[] = [
 	'qwen2.5:7b',
 ];
 
-/** Cheap planner / router — prefer tiny/fast models; avoid loading a 9B+ just to pick a route. */
+/**
+ * Cheap planner / router — prefer tiny/fast models; avoid loading a 9B+ just to pick a route.
+ * When RESEARCH_PLANNER=1 and a MoE flash planner is installed, orchestrator may still
+ * use PREFERRED_REASON_MODELS for the reason worker.
+ */
 export const PREFERRED_ROUTER_MODELS: readonly string[] = [
 	'lfm3:latest',
 	'bonsai-2:latest',
 	'llama3.2:latest',
-	'qwen2.5:7b',
 	'ornith:latest',
+	'qwen2.5:7b',
 	'qwen3.5:9b',
 	'qwen3.6:latest',
+];
+
+/** Vision / document OCR workers (used by ollamaVision; not chat auto-route). */
+export const PREFERRED_VISION_OCR_MODELS: readonly string[] = [
+	'qwen3-vl:8b',
+	'glm-ocr:latest',
+	'granite3.2-vision:latest',
+	'qwen3-vl:latest',
+	'bonsai-2:latest',
 ];
 
 /** Optional post-answer fact-check specialist (not a general chat model). */

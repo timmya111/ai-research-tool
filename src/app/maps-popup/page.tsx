@@ -7,7 +7,7 @@ import { isLocalResearchHost } from '@/lib/research/guard';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-	title: 'Google Maps',
+	title: 'Map',
 };
 
 export default async function MapsPopupPage() {
@@ -16,7 +16,7 @@ export default async function MapsPopupPage() {
 	if (!isLocalResearchHost(host) && process.env.ALLOW_LOCAL_AI !== '1') {
 		return (
 			<main className='localhost-guard'>
-				<h1 className='localhost-guard__title'>Google Maps</h1>
+				<h1 className='localhost-guard__title'>Map</h1>
 				<p className='localhost-guard__text'>
 					This page is available on <code>localhost</code> only.
 				</p>

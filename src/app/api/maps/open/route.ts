@@ -6,8 +6,12 @@ import { rejectUnlessLocalResearch } from '@/lib/research/guard';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-/** Chrome installed PWA id from ~/.local/share/applications/chrome-mnhk…-Default.desktop */
+/** Chrome installed PWA id from ~/.local/share/applications/chrome-mnhk…-Profile_1.desktop */
 const GOOGLE_MAPS_APP_ID = 'mnhkaebcjjhencmpkapnbdaogjamfbcj';
+
+/** Match the Maps desktop entry (`Profile 1`), not Default. */
+const GOOGLE_MAPS_CHROME_PROFILE =
+	String(process.env.GOOGLE_MAPS_CHROME_PROFILE || 'Profile 1').trim() || 'Profile 1';
 
 function resolveChromeBinary(): string {
 	const candidates = [
@@ -74,13 +78,12 @@ export async function POST(request: Request) {
 
 	const chrome = resolveChromeBinary();
 	try {
+		// Use Profile 1 (Maps desktop entry). `--app=<mapsUrl>` opens a visible
+		// app-mode window at the place URL; app-id + launch-url alone often no-ops
+		// when an existing Chrome session is already running.
 		const child = spawn(
 			chrome,
-			[
-				'--profile-directory=Default',
-				`--app-id=${GOOGLE_MAPS_APP_ID}`,
-				`--app-launch-url-for-shortcuts-menu-item=${mapsUrl}`,
-			],
+			[`--profile-directory=${GOOGLE_MAPS_CHROME_PROFILE}`, `--app=${mapsUrl}`],
 			{
 				detached: true,
 				stdio: 'ignore',
@@ -89,7 +92,13 @@ export async function POST(request: Request) {
 		);
 		child.unref();
 		return NextResponse.json(
-			{ ok: true, appId: GOOGLE_MAPS_APP_ID, url: mapsUrl, chrome },
+			{
+				ok: true,
+				appId: GOOGLE_MAPS_APP_ID,
+				profile: GOOGLE_MAPS_CHROME_PROFILE,
+				url: mapsUrl,
+				chrome,
+			},
 			{ headers: { 'Cache-Control': 'no-store' } },
 		);
 	} catch (error: unknown) {

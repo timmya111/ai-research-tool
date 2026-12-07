@@ -1,0 +1,2046 @@
+{
+  "corpus": "castles-ruins-2026-12-06",
+  "ownershipGroup": "castles-ruins",
+  "coordinatePrecision": "site_centroid_approx",
+  "geocodeSource": "Wikipedia coordinates / curated centroids",
+  "hub": {
+    "slug": "historic_event:castles-and-ancient-ruins-corpus",
+    "name": "Castles & ancient ruins (curated built-heritage corpus)",
+    "status": "pinned",
+    "startDate": null,
+    "summary": "**Castles and Ancient Ruins**\nCurated `structure` profiles for medieval/early-modern castles and fortresses (`castle`) plus prehistoric–classical–medieval ruin complexes (`ancient_ruin`) that serve as research objects in their own right (not infrastructure dumps). Cyclopean / dry-stone fortification citadels (`regionCategory: cyclopean_fortress`) and gunpowder-era star forts remain under `ownershipGroup: star-forts`. Soft-links the Global Electrotelluric Framework where a site sits on a known geoelectric corridor (Göbekli Tepe, Jericho, Gunung Padang). Stance: military/archaeological engineering and landscape archaeology, not esoteric typology.\n\n## Taxonomy\n- `castle` — medieval / early-modern fortified residences and citadels (keep-and-curtain, concentric, hilltop, Japanese yamajiro/hirajiro, etc.)\n- `ancient_ruin` — archaeological ruin complexes and monumental sites (tells, temples, cities, megalithic landscapes) where the research object is the ruin assemblage\n\n## Timeline\n\n* **2026** — Castles and ancient ruins corpus wave initialized (`castle` & `ancient_ruin` taxonomy, cross-linked with `star-forts` and geoelectric corridor metadata).\n* **14th–17th c.** — Japanese *yamajiro* & *hirajiro* fortresses (Himeji, Matsumoto) — seismic battered *ishigaki* stone bases, *tenshu* keeps, and *masugata* gate complexes.\n* **12th–13th c.** — Concentric & Crusader curtain-wall castles (Krak des Chevaliers, Beaumaris, Caernarfon) — multi-ring curtains, flanking drum towers, and bent-entrance barbicans.\n* **9th–11th c.** — Motte-and-bailey earth-and-timber mounds evolve into stone keep-and-curtain donjons (Tower of London White Tower).\n* **1st–6th c. CE** — Classical & Late Antique monumental ruin assemblages (Petra, Palmyra, Teotihuacan) — rock-cut hydraulics, colonnaded urban grids, and talud-tablero planning.\n* **c. 1500–500 BCE** — Gunung Padang terraced megalithic hill complex (West Java) — stepped volcanic basalt terraces (*punden berundak*), soft-linked to geoelectric corridor metadata.\n* **c. 2600–1900 BCE** — Indus Valley urban citadel-and-lower-town complexes (Mohenjo-daro, Harappa) with baked-brick grids and hydraulic drainage.\n* **c. 3100–1600 BCE** — Stonehenge & Atlantic megalithic henge landscapes with mortise-and-tenon sarsen joinery.\n* **c. 9600–8000 BCE** — Pre-Pottery Neolithic megalithic & tell complexes (Göbekli Tepe carved T-pillar enclosures; Tell es-Sultan / Jericho stone tower and perimeter wall), soft-linked to known geoelectric corridors.\n\n## Sources\n\n* UNESCO World Heritage Centre; Historic England / Cadw; Japan Cultural Heritage Online; DAI (German Archaeological Institute)\n* Fortification & castle engineering literature (Toy, Brown, Gravett, Turnbull)\n* Landscape archaeology & Global Electrotelluric Framework coordinate index (geophysical site cross-links)\n",
+    "metadata": {
+      "ownershipGroup": "castles-ruins",
+      "themes": [
+        "castle",
+        "ancient_ruin",
+        "built_heritage",
+        "landscape_archaeology"
+      ],
+      "relatedOwnershipGroups": [
+        "star-forts"
+      ],
+      "relatedRegionSlugs": [
+        "region:global-electrotelluric-framework"
+      ]
+    }
+  },
+  "structures": [
+    {
+      "slug": "structure:tower-of-london",
+      "name": "Tower of London",
+      "status": "pinned",
+      "startDate": "1078",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1078,
+      "builtEnd": null,
+      "operatorNote": "Historic Royal Palaces",
+      "location": {
+        "raw": "Tower of London, London, England, UK",
+        "role": "associated",
+        "lat": 51.5081,
+        "lon": -0.0759,
+        "country": "GB",
+        "city": "London"
+      },
+      "aliases": [
+        {
+          "alias": "Her Majesty's Royal Palace and Fortress",
+          "kind": "other_name"
+        }
+      ],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Tower_of_London"
+        }
+      ],
+      "summary": "**Tower of London** — Norman keep (White Tower, from 1078) expanded into a concentric royal fortress and prison on the Thames. Canonical English castle typology: keep, inner/outer wards, Traitors' Gate.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:windsor-castle",
+      "name": "Windsor Castle",
+      "status": "pinned",
+      "startDate": "1070",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1070,
+      "builtEnd": null,
+      "operatorNote": "Occupied royal residence",
+      "location": {
+        "raw": "Windsor Castle, Windsor, Berkshire, England, UK",
+        "role": "associated",
+        "lat": 51.4839,
+        "lon": -0.6044,
+        "country": "GB",
+        "city": "Windsor"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Windsor_Castle"
+        }
+      ],
+      "summary": "**Windsor Castle** — continuous royal fortress-palace from the Norman motte-and-bailey through Gothic and Victorian rebuilds; largest inhabited castle in the world.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:edinburgh-castle",
+      "name": "Edinburgh Castle",
+      "status": "pinned",
+      "startDate": "1100",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1100,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Edinburgh Castle, Edinburgh, Scotland, UK",
+        "role": "associated",
+        "lat": 55.9486,
+        "lon": -3.1999,
+        "country": "GB",
+        "city": "Edinburgh"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Edinburgh_Castle"
+        }
+      ],
+      "summary": "**Edinburgh Castle** — volcanic-crag fortress dominating Edinburgh; Iron Age roots, medieval royal castle, later garrison. Classic hilltop citadel.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:caernarfon-castle",
+      "name": "Caernarfon Castle",
+      "status": "pinned",
+      "startDate": "1283",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1283,
+      "builtEnd": null,
+      "operatorNote": "UNESCO Castles and Town Walls of King Edward in Gwynedd",
+      "location": {
+        "raw": "Caernarfon Castle, Gwynedd, Wales, UK",
+        "role": "associated",
+        "lat": 53.1393,
+        "lon": -4.2769,
+        "country": "GB",
+        "city": "Caernarfon"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Caernarfon_Castle"
+        }
+      ],
+      "summary": "**Caernarfon Castle** — Edward I concentric fortress with polygonal towers and banded masonry; political capital of conquered Wales.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:conwy-castle",
+      "name": "Conwy Castle",
+      "status": "pinned",
+      "startDate": "1283",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1283,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Conwy Castle, Conwy, Wales, UK",
+        "role": "associated",
+        "lat": 53.28,
+        "lon": -3.8256,
+        "country": "GB",
+        "city": "Conwy"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Conwy_Castle"
+        }
+      ],
+      "summary": "**Conwy Castle** — Edwardian concentric masterpiece with eight towers and town walls; companion to Caernarfon.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:dover-castle",
+      "name": "Dover Castle",
+      "status": "pinned",
+      "startDate": "1180",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1180,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Dover Castle, Kent, England, UK",
+        "role": "associated",
+        "lat": 51.1295,
+        "lon": 1.3214,
+        "country": "GB",
+        "city": "Dover"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Dover_Castle"
+        }
+      ],
+      "summary": "**Dover Castle** — 'Key to England' on the White Cliffs; massive keep, outer defenses, and later artillery/WWII tunnels.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:warwick-castle",
+      "name": "Warwick Castle",
+      "status": "pinned",
+      "startDate": "1068",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1068,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Warwick Castle, Warwick, England, UK",
+        "role": "associated",
+        "lat": 52.2797,
+        "lon": -1.585,
+        "country": "GB",
+        "city": "Warwick"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Warwick_Castle"
+        }
+      ],
+      "summary": "**Warwick Castle** — Norman motte rebuilt as a stone fortress of the Beaumonts/Beauchamps; later country house overlay.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:bodiam-castle",
+      "name": "Bodiam Castle",
+      "status": "pinned",
+      "startDate": "1385",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1385,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Bodiam Castle, East Sussex, England, UK",
+        "role": "associated",
+        "lat": 50.9985,
+        "lon": 0.5434,
+        "country": "GB"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Bodiam_Castle"
+        }
+      ],
+      "summary": "**Bodiam Castle** — late-medieval quadrangular moated castle; textbook picture-book plan with corner towers.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:eilean-donan-castle",
+      "name": "Eilean Donan Castle",
+      "status": "pinned",
+      "startDate": "1220",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1220,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Eilean Donan Castle, Kyle of Lochalsh, Scotland, UK",
+        "role": "associated",
+        "lat": 57.274,
+        "lon": -5.5156,
+        "country": "GB"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Eilean_Donan"
+        }
+      ],
+      "summary": "**Eilean Donan Castle** — island fortress at the confluence of three lochs; ruined then reconstructed 20th century; iconic Highland silhouette.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:malbork-castle",
+      "name": "Malbork Castle (Marienburg)",
+      "status": "pinned",
+      "startDate": "1274",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1274,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Malbork Castle, Malbork, Poland",
+        "role": "associated",
+        "lat": 54.0396,
+        "lon": 19.0276,
+        "country": "PL",
+        "city": "Malbork"
+      },
+      "aliases": [
+        {
+          "alias": "Ordensburg Marienburg",
+          "kind": "other_name"
+        }
+      ],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Malbork_Castle"
+        }
+      ],
+      "summary": "**Malbork Castle** — Teutonic Order brick fortress on the Nogat; largest castle complex by land area; High Gothic Ordensburg.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:prague-castle",
+      "name": "Prague Castle",
+      "status": "pinned",
+      "startDate": "880",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 880,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Prague Castle, Prague, Czechia",
+        "role": "associated",
+        "lat": 50.0911,
+        "lon": 14.4016,
+        "country": "CZ",
+        "city": "Prague"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Prague_Castle"
+        }
+      ],
+      "summary": "**Prague Castle** — castle complex and presidential seat above the Vltava; continuous rebuild from Přemyslid fortress through Baroque.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:hohenzalzburg-castle",
+      "name": "Hohensalzburg Castle",
+      "status": "pinned",
+      "startDate": "1077",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1077,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Hohensalzburg Castle, Salzburg, Austria",
+        "role": "associated",
+        "lat": 47.7947,
+        "lon": 13.0472,
+        "country": "AT",
+        "city": "Salzburg"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Hohensalzburg_Castle"
+        }
+      ],
+      "summary": "**Hohensalzburg** — large medieval fortress above Salzburg; expanded by prince-archbishops; largely intact.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:neuschwanstein-castle",
+      "name": "Neuschwanstein Castle",
+      "status": "pinned",
+      "startDate": "1869",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1869,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Neuschwanstein Castle, Schwangau, Bavaria, Germany",
+        "role": "associated",
+        "lat": 47.5576,
+        "lon": 10.7498,
+        "country": "DE",
+        "city": "Schwangau",
+        "state": "Bavaria"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Neuschwanstein_Castle"
+        }
+      ],
+      "summary": "**Neuschwanstein** — 19th-century historicist castle of Ludwig II; romantic 'medieval' palace rather than a fighting fortress.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:heidelberg-castle",
+      "name": "Heidelberg Castle",
+      "status": "pinned",
+      "startDate": "1214",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1214,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Heidelberg Castle, Heidelberg, Germany",
+        "role": "associated",
+        "lat": 49.4106,
+        "lon": 8.7156,
+        "country": "DE",
+        "city": "Heidelberg"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Heidelberg_Castle"
+        }
+      ],
+      "summary": "**Heidelberg Castle** — ruined Renaissance fortress-palace above the Neckar; icon of German Romantic ruin aesthetics.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:carcassonne-cite",
+      "name": "Cité de Carcassonne",
+      "status": "pinned",
+      "startDate": "1240",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1240,
+      "builtEnd": null,
+      "operatorNote": "UNESCO; Viollet-le-Duc restoration",
+      "location": {
+        "raw": "Cité de Carcassonne, Aude, France",
+        "role": "associated",
+        "lat": 43.2061,
+        "lon": 2.3642,
+        "country": "FR",
+        "city": "Carcassonne"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Cit%C3%A9_de_Carcassonne"
+        }
+      ],
+      "summary": "**Cité de Carcassonne** — double-walled medieval fortified town and castle (Château Comtal); major restored enceinte.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:chateau-de-chambord",
+      "name": "Château de Chambord",
+      "status": "pinned",
+      "startDate": "1519",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1519,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Château de Chambord, Loir-et-Cher, France",
+        "role": "associated",
+        "lat": 47.6165,
+        "lon": 1.517,
+        "country": "FR"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Ch%C3%A2teau_de_Chambord"
+        }
+      ],
+      "summary": "**Chambord** — Loire Valley Renaissance château with keep-like core and double-helix stair; hunting palace of François I.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:mont-saint-michel",
+      "name": "Mont-Saint-Michel abbey-fortress",
+      "status": "pinned",
+      "startDate": "966",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 966,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Mont-Saint-Michel, Normandy, France",
+        "role": "associated",
+        "lat": 48.6361,
+        "lon": -1.5115,
+        "country": "FR"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Mont-Saint-Michel"
+        }
+      ],
+      "summary": "**Mont-Saint-Michel** — tidal island abbey with fortifications; pilgrimage and fortress hybrid.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:alcazar-of-segovia",
+      "name": "Alcázar of Segovia",
+      "status": "pinned",
+      "startDate": "1120",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1120,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Alcázar of Segovia, Segovia, Spain",
+        "role": "associated",
+        "lat": 40.9528,
+        "lon": -4.1478,
+        "country": "ES",
+        "city": "Segovia"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Alc%C3%A1zar_of_Segovia"
+        }
+      ],
+      "summary": "**Alcázar of Segovia** — distinctive bow-shaped royal fortress on a rock spur; Castilian castle icon.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:alhambra",
+      "name": "Alhambra",
+      "status": "pinned",
+      "startDate": "1238",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1238,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Alhambra, Granada, Spain",
+        "role": "associated",
+        "lat": 37.176,
+        "lon": -3.5881,
+        "country": "ES",
+        "city": "Granada"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Alhambra"
+        }
+      ],
+      "summary": "**Alhambra** — Nasrid palace-fortress complex on the Sabika hill; military enceinte + palace + Generalife gardens.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:bran-castle",
+      "name": "Bran Castle",
+      "status": "pinned",
+      "startDate": "1377",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1377,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Bran Castle, Bran, Romania",
+        "role": "associated",
+        "lat": 45.5152,
+        "lon": 25.3672,
+        "country": "RO",
+        "city": "Bran"
+      },
+      "aliases": [
+        {
+          "alias": "Dracula's Castle (tourist epithet)",
+          "kind": "other_name"
+        }
+      ],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Bran_Castle"
+        }
+      ],
+      "summary": "**Bran Castle** — Transylvanian mountain fortress controlling a Carpathian pass; later royal residence; tourist Dracula association is modern branding.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:predjama-castle",
+      "name": "Predjama Castle",
+      "status": "pinned",
+      "startDate": "1274",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1274,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Predjama Castle, Postojna, Slovenia",
+        "role": "associated",
+        "lat": 45.8156,
+        "lon": 14.1269,
+        "country": "SI"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Predjama_Castle"
+        }
+      ],
+      "summary": "**Predjama Castle** — Renaissance castle built into the mouth of a karst cave cliff.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:himeji-castle",
+      "name": "Himeji Castle",
+      "status": "pinned",
+      "startDate": "1333",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1333,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Himeji Castle, Himeji, Hyōgo, Japan",
+        "role": "associated",
+        "lat": 34.8394,
+        "lon": 134.6939,
+        "country": "JP",
+        "city": "Himeji"
+      },
+      "aliases": [
+        {
+          "alias": "White Heron Castle",
+          "kind": "other_name"
+        },
+        {
+          "alias": "Shirasagi-jō",
+          "kind": "other_name"
+        }
+      ],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Himeji_Castle"
+        }
+      ],
+      "summary": "**Himeji Castle** — best-preserved Japanese hirajiro complex; white plastered keeps and maze of baileys.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:matsumoto-castle",
+      "name": "Matsumoto Castle",
+      "status": "pinned",
+      "startDate": "1504",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1504,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Matsumoto Castle, Matsumoto, Nagano, Japan",
+        "role": "associated",
+        "lat": 36.2386,
+        "lon": 137.969,
+        "country": "JP",
+        "city": "Matsumoto"
+      },
+      "aliases": [
+        {
+          "alias": "Crow Castle",
+          "kind": "other_name"
+        }
+      ],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Matsumoto_Castle"
+        }
+      ],
+      "summary": "**Matsumoto Castle** — black-walled hirajiro keep complex on the Shinshu plain; one of Japan's remaining original tenshu.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:osaka-castle",
+      "name": "Osaka Castle",
+      "status": "pinned",
+      "startDate": "1583",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1583,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Osaka Castle, Osaka, Japan",
+        "role": "associated",
+        "lat": 34.6873,
+        "lon": 135.5262,
+        "country": "JP",
+        "city": "Osaka"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Osaka_Castle"
+        }
+      ],
+      "summary": "**Osaka Castle** — Toyotomi then Tokugawa fortress; massive stone walls and reconstructed keep as urban landmark.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:matsue-castle",
+      "name": "Matsue Castle",
+      "status": "pinned",
+      "startDate": "1611",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1611,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Matsue Castle, Matsue, Shimane, Japan",
+        "role": "associated",
+        "lat": 35.475,
+        "lon": 133.0506,
+        "country": "JP",
+        "city": "Matsue"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Matsue_Castle"
+        }
+      ],
+      "summary": "**Matsue Castle** — rare surviving original tenshu in western Japan; black wooden keep.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:beaumaris-castle",
+      "name": "Beaumaris Castle",
+      "status": "pinned",
+      "startDate": "1295",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1295,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Beaumaris Castle, Anglesey, Wales, UK",
+        "role": "associated",
+        "lat": 53.2647,
+        "lon": -4.0897,
+        "country": "GB",
+        "city": "Beaumaris"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Beaumaris_Castle"
+        }
+      ],
+      "summary": "**Beaumaris Castle** — unfinished Edwardian concentric ideal; textbook symmetrical moated plan.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:harlech-castle",
+      "name": "Harlech Castle",
+      "status": "pinned",
+      "startDate": "1283",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1283,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Harlech Castle, Gwynedd, Wales, UK",
+        "role": "associated",
+        "lat": 52.86,
+        "lon": -4.1092,
+        "country": "GB",
+        "city": "Harlech"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Harlech_Castle"
+        }
+      ],
+      "summary": "**Harlech Castle** — Edwardian cliff-top concentric fortress; 'Men of Harlech' siege lore.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:leeds-castle-kent",
+      "name": "Leeds Castle (Kent)",
+      "status": "pinned",
+      "startDate": "1119",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1119,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Leeds Castle, Kent, England, UK",
+        "role": "associated",
+        "lat": 51.2489,
+        "lon": 0.6294,
+        "country": "GB"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Leeds_Castle"
+        }
+      ],
+      "summary": "**Leeds Castle** — lake-island fortress-palace in Kent; Norman origins, later royal residence.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:chillon-castle",
+      "name": "Château de Chillon",
+      "status": "pinned",
+      "startDate": "1150",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1150,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Château de Chillon, Veytaux, Switzerland",
+        "role": "associated",
+        "lat": 46.4142,
+        "lon": 6.9275,
+        "country": "CH"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Chillon_Castle"
+        }
+      ],
+      "summary": "**Chillon** — island castle on Lake Geneva; Savoyard stronghold immortalized by Byron.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:hohenwerfen-castle",
+      "name": "Hohenwerfen Castle",
+      "status": "pinned",
+      "startDate": "1077",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1077,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Hohenwerfen Castle, Werfen, Austria",
+        "role": "associated",
+        "lat": 47.4822,
+        "lon": 13.1872,
+        "country": "AT"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Hohenwerfen_Castle"
+        }
+      ],
+      "summary": "**Hohenwerfen** — sister fortress to Hohensalzburg above the Salzach valley.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:eltz-castle",
+      "name": "Burg Eltz",
+      "status": "pinned",
+      "startDate": "1157",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1157,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Burg Eltz, Wierschem, Rhineland-Palatinate, Germany",
+        "role": "associated",
+        "lat": 50.2094,
+        "lon": 7.3364,
+        "country": "DE"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Eltz_Castle"
+        }
+      ],
+      "summary": "**Burg Eltz** — fairy-tale multi-family hill castle in the Moselle region; continuously owned by the same lineage for centuries.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:chenonceau",
+      "name": "Château de Chenonceau",
+      "status": "pinned",
+      "startDate": "1514",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1514,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Château de Chenonceau, Indre-et-Loire, France",
+        "role": "associated",
+        "lat": 47.3249,
+        "lon": 1.0703,
+        "country": "FR"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Ch%C3%A2teau_de_Chenonceau"
+        }
+      ],
+      "summary": "**Chenonceau** — Loire château spanning the Cher on a bridge; Renaissance palace with fortress ancestry.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:vianden-castle",
+      "name": "Vianden Castle",
+      "status": "pinned",
+      "startDate": "1100",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1100,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Vianden Castle, Vianden, Luxembourg",
+        "role": "associated",
+        "lat": 49.9342,
+        "lon": 6.2075,
+        "country": "LU",
+        "city": "Vianden"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Vianden_Castle"
+        }
+      ],
+      "summary": "**Vianden Castle** — restored medieval fortress overlooking the Our valley; major Luxembourg landmark.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:hunyadi-corvin-castle",
+      "name": "Corvin Castle (Hunyadi)",
+      "status": "pinned",
+      "startDate": "1446",
+      "regionCategory": "castle",
+      "fortPlan": null,
+      "builtStart": 1446,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Corvin Castle, Hunedoara, Romania",
+        "role": "associated",
+        "lat": 45.7497,
+        "lon": 22.8883,
+        "country": "RO",
+        "city": "Hunedoara"
+      },
+      "aliases": [
+        {
+          "alias": "Hunyadi Castle",
+          "kind": "other_name"
+        },
+        {
+          "alias": "Castelul Corvinilor",
+          "kind": "other_name"
+        }
+      ],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Corvin_Castle"
+        }
+      ],
+      "summary": "**Corvin Castle** — Gothic-Renaissance Transylvanian fortress of John Hunyadi; dramatic towers and drawbridge.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:gobekli-tepe",
+      "name": "Göbekli Tepe",
+      "status": "pinned",
+      "startDate": "-9600",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -9600,
+      "builtEnd": null,
+      "operatorNote": "UNESCO; Pre-Pottery Neolithic ceremonial complex",
+      "location": {
+        "raw": "Göbekli Tepe, Şanlıurfa, Turkey",
+        "role": "associated",
+        "lat": 37.2232,
+        "lon": 38.9224,
+        "country": "TR",
+        "city": "Şanlıurfa"
+      },
+      "aliases": [
+        {
+          "alias": "Potbelly Hill",
+          "kind": "other_name"
+        }
+      ],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/G%C3%B6bekli_Tepe"
+        }
+      ],
+      "summary": "**Göbekli Tepe** — Pre-Pottery Neolithic ceremonial hill with T-shaped pillars (~10th–9th millennium BCE). Early monumental architecture on a high limestone ridge; linked in-corpus to Global Electrotelluric Framework ancient-ruins corridors.",
+      "electrotelluricLink": true
+    },
+    {
+      "slug": "structure:jericho-tell-es-sultan",
+      "name": "Jericho (Tell es-Sultan)",
+      "status": "pinned",
+      "startDate": "-10000",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -10000,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Tell es-Sultan, Jericho",
+        "role": "associated",
+        "lat": 31.8711,
+        "lon": 35.4439,
+        "country": "PS",
+        "city": "Jericho"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Tell_es-Sultan"
+        }
+      ],
+      "summary": "**Tell es-Sultan (Jericho)** — Neolithic tower and successive city layers in the Jordan Valley; among the oldest continuously inhabited sites. Electrotelluric corridor framing with Levant DST.",
+      "electrotelluricLink": true
+    },
+    {
+      "slug": "structure:gunung-padang",
+      "name": "Gunung Padang",
+      "status": "pinned",
+      "startDate": "-5000",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -5000,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Gunung Padang, West Java, Indonesia",
+        "role": "associated",
+        "lat": -6.9936,
+        "lon": 107.0561,
+        "country": "ID"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Gunung_Padang"
+        }
+      ],
+      "summary": "**Gunung Padang** — terraced megalithic hill site in West Java; debated dating and artificial mound claims. Flagged for geoelectric / ancient-ruins corridor research.",
+      "electrotelluricLink": true
+    },
+    {
+      "slug": "structure:catalhoyuk",
+      "name": "Çatalhöyük",
+      "status": "pinned",
+      "startDate": "-7500",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -7500,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Çatalhöyük, Konya Province, Turkey",
+        "role": "associated",
+        "lat": 37.6667,
+        "lon": 32.8256,
+        "country": "TR"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/%C3%87atalh%C3%B6y%C3%BCk"
+        }
+      ],
+      "summary": "**Çatalhöyük** — Neolithic proto-city of contiguous mudbrick houses; landmark of early sedentism and symbolic art.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:stonehenge",
+      "name": "Stonehenge",
+      "status": "pinned",
+      "startDate": "-3000",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -3000,
+      "builtEnd": null,
+      "operatorNote": "UNESCO Stonehenge, Avebury and Associated Sites",
+      "location": {
+        "raw": "Stonehenge, Wiltshire, England, UK",
+        "role": "associated",
+        "lat": 51.1789,
+        "lon": -1.8262,
+        "country": "GB"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Stonehenge"
+        }
+      ],
+      "summary": "**Stonehenge** — prehistoric sarsen and bluestone circle on Salisbury Plain; ceremonial landscape with avenues and barrows.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:avebury",
+      "name": "Avebury",
+      "status": "pinned",
+      "startDate": "-2850",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -2850,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Avebury, Wiltshire, England, UK",
+        "role": "associated",
+        "lat": 51.4286,
+        "lon": -1.8542,
+        "country": "GB",
+        "city": "Avebury"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Avebury"
+        }
+      ],
+      "summary": "**Avebury** — Europe's largest stone circle enclosing a village; part of the wider Neolithic Wessex landscape.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:newgrange",
+      "name": "Newgrange",
+      "status": "pinned",
+      "startDate": "-3200",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -3200,
+      "builtEnd": null,
+      "operatorNote": "UNESCO Brú na Bóinne",
+      "location": {
+        "raw": "Newgrange, County Meath, Ireland",
+        "role": "associated",
+        "lat": 53.6947,
+        "lon": -6.4756,
+        "country": "IE"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Newgrange"
+        }
+      ],
+      "summary": "**Newgrange** — passage tomb with winter-solstice illumination; Boyne Valley megalithic cemetery.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:skara-brae",
+      "name": "Skara Brae",
+      "status": "pinned",
+      "startDate": "-3180",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -3180,
+      "builtEnd": null,
+      "operatorNote": "UNESCO Heart of Neolithic Orkney",
+      "location": {
+        "raw": "Skara Brae, Orkney, Scotland, UK",
+        "role": "associated",
+        "lat": 59.0486,
+        "lon": -3.3417,
+        "country": "GB"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Skara_Brae"
+        }
+      ],
+      "summary": "**Skara Brae** — Neolithic stone village buried in sand dunes; domestic architecture with fitted stone furniture.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:knossos",
+      "name": "Knossos",
+      "status": "pinned",
+      "startDate": "-2000",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -2000,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Knossos, Crete, Greece",
+        "role": "associated",
+        "lat": 35.2978,
+        "lon": 25.1631,
+        "country": "GR",
+        "city": "Heraklion"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Knossos"
+        }
+      ],
+      "summary": "**Knossos** — Minoan palace complex; labyrinthine courts and frescoed halls; Evans reconstructions debated.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:troy-hisarlik",
+      "name": "Troy (Hisarlık)",
+      "status": "pinned",
+      "startDate": "-3000",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -3000,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Hisarlık, Çanakkale Province, Turkey",
+        "role": "associated",
+        "lat": 39.9575,
+        "lon": 26.2389,
+        "country": "TR"
+      },
+      "aliases": [
+        {
+          "alias": "Ilios",
+          "kind": "other_name"
+        },
+        {
+          "alias": "Wilusa",
+          "kind": "other_name"
+        }
+      ],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Troy"
+        }
+      ],
+      "summary": "**Troy (Hisarlık)** — multi-period tell matching Homeric topography; Bronze Age citadel layers through Roman Ilium.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:pompeii",
+      "name": "Pompeii",
+      "status": "pinned",
+      "startDate": "-700",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -700,
+      "builtEnd": null,
+      "operatorNote": "UNESCO; Vesuvius 79 CE burial",
+      "location": {
+        "raw": "Pompeii, Naples, Italy",
+        "role": "associated",
+        "lat": 40.7489,
+        "lon": 14.4989,
+        "country": "IT",
+        "city": "Pompeii"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Pompeii"
+        }
+      ],
+      "summary": "**Pompeii** — Roman city frozen by Vesuvius in 79 CE; streets, houses, and public buildings preserved under tephra.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:herculaneum",
+      "name": "Herculaneum",
+      "status": "pinned",
+      "startDate": "-600",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -600,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Herculaneum, Ercolano, Italy",
+        "role": "associated",
+        "lat": 40.8061,
+        "lon": 14.3497,
+        "country": "IT",
+        "city": "Ercolano"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Herculaneum"
+        }
+      ],
+      "summary": "**Herculaneum** — Roman town buried by pyroclastic surges; organic materials and multi-story houses unusually preserved.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:petra-nabataean",
+      "name": "Petra",
+      "status": "pinned",
+      "startDate": "-300",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -300,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Petra, Ma'an Governorate, Jordan",
+        "role": "associated",
+        "lat": 30.3285,
+        "lon": 35.4444,
+        "country": "JO",
+        "city": "Wadi Musa"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Petra"
+        }
+      ],
+      "summary": "**Petra** — Nabataean rock-cut capital in sandstone siqs; Treasury, Monastery, and hydraulic landscape. Levant corridor adjacency.",
+      "electrotelluricLink": true
+    },
+    {
+      "slug": "structure:ephesus-archaeological-site",
+      "name": "Ephesus",
+      "status": "pinned",
+      "startDate": "-1000",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -1000,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Ephesus, Selçuk, İzmir Province, Turkey",
+        "role": "associated",
+        "lat": 37.9391,
+        "lon": 27.3419,
+        "country": "TR",
+        "city": "Selçuk"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Ephesus"
+        }
+      ],
+      "summary": "**Ephesus** — major Greco-Roman city; Library of Celsus, theatre, and Artemision precinct.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:persepolis",
+      "name": "Persepolis",
+      "status": "pinned",
+      "startDate": "-515",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -515,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Persepolis, Fars Province, Iran",
+        "role": "associated",
+        "lat": 29.9344,
+        "lon": 52.8903,
+        "country": "IR"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Persepolis"
+        }
+      ],
+      "summary": "**Persepolis** — Achaemenid ceremonial capital; Apadana and terrace of monumental reliefs.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:delphi",
+      "name": "Delphi",
+      "status": "pinned",
+      "startDate": "-800",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -800,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Delphi, Phocis, Greece",
+        "role": "associated",
+        "lat": 38.4824,
+        "lon": 22.501,
+        "country": "GR"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Delphi"
+        }
+      ],
+      "summary": "**Delphi** — panhellenic sanctuary of Apollo on Parnassus; oracle, theatre, and treasury terrace.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:olympia-sanctuary",
+      "name": "Olympia",
+      "status": "pinned",
+      "startDate": "-776",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -776,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Olympia, Elis, Greece",
+        "role": "associated",
+        "lat": 37.6386,
+        "lon": 21.63,
+        "country": "GR"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Olympia,_Greece"
+        }
+      ],
+      "summary": "**Olympia** — sanctuary of Zeus and birthplace of the Olympic Games; temple platforms and stadium.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:paestum",
+      "name": "Paestum",
+      "status": "pinned",
+      "startDate": "-600",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -600,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Paestum, Capaccio Paestum, Italy",
+        "role": "associated",
+        "lat": 40.42,
+        "lon": 15.0056,
+        "country": "IT"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Paestum"
+        }
+      ],
+      "summary": "**Paestum** — Greek Poseidonia with three standing Doric temples on the Tyrrhenian coast.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:chichen-itza",
+      "name": "Chichen Itza",
+      "status": "pinned",
+      "startDate": "600",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 600,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Chichen Itza, Yucatán, Mexico",
+        "role": "associated",
+        "lat": 20.6843,
+        "lon": -88.5678,
+        "country": "MX"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Chichen_Itza"
+        }
+      ],
+      "summary": "**Chichen Itza** — Maya-Toltec city; El Castillo pyramid, Great Ball Court, and cenote sacred landscape.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:palenque",
+      "name": "Palenque",
+      "status": "pinned",
+      "startDate": "226",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 226,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Palenque, Chiapas, Mexico",
+        "role": "associated",
+        "lat": 17.4839,
+        "lon": -92.0464,
+        "country": "MX"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Palenque"
+        }
+      ],
+      "summary": "**Palenque** — Classic Maya city in the Chiapas foothills; Temple of the Inscriptions and palace complex.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:teotihuacan",
+      "name": "Teotihuacan",
+      "status": "pinned",
+      "startDate": "-100",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -100,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Teotihuacan, State of Mexico, Mexico",
+        "role": "associated",
+        "lat": 19.6925,
+        "lon": -98.8438,
+        "country": "MX"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Teotihuacan"
+        }
+      ],
+      "summary": "**Teotihuacan** — vast highland metropolis; Pyramids of the Sun and Moon on the Avenue of the Dead.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:caral-supe",
+      "name": "Caral (Sacred City of Caral-Supe)",
+      "status": "pinned",
+      "startDate": "-2600",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -2600,
+      "builtEnd": null,
+      "operatorNote": "UNESCO; Norte Chico",
+      "location": {
+        "raw": "Caral, Supe Valley, Peru",
+        "role": "associated",
+        "lat": -10.8917,
+        "lon": -77.5214,
+        "country": "PE"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Caral"
+        }
+      ],
+      "summary": "**Caral** — earliest known Andean urban center with platform mounds in the Supe Valley.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:tiwanaku",
+      "name": "Tiwanaku",
+      "status": "pinned",
+      "startDate": "-300",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -300,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Tiwanaku, La Paz Department, Bolivia",
+        "role": "associated",
+        "lat": -16.5547,
+        "lon": -68.6734,
+        "country": "BO"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Tiwanaku"
+        }
+      ],
+      "summary": "**Tiwanaku** — highland Andean ceremonial city near Lake Titicaca; Gate of the Sun and Akapana mound.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:angkor-wat",
+      "name": "Angkor Wat",
+      "status": "pinned",
+      "startDate": "1120",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 1120,
+      "builtEnd": null,
+      "operatorNote": "UNESCO Angkor; Greater Angkor lidar grid under star-forts",
+      "location": {
+        "raw": "Angkor Wat, Siem Reap, Cambodia",
+        "role": "associated",
+        "lat": 13.4125,
+        "lon": 103.8667,
+        "country": "KH",
+        "city": "Siem Reap"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Angkor_Wat"
+        }
+      ],
+      "summary": "**Angkor Wat** — 12th-century Khmer temple-mountain; largest religious monument complex. Civic LiDAR grid catalogued separately under star-forts.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:borobudur",
+      "name": "Borobudur",
+      "status": "pinned",
+      "startDate": "780",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 780,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Borobudur, Magelang, Central Java, Indonesia",
+        "role": "associated",
+        "lat": -7.6079,
+        "lon": 110.2038,
+        "country": "ID"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Borobudur"
+        }
+      ],
+      "summary": "**Borobudur** — Mahayana Buddhist mandala temple of stacked terraces and stupas.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:mesa-verde-cliff-palace",
+      "name": "Mesa Verde Cliff Palace",
+      "status": "pinned",
+      "startDate": "1190",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 1190,
+      "builtEnd": null,
+      "operatorNote": "UNESCO Mesa Verde",
+      "location": {
+        "raw": "Cliff Palace, Mesa Verde National Park, Colorado, USA",
+        "role": "associated",
+        "lat": 37.1664,
+        "lon": -108.4723,
+        "country": "US",
+        "state": "CO"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Cliff_Palace"
+        }
+      ],
+      "summary": "**Cliff Palace** — largest cliff dwelling in Mesa Verde; Ancestral Puebloan alcove settlement.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:chaco-canyon",
+      "name": "Chaco Canyon (Pueblo Bonito)",
+      "status": "pinned",
+      "startDate": "850",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 850,
+      "builtEnd": null,
+      "operatorNote": "UNESCO Chaco Culture",
+      "location": {
+        "raw": "Pueblo Bonito, Chaco Culture National Historical Park, New Mexico, USA",
+        "role": "associated",
+        "lat": 36.06,
+        "lon": -107.9608,
+        "country": "US",
+        "state": "NM"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Pueblo_Bonito"
+        }
+      ],
+      "summary": "**Chaco Canyon / Pueblo Bonito** — monumental great-house canyon center with astronomical alignments and road network.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:cahokia-monks-mound",
+      "name": "Cahokia (Monks Mound)",
+      "status": "pinned",
+      "startDate": "1050",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 1050,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Cahokia Mounds, Collinsville, Illinois, USA",
+        "role": "associated",
+        "lat": 38.6603,
+        "lon": -90.0622,
+        "country": "US",
+        "city": "Collinsville",
+        "state": "IL"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Cahokia"
+        }
+      ],
+      "summary": "**Cahokia** — Mississippian urban center; Monks Mound is the largest prehistoric earthwork in the Americas north of Mexico.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:poverty-point",
+      "name": "Poverty Point",
+      "status": "pinned",
+      "startDate": "-1700",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -1700,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Poverty Point, Louisiana, USA",
+        "role": "associated",
+        "lat": 32.6369,
+        "lon": -91.4064,
+        "country": "US",
+        "state": "LA"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Poverty_Point"
+        }
+      ],
+      "summary": "**Poverty Point** — Archaic earthwork complex of concentric ridges and mounds in the lower Mississippi Valley.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:serpent-mound",
+      "name": "Great Serpent Mound",
+      "status": "pinned",
+      "startDate": "-300",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -300,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Great Serpent Mound, Adams County, Ohio, USA",
+        "role": "associated",
+        "lat": 39.0256,
+        "lon": -83.4308,
+        "country": "US",
+        "state": "OH"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Serpent_Mound"
+        }
+      ],
+      "summary": "**Great Serpent Mound** — effigy earthwork along a ridge; Adena/Fort Ancient cultural attributions debated.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:mohenjo-daro",
+      "name": "Mohenjo-daro",
+      "status": "pinned",
+      "startDate": "-2500",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -2500,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Mohenjo-daro, Sindh, Pakistan",
+        "role": "associated",
+        "lat": 27.3292,
+        "lon": 68.1389,
+        "country": "PK"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Mohenjo-daro"
+        }
+      ],
+      "summary": "**Mohenjo-daro** — Indus Valley planned city with Great Bath and grid streets; type-site of Harappan urbanism.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:harappa",
+      "name": "Harappa",
+      "status": "pinned",
+      "startDate": "-2600",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -2600,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Harappa, Punjab, Pakistan",
+        "role": "associated",
+        "lat": 30.6333,
+        "lon": 72.8667,
+        "country": "PK"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Harappa"
+        }
+      ],
+      "summary": "**Harappa** — Indus Valley urban center that gave the civilization its archaeological name.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:ayutthaya",
+      "name": "Ayutthaya Historical Park",
+      "status": "pinned",
+      "startDate": "1350",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 1350,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Ayutthaya, Thailand",
+        "role": "associated",
+        "lat": 14.355,
+        "lon": 100.568,
+        "country": "TH",
+        "city": "Ayutthaya"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Ayutthaya_Historical_Park"
+        }
+      ],
+      "summary": "**Ayutthaya** — ruined Siamese capital with prang towers and monastery compounds destroyed in 1767.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:anuradhapura",
+      "name": "Anuradhapura",
+      "status": "pinned",
+      "startDate": "-400",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -400,
+      "builtEnd": null,
+      "operatorNote": "UNESCO",
+      "location": {
+        "raw": "Anuradhapura, Sri Lanka",
+        "role": "associated",
+        "lat": 8.335,
+        "lon": 80.4108,
+        "country": "LK",
+        "city": "Anuradhapura"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Anuradhapura"
+        }
+      ],
+      "summary": "**Anuradhapura** — ancient Sinhalese capital of stupas, monasteries, and reservoirs.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:tikal-core",
+      "name": "Tikal core temples",
+      "status": "pinned",
+      "startDate": "200",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 200,
+      "builtEnd": null,
+      "operatorNote": "UNESCO; hinterland LiDAR under star-forts",
+      "location": {
+        "raw": "Tikal, Petén, Guatemala",
+        "role": "associated",
+        "lat": 17.2221,
+        "lon": -89.6237,
+        "country": "GT"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Tikal"
+        }
+      ],
+      "summary": "**Tikal** — Classic Maya capital; Temple I–IV skyline. Hinterland settlement LiDAR catalogued under star-forts.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:machu-picchu",
+      "name": "Machu Picchu",
+      "status": "pinned",
+      "startDate": "1450",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": 1450,
+      "builtEnd": null,
+      "operatorNote": "UNESCO; related cyclopean Inca sites under star-forts",
+      "location": {
+        "raw": "Machu Picchu, Cusco Region, Peru",
+        "role": "associated",
+        "lat": -13.1631,
+        "lon": -72.545,
+        "country": "PE"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Machu_Picchu"
+        }
+      ],
+      "summary": "**Machu Picchu** — Inca estate-citadel on a Andean ridge; agricultural terraces and stone architecture.",
+      "electrotelluricLink": false
+    },
+    {
+      "slug": "structure:gault-site",
+      "name": "Gault archaeological site",
+      "status": "pinned",
+      "startDate": "-9000",
+      "regionCategory": "ancient_ruin",
+      "fortPlan": null,
+      "builtStart": -9000,
+      "builtEnd": null,
+      "operatorNote": null,
+      "location": {
+        "raw": "Gault Site, Bell County, Texas, USA",
+        "role": "associated",
+        "lat": 30.9,
+        "lon": -97.7,
+        "country": "US",
+        "state": "TX"
+      },
+      "aliases": [],
+      "identifiers": [
+        {
+          "scheme": "url",
+          "value": "https://en.wikipedia.org/wiki/Gault_site"
+        }
+      ],
+      "summary": "**Gault Site** — deep Paleoindian through Archaic sequence in central Texas; cited in electrotelluric ancient-ruins corridor notes with Göbekli / Jericho / Gunung Padang.",
+      "electrotelluricLink": true
+    }
+  ],
+  "notes": {
+    "overlap": "cyclopean_fortress and lidar_fortification remain under star-forts; this corpus is castle + ancient_ruin taxonomy",
+    "electrotelluric": "sites with electrotelluricLink=true soft-link to region:global-electrotelluric-framework"
+  }
+}

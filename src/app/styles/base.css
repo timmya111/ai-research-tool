@@ -511,6 +511,11 @@
 	opacity: 0.8;
 }
 
+.maps-popup-fallback--in-shell {
+	min-height: 0;
+	flex: 1;
+}
+
 .maps-popup {
 	display: flex;
 	height: 100dvh;

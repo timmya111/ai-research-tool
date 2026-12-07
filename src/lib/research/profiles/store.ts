@@ -6,6 +6,11 @@ import {
 	detectProfileCountryCodes,
 	getCountryFilterHints,
 } from '@/lib/research/profiles/countries';
+import {
+	damStructureSlugNeedsSuffix,
+	ensureDamStructureTitle,
+	isDamStructureMetadata,
+} from '@/lib/research/profiles/damNaming';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import {
 	defaultConfidenceForRelation,
@@ -1033,13 +1038,25 @@ function indexParenthesizedAcronymAliases(
 
 export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSync): Profile {
 	const db = dbOverride ?? getProfilesDb();
-	const cleanName = String(input.name || '').trim();
+	let cleanName = String(input.name || '').trim();
 	if (!cleanName) throw new Error('Profile name is required');
 	if (!PROFILE_TYPES.includes(input.profileType)) {
 		throw new Error(`Invalid profileType: ${input.profileType}`);
 	}
 
-	let slug = input.slug ? makeProfileSlug(input.profileType, input.slug) : makeProfileSlug(input.profileType, cleanName);
+	const damMeta = input.profileType === 'structure' && isDamStructureMetadata(input.metadata || null);
+	if (damMeta) {
+		cleanName = ensureDamStructureTitle(cleanName);
+	}
+	const slugSourceName = damMeta
+		? cleanName.replace(/\s*\([^)]*\)\s*$/, '').trim() || cleanName
+		: cleanName;
+
+	let slug = input.slug ? makeProfileSlug(input.profileType, input.slug) : makeProfileSlug(input.profileType, slugSourceName);
+	if (damMeta && input.slug && damStructureSlugNeedsSuffix(slug)) {
+		// Weak slug like structure:berrenda-mesa — derive from the Dam title instead.
+		slug = makeProfileSlug(input.profileType, slugSourceName);
+	}
 	const normalizedName = normalizeText(cleanName);
 	const now = new Date().toISOString();
 	const inputStart =
@@ -1532,7 +1549,7 @@ export function updateProfileFields(
 				}
 			: undefined;
 
-	const nextName = patch.name != null && patch.name.trim() ? patch.name.trim() : current.name;
+	let nextName = patch.name != null && patch.name.trim() ? patch.name.trim() : current.name;
 	const nextType =
 		patch.profileType && PROFILE_TYPES.includes(patch.profileType)
 			? patch.profileType
@@ -1570,12 +1587,25 @@ export function updateProfileFields(
 	if (nextType === 'person') {
 		nextMeta = withInferredPersonGender(nextName, nextMeta);
 	}
+	if (nextType === 'structure' && isDamStructureMetadata(nextMeta)) {
+		nextName = ensureDamStructureTitle(nextName);
+	}
 
 	const nameOrTypeChanged =
 		nextName !== current.name || nextType !== current.profileType;
 	let nextSlug = current.slug;
+	const damSlugSource =
+		nextType === 'structure' && isDamStructureMetadata(nextMeta)
+			? nextName.replace(/\s*\([^)]*\)\s*$/, '').trim() || nextName
+			: nextName;
 	if (nameOrTypeChanged) {
-		nextSlug = allocateUniqueProfileSlug(db, nextType, nextName, current.id);
+		nextSlug = allocateUniqueProfileSlug(db, nextType, damSlugSource, current.id);
+	} else if (
+		nextType === 'structure' &&
+		isDamStructureMetadata(nextMeta) &&
+		damStructureSlugNeedsSuffix(current.slug)
+	) {
+		nextSlug = allocateUniqueProfileSlug(db, nextType, damSlugSource, current.id);
 	}
 
 	db.prepare(

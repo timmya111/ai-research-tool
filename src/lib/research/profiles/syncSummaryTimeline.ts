@@ -15,9 +15,12 @@ const DATED_BULLET_RE =
 /** Bold year/range prefix without punctuation (e.g. `* **1945** adopted a formal constitution…`). */
 const BOLD_DATED_BULLET_RE =
 	/^\*\*((?:1[6-9]|20)\d{2}(?:\s*[–—-]\s*(?:(?:1[6-9]|20)\d{2}|present|Present))?)\*\*\s+(?![—–:\-])(.+)$/i;
+/** Century / circa-BCE period titles: `* **14th–17th c.** — …` / `* **c. 9600–8000 BCE** — …`. */
+const TITLED_PERIOD_BULLET_RE =
+	/^\*\*((?:\d{1,2}(?:st|nd|rd|th)(?:\s*[–—-]\s*\d{1,2}(?:st|nd|rd|th))?\s+c(?:entur(?:y|ies))?\.?(?:\s*(?:CE|AD|BCE|BC))?|(?:c\.?\s*)?\d{3,5}(?:\s*[–—-]\s*\d{3,5})?\s*(?:BCE|BC|CE|AD)))\*\*\s*[—–:\-]\s*(.+)$/i;
 
 function matchDatedBullet(content: string): RegExpMatchArray | null {
-	return content.match(DATED_BULLET_RE) || content.match(BOLD_DATED_BULLET_RE);
+	return content.match(DATED_BULLET_RE) || content.match(BOLD_DATED_BULLET_RE) || content.match(TITLED_PERIOD_BULLET_RE);
 }
 
 const MONTH_INDEX: Record<string, string> = {

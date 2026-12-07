@@ -20,7 +20,8 @@ export function openAppPopup(
 	const height = Math.min(
 		opts?.height ?? AI_CHAT_POPUP_HEIGHT,
 		Math.max(APP_POPUP_MIN_HEIGHT, window.screen.availHeight - 80),
-	);	const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
+	);
+	const left = Math.max(0, Math.round((window.screen.availWidth - width) / 2));
 	const top = Math.max(0, Math.round((window.screen.availHeight - height) / 2));
 	// location/toolbar/menubar=no requested for a chrome-less popup.
 	// Chromium still forces an address bar on web popups for security.

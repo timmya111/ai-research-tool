@@ -92,7 +92,7 @@ async function probeModelCapabilities(
 }
 
 const TOOLISH_RE =
-	/\b(fetch|url|http|https|lookup|look up|search|scrape|read (the )?page|open (the )?link|source|cite|citation|document|pdf|api|crd|brokercheck|adviserinfo|finra|sidecar|employment history|registration history|firm connections|roster|connections for)\b/i;
+	/\b(fetch|url|http|https|lookup|look up|search|scrape|read (the )?page|open (the )?link|source|cite|citation|document|pdf|api|crd|brokercheck|adviserinfo|finra|sidecar|employment history|registration history|firm connections|roster|connections for|generate image|illustrat|related images?|grab images?|text[- ]to[- ]image|comfyui)\b/i;
 const HARD_RE =
 	/\b(compare|comparing|comparison|analy[sz]e|explain why|synthesize|multi[- ]step|strategy|cross[- ]ref|reconcile|debate|summarize (all|everything)|complex|versus|vs\.?|pros and cons|trade-?offs?)\b/i;
 
@@ -111,12 +111,15 @@ export function plannerEnabled(): boolean {
 }
 
 /**
- * Tools worker plus a larger reason/merge model. Default off: the stronger
- * installed reasoners (nemotron 25GB, phi4 11GB, qwen2.5:14b, flint, gemma4,
- * qwen3.6) spill off this GPU and are slower than one resident tools pass.
+ * Tools worker plus a larger reason/merge model. Default on when .env sets
+ * RESEARCH_HEAVY_REASON=1 (creater). Prefers deepseek-r1:14b / phi4-reasoning
+ * (~9 GB on 5060 Ti alone) then qwen3.8:27b / glm-4.7-flash / nemotron MoE
+ * (~18 GB across both GPUs). Large reasoners usually unload ornith — keep
+ * OLLAMA_FLASH_ATTENTION=1 and optional OLLAMA_KV_CACHE_TYPE=q8_0 so 8B–14B
+ * stay on the eGPU.
  */
 export function heavyReasonEnabled(): boolean {
-	return envOn('RESEARCH_HEAVY_REASON', '0');
+	return envOn('RESEARCH_HEAVY_REASON', '1');
 }
 const URL_RE = /https?:\/\/[^\s]+/i;
 /** Local Bryan / knowledge / chart questions need tools even when phrased analytically. */
@@ -467,8 +470,8 @@ Use mode "pipeline" only when the question needs both tool facts AND analysis/cr
 
 For Bryan County filings, charts, mortgages, grantor/grantee, or knowledge-store questions: workers[0] must be tools/fetch with useTools true (prefer ornith:latest or granite4.2:8b/qwen3.5:9b). Never answer filing facts without tools.
 
-Worker roles: tools|fetch (useTools true, prefer ornith:latest or qwen3.5:9b/granite4.2/qwen2.5:7b), reason|critique (useTools false, prefer nemotron-3.5-lightning:latest or qwen2.5:14b).
-mergeModel should be a strong free model (prefer nemotron-3.5-lightning:latest or qwen2.5:14b). Use exact candidate names from the list.
+Worker roles: tools|fetch (useTools true, prefer ornith:latest or qwen3.5:9b/granite4.2/qwen2.5:7b), reason|critique (useTools false, prefer deepseek-r1:14b or glm-4.7-flash / nemotron-3.5-lightning / qwen3.8:27b when installed).
+mergeModel should be a strong free model (prefer deepseek-r1:14b or glm-4.7-flash / nemotron-3.5-lightning). Use exact candidate names from the list.
 
 Reply JSON only, one of:
 {"mode":"single","model":"<name>","reason":"<short>"}

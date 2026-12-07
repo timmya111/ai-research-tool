@@ -223,26 +223,18 @@ type GoogleMapsLaunchOpts = {
 const GOOGLE_MAPS_LAUNCH_SPINNER_MS = 2800;
 
 /**
- * Open the installed Google Maps Chrome app (desktop entry app-id mnhk…) via local API.
- * Falls back to the documented Maps search URL in a browser popup if the API fails.
+ * Open same-origin `/maps-popup` in a named window (reusable across clicks).
+ * Direct google.com popups break reuse via Cross-Origin-Opener-Policy; the shell
+ * embeds OpenStreetMap and links out to full Google Maps.
  */
 async function openGoogleMapsApp(opts: GoogleMapsLaunchOpts): Promise<void> {
 	const query = buildGoogleMapsSearchQuery(opts);
-	const mapsUrl = buildGoogleMapsSearchUrl(opts);
-	if (!query || !mapsUrl) return;
-
-	try {
-		const res = await fetch('/api/maps/open', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ query, url: mapsUrl }),
-		});
-		const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-		if (res.ok && data?.ok) return;
-	} catch {
-		/* fall through */
-	}
-	openAppPopup(mapsUrl, 'google-maps-popup', { width: 1100, height: 800, scrollbars: true });
+	if (!query) return;
+	openAppPopup(`/maps-popup?q=${encodeURIComponent(query)}`, 'google-maps-popup', {
+		width: 1100,
+		height: 800,
+		scrollbars: true,
+	});
 }
 
 function GoogleMapsLink({ opts, href, title, className, children }: { opts: GoogleMapsLaunchOpts; href: string; title?: string; className?: string; children: ReactNode }) {
@@ -261,7 +253,7 @@ function GoogleMapsLink({ opts, href, title, className, children }: { opts: Goog
 			href={href}
 			target='_blank'
 			rel='noopener noreferrer'
-			title={launching ? 'Opening Google Maps…' : title}
+			title={launching ? 'Opening Map…' : title}
 			aria-busy={launching}
 			aria-disabled={launching || undefined}
 			onClick={(event) => {
@@ -2274,9 +2266,97 @@ function summaryDatePartHasMonth(part: string): boolean {
 	return hasNamedMonth || /\b(?:0?[1-9]|1[0-2])[-/](?:\d{1,2}[-/])?\d{2,4}\b/.test(s) || /\b(?:1[6-9]|20)\d{2}[-/](?:0?[1-9]|1[0-2])\b/.test(s);
 }
 
+const SUMMARY_MONTH_NAME_RE =
+	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+
+/**
+ * Historical / archaeological period labels used on corpus hubs
+ * (e.g. "14th–17th c.", "1st–6th c. CE", "c. 9600–8000 BCE").
+ */
+function looksLikeSummaryPeriodLabel(raw: string | null | undefined): boolean {
+	const s = String(raw || '')
+		.replace(/\*\*/g, '')
+		.trim();
+	if (!s) return false;
+	// Ordinal century ranges / single centuries: 14th–17th c. · 1st–6th c. CE · 12th c.
+	if (
+		/^\d{1,2}(?:st|nd|rd|th)(?:\s*[–—-]\s*\d{1,2}(?:st|nd|rd|th))?\s+c(?:entur(?:y|ies))?\.?(?:\s*(?:CE|AD|BCE|BC))?$/i.test(
+			s,
+		)
+	) {
+		return true;
+	}
+	// Circa / absolute BCE–CE year spans: c. 1500–500 BCE · 3100–1600 BCE · c. 9600 BCE
+	if (/^(?:c\.?\s*)?\d{3,5}(?:\s*[–—-]\s*\d{3,5})?\s*(?:BCE|BC|CE|AD)$/i.test(s)) return true;
+	return false;
+}
+
+/**
+ * Month-span expedition periods (e.g. "Late February – March 1947", "January – February 1947").
+ */
+function looksLikeSummaryMonthSpanLabel(raw: string | null | undefined): boolean {
+	const s = String(raw || '')
+		.replace(/\*\*/g, '')
+		.trim();
+	if (!s) return false;
+	const month = SUMMARY_MONTH_NAME_RE;
+	// Late February – March 1947 · January – February 1947
+	if (
+		new RegExp(
+			`^(?:(?:Late|Early|Mid)\\s+)?${month}\\s*[–—-]\\s*(?:(?:Late|Early|Mid)\\s+)?${month}\\s+((?:1[6-9]|20)\\d{2})$`,
+			'i',
+		).test(s)
+	) {
+		return true;
+	}
+	// Late December 1946 (qualifier + month + year)
+	if (new RegExp(`^(?:Late|Early|Mid)\\s+${month}\\s+((?:1[6-9]|20)\\d{2})$`, 'i').test(s)) return true;
+	return false;
+}
+
+/** Sort key for century / BCE period headers (newer first alongside calendar years). */
+function summaryPeriodLabelSortKey(raw: string): number {
+	const s = String(raw || '')
+		.replace(/\*\*/g, '')
+		.trim();
+	const century = s.match(
+		/^(\d{1,2})(?:st|nd|rd|th)(?:\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th))?\s+c(?:entur(?:y|ies))?\.?(?:\s*(CE|AD|BCE|BC))?$/i,
+	);
+	if (century) {
+		const endCentury = Number(century[2] || century[1]);
+		const era = String(century[3] || 'CE').toUpperCase();
+		const yearApprox = endCentury * 100;
+		return /BCE|BC/.test(era) ? -yearApprox * 10_000 : yearApprox * 10_000;
+	}
+	const bceSpan = s.match(/^(?:c\.?\s*)?(\d{3,5})(?:\s*[–—-]\s*(\d{3,5}))?\s*(BCE|BC|CE|AD)$/i);
+	if (bceSpan) {
+		const endYear = Number(bceSpan[2] || bceSpan[1]);
+		const era = String(bceSpan[3] || '').toUpperCase();
+		return /BCE|BC/.test(era) ? -endYear * 10_000 : endYear * 10_000;
+	}
+	return 0;
+}
+
 function formatSummaryDateLabel(label: string): string {
 	const raw = String(label || '').trim();
 	if (!raw) return '';
+	if (looksLikeSummaryPeriodLabel(raw)) {
+		// Keep period orthography; uppercase for rail chips like other summary dates.
+		return raw
+			.replace(/\s*[–—-]\s*/g, ' – ')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.toUpperCase()
+			.replace(/\bC\.\s+/g, 'C. ')
+			.replace(/\b(\d{1,2})(ST|ND|RD|TH)\b/g, (_, n, suf) => `${n}${String(suf).toLowerCase()}`);
+	}
+	if (looksLikeSummaryMonthSpanLabel(raw)) {
+		return raw
+			.replace(/\s*[–—-]\s*/g, ' – ')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.toUpperCase();
+	}
 	let formatted = '';
 	// En/em dash ranges (preferred in curated summaries).
 	const enRange = raw.match(/^(.+?)\s*[–—]\s*(.+)$/);
@@ -2478,6 +2558,15 @@ const HIGHLIGHT_STOP_TERMS = new Set([
 	'ventures',
 	'technologies',
 	'technology',
+	// Generic dam/facility purpose phrases — must not auto-link to Acts / statutes
+	'water supply',
+	'flood control',
+	'recreation',
+	'irrigation',
+	'hydroelectric',
+	'navigation',
+	'fish and wildlife',
+	'fire protection',
 ]);
 
 const INFOBOX_BLEED_ALIAS_RE =
@@ -2911,12 +3000,23 @@ function buildProfileHighlightMatcher(
 		for (const [queryText, hit] of Object.entries(resolvedOverviewProfiles)) {
 			if (!hit?.id || hit.id === detail.profile.id) continue;
 			const pType = hit.slug?.includes(':') ? hit.slug.split(':')[0] : 'firm';
+			// Skip weak resolutions using name + profile URL/slug path context
+			// (e.g. "Water Supply" ↛ /profiles/historic_event/water-supply-act-of-1958).
+			if (isWeakHistoricResolutionClient(queryText, hit)) {
+				continue;
+			}
+			const identity = articleIdentityNormClient(hit.name, hit.slug);
+			const qNorm = String(queryText || '')
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, ' ')
+				.trim();
 			// Only attach queryText as an alias when it isn't a multi-entity sentence/clause swallowing another entity
 			const isSafeAlias =
 				Boolean(queryText) &&
 				queryText.toLowerCase() !== hit.name.toLowerCase() &&
 				!/\b(?:opinion|ruling|decision|by\s+(?:justice|judge|chief|president|senator|rep\.?|gov\.?)|versus|vs\.?)\b/i.test(queryText) &&
-				queryText.length <= Math.max(hit.name.length + 12, 24);
+				queryText.length <= Math.max(hit.name.length + 12, 24) &&
+				!isGenericHistoricTitleQueryClient(qNorm, identity);
 			const extraAliases = isSafeAlias ? [queryText] : [];
 			registerPeer(hit.id, hit.slug, hit.name, pType, extraAliases);
 			if (peerTerms.size >= 520) break;
@@ -3748,6 +3848,8 @@ function stripTrailingDateParenLabel(raw: string): { date: string; parenTitle: s
 function looksLikeSummaryDateLabel(raw: string | null | undefined): boolean {
 	const s = stripTrailingDateParenLabel(String(raw || '')).date;
 	if (!s || /^undated$/i.test(s)) return false;
+	if (looksLikeSummaryPeriodLabel(s)) return true;
+	if (looksLikeSummaryMonthSpanLabel(s)) return true;
 	if (parseSummaryDateBounds(s)?.isRange) return true;
 	if (/^(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?$/.test(s)) return true;
 	if (/^(?:Early|Mid|Late)(?:-|\s+)(?:1[6-9]|20)\d{2}$/i.test(s)) return true;
@@ -4137,6 +4239,8 @@ function summaryYearSortKey(yearLabel: string): number {
 	if (yyyyMm) return Number(yyyyMm[1]) * 10_000 + Number(yyyyMm[2]) * 100;
 	const mmYyyy = raw.match(/\b(\d{2})-((?:1[6-9]|20)\d{2})\b/);
 	if (mmYyyy) return Number(mmYyyy[2]) * 10_000 + Number(mmYyyy[1]) * 100;
+	// Century / circa-BCE period headers (14th–17th c., c. 9600–8000 BCE).
+	if (looksLikeSummaryPeriodLabel(raw)) return summaryPeriodLabelSortKey(raw);
 	// BCE / BC → negative sort key so modern years stay above ancient ones.
 	const bce = raw.match(/^(\d{3,4})\s*(?:BCE|BC)\b/i);
 	if (bce) return -Number(bce[1]) * 10_000;
@@ -4231,6 +4335,15 @@ function summaryTimelineDateLabelInYear(date: string | null | undefined, yearBuc
 function summaryTimelineYearBucket(date: string | null | undefined): string {
 	const raw = String(date || '').trim();
 	if (!raw || raw === 'Undated') return 'Undated';
+	// Keep century / circa-BCE period labels intact as section headers.
+	if (looksLikeSummaryPeriodLabel(raw)) {
+		return formatSummaryDateLabel(raw) || raw;
+	}
+	// Month-span periods bucket on the year endpoint (rail keeps the month span label).
+	if (looksLikeSummaryMonthSpanLabel(raw)) {
+		const y = raw.match(/\b((?:1[6-9]|20)\d{2})\s*$/);
+		if (y) return y[1];
+	}
 	const bce = raw.match(/^(\d{3,4})\s*(?:BCE|BC)\b/i);
 	if (bce) return `${bce[1]} BCE`;
 	// Post-1990 / After 2001 / Pre-1980s / Before 1990 → bucket on the year endpoint.
@@ -4256,6 +4369,107 @@ function summaryTimelineYearBucket(date: string | null | undefined): string {
 
 type OverviewEventLink = { id: string; slug: string; name: string };
 
+const CLIENT_ARTICLE_PATH_STOP = new Set([
+	'a', 'an', 'and', 'at', 'by', 'de', 'el', 'for', 'from', 'in', 'la', 'le', 'of', 'on', 'or', 'the', 'to', 'with',
+]);
+const CLIENT_HISTORIC_TITLE_MARKERS_RE =
+	/\b(?:act|treaty|agreement|accord|convention|order|law|bill|amendment|proclamation|resolution|directive|compact|war|battle|massacre|revolution|constitution|charter|decree|ordinance|statute|code|executive\s+order|eo)\b/;
+
+/** Mirror of timeline.articlePathTitleFromSlug — profile route tail as path title. */
+function articlePathTitleFromSlugClient(slug: string): string {
+	const s = String(slug || '').trim();
+	if (!s) return '';
+	const rest = s.includes(':') ? s.slice(s.indexOf(':') + 1) : s;
+	return rest.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function distinctivePathTokensClient(norm: string): string[] {
+	return norm
+		.split(/\s+/)
+		.filter(Boolean)
+		.filter((t) => t.length > 1 && !CLIENT_ARTICLE_PATH_STOP.has(t));
+}
+
+/** Name + slug-path identity for overview auto-link (URL structure of /profiles/type/slug). */
+function articleIdentityNormClient(name: string, slug?: string | null): string {
+	const tokens = new Set<string>();
+	for (const raw of [name, articlePathTitleFromSlugClient(String(slug || ''))]) {
+		const n = String(raw || '')
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim();
+		for (const t of n.split(/\s+/).filter(Boolean)) tokens.add(t);
+	}
+	return [...tokens].join(' ');
+}
+
+/** Client-side mirror of timeline.isGenericHistoricTitleQuery (keep isomorphic / no Node imports). */
+function isGenericHistoricTitleQueryClient(queryNorm: string, fullNorm?: string): boolean {
+	const q = String(queryNorm || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+	if (!q) return true;
+	const full = String(fullNorm || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+	if (full && q === full) return false;
+	if (CLIENT_HISTORIC_TITLE_MARKERS_RE.test(q) || /\b(?:1[6-9]\d{2}|20\d{2})\b/.test(q)) {
+		return false;
+	}
+	if (full && full.startsWith(q)) {
+		const rest = full.slice(q.length).trim();
+		if (rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest)) return false;
+	}
+	if (full) {
+		const qSet = new Set(distinctivePathTokensClient(q));
+		const missing = distinctivePathTokensClient(full).filter((t) => !qSet.has(t));
+		if (missing.length === 0) return false;
+		if (missing.length === 1 && /^(?:1[6-9]\d{2}|20\d{2})$/.test(missing[0])) return false;
+	}
+	const words = q.split(/\s+/).filter(Boolean);
+	if (words.length <= 2) return true;
+	if (full) {
+		const qSet = new Set(distinctivePathTokensClient(q));
+		const missing = distinctivePathTokensClient(full).filter((t) => !qSet.has(t));
+		if (
+			missing.some((t) => CLIENT_HISTORIC_TITLE_MARKERS_RE.test(t) || t.length >= 5) &&
+			missing.length >= 1 &&
+			qSet.size <= Math.max(2, distinctivePathTokensClient(full).length - 1)
+		) {
+			if (!full.startsWith(q)) return true;
+			const rest = full.slice(q.length).trim();
+			if (!(rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest))) return true;
+		}
+	}
+	if (full && full.startsWith(q)) {
+		const rest = full.slice(q.length).trim();
+		if (rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest)) return false;
+		return true;
+	}
+	return words.length < 3;
+}
+
+function isWeakHistoricResolutionClient(queryText: string, hit: { name?: string; slug?: string } | null | undefined): boolean {
+	if (!hit?.name) return false;
+	const qNorm = String(queryText || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+	const hitNorm = String(hit.name || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+	const identity = articleIdentityNormClient(hit.name, hit.slug);
+	const pType = hit.slug?.includes(':') ? hit.slug.split(':')[0] : '';
+	if (pType && pType !== 'historic_event' && pType !== 'firm' && pType !== 'org') return false;
+	return (
+		isGenericHistoricTitleQueryClient(qNorm, hitNorm) ||
+		isGenericHistoricTitleQueryClient(qNorm, identity)
+	);
+}
+
 function resolveOverviewEventLink(text: string, links: Record<string, OverviewEventLink> | null | undefined): OverviewEventLink | null {
 	if (!links || !text) return null;
 	const direct = links[text];
@@ -4273,11 +4487,43 @@ function resolveOverviewEventLink(text: string, links: Record<string, OverviewEv
 			.replace(/[^a-z0-9]+/g, ' ')
 			.trim();
 		if (!q || q.length < 8) continue;
-		if (claim === q || claim.startsWith(q) || q.startsWith(claim)) return hit;
+		const hitNorm = String(hit.name || '')
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim();
+		const identity = articleIdentityNormClient(hit.name, hit.slug);
+		const thinQuery = q.length <= claim.length ? q : claim;
+		const isHistoricish =
+			String(hit.slug || '').startsWith('historic_event:') ||
+			String(hit.slug || '').startsWith('firm:') ||
+			String(hit.slug || '').startsWith('org:');
+		if (claim === q) {
+			if (isHistoricish && isWeakHistoricResolutionClient(query, hit) && claim !== hitNorm) continue;
+			return hit;
+		}
+		if (claim.startsWith(q) || q.startsWith(claim)) {
+			if (
+				isHistoricish &&
+				(isGenericHistoricTitleQueryClient(thinQuery, hitNorm || undefined) ||
+					isGenericHistoricTitleQueryClient(thinQuery, identity))
+			) {
+				continue;
+			}
+			return hit;
+		}
 		let i = 0;
 		const lim = Math.min(claim.length, q.length);
 		while (i < lim && claim[i] === q[i]) i += 1;
-		if (i >= 36) return hit;
+		if (i >= 36) {
+			if (
+				isHistoricish &&
+				(isGenericHistoricTitleQueryClient(thinQuery, hitNorm || undefined) ||
+					isGenericHistoricTitleQueryClient(thinQuery, identity))
+			) {
+				continue;
+			}
+			return hit;
+		}
 		const eoA = claim.match(/\beo\s*(\d{4,5})\b/);
 		const eoB = q.match(/\beo\s*(\d{4,5})\b/);
 		if (eoA && eoB && eoA[1] === eoB[1]) return hit;
@@ -4970,10 +5216,10 @@ function ProfileSummaryText({
 															<GoogleMapsLink
 																opts={mapsOpts}
 																href={mapsUrl}
-																title={`Open ${coords.lat}, ${coords.lon} in Google Maps`}
+																title={`Open ${coords.lat}, ${coords.lon} in Map`}
 																className='overview-summary-panel__maps-link'>
 																<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
-																<span className='overview-summary-panel__maps-pill'>Google Maps ↗</span>
+																<span className='overview-summary-panel__maps-pill'>Map ↗</span>
 															</GoogleMapsLink>
 														);
 													})()
@@ -10027,8 +10273,8 @@ export default function ProfilesClient({
 																	<span className='p-badge p-badge--upper p-crd-tag--fact'>{match.role.replace(/_/g, ' ')}</span>
 																:	null}
 																{mapsUrl ?
-																	<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open in Google Maps' className='p-detail-head__gmaps-btn'>
-																		<span>🗺️ Google Maps</span>
+																	<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open Map' className='p-detail-head__gmaps-btn'>
+																		<span>🗺️ Map</span>
 																		{primaryCoords ?
 																			<span className='p-detail-head__gmaps-coords'>
 																				({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
@@ -11236,8 +11482,8 @@ export default function ProfilesClient({
 																							if (!mapsUrl) return null;
 																							const hasCoords = isValidCoordinatePair(loc.lat, loc.lon);
 																							return (
-																								<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open in Google Maps' className='p-detail-head__gmaps-btn'>
-																									<span>Google Maps</span>
+																								<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open Map' className='p-detail-head__gmaps-btn'>
+																									<span>Map</span>
 																									{hasCoords ?
 																										<span className='p-detail-head__gmaps-coords'>
 																											({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})

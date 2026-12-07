@@ -21,6 +21,7 @@ import {
 	PREFERRED_REASON_MODELS,
 	PREFERRED_ROUTER_MODELS,
 	PREFERRED_TOOLS_MODELS,
+	PREFERRED_VISION_OCR_MODELS,
 } from '@/lib/research/ollama';
 import { heavyReasonEnabled, plannerEnabled } from '@/lib/research/orchestrator';
 import { getNbiCorpusStatus, getNidCorpusStatus } from '@/lib/research/profiles/paths';
@@ -246,6 +247,7 @@ export async function GET(request: Request) {
 				preferredReason: PREFERRED_REASON_MODELS,
 				preferredRouter: PREFERRED_ROUTER_MODELS,
 				preferredFactcheck: PREFERRED_FACTCHECK_MODELS,
+				preferredVisionOcr: PREFERRED_VISION_OCR_MODELS,
 				installed: tags.ok ? tags.models : [],
 				ollamaOk: tags.ok,
 				ollamaError: tags.error || null,

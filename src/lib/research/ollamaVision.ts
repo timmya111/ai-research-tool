@@ -1,20 +1,18 @@
-import { getOllamaBaseUrl } from '@/lib/research/ollama';
+import { getOllamaBaseUrl, PREFERRED_VISION_OCR_MODELS } from '@/lib/research/ollama';
 
-const DEFAULT_OCR_MODELS = [
-	'glm-ocr:latest',
-	'granite3.2-vision:latest',
-	'qwen3-vl:8b',
-	'qwen3-vl:latest',
-	'bonsai-2:latest',
-] as const;
-
+/**
+ * Default OCR / vision order for dual-GPU ~21.9 GB:
+ * - qwen3-vl:8b — fast vision+tools+thinking, co-resides with ornith on 5060 Ti
+ * - glm-ocr — specialist for noisy multi-column deed/scan preprocessing
+ * Override with RESEARCH_OCR_MODEL=glm-ocr:latest (or a comma list) when deeds need the specialist first.
+ */
 export function getOcrModelCandidates(): string[] {
 	const preferred = String(process.env.RESEARCH_OCR_MODEL || '')
 		.trim()
 		.split(',')
 		.map((s) => s.trim())
 		.filter(Boolean);
-	return [...preferred, ...DEFAULT_OCR_MODELS];
+	return [...preferred, ...PREFERRED_VISION_OCR_MODELS];
 }
 
 async function listLocalModels(baseUrl: string): Promise<string[]> {

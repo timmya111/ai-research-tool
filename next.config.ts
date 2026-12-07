@@ -15,6 +15,7 @@ const nextConfig: NextConfig = {
 		// Ethernet + Wi‑Fi on this host (DHCP can change; override with RESEARCH_ALLOWED_DEV_ORIGINS)
 		'192.168.1.128',
 		'192.168.1.136',
+		'192.168.1.146',
 		'192.168.1.216',
 		...extraDevOrigins,
 	],

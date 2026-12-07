@@ -1,0 +1,144 @@
+{
+  "corpus": "geomagnetic-regions-2026-12-06",
+  "ownershipGroup": "geomagnetic-regions",
+  "hub": {
+    "slug": "historic_event:geomagnetic-electrotelluric-regions-index",
+    "name": "Geomagnetic & electrotelluric regions (index)",
+    "status": "pinned",
+    "summary": "**Geomagnetic / electrotelluric regions index** — points at the Global Electrotelluric Framework and curated region cards for rifts, brine basins, shields, and transform corridors used in telluric / MT / MAD research framing.\n\nPrimary synthesis hub remains `region:global-electrotelluric-framework`. This event indexes Wave fill-ins (Syria DST, Reelfoot–New Madrid, Cascadia, etc.) and alias maps to existing cards (Permian brine reservoir, San Andreas fault system, Grenville Front, Libya Sirte–Pelusium).",
+    "metadata": {
+      "ownershipGroup": "geomagnetic-regions",
+      "themes": [
+        "geomagnetic",
+        "electrotelluric",
+        "telluric",
+        "mt_magnetotelluric"
+      ],
+      "primaryFramework": "region:global-electrotelluric-framework"
+    }
+  },
+  "regions": [
+    {
+      "slug": "region:syria-dst-extension",
+      "name": "Syria DST extension (Ghab / Missyaf / Serghaya)",
+      "status": "pinned",
+      "regionCategory": "transform_fault_corridor",
+      "focus": "electrotelluric_crustal_conductivity",
+      "summary": "**Syria Dead Sea Transform extension** — northern continuation of the Levant DST through the Ghab Basin, Missyaf, and Serghaya fault strands. High-angle strike-slip with pull-apart basins; electrotelluric corridor linking Israel–Jordan DST framing into Anatolia / Cyprus arc context.\n\n## Timeline\n- **Neogene–Quaternary** — DST propagation and Ghab pull-apart development\n- **Historical** — large Levant earthquakes along northern strands\n- **Present** — MT / seismic interest for crustal fluids and conductivity contrasts",
+      "aliases": [
+        {
+          "alias": "Ghab Basin",
+          "kind": "other_name"
+        },
+        {
+          "alias": "Missyaf fault",
+          "kind": "other_name"
+        },
+        {
+          "alias": "Serghaya fault",
+          "kind": "other_name"
+        }
+      ],
+      "linkToFramework": true,
+      "linkTo": [
+        "region:dead-sea-transform-levant"
+      ]
+    },
+    {
+      "slug": "region:reelfoot-new-madrid",
+      "name": "Reelfoot / New Madrid seismic zone",
+      "status": "pinned",
+      "regionCategory": "intraplate_rift_reactivation",
+      "focus": "electrotelluric_crustal_conductivity",
+      "summary": "**Reelfoot / New Madrid** — intraplate seismic zone in the central Mississippi Valley; Reelfoot Rift basement structure hosting the 1811–1812 New Madrid sequence. Brine and sediment fill create conductivity contrasts relevant to telluric / MT framing in the mid-continent.\n\n## Timeline\n- **Late Precambrian–Cambrian** — Reelfoot Rift formation\n- **1811–1812** — New Madrid earthquake sequence; Reelfoot Lake landscape change\n- **Present** — dense seismic monitoring; paleoliquefaction studies",
+      "aliases": [
+        {
+          "alias": "New Madrid Seismic Zone",
+          "kind": "other_name"
+        },
+        {
+          "alias": "Reelfoot Rift",
+          "kind": "other_name"
+        }
+      ],
+      "linkToFramework": true
+    },
+    {
+      "slug": "region:cascadia-subduction-electrotelluric",
+      "name": "Cascadia subduction & forearc (electrotelluric)",
+      "status": "pinned",
+      "regionCategory": "subduction_forearc",
+      "focus": "electrotelluric_crustal_conductivity",
+      "summary": "**Cascadia** — Juan de Fuca–North America subduction margin from northern California through Oregon, Washington, and Vancouver Island. Megathrust, episodic tremor and slip, and forearc fluids create strong conductivity structure for MT and telluric studies; pairs with high-latitude Alaska pump in the Global Electrotelluric Framework.\n\n## Timeline\n- **~1700** — last full-margin Cascadia earthquake (orphan tsunami in Japan)\n- **2000s–present** — ETS discovery; dense GPS/seismic/MT arrays",
+      "aliases": [
+        {
+          "alias": "Cascadia Subduction Zone",
+          "kind": "other_name"
+        },
+        {
+          "alias": "Cascadia",
+          "kind": "other_name"
+        }
+      ],
+      "linkToFramework": true,
+      "linkTo": [
+        "region:alaska-subduction-denali"
+      ]
+    }
+  ],
+  "aliasPatches": [
+    {
+      "existingSlug": "region:permian-basin-brine-reservoir",
+      "aliases": [
+        {
+          "alias": "Permian Basin",
+          "kind": "other_name"
+        },
+        {
+          "alias": "region:permian-basin",
+          "kind": "slug_alias"
+        }
+      ]
+    },
+    {
+      "existingSlug": "region:san-andreas-fault-system",
+      "aliases": [
+        {
+          "alias": "San Andreas",
+          "kind": "other_name"
+        },
+        {
+          "alias": "region:san-andreas",
+          "kind": "slug_alias"
+        }
+      ]
+    },
+    {
+      "existingSlug": "region:grenville-front-tectonic-zone",
+      "aliases": [
+        {
+          "alias": "Grenville Front",
+          "kind": "other_name"
+        },
+        {
+          "alias": "region:grenville-front",
+          "kind": "slug_alias"
+        }
+      ]
+    },
+    {
+      "existingSlug": "region:libya-sirte-basin-pelusium",
+      "aliases": [
+        {
+          "alias": "Libya Sirte Basin",
+          "kind": "other_name"
+        },
+        {
+          "alias": "region:libya-sirte-basin",
+          "kind": "slug_alias"
+        }
+      ]
+    }
+  ],
+  "frameworkSlug": "region:global-electrotelluric-framework"
+}
