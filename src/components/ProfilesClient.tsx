@@ -6444,7 +6444,7 @@ export default function ProfilesClient({
 		x: number;
 		y: number;
 		text: string;
-		mode: 'menu' | 'create' | 'connect';
+		mode: 'menu' | 'create' | 'connect' | 'profile';
 	} | null>(null);
 	const [selCreateName, setSelCreateName] = useState('');
 	const [selCreateType, setSelCreateType] = useState<ProfileType>('firm');
@@ -6529,9 +6529,6 @@ export default function ProfilesClient({
 		}
 		const rawSel = typeof window !== 'undefined' ? window.getSelection()?.toString() || '' : '';
 		const cleaned = cleanSelectedPhrase(rawSel);
-		if (cleaned.length < 2 || cleaned.length > 160) {
-			return;
-		}
 		e.preventDefault();
 		const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
 		const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -6539,13 +6536,21 @@ export default function ProfilesClient({
 		const y = Math.max(12, Math.min(e.clientY, vh - 320));
 		setSelActionError(null);
 		setSelCreateConflict(null);
-		setSelCreateName(cleaned);
-		setSelCreateType(guessProfileTypeFromSelection(cleaned));
-		setSelCreateLinkCurrent(true);
-		setSelCreateAutoResearch(true);
-		setSelConnectQuery(cleaned);
-		setSelConnectLinkCurrent(true);
-		setSelectionMenu({ x, y, text: cleaned, mode: 'menu' });
+
+		// Selected phrase → create/connect menu. Otherwise → profile Edit / Merge / Research.
+		if (cleaned.length >= 2 && cleaned.length <= 160) {
+			setSelCreateName(cleaned);
+			setSelCreateType(guessProfileTypeFromSelection(cleaned));
+			setSelCreateLinkCurrent(true);
+			setSelCreateAutoResearch(true);
+			setSelConnectQuery(cleaned);
+			setSelConnectLinkCurrent(true);
+			setSelectionMenu({ x, y, text: cleaned, mode: 'menu' });
+			return;
+		}
+
+		if (!detail?.profile) return;
+		setSelectionMenu({ x, y, text: detail.profile.name, mode: 'profile' });
 	}
 
 	// Dismiss floating right-click selection menu on Escape or outside click
@@ -10519,68 +10524,36 @@ export default function ProfilesClient({
 													})()
 												}
 											</div>
-											<div className='p-detail-head__actions'>
-												{profileEditing ?
-													<>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile || !nameDraft.trim()}
-															onClick={() => void handleApplyProfileEdit()}
-															className='p-btn p-detail-head__btn p-btn--emerald'>
-															{savingCore ? 'Applying…' : 'Apply'}
-														</button>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={cancelProfileEdit}
-															className='p-btn p-detail-head__btn'>
-															Cancel
-														</button>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={() => {
-																setDeleteConfirmOpen((open) => !open);
-																setDeleteConfirmName('');
-																setError(null);
-															}}
-															className='p-btn p-detail-head__btn p-btn--rose'
-															title='Permanently delete this profile and its linked rows'>
-															Delete…
-														</button>
-													</>
-												:	<>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={beginProfileEdit}
-															className='p-btn p-detail-head__btn'
-															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
-															{savingCore ? 'Applying…' : 'Edit'}
-														</button>
-														<button
-															type='button'
-															onClick={() => {
-																setMergePanelOpen((open) => !open);
-																setMergeConflictWarning(null);
-																setMergeForce(false);
-																setError(null);
-															}}
-															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
-															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
-															Merge…
-														</button>
-													</>
-												}
-												<button
-													type='button'
-													disabled={enriching || profileEditing}
-													onClick={() => void handleEnrichProfile()}
-													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
-													className='p-btn p-detail-head__btn p-btn--accent'>
-													{enriching ? 'Researching…' : 'Research & Fill Details'}
-												</button>
-											</div>
+											{profileEditing ?
+												<div className='p-detail-head__actions'>
+													<button
+														type='button'
+														disabled={savingCore || deletingProfile || !nameDraft.trim()}
+														onClick={() => void handleApplyProfileEdit()}
+														className='p-btn p-detail-head__btn p-btn--emerald'>
+														{savingCore ? 'Applying…' : 'Apply'}
+													</button>
+													<button
+														type='button'
+														disabled={savingCore || deletingProfile}
+														onClick={cancelProfileEdit}
+														className='p-btn p-detail-head__btn'>
+														Cancel
+													</button>
+													<button
+														type='button'
+														disabled={savingCore || deletingProfile}
+														onClick={() => {
+															setDeleteConfirmOpen((open) => !open);
+															setDeleteConfirmName('');
+															setError(null);
+														}}
+														className='p-btn p-detail-head__btn p-btn--rose'
+														title='Permanently delete this profile and its linked rows'>
+														Delete…
+													</button>
+												</div>
+											:	null}
 											<div className='p-detail-head__body'>
 												{(() => {
 													const ar = (
@@ -13346,27 +13319,81 @@ export default function ProfilesClient({
 				}
 			</main>
 
-			{/* Floating Right-Click Selection Menu: Create new page or Connect phrase to existing profile's Other names */}
+			{/* Floating right-click menu: profile actions, or selected-text create/connect */}
 			{selectionMenu ?
 				<div
 					ref={selectionMenuRef}
 					role='menu'
-					aria-label='Selected text profile actions'
+					aria-label={selectionMenu.mode === 'profile' ? 'Profile actions' : 'Selected text profile actions'}
 					style={{ left: `${selectionMenu.x}px`, top: `${selectionMenu.y}px` }}
 					className='p-sel-menu'>
 					<div className='p-sel-menu__head'>
 						<div className='p-sel-menu__head-text'>
-							<div className='p-sel-menu__kicker'>Selected text</div>
+							<div className='p-sel-menu__kicker'>{selectionMenu.mode === 'profile' ? 'Profile' : 'Selected text'}</div>
 							<div className='p-sel-menu__quote' title={selectionMenu.text}>
 								“{selectionMenu.text}”
 							</div>
 						</div>
-						<button type='button' onClick={() => setSelectionMenu(null)} className='p-btn p-btn--ghost' aria-label='Close selection menu'>
+						<button type='button' onClick={() => setSelectionMenu(null)} className='p-btn p-btn--ghost' aria-label='Close menu'>
 							✕
 						</button>
 					</div>
 
-					{selectionMenu.mode === 'menu' ?
+					{selectionMenu.mode === 'profile' ?
+						<div className='p-sel-menu__list'>
+							<button
+								type='button'
+								disabled={savingCore || deletingProfile || profileEditing}
+								onClick={() => {
+									setSelectionMenu(null);
+									beginProfileEdit();
+								}}
+								className='p-sel-menu__item'
+								title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
+								<span>Edit…</span>
+								<span className='p-sel-menu__item-hint'>Details</span>
+							</button>
+							<button
+								type='button'
+								disabled={profileEditing}
+								onClick={() => {
+									setSelectionMenu(null);
+									setMergePanelOpen((open) => !open);
+									setMergeConflictWarning(null);
+									setMergeForce(false);
+									setError(null);
+								}}
+								className='p-sel-menu__item p-sel-menu__item--accent'
+								title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
+								<span>Merge…</span>
+								<span className='p-sel-menu__item-hint'>{mergePanelOpen ? 'Close panel' : 'Combine'}</span>
+							</button>
+							<button
+								type='button'
+								disabled={enriching || profileEditing || !selectedId}
+								onClick={() => {
+									setSelectionMenu(null);
+									void handleEnrichProfile();
+								}}
+								className='p-sel-menu__item p-sel-menu__item--sky'
+								title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery.'>
+								<span>{enriching ? 'Researching…' : 'Research & Fill Details'}</span>
+								<span className='p-sel-menu__item-hint'>Enrich</span>
+							</button>
+							<div className='p-sel-menu__divider' />
+							<button
+								type='button'
+								disabled={bookmarkBusy || !detail?.profile?.id}
+								onClick={() => {
+									setSelectionMenu(null);
+									void handleToggleBookmark();
+								}}
+								className='p-sel-menu__item p-sel-menu__item--copy'
+								aria-pressed={profileBookmarked}>
+								<span>{profileBookmarked ? 'Remove bookmark' : 'Bookmark'}</span>
+							</button>
+						</div>
+					: selectionMenu.mode === 'menu' ?
 						<div className='p-sel-menu__list'>
 							<button
 								type='button'
