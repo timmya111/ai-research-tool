@@ -1232,31 +1232,110 @@ function firmFinraStatusChipLabel(bcScope: string, firmStatus: unknown): string 
 
 type FinraCrdHeaderTag =
 	| { kind: 'entity' | 'crd' | 'role'; label: string; title?: string; className: string }
-	| { kind: 'scope'; label: string; inactive: boolean; className: string }
-	| { kind: 'fact'; label: string; value: string; className: string };
+	| { kind: 'scope'; label: string; inactive: boolean; title?: string; className: string }
+	| { kind: 'fact'; label: string; value: string; title?: string; className: string };
+
+type FinraCrdHeaderEmployment = Pick<
+	PersonEmploymentEntry,
+	'orgName' | 'orgCategory' | 'firmCrd' | 'secNumber' | 'iaOnly' | 'firmFinraScope' | 'role' | 'isCurrent' | 'endDate' | 'location' | 'evidenceNote'
+>;
+
+/** Prefer current firm employment when CRD metadata is a sparse FINRA/SEC merge. */
+function pickCurrentFinraEmployment(employment: FinraCrdHeaderEmployment[] | null | undefined): FinraCrdHeaderEmployment | null {
+	const rows = (employment || []).filter((e) => e.orgCategory === 'firm' || Boolean(e.firmCrd) || Boolean(e.firmFinraScope));
+	if (rows.length === 0) return null;
+	const explicit = rows.filter((e) => e.isCurrent === true);
+	if (explicit.length > 0) return explicit[0];
+	const open = rows.filter((e) => e.isCurrent !== false && !e.endDate);
+	return open[0] || rows[0] || null;
+}
+
+function evidenceSuggestsCurrentRegistration(note: string | null | undefined): boolean {
+	const n = String(note || '').toLowerCase();
+	if (!n) return false;
+	if (/\bstatus\s*=\s*(?:current|active)\b/.test(n)) return true;
+	if (/\b(?:currently registered|registration status:\s*active)\b/.test(n)) return true;
+	return false;
+}
+
+function resolveBdSecNumber(meta: Record<string, unknown>, identifiers?: Array<{ scheme: string; value: string }> | null): string {
+	const fromMeta = String(meta.bdSecNumber || meta.secBdNumber || meta.brokerDealerSecNumber || '').trim();
+	if (fromMeta) return fromMeta.replace(/^8-/, '');
+	for (const id of identifiers || []) {
+		const scheme = String(id.scheme || '').toLowerCase();
+		if (scheme === 'sec_bd' || scheme === 'sec_bd_number' || scheme === 'bd_sec_number') {
+			return String(id.value || '').trim().replace(/^8-/, '');
+		}
+	}
+	return '';
+}
+
+function resolveIaSecNumber(meta: Record<string, unknown>, identifiers?: Array<{ scheme: string; value: string }> | null): string {
+	const fromMeta = String(meta.iaSecNumber || meta.secIaNumber || '').trim();
+	if (fromMeta) return fromMeta.replace(/^801-/, '');
+	for (const id of identifiers || []) {
+		const scheme = String(id.scheme || '').toLowerCase();
+		if (scheme === 'sec_ia' || scheme === 'sec_ia_number' || scheme === 'ia_sec_number') {
+			return String(id.value || '').trim().replace(/^801-/, '');
+		}
+	}
+	return '';
+}
 
 /**
- * Visualizer-style header tags for firm/person CRDs: CRD + FINRA:/SEC: scopes
- * (standalone FINRA/SEC presence chips, FIRM/INDIVIDUAL entity chips, and firm
- * B/IA role chips omitted), plus District/Type/State/Size facts for firms.
- * Type badge above the name already says Person/Firm.
+ * Visualizer-style header tags for firm/person CRDs.
+ * Always prefer structured FINRA/SEC metadata; when merges leave scopes empty, fall back to
+ * current employment (branch / firm scope / SEC file nos) so stub CRDs are not a bare "FINRA".
  */
-function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; metadata: Record<string, unknown> | null | undefined }): FinraCrdHeaderTag[] {
+function buildFinraCrdHeaderTags(opts: {
+	profileType: ProfileType;
+	crd: string;
+	metadata: Record<string, unknown> | null | undefined;
+	employment?: FinraCrdHeaderEmployment[] | null;
+	identifiers?: Array<{ scheme: string; value: string }> | null;
+}): FinraCrdHeaderTag[] {
 	const meta = opts.metadata || {};
-	const bcScope = formatFinraScopeLabel(meta.finraBcScope);
-	const iaScope = formatFinraScopeLabel(meta.finraIaScope);
+	const currentEmp = opts.profileType === 'person' ? pickCurrentFinraEmployment(opts.employment) : null;
+
+	let bcScope = formatFinraScopeLabel(meta.finraBcScope);
+	let iaScope = formatFinraScopeLabel(meta.finraIaScope);
+
+	const bdSecNumber = resolveBdSecNumber(meta, opts.identifiers);
+	// Person employment.secNumber is usually the *firm* BD/IA file — keep it as firm context, not a personal SEC chip.
+	const iaSecNumber = resolveIaSecNumber(meta, opts.identifiers);
+	const empFirmSecNumber = currentEmp?.secNumber ? String(currentEmp.secNumber).trim().replace(/^8-/, '').replace(/^801-/, '') : '';
+	const effectiveBdSec = bdSecNumber;
+
+	// Sparse person CRD merges often keep employment rows but not finraBcScope/finraIaScope.
+	// Never copy an inactive *firm* BrokerCheck scope onto a currently-registered person —
+	// that path is often SEC-active (e.g. Phillip D. Pidgeon @ Peak Securities CRD 107907).
+	if (opts.profileType === 'person' && !bcScope && !(iaScope && iaScope !== 'NOT IN SCOPE') && currentEmp) {
+		const personCurrent =
+			currentEmp.isCurrent === true || evidenceSuggestsCurrentRegistration(currentEmp.evidenceNote);
+		const firmScope = formatFinraScopeLabel(currentEmp.firmFinraScope);
+		const firmInactive = Boolean(firmScope && scopeLooksInactive(firmScope));
+		const secEvidence =
+			Boolean(empFirmSecNumber) || currentEmp.iaOnly === true || meta.hasSecData === true || Boolean(iaSecNumber);
+
+		if (personCurrent && firmInactive && secEvidence) {
+			iaScope = 'ACTIVE';
+		} else if (personCurrent && firmScope && !firmInactive) {
+			bcScope = firmScope;
+		} else if (personCurrent) {
+			bcScope = 'ACTIVE';
+		} else if (firmScope) {
+			bcScope = firmScope;
+		}
+	}
 
 	const tags: FinraCrdHeaderTag[] = [];
-	// FIRM / INDIVIDUAL entity chips omitted — type badge above the name already says Person/Firm.
 	tags.push({
 		kind: 'crd',
 		label: `CRD ${opts.crd}`,
 		className: 'p-crd-tag p-crd-tag--sky',
 	});
 
-	// Target chrome (U.S. Bancorp Advisors / Timothy Register): FINRA: ACTIVE|INACTIVE|
-	// TERMINATED|BARRED + SEC: … Never invent ACTIVE. Bare FINRA presence only for CRD
-	// stubs with no BC scope and no IA scope yet (IA-only firms show SEC: … alone).
+	// FINRA: ACTIVE|INACTIVE|TERMINATED|… — never invent ACTIVE without meta/employment signal.
 	const firmStatusChip = opts.profileType === 'firm' ? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus) : bcScope;
 	if (firmStatusChip) {
 		const inactive = scopeLooksInactive(firmStatusChip);
@@ -1268,7 +1347,7 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 		});
 	}
 
-	// SEC chip only for real IA scopes (ACTIVE / INACTIVE / EXPANDED) — omit NOT IN SCOPE.
+	// SEC IA scope chip when AdviserInfo registration is known.
 	if (iaScope && iaScope !== 'NOT IN SCOPE') {
 		const inactive = scopeLooksInactive(iaScope);
 		tags.push({
@@ -1277,19 +1356,60 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 			inactive,
 			className: inactive ? 'p-crd-tag p-crd-tag--rose' : 'p-crd-tag p-crd-tag--emerald',
 		});
-	} else if (meta.iaSecNumber != null && String(meta.iaSecNumber).trim()) {
-		// Require an IA SEC file number — hasSecData alone is too noisy (BD firms often
-		// set regulator=SEC without an AdviserInfo registration).
+	} else if (iaSecNumber) {
+		tags.push({
+			kind: 'role',
+			label: `SEC IA ${iaSecNumber}`,
+			title: 'SEC Investment Adviser file number on file',
+			className: 'p-crd-tag p-crd-tag--emerald',
+		});
+	} else if (effectiveBdSec) {
+		// Broker-dealer SEC file (common on dual-registered FINRA/SEC firm merges).
+		tags.push({
+			kind: 'role',
+			label: `SEC BD ${effectiveBdSec}`,
+			title: 'SEC Broker-Dealer file number on file',
+			className: 'p-crd-tag p-crd-tag--emerald',
+		});
+	} else if (meta.hasSecData === true) {
 		tags.push({
 			kind: 'role',
 			label: 'SEC',
-			title: 'SEC IA data on file — AdviserInfo scope not synced yet',
+			title: 'SEC data on file — scope / file number not synced yet',
 			className: 'p-crd-tag p-crd-tag--emerald',
 		});
 	}
 
-	// CRD-only stub (no BC/status chip, no IA scope/presence): emerald FINRA presence.
-	if (!firmStatusChip && !(iaScope && iaScope !== 'NOT IN SCOPE') && !(meta.iaSecNumber != null && String(meta.iaSecNumber).trim())) {
+	// BD / IA role chips — show when that registration family is evidenced.
+	const hasBd =
+		Boolean(firmStatusChip) ||
+		Boolean(effectiveBdSec) ||
+		Boolean(formatFinraScopeLabel(meta.finraBcScope)) ||
+		(opts.profileType === 'firm' && meta.hasFinraData === true);
+	const hasIa =
+		Boolean(iaScope && iaScope !== 'NOT IN SCOPE') ||
+		Boolean(iaSecNumber) ||
+		currentEmp?.iaOnly === true ||
+		String(meta.iaDisclosureFlag || '').toUpperCase() === 'Y';
+	if (hasBd) {
+		tags.push({
+			kind: 'role',
+			label: 'BD',
+			title: 'Broker-Dealer registration / FINRA BrokerCheck family',
+			className: 'p-crd-tag p-crd-tag--sky',
+		});
+	}
+	if (hasIa) {
+		tags.push({
+			kind: 'role',
+			label: 'IA',
+			title: 'Investment Adviser registration / SEC AdviserInfo family',
+			className: 'p-crd-tag p-crd-tag--emerald',
+		});
+	}
+
+	// Last resort presence chip when CRD exists but no scope/file/role evidence yet.
+	if (!firmStatusChip && !iaScope && !iaSecNumber && !effectiveBdSec && meta.hasSecData !== true) {
 		tags.push({
 			kind: 'role',
 			label: 'FINRA',
@@ -1306,6 +1426,30 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 			{ label: 'Size', value: String(meta.finraFirmSize || '').trim() },
 		].filter((f) => f.value !== '');
 		for (const fact of facts) {
+			tags.push({
+				kind: 'fact',
+				label: fact.label,
+				value: fact.value,
+				className: 'p-crd-tag p-crd-tag--fact',
+			});
+		}
+	}
+
+	if (opts.profileType === 'person' && currentEmp) {
+		const branch = String(currentEmp.location || '').trim();
+		const firmCrd = String(currentEmp.firmCrd || '').trim();
+		const role = String(currentEmp.role || '').trim();
+		const personFacts: Array<{ label: string; value: string }> = [];
+		if (role) personFacts.push({ label: 'Role', value: role });
+		if (firmCrd && firmCrd !== opts.crd) personFacts.push({ label: 'Firm CRD', value: firmCrd });
+		if (empFirmSecNumber) {
+			personFacts.push({
+				label: currentEmp.iaOnly ? 'Firm SEC IA' : 'Firm SEC BD',
+				value: empFirmSecNumber,
+			});
+		}
+		if (branch) personFacts.push({ label: 'Branch', value: branch });
+		for (const fact of personFacts) {
 			tags.push({
 				kind: 'fact',
 				label: fact.label,
@@ -10023,7 +10167,7 @@ export default function ProfilesClient({
 													if (hasCrd) {
 														bits.push({
 															key: 'crd',
-															node: <span className='p-sidebar__crd'>CRD {rowCrd}</span>,
+															node: <span className='p-sidebar__crd'>{`CRD:${rowCrd}`}</span>,
 														});
 													}
 													if (hasEventDate) {
@@ -10254,6 +10398,8 @@ export default function ProfilesClient({
 																profileType: detail.profile.profileType,
 																crd: headerCrd,
 																metadata: meta,
+																employment: detail.employmentHistory,
+																identifiers: detail.identifiers,
 															})
 														:	[];
 													const historicSourceTags =
@@ -10271,11 +10417,11 @@ export default function ProfilesClient({
 																<div className='p-detail-head__crd-row'>
 																	{crdHeaderTags.map((tag, idx) =>
 																		tag.kind === 'fact' ?
-																			<span key={`${tag.label}-${idx}`} className={tag.className}>
-																				<span className='p-detail-head__crd-label'>{tag.label}</span>
+																			<span key={`${tag.label}-${idx}`} className={tag.className} title={tag.title}>
+																				<span className='p-detail-head__crd-label'>{tag.label}</span>{' '}
 																				<span>{tag.value}</span>
 																			</span>
-																		:	<span key={`${tag.kind}-${tag.label}-${idx}`} className={tag.className} title={'title' in tag ? tag.title : undefined}>
+																		:	<span key={`${tag.kind}-${tag.label}-${idx}`} className={tag.className} title={tag.title}>
 																				{tag.label}
 																			</span>,
 																	)}
@@ -10357,7 +10503,7 @@ export default function ProfilesClient({
 																				</option>
 																			))}
 																	</select>
-																	<span className='p-detail-head__flags-hint'>Automatic flags use established addresses (geo / state / country) and strong country evidence; up to 8 flags.</span>
+																	<span className='p-detail-head__flags-hint'>Automatic flags use addresses (including plain City, Country text) and strong country evidence; up to 8 flags.</span>
 																</div>
 															:	null}
 															{historicSourceTags.length > 0 ?

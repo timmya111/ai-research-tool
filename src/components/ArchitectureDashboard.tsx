@@ -48,6 +48,7 @@ type DashboardPayload = {
 		preferredReason: string[];
 		preferredRouter: string[];
 		preferredFactcheck: string[];
+		preferredVisionOcr?: string[];
 		installed: string[];
 		ollamaOk: boolean;
 		ollamaError: string | null;
@@ -107,6 +108,14 @@ type DashboardPayload = {
 		sidecars: {
 			kiwix: { origin: string; ok: boolean; ms: number; error?: string };
 			searxng: { origin: string; ok: boolean; ms: number; error?: string };
+			comfyui?: { origin: string; ok: boolean; ms: number; error?: string };
+			redis?: {
+				ok: boolean;
+				enabled: boolean;
+				url: string;
+				ms: number;
+				error?: string;
+			};
 			nbi?: {
 				ok: boolean;
 				dir: string;
@@ -342,6 +351,11 @@ export default function ArchitectureDashboard() {
 											</p>
 											<p className='dashboard-card__line--mt-muted'>
 												embed <code className='dashboard-code-sm'>{String(knowledge.embedModel || '—')}</code>
+												{knowledge.embedModelInstalled === false ?
+													' · missing (ollama pull)'
+												: knowledge.embedModelInstalled === true ?
+													' · installed'
+												:	''}
 												{knowledge.needsReindex ? ' · needs reindex' : ''}
 											</p>
 										</>
@@ -396,6 +410,35 @@ export default function ArchitectureDashboard() {
 										{data.live.sidecars.searxng.error ?
 											<span className='dashboard-card__line--muted'> · {data.live.sidecars.searxng.error}</span>
 										:	null}
+									</p>
+									<p className='dashboard-card__sidecar dashboard-card__sidecar--mt'>
+										<StatusDot
+											ok={
+												data.live.sidecars.redis?.enabled === false ? null
+												: data.live.sidecars.redis ? data.live.sidecars.redis.ok
+												: false
+											}
+										/>
+										Redis{' '}
+										{data.live.sidecars.redis?.enabled === false ?
+											'off'
+										: data.live.sidecars.redis?.ok ?
+											`${data.live.sidecars.redis.ms}ms`
+										:	`down${data.live.sidecars.redis?.error ? ` · ${data.live.sidecars.redis.error}` : ''}`}
+									</p>
+									<p className='dashboard-card__sidecar dashboard-card__sidecar--mt'>
+										<StatusDot
+											ok={
+												!data.live.sidecars.comfyui ? false
+												: !data.live.sidecars.comfyui.ok ? false
+												: data.live.sidecars.comfyui.ms > 800 ? null
+												: true
+											}
+										/>
+										ComfyUI{' '}
+										{data.live.sidecars.comfyui?.ok ?
+											`${data.live.sidecars.comfyui.ms}ms`
+										:	`down${data.live.sidecars.comfyui?.error ? ` · ${data.live.sidecars.comfyui.error}` : ''}`}
 									</p>
 									<p className='dashboard-card__sidecar dashboard-card__sidecar--mt'>
 										<StatusDot ok={data.live.sidecars.nbi?.ok ?? false} />
@@ -611,13 +654,14 @@ export default function ArchitectureDashboard() {
 										['Tools', data.models.preferredTools],
 										['Reason', data.models.preferredReason],
 										['Router', data.models.preferredRouter],
+										['Vision / OCR', data.models.preferredVisionOcr || []],
 										['Fact-check', data.models.preferredFactcheck],
 									] as const
 								).map(([label, list]) => (
 									<div key={label} className='dashboard-model-group'>
 										<div className='dashboard-model-label'>{label}</div>
 										<p className='dashboard-model-list'>
-											{list.join(' · ')}
+											{list.length ? list.join(' · ') : '—'}
 										</p>
 									</div>
 								))}

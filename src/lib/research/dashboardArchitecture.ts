@@ -25,10 +25,11 @@ export const ARCHITECTURE_ASCII = `
 ┌──────────────────────────────────────────────────────────────────────────┐
 │                         AI Research Tool (:3333)                         │
 │  Next.js App Router  ·  local-only guard  ·  PWA shell (sw.js)           │
+│  / → /profiles   ·   /chat · /dashboard                                  │
 └───────────────┬──────────────────────────────┬───────────────────────────┘
                 │                              │
         ┌───────▼────────┐            ┌────────▼─────────┐
-        │  /  Research   │            │  /profiles       │
+        │  /chat         │            │  /profiles       │
         │  Chat UI       │            │  Entity Profiles │
         │  ResearchClient│            │  ProfilesClient  │
         └───────┬────────┘            └────────┬─────────┘
@@ -41,11 +42,11 @@ export const ARCHITECTURE_ASCII = `
         └───────┬──────────────────────┬──────────────────┘
                 │                      │
      ┌──────────▼──────────┐  ┌────────▼────────────────────────────┐
-     │  Ollama :11434      │  │  Local data                         │
-     │  chat / tools /     │  │  .data/profiles/profiles.sqlite     │
-     │  embed / vision OCR │  │  .data/knowledge/*.sqlite           │
-     └─────────────────────┘  │  .data/* corpora + Redis FINRA opt  │
-                              │  Kiwix :8765 · SearXNG :8888        │
+     │  Ollama :11434      │  │  Local data (.data/)                │
+     │  chat / tools /     │  │  profiles.sqlite · knowledge.sqlite │
+     │  embed / vision OCR │  │  corpora + Redis FINRA (:6379)      │
+     └─────────────────────┘  │  Kiwix :8765 · SearXNG :8888        │
+                              │  ComfyUI :8188 (generate_image)     │
                               └─────────────────────────────────────┘
 
 Chat ask path (default single-worker):
@@ -148,7 +149,7 @@ export const PIPELINE_STEPS: PipelineStep[] = [
 		id: 'pwa',
 		lane: 'infra',
 		title: 'PWA service worker',
-		detail: 'Shell/icons cache; data/API GET cache OFF (art-sw-v11); chat/enrich never cached.',
+		detail: 'Shell/icons cache; data/API GET cache OFF (art-sw-v13); chat/enrich never cached.',
 		codePath: 'public/sw.js · PwaClient.tsx',
 	},
 ];
@@ -204,10 +205,29 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 		ollamaSensitive: true,
 	},
 	{
+		env: 'RESEARCH_OCR_MODEL',
+		defaultValue: 'qwen3-vl:8b,glm-ocr:latest',
+		summary: 'Vision / OCR model preference (comma list)',
+		affects: 'Attachment OCR, deeds/scans via ollamaVision',
+		ollamaSensitive: true,
+	},
+	{
 		env: 'RESEARCH_RAG_AUTO',
 		defaultValue: '0 (UI can force on)',
 		summary: 'Server default auto-retrieve when client omits flag',
 		affects: 'Every ask embeds + SQLite search',
+	},
+	{
+		env: 'RESEARCH_OPEN_FETCH',
+		defaultValue: '0',
+		summary: 'Allow open URL fetch tool / ingest paths',
+		affects: 'fetch_url and related open-web ingest',
+	},
+	{
+		env: 'RESEARCH_KNOWLEDGE_REMOTE',
+		defaultValue: '0',
+		summary: 'Expose knowledge status detail off-loopback',
+		affects: 'LAN dashboard knowledge/profile counts',
 	},
 	{
 		env: 'RESEARCH_RAG_TOP_K',
@@ -237,9 +257,9 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 	},
 	{
 		env: 'RESEARCH_DATA_DIR',
-		defaultValue: '.data/knowledge (derived)',
-		summary: 'Knowledge / data root override',
-		affects: 'SQLite paths and corpora roots',
+		defaultValue: '.data/knowledge (cwd-relative)',
+		summary: 'Knowledge directory (not the whole .data tree)',
+		affects: 'knowledge.sqlite path; corpora use sibling dirs under .data/',
 	},
 	{
 		env: 'KIWIX_SERVE_ORIGIN',
@@ -252,6 +272,12 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 		defaultValue: 'http://127.0.0.1:8888',
 		summary: 'Local SearXNG for web_search',
 		affects: 'Live web Q&A path',
+	},
+	{
+		env: 'COMFYUI_ORIGIN',
+		defaultValue: 'http://127.0.0.1:8188',
+		summary: 'ComfyUI image generation sidecar',
+		affects: 'generate_image tool',
 	},
 	{
 		env: 'FINRA_REDIS / FINRA_REDIS_URL',

@@ -35,19 +35,24 @@ async function buildKnowledgeStatus(
 	}
 
 	try {
+		const { knowledgeCounts } = await import('@/lib/research/knowledge/documents');
+		const { getKnowledgeDb } = await import('@/lib/research/knowledge/db');
+		const { getSchemaMeta, needsReindex } = await import('@/lib/research/knowledge/schema');
+		const counts = knowledgeCounts();
+		const db = getKnowledgeDb();
+		const meta = getSchemaMeta(db);
 		return {
 			ok: true,
 			restricted: false as const,
 			path: getKnowledgeDir(),
-			documentCount: 0,
-			chunkCount: 0,
-			projectCount: 0,
+			documentCount: counts.documentCount,
+			chunkCount: counts.chunkCount,
+			projectCount: counts.projectCount,
 			embedModel,
 			embedModelInstalled,
-			embedDims: EXPECTED_EMBED_DIMS,
-			needsReindex: false,
+			embedDims: meta.embedDims ?? EXPECTED_EMBED_DIMS,
+			needsReindex: needsReindex(db),
 			error: null as string | null,
-			deferred: true,
 		};
 	} catch (error: unknown) {
 		const message = error instanceof Error ? error.message : String(error);

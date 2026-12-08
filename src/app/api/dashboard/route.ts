@@ -6,8 +6,11 @@ import {
 	SURFACE_LINKS,
 } from '@/lib/research/dashboardArchitecture';
 import { rejectUnlessLocalResearch } from '@/lib/research/guard';
+import { getKnowledgeDb } from '@/lib/research/knowledge/db';
+import { knowledgeCounts } from '@/lib/research/knowledge/documents';
 import { canExposeKnowledgeStatusDetail } from '@/lib/research/knowledge/guard';
 import { getKnowledgeDir } from '@/lib/research/knowledge/paths';
+import { getSchemaMeta, needsReindex } from '@/lib/research/knowledge/schema';
 import { DEFAULT_EMBED_MODEL, EXPECTED_EMBED_DIMS } from '@/lib/research/knowledge/types';
 import { getOllamaActivitySnapshot } from '@/lib/research/ollamaActivity';
 import {
@@ -24,6 +27,7 @@ import {
 	PREFERRED_VISION_OCR_MODELS,
 } from '@/lib/research/ollama';
 import { heavyReasonEnabled, plannerEnabled } from '@/lib/research/orchestrator';
+import { getFinraRedis, isFinraRedisEnabled } from '@/lib/research/finraRedis';
 import { getNbiCorpusStatus, getNidCorpusStatus } from '@/lib/research/profiles/paths';
 import { getProfileStats } from '@/lib/research/profiles/store';
 import { RESEARCH_TOOL_DEFINITIONS } from '@/lib/research/tools';
@@ -71,10 +75,25 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 				configured: envRaw('RESEARCH_EMBED_MODEL'),
 				effective: envRaw('RESEARCH_EMBED_MODEL') || DEFAULT_EMBED_MODEL,
 			};
+		case 'RESEARCH_OCR_MODEL':
+			return {
+				configured: envRaw('RESEARCH_OCR_MODEL'),
+				effective: envRaw('RESEARCH_OCR_MODEL') || 'qwen3-vl:8b,glm-ocr:latest',
+			};
 		case 'RESEARCH_RAG_AUTO':
 			return {
 				configured: envRaw('RESEARCH_RAG_AUTO'),
 				effective: envRaw('RESEARCH_RAG_AUTO') || '0',
+			};
+		case 'RESEARCH_OPEN_FETCH':
+			return {
+				configured: envRaw('RESEARCH_OPEN_FETCH'),
+				effective: envRaw('RESEARCH_OPEN_FETCH') || '0',
+			};
+		case 'RESEARCH_KNOWLEDGE_REMOTE':
+			return {
+				configured: envRaw('RESEARCH_KNOWLEDGE_REMOTE'),
+				effective: envRaw('RESEARCH_KNOWLEDGE_REMOTE') || '0',
 			};
 		case 'RESEARCH_RAG_TOP_K':
 			return {
@@ -115,6 +134,11 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 				configured: envRaw('SEARXNG_ORIGIN'),
 				effective: envRaw('SEARXNG_ORIGIN') || 'http://127.0.0.1:8888',
 			};
+		case 'COMFYUI_ORIGIN':
+			return {
+				configured: envRaw('COMFYUI_ORIGIN'),
+				effective: envRaw('COMFYUI_ORIGIN') || 'http://127.0.0.1:8188',
+			};
 		case 'FINRA_REDIS / FINRA_REDIS_URL': {
 			const disabled = envRaw('FINRA_REDIS_DISABLED') === '1';
 			const flag = envRaw('FINRA_REDIS') || envRaw('FINRA_REDIS_ENABLED');
@@ -122,7 +146,8 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 			const on = !disabled && (flag == null || flag === '1' || flag.toLowerCase() === 'true');
 			return {
 				configured: flag || envRaw('FINRA_REDIS_URL') || envRaw('REDIS_URL'),
-				effective: on ? `on · ${url}` : 'off',
+				// Live ping is merged in GET after probeRedis().
+				effective: on ? `configured on · ${url}` : 'off',
 			};
 		}
 		case 'NEXT_PUBLIC_FINRA_APP_ORIGIN':
@@ -161,6 +186,50 @@ async function probeUrl(url: string, timeoutMs = 2500): Promise<{ ok: boolean; m
 	}
 }
 
+async function probeRedis(): Promise<{
+	ok: boolean;
+	enabled: boolean;
+	url: string;
+	ms: number;
+	error?: string;
+}> {
+	const url = envRaw('FINRA_REDIS_URL') || envRaw('REDIS_URL') || 'redis://127.0.0.1:6379';
+	const enabled = isFinraRedisEnabled();
+	if (!enabled) {
+		return { ok: false, enabled: false, url, ms: 0, error: 'disabled by env' };
+	}
+	const started = Date.now();
+	const client = getFinraRedis();
+	if (!client) {
+		return { ok: false, enabled: true, url, ms: Date.now() - started, error: 'client unavailable' };
+	}
+	try {
+		if (client.status !== 'ready') await client.connect().catch(() => undefined);
+		const pong = await Promise.race([
+			client.ping(),
+			new Promise<string>((_, reject) => {
+				setTimeout(() => reject(new Error('ping timeout')), 2500);
+			}),
+		]);
+		const ok = String(pong).toUpperCase() === 'PONG';
+		return {
+			ok,
+			enabled: true,
+			url,
+			ms: Date.now() - started,
+			error: ok ? undefined : `unexpected reply: ${String(pong)}`,
+		};
+	} catch (err: unknown) {
+		return {
+			ok: false,
+			enabled: true,
+			url,
+			ms: Date.now() - started,
+			error: err instanceof Error ? err.message : String(err),
+		};
+	}
+}
+
 export async function GET(request: Request) {
 	const blocked = rejectUnlessLocalResearch(request);
 	if (blocked) return blocked;
@@ -169,25 +238,34 @@ export async function GET(request: Request) {
 	const [tags, activity] = await Promise.all([ollamaTags(baseUrl), getOllamaActivitySnapshot()]);
 
 	const detailOk = canExposeKnowledgeStatusDetail(request);
+	const embedModel = envRaw('RESEARCH_EMBED_MODEL') || DEFAULT_EMBED_MODEL;
+	const embedModelInstalled = tags.ok
+		? tags.models.some((m) => m === embedModel || m.startsWith(`${embedModel}:`))
+		: false;
 	let knowledge: Record<string, unknown> = { ok: true, restricted: true };
 	if (detailOk) {
 		try {
+			const counts = knowledgeCounts();
+			const db = getKnowledgeDb();
+			const meta = getSchemaMeta(db);
 			knowledge = {
 				ok: true,
 				restricted: false,
 				path: getKnowledgeDir(),
-				documentCount: null,
-				chunkCount: null,
-				projectCount: null,
-				embedModel: envRaw('RESEARCH_EMBED_MODEL') || DEFAULT_EMBED_MODEL,
-				embedDims: EXPECTED_EMBED_DIMS,
-				needsReindex: false,
-				deferred: true,
+				documentCount: counts.documentCount,
+				chunkCount: counts.chunkCount,
+				projectCount: counts.projectCount,
+				embedModel,
+				embedModelInstalled,
+				embedDims: meta.embedDims ?? EXPECTED_EMBED_DIMS,
+				needsReindex: needsReindex(db),
 			};
 		} catch (error: unknown) {
 			knowledge = {
 				ok: false,
 				restricted: false,
+				embedModel,
+				embedModelInstalled,
 				error: error instanceof Error ? error.message : String(error),
 			};
 		}
@@ -216,19 +294,34 @@ export async function GET(request: Request) {
 		}
 	}
 
-	const knobs = CONFIG_KNOBS.map((k) => {
-		const resolved = resolveKnobValue(k.env);
-		return { ...k, ...resolved };
-	});
-
 	const kiwixOrigin =
 		envRaw('KIWIX_SERVE_ORIGIN') || envRaw('RESEARCH_KIWIX_ORIGIN') || 'http://127.0.0.1:8765';
 	const searxOrigin = envRaw('SEARXNG_ORIGIN') || 'http://127.0.0.1:8888';
+	const comfyOrigin = envRaw('COMFYUI_ORIGIN') || 'http://127.0.0.1:8188';
 
-	const [kiwix, searxng] = await Promise.all([
+	const [kiwix, searxng, comfyui, redis] = await Promise.all([
 		probeUrl(`${kiwixOrigin.replace(/\/$/, '')}/`),
 		probeUrl(`${searxOrigin.replace(/\/$/, '')}/`),
+		probeUrl(`${comfyOrigin.replace(/\/$/, '')}/`),
+		probeRedis(),
 	]);
+
+	const knobs = CONFIG_KNOBS.map((k) => {
+		const resolved = resolveKnobValue(k.env);
+		if (k.env === 'FINRA_REDIS / FINRA_REDIS_URL') {
+			if (!redis.enabled) {
+				return { ...k, ...resolved, effective: 'off' };
+			}
+			return {
+				...k,
+				...resolved,
+				effective: redis.ok
+					? `up · ${redis.url} · ${redis.ms}ms`
+					: `configured · down · ${redis.url}${redis.error ? ` · ${redis.error}` : ''}`,
+			};
+		}
+		return { ...k, ...resolved };
+	});
 
 	const toolNames = RESEARCH_TOOL_DEFINITIONS.map((d) => d.function.name);
 
@@ -270,6 +363,8 @@ export async function GET(request: Request) {
 				sidecars: {
 					kiwix: { origin: kiwixOrigin, ...kiwix },
 					searxng: { origin: searxOrigin, ...searxng },
+					comfyui: { origin: comfyOrigin, ...comfyui },
+					redis,
 					nbi: getNbiCorpusStatus(),
 					nid: getNidCorpusStatus(),
 				},

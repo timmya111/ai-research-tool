@@ -2975,10 +2975,25 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	}
 
 	if (q) {
-		const fts = buildSafeFtsQuery(q);
-		const normQ = normalizeText(q);
-		const compactQ = q.toLowerCase().replace(/\s+/g, '');
-		if (fts && normQ) {
+		// Sidebar shows `CRD:4690768` — accept that typed form (and CRD# / CRD 4690768) as a CRD lookup.
+		const crdPrefixed = q.match(/^\s*crd\s*[#:：]?\s*(\d{1,10})\s*$/i);
+		const searchQ = crdPrefixed ? crdPrefixed[1] : q;
+		const fts = crdPrefixed ? null : buildSafeFtsQuery(searchQ);
+		const normQ = normalizeText(searchQ);
+		const compactQ = searchQ.toLowerCase().replace(/\s+/g, '');
+		if (crdPrefixed && compactQ) {
+			where.push(
+				`p.rowid IN (
+           SELECT p3.rowid FROM profile_identifiers pi
+           JOIN profiles p3 ON p3.id = pi.profile_id
+           WHERE lower(pi.scheme) = 'finra_crd' AND pi.normalized_value = ?
+           UNION
+           SELECT p4.rowid FROM profiles p4
+           WHERE CAST(json_extract(p4.metadata_json, '$.finraCrd') AS TEXT) = ?
+         )`,
+			);
+			params.push(compactQ, compactQ);
+		} else if (fts && normQ) {
 			const unionParts: string[] = [`SELECT rowid FROM profiles_fts WHERE profiles_fts MATCH ?`];
 			const unionParams: string[] = [fts];
 			unionParts.push(
@@ -3060,10 +3075,26 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	if (q) {
 		// Closest name matches first (exact → prefix → contains). Prefer primary name over
 		// alias; among prefix/contains hits, shorter names rank closer. Recency is secondary.
-		const normQ = normalizeText(q);
+		// CRD:###### searches rank exact finra_crd / metadata.finraCrd hits first.
+		const crdPrefixed = q.match(/^\s*crd\s*[#:：]?\s*(\d{1,10})\s*$/i);
+		const searchQ = crdPrefixed ? crdPrefixed[1] : q;
+		const normQ = normalizeText(searchQ);
 		const like = `%${normQ}%`;
 		const prefix = `${normQ}%`;
-		orderSql = `CASE
+		const compactIdent = searchQ.toLowerCase().replace(/\s+/g, '');
+		if (crdPrefixed && compactIdent) {
+			orderSql = `CASE
+             WHEN EXISTS (
+               SELECT 1 FROM profile_identifiers pi
+               WHERE pi.profile_id = p.id AND lower(pi.scheme) = 'finra_crd' AND pi.normalized_value = ?
+             ) THEN 0
+             WHEN CAST(json_extract(p.metadata_json, '$.finraCrd') AS TEXT) = ? THEN 1
+             ELSE 8
+           END ASC,
+           p.name ASC`;
+			orderParams.push(compactIdent, compactIdent);
+		} else {
+			orderSql = `CASE
              WHEN p.normalized_name = ? THEN 0
              WHEN EXISTS (
                SELECT 1 FROM profile_aliases pa
@@ -3088,16 +3119,17 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
            END ASC,
            length(p.normalized_name) ASC,
            p.name ASC`;
-		orderParams.push(
-			normQ,
-			normQ,
-			prefix,
-			prefix,
-			like,
-			like,
-			like,
-			`%${q.toLowerCase().replace(/\s+/g, '')}%`,
-		);
+			orderParams.push(
+				normQ,
+				normQ,
+				prefix,
+				prefix,
+				like,
+				like,
+				like,
+				`%${compactIdent}%`,
+			);
+		}
 	} else if (
 		filter.profileType === 'historic_event' ||
 		filter.profileType === 'narratives'
@@ -4914,21 +4946,62 @@ export function getProfileStats(opts?: { fresh?: boolean }): ProfileStats {
 		confirmed: 0,
 		dismissed: 0,
 	};
+	const alignStatusRows = db
+		.prepare('SELECT status, COUNT(*) AS c FROM alignment_candidates GROUP BY status')
+		.all() as Array<{ status: string; c: number }>;
+	let totalAlignments = 0;
+	for (const r of alignStatusRows) {
+		const status = r.status as AlignmentStatus;
+		const c = Number(r.c || 0);
+		totalAlignments += c;
+		if (status in alignmentsByStatus) alignmentsByStatus[status] = c;
+	}
+
 	const alignmentsByKind: Record<string, number> = {};
-	const corpora: Array<{ corpus: string; records: number }> = [];
+	const alignKindRows = db
+		.prepare(
+			`SELECT COALESCE(alignment_kind, '') AS kind, COUNT(*) AS c
+       FROM alignment_candidates
+       GROUP BY COALESCE(alignment_kind, '')
+       ORDER BY c DESC
+       LIMIT 24`,
+		)
+		.all() as Array<{ kind: string; c: number }>;
+	for (const r of alignKindRows) {
+		const kind = String(r.kind || '').trim() || '(none)';
+		alignmentsByKind[kind] = Number(r.c || 0);
+	}
+
+	const corpora = (
+		db
+			.prepare(
+				`SELECT COALESCE(corpus, '') AS corpus, COUNT(*) AS records
+         FROM source_records
+         GROUP BY COALESCE(corpus, '')
+         ORDER BY records DESC
+         LIMIT 24`,
+			)
+			.all() as Array<{ corpus: string; records: number }>
+	).map((r) => ({
+		corpus: String(r.corpus || '').trim() || '(none)',
+		records: Number(r.records || 0),
+	}));
 
 	const softJournalismCount = 0;
+
+	const countTable = (sql: string): number =>
+		Number((db.prepare(sql).get() as { c?: number } | undefined)?.c || 0);
 
 	const stats: ProfileStats = {
 		totalProfiles,
 		byType,
-		totalAliases: 0,
-		totalIdentifiers: 0,
-		totalLocations: 0,
-		totalSourceRecords: 0,
-		totalTimelineEntries: 0,
-		totalLinks: 0,
-		totalAlignments: 0,
+		totalAliases: countTable('SELECT COUNT(*) AS c FROM profile_aliases'),
+		totalIdentifiers: countTable('SELECT COUNT(*) AS c FROM profile_identifiers'),
+		totalLocations: countTable('SELECT COUNT(*) AS c FROM profile_locations'),
+		totalSourceRecords: countTable('SELECT COUNT(*) AS c FROM source_records'),
+		totalTimelineEntries: countTable('SELECT COUNT(*) AS c FROM timeline_entries'),
+		totalLinks: countTable('SELECT COUNT(*) AS c FROM profile_links'),
+		totalAlignments,
 		alignmentsByStatus,
 		alignmentsByKind,
 		corpora,

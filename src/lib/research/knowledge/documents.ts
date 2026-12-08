@@ -121,8 +121,8 @@ export function knowledgeCounts(): { documentCount: number; chunkCount: number; 
 	}
 	const db = getKnowledgeDb();
 	const documentCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM documents`).get() as { c?: number })?.c || 0);
-	// Skip COUNT(chunks): covering index still walks millions of rows and fills page cache.
-	const chunkCount = 0;
+	// Warm DB COUNT(*) on chunks is ~0.1s; cache 5m so dashboard polls stay cheap.
+	const chunkCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM chunks`).get() as { c?: number })?.c || 0);
 	const projectCount = Number((db.prepare(`SELECT COUNT(*) AS c FROM projects`).get() as { c?: number })?.c || 0);
 	const counts = { documentCount, chunkCount, projectCount };
 	gKnowCounts.__researchKnowledgeCountsCache = { counts, expiresAt: now + KNOWLEDGE_COUNTS_TTL_MS };

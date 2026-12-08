@@ -515,9 +515,8 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 	const isHistoricEvent = input.profileType === 'historic_event';
 
 	// 1. Structured location records establish address-based flags (geoKey / US state / country).
-	// Confirmed is optional for structured fields — any established address with a consistent
-	// country signal counts. Verified basic addresses (e.g. "Cambridge, England") also count
-	// when confirmed, even without a parsed geoKey / country column.
+	// Confirmed is not required — plain address text like "Stockholm, Sweden" or geoKey
+	// `raw:stockholm-sweden` is enough when it resolves to a single country.
 	for (const loc of input.locations || []) {
 		const gk = String(loc.geoKey || '').toLowerCase();
 		const locationCodes = new Set<string>();
@@ -527,7 +526,7 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 			const slug = gk.slice('country:'.length).replace(/-/g, ' ');
 			const mapped = exactNames.get(slug);
 			if (mapped) locationCodes.add(mapped);
-		} else if (/^[a-z]{2}:/.test(gk)) {
+		} else if (/^[a-z]{2}:/.test(gk) && !gk.startsWith('raw:')) {
 			const cc = gk.slice(0, 2);
 			if (validMap.has(cc)) locationCodes.add(cc);
 		}
@@ -540,23 +539,29 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 			if (mapped) locationCodes.add(mapped);
 		}
 
-		// Verified basic "City, Country/region" rows — parse raw/city when structured fields
-		// did not already resolve a single country code. Prefer the trailing segment
+		// Soft "City, Country/region" (and raw:city-country geoKeys) when structured fields
+		// did not already resolve a single country. Prefer the trailing segment
 		// ("Cambridge, England" → England) so city names like Cambridge do not invent a flag.
-		if (locationCodes.size !== 1 && loc.confirmed) {
-			const soft = String(loc.raw || loc.city || '').trim();
+		if (locationCodes.size !== 1) {
+			const softFromRaw = String(loc.raw || loc.city || '').trim();
+			const softFromGeo =
+				gk.startsWith('raw:') ? gk.slice(4).replace(/-/g, ' ').replace(/\s+/g, ' ').trim() : '';
+			const soft = softFromRaw || softFromGeo;
 			if (soft) {
 				const parts = soft
 					.split(/[,;/|·]+/)
 					.map((p) => p.trim())
 					.filter(Boolean);
+				// Also try whitespace-split trailing token for geoKey forms like "stockholm sweden".
+				const spaceParts =
+					parts.length === 1 ? soft.split(/\s+/).map((p) => p.trim()).filter(Boolean) : parts;
 				const softCodes = new Set<string>();
-				if (parts.length > 0) {
-					const trailing = exactNames.get(parts[parts.length - 1].toLowerCase());
+				if (spaceParts.length > 0) {
+					const trailing = exactNames.get(spaceParts[spaceParts.length - 1].toLowerCase());
 					if (trailing) softCodes.add(trailing);
 				}
 				if (softCodes.size !== 1) {
-					for (const part of parts) {
+					for (const part of spaceParts) {
 						const mapped = exactNames.get(part.toLowerCase());
 						if (mapped) softCodes.add(mapped);
 					}
