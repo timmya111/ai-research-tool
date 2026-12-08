@@ -76,6 +76,14 @@ import {
 	type NotableProfileRef,
 } from '@/lib/research/profiles/appendMatchedMilestones';
 import { summaryAlreadyHasTimelinedView } from '@/lib/research/profiles/historicEventTimeline';
+import {
+	buildStrongAnchorDeepenQueries,
+	collectStrongAnchors,
+	contentMatchesStrongAnchors,
+	discoverStrongAnchorsFromText,
+	mergeNewAnchors,
+	type StrongAnchor,
+} from '@/lib/research/profiles/strongIdentityAnchors';
 import type {
 	ProfileDetail,
 	ProfileRelationType,
@@ -439,14 +447,43 @@ async function fetchWikipediaByTitle(title: string, introOnly = false): Promise<
 	};
 }
 
+function profileFinraCrd(detail: ProfileDetail): string | null {
+	const fromIdent = detail.identifiers.find((i) => i.scheme === 'finra_crd')?.value;
+	if (fromIdent) return String(fromIdent).replace(/\D/g, '') || null;
+	const metaCrd = (detail.profile.metadata as { finraCrd?: string | number } | undefined)?.finraCrd;
+	if (metaCrd != null) return String(metaCrd).replace(/\D/g, '') || null;
+	return null;
+}
+
+/** Wikipedia pages for common names must not attach to FINRA CRD people unless the article is clearly about that registrant. */
+function wikipediaCompatibleWithFinraCrd(hit: WikiHit, crd: string | null): boolean {
+	if (!crd) return true;
+	const blob = `${hit.title}\n${hit.url}\n${hit.extract}`.slice(0, 5000);
+	if (blob.includes(crd)) return true;
+	if (/\b(?:FINRA|BrokerCheck|Form U4|registered representative|investment adviser representative)\b/i.test(blob)) {
+		return true;
+	}
+	// Hard reject famous non-finance disambiguators when the profile is a CRD registrant.
+	if (
+		/\b(?:video game|game designer|game developer|film (?:director|producer)|actor|musician|footballer|soccer player|cricketer|politician)\b/i.test(
+			blob,
+		)
+	) {
+		return false;
+	}
+	// Name-only Wikipedia hit with no FINRA/CRD signal → refuse (chris-roberts / Captrust vs Wing Commander case).
+	return false;
+}
+
 async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise<WikiHit | null> {
 	const idCtx = buildProfileIdentityContext(detail);
+	const finraCrd = profileFinraCrd(detail);
 	const existingQid = detail.identifiers.find((i) => i.scheme === 'wikidata')?.value || null;
 	if (existingQid) {
 		const wd = await fetchWikidataClaims(existingQid);
 		if (wd?.enwikiTitle) {
 			const hit = await fetchWikipediaByTitle(wd.enwikiTitle);
-			if (hit) return hit;
+			if (hit && wikipediaCompatibleWithFinraCrd(hit, finraCrd)) return hit;
 		}
 	}
 	const existingWikiUrl = detail.identifiers.find(
@@ -456,8 +493,14 @@ async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise
 		const m = existingWikiUrl.match(/\/wiki\/([^#?]+)/i);
 		if (m) {
 			const hit = await fetchWikipediaByTitle(decodeURIComponent(m[1]!).replace(/_/g, ' '));
-			if (hit) return hit;
+			if (hit && wikipediaCompatibleWithFinraCrd(hit, finraCrd)) return hit;
 		}
+	}
+
+	// FINRA CRD people: do not name-search Wikipedia. Common names (Chris Roberts, Peter Smith, Li Liu)
+	// routinely resolve to unrelated notables and poison employment/timeline graphs.
+	if (finraCrd && detail.profile.profileType === 'person') {
+		return null;
 	}
 
 	const cleanName = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
@@ -472,6 +515,7 @@ async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise
 		if (!title || /^List of /i.test(title)) continue;
 		const art = await fetchWikipediaByTitle(title);
 		if (!art) continue;
+		if (!wikipediaCompatibleWithFinraCrd(art, finraCrd)) continue;
 		const evalRes = evaluateIdentityMatch(idCtx, {
 			candidateName: art.title,
 			candidateIdentifiers: art.qid ? [{ scheme: 'wikidata', value: art.qid }] : [],
@@ -1344,14 +1388,41 @@ async function crawlInternetForProfile(
 			});
 		}
 	} else {
-		queries.push(
-			{ q: `${quoted} ${locHint} history timeline official`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
-			{ q: `${quoted} ${locHint} filetype:pdf OR "annual report" OR "filing" OR "press release"`.replace(/\s+/g, ' ').trim(), preferKind: 'pdf' },
-			{
-				q: `${quoted} ${locHint} ("geojson" OR "arcgis" OR "mapserver" OR "featureserver" OR "dataset" OR "data.gov" OR "registry")`.replace(/\s+/g, ' ').trim(),
-				preferKind: 'data_layer',
-			},
-		);
+		const finraCrd = profileFinraCrd(detail);
+		if (finraCrd && detail.profile.profileType === 'person') {
+			// Always pin common-name FINRA people to their CRD in web search (chris-roberts vs game designer).
+			queries.push(
+				{
+					q: `${quoted} CRD ${finraCrd} FINRA OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `"CRD ${finraCrd}" OR "CRD#${finraCrd}" ${locHint}`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${quoted} CRD ${finraCrd} filetype:pdf OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'pdf',
+				},
+			);
+		} else {
+			queries.push(
+				{ q: `${quoted} ${locHint} history timeline official`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
+				{ q: `${quoted} ${locHint} filetype:pdf OR "annual report" OR "filing" OR "press release"`.replace(/\s+/g, ' ').trim(), preferKind: 'pdf' },
+				{
+					q: `${quoted} ${locHint} ("geojson" OR "arcgis" OR "mapserver" OR "featureserver" OR "dataset" OR "data.gov" OR "registry")`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'data_layer',
+				},
+			);
+		}
+	}
+
+	// Once CIK / ticker / full address / EIN / CRD exist, deepen with ID-keyed queries.
+	let strongAnchors: StrongAnchor[] = collectStrongAnchors(detail);
+	const deepen = buildStrongAnchorDeepenQueries(name, strongAnchors, { locHint, limit: 6 });
+	for (const d of deepen) {
+		if (queries.some((q) => q.q === d.q)) continue;
+		queries.push({ q: d.q, preferKind: d.preferKind });
 	}
 
 	// Relevance guard for US county-deed person profiles: reject unrelated foreign / wrong-state hits
@@ -1370,6 +1441,15 @@ async function crawlInternetForProfile(
 		return Boolean(hasState || hasCounty || (hasTown && hasChoctaw));
 	};
 
+	const hitMatchesIdentity = (url: string, title: string, snippet: string): boolean => {
+		const blob = `${title}\n${url}\n${snippet}`;
+		if (!strongAnchors.length) return true;
+		// BrokerCheck pages are CRD-keyed even when the snippet omits digits.
+		if (/brokercheck\.finra\.org/i.test(url)) return true;
+		if (/sec\.gov\/.*[?&]CIK=/i.test(url) || /edgar.*cik/i.test(url)) return true;
+		return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
+	};
+
 	// Optional `/v1/systemone` decision model triage (no-op when no local decision model is installed).
 	const decisionModel = await findInstalledDecisionModel();
 
@@ -1378,50 +1458,61 @@ async function crawlInternetForProfile(
 	const seenUrl = new Set<string>();
 	let queriesRun = 0;
 
-	for (const item of queries) {
-		queriesRun += 1;
-		const res = await searchWeb({ query: item.q, limit: 5 });
-		if (!res.ok || !res.hits.length) continue;
-		for (const hit of res.hits) {
-			const cleanUrl = hit.url.split('#')[0] || hit.url;
-			if (!cleanUrl || seenUrl.has(cleanUrl)) continue;
-			// Skip Wikipedia (already checked directly) and noisy social walls
-			if (/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|linkedin\.com\/in\/)/i.test(cleanUrl)) {
-				continue;
-			}
-			// Drop obviously irrelevant foreign / off-state results before crawling or keeping snippets
-			if (isPersonWithDeeds && !isRelevantPersonDeedContent(cleanUrl, hit.title || '', hit.snippet || '')) {
-				continue;
-			}
-			if (decisionModel && isPersonWithDeeds) {
-				const triage = await ollamaDecide({
-					model: decisionModel,
-					state: `Target profile: ${name} (${detail.profile.profileType})${locHint ? ` in ${locHint}` : ''}.\nWeb hit title: ${hit.title || ''}\nURL: ${cleanUrl}\nSnippet: ${(hit.snippet || '').slice(0, 400)}`,
-					questions: [
-						{
-							id: 'relevant',
-							type: 'boolean',
-							question: `Is this web result about the target profile "${name}"${locHint ? ` (${locHint})` : ''} rather than an unrelated namesake or generic spam page?`,
-						},
-					],
-				});
-				const prob = triage?.answers[0]?.yesProbability;
-				if (typeof prob === 'number' && prob < 0.35) continue;
-			}
-			seenUrl.add(cleanUrl);
-			if (hit.snippet && hit.snippet.length >= 35 && searchSnippets.length < 10) {
-				searchSnippets.push(`- [${hit.title}](${cleanUrl}): ${hit.snippet.replace(/\s+/g, ' ').trim().slice(0, 320)}`);
-			}
-			const detectedKind: 'website' | 'pdf' | 'data_layer' = PDF_URL_RE.test(cleanUrl)
-				? 'pdf'
-				: DATA_LAYER_URL_RE.test(cleanUrl)
-					? 'data_layer'
-					: item.preferKind === 'data_layer' && /\b(?:gis|geojson|arcgis|dataset|shapefile|map layer|data portal|api)\b/i.test(`${hit.title} ${hit.snippet}`)
+	const ingestSearchHits = async (
+		queryItems: Array<{ q: string; preferKind: 'website' | 'pdf' | 'data_layer' }>,
+	) => {
+		for (const item of queryItems) {
+			queriesRun += 1;
+			const res = await searchWeb({ query: item.q, limit: 5 });
+			if (!res.ok || !res.hits.length) continue;
+			for (const hit of res.hits) {
+				const cleanUrl = hit.url.split('#')[0] || hit.url;
+				if (!cleanUrl || seenUrl.has(cleanUrl)) continue;
+				// Skip Wikipedia (already checked directly) and noisy social walls
+				if (/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|linkedin\.com\/in\/)/i.test(cleanUrl)) {
+					continue;
+				}
+				// Drop name-only hits when strong IDs (CRD/CIK/ticker/address/…) are known.
+				if (!hitMatchesIdentity(cleanUrl, hit.title || '', hit.snippet || '')) {
+					continue;
+				}
+				// Drop obviously irrelevant foreign / off-state results before crawling or keeping snippets
+				if (isPersonWithDeeds && !isRelevantPersonDeedContent(cleanUrl, hit.title || '', hit.snippet || '')) {
+					continue;
+				}
+				if (decisionModel && isPersonWithDeeds) {
+					const triage = await ollamaDecide({
+						model: decisionModel,
+						state: `Target profile: ${name} (${detail.profile.profileType})${locHint ? ` in ${locHint}` : ''}.\nWeb hit title: ${hit.title || ''}\nURL: ${cleanUrl}\nSnippet: ${(hit.snippet || '').slice(0, 400)}`,
+						questions: [
+							{
+								id: 'relevant',
+								type: 'boolean',
+								question: `Is this web result about the target profile "${name}"${locHint ? ` (${locHint})` : ''} rather than an unrelated namesake or generic spam page?`,
+							},
+						],
+					});
+					const prob = triage?.answers[0]?.yesProbability;
+					if (typeof prob === 'number' && prob < 0.35) continue;
+				}
+				seenUrl.add(cleanUrl);
+				if (hit.snippet && hit.snippet.length >= 35 && searchSnippets.length < 10) {
+					searchSnippets.push(`- [${hit.title}](${cleanUrl}): ${hit.snippet.replace(/\s+/g, ' ').trim().slice(0, 320)}`);
+				}
+				const detectedKind: 'website' | 'pdf' | 'data_layer' = PDF_URL_RE.test(cleanUrl)
+					? 'pdf'
+					: DATA_LAYER_URL_RE.test(cleanUrl)
 						? 'data_layer'
-						: 'website';
-			candidateUrls.push({ hit, kind: detectedKind });
+						: item.preferKind === 'data_layer' &&
+							  /\b(?:gis|geojson|arcgis|dataset|shapefile|map layer|data portal|api)\b/i.test(`${hit.title} ${hit.snippet}`)
+							? 'data_layer'
+							: 'website';
+				candidateUrls.push({ hit, kind: detectedKind });
+			}
 		}
-	}
+	};
+
+	await ingestSearchHits(queries);
 
 	// Pick a balanced mix: up to 1 PDF, 1 data layer, and 2 primary websites (total <= MAX_CRAWL_URLS)
 	const picked: Array<{ hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' }> = [];
@@ -1478,7 +1569,15 @@ async function crawlInternetForProfile(
 				.slice(0, 2400);
 			const pageTitle = String(payload.title || item.hit.title || item.hit.url);
 
-			if (combinedExcerpt.length >= 60 && isRelevantPersonDeedContent(item.hit.url, pageTitle, combinedExcerpt)) {
+			const identityOk =
+				!strongAnchors.length ||
+				hitMatchesIdentity(item.hit.url, pageTitle, combinedExcerpt) ||
+				contentMatchesStrongAnchors(combinedExcerpt, strongAnchors, { requirePrimary: true });
+			if (
+				combinedExcerpt.length >= 60 &&
+				identityOk &&
+				isRelevantPersonDeedContent(item.hit.url, pageTitle, combinedExcerpt)
+			) {
 				totalPdfs += pdfCount;
 				if (isDataLayer) totalDataLayers += 1;
 				resources.push({
@@ -1492,6 +1591,7 @@ async function crawlInternetForProfile(
 		} catch {
 			if (
 				item.hit.snippet.length >= 50 &&
+				hitMatchesIdentity(item.hit.url, item.hit.title || '', item.hit.snippet) &&
 				isRelevantPersonDeedContent(item.hit.url, item.hit.title || '', item.hit.snippet)
 			) {
 				resources.push({
@@ -1501,6 +1601,50 @@ async function crawlInternetForProfile(
 					excerpt: item.hit.snippet,
 					pdfsExtracted: 0,
 				});
+			}
+		}
+	}
+
+	// Second pass: if crawl text revealed a new CIK / ticker / full address / EIN, deepen on it.
+	const discoveredFromCrawl = discoverStrongAnchorsFromText(
+		resources.map((r) => `${r.title}\n${r.excerpt}`).join('\n'),
+	);
+	const newlyFound = mergeNewAnchors(strongAnchors, discoveredFromCrawl).filter((a) =>
+		['sec_cik', 'ticker', 'irs_ein', 'street_address', 'bd_sec_file', 'ia_sec_file'].includes(a.kind),
+	);
+	if (newlyFound.length && resources.length < MAX_CRAWL_URLS) {
+		strongAnchors = [...strongAnchors, ...newlyFound];
+		const beforeCandidates = candidateUrls.length;
+		const deepenMore = buildStrongAnchorDeepenQueries(name, newlyFound, { locHint, limit: 4 });
+		await ingestSearchHits(deepenMore.map((d) => ({ q: d.q, preferKind: d.preferKind })));
+		if (candidateUrls.length > beforeCandidates) {
+			const extra = candidateUrls.filter((c) => !picked.includes(c)).slice(0, MAX_CRAWL_URLS - picked.length);
+			for (const item of extra) {
+				picked.push(item);
+				try {
+					const fetched = await runResearchTool('fetch_url', { url: item.hit.url, maxPdfs: 1 });
+					const payload = (fetched.result || {}) as Record<string, unknown>;
+					const bodyText = String(payload.text || payload.body || payload.preview || item.hit.snippet || '')
+						.replace(/\s+/g, ' ')
+						.trim()
+						.slice(0, 2400);
+					const pageTitle = String(payload.title || item.hit.title || item.hit.url);
+					if (
+						bodyText.length >= 60 &&
+						hitMatchesIdentity(item.hit.url, pageTitle, bodyText) &&
+						isRelevantPersonDeedContent(item.hit.url, pageTitle, bodyText)
+					) {
+						resources.push({
+							url: item.hit.url,
+							title: pageTitle,
+							kind: item.kind,
+							excerpt: bodyText,
+							pdfsExtracted: 0,
+						});
+					}
+				} catch {
+					/* non-fatal */
+				}
 			}
 		}
 	}
@@ -2590,9 +2734,13 @@ export async function runAutoProfileResearchPipeline(
 
 		// 3. Stage 2 — External & Local Offline Wikipedia / Wikidata / ProPublica APIs
 		setStep(3, 'Looking up Wikipedia, Wikidata, ProPublica & TX SOS', autoModel);
+		const finraCrdForWiki = profileFinraCrd(detail);
 		let wikiHit = await lookupVerifiedWikipediaForProfile(detail);
 		if (!wikiHit) {
 			try {
+				// Skip open Wikipedia date-resolver name search for FINRA CRD people — same-name
+				// notables (e.g. Chris Roberts the game designer vs CRD #5779828) cause false merges.
+				const allowWikiDateResolve = !(finraCrdForWiki && detail.profile.profileType === 'person');
 				const dateHit = await resolveEntityStartEndDates({
 					name: detail.profile.name,
 					profileType: detail.profile.profileType,
@@ -2600,10 +2748,10 @@ export async function runAutoProfileResearchPipeline(
 					existingQid: detail.identifiers.find((i) => i.scheme === 'wikidata')?.value || null,
 					existingWikiUrl:
 						detail.identifiers.find((i) => i.scheme === 'url' && /wikipedia\.org/i.test(i.value))?.value || null,
-					allowWebLookup: true,
+					allowWebLookup: allowWikiDateResolve,
 				});
 				if (dateHit.wikiTitle && dateHit.wikiExtract) {
-					wikiHit = {
+					const candidate: WikiHit = {
 						title: dateHit.wikiTitle,
 						url: dateHit.wikiUrl || `https://en.wikipedia.org/wiki/${encodeURIComponent(dateHit.wikiTitle.replace(/ /g, '_'))}`,
 						qid: dateHit.qid,
@@ -2611,6 +2759,9 @@ export async function runAutoProfileResearchPipeline(
 						inception: dateHit.startDate,
 						dissolved: dateHit.endDate,
 					};
+					if (wikipediaCompatibleWithFinraCrd(candidate, finraCrdForWiki)) {
+						wikiHit = candidate;
+					}
 				} else if (dateHit.startDate || dateHit.endDate) {
 					if (!detail.profile.startDate && dateHit.startDate) {
 						updateProfileFields(profileId, { startDate: dateHit.startDate });

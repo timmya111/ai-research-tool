@@ -982,14 +982,23 @@
 	color: #a1a1aa;
 }
 
+/* Current profile in Ownership / Group — yellow chip so you can spot “you are here”. */
 .p-tree-box__current {
 	min-width: 0;
 	overflow-wrap: break-word;
-	color: #f0f9ff;
+	color: #ead00e;
+	background: rgba(0, 0, 0, 0.28);
+	border-radius: 2px;
+	padding: 0 0.25em;
+	font-weight: 200;
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
 }
 
 .p-tree-box__current--inactive {
-	color: #f4f4f5;
+	color: #fde68a;
+	background: rgba(250, 204, 21, 0.16);
+	font-weight: 200;
 }
 
 .p-tree-box__years {

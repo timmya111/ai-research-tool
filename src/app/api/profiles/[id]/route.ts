@@ -7,6 +7,7 @@ import {
 import { extractDatesFromProse } from '@/lib/research/profiles/dateResolver';
 import {
 	bdSecNumberForMetadata,
+	extractFinraScopeFactsFromText,
 	extractRegulatoryIdsFromText,
 } from '@/lib/research/profiles/extractRegulatoryIds';
 import {
@@ -172,13 +173,40 @@ export async function PATCH(request: Request, context: Ctx) {
 			}
 		}
 
-		// SEC File numbers live in metadata (bdSecNumber / iaSecNumber); merge before save.
+		// SEC File numbers + FINRA scope chips from dossier prose when visualizer sync is empty
+		// (historic CRDs like Reynolds Securities #712 state TERMINATED + 8-##### in the lead).
+		const prevMeta = existingBeforeUpdate.metadata || {};
 		if (extractedIds) {
-			if (extractedIds.bdSecFiles[0] && metadataPatch.bdSecNumber == null) {
+			if (extractedIds.bdSecFiles[0] && metadataPatch.bdSecNumber == null && !prevMeta.bdSecNumber) {
 				metadataPatch.bdSecNumber = bdSecNumberForMetadata(extractedIds.bdSecFiles[0]);
 			}
-			if (extractedIds.iaSecFiles[0] && metadataPatch.iaSecNumber == null) {
+			if (extractedIds.iaSecFiles[0] && metadataPatch.iaSecNumber == null && !prevMeta.iaSecNumber) {
 				metadataPatch.iaSecNumber = extractedIds.iaSecFiles[0];
+			}
+		}
+		if (summaryForExtract) {
+			const scopeFacts = extractFinraScopeFactsFromText(summaryForExtract);
+			if (scopeFacts.bcScope && metadataPatch.finraBcScope == null && !prevMeta.finraBcScope) {
+				metadataPatch.finraBcScope = scopeFacts.bcScope;
+			}
+			if (scopeFacts.iaScope && metadataPatch.finraIaScope == null && !prevMeta.finraIaScope) {
+				metadataPatch.finraIaScope = scopeFacts.iaScope;
+			}
+			if (scopeFacts.firmStatus && metadataPatch.finraFirmStatus == null && !prevMeta.finraFirmStatus) {
+				metadataPatch.finraFirmStatus = scopeFacts.firmStatus;
+			}
+			if (scopeFacts.firmType && metadataPatch.finraFirmType == null && !prevMeta.finraFirmType) {
+				metadataPatch.finraFirmType = scopeFacts.firmType;
+			}
+			if (scopeFacts.formedState && metadataPatch.finraFormedState == null && !prevMeta.finraFormedState) {
+				metadataPatch.finraFormedState = scopeFacts.formedState;
+			}
+			if (
+				(scopeFacts.bcScope || extractedIds?.bdSecFiles[0]) &&
+				metadataPatch.hasFinraData == null &&
+				prevMeta.hasFinraData == null
+			) {
+				metadataPatch.hasFinraData = true;
 			}
 		}
 		const hasMetadataPatchFinal = Object.keys(metadataPatch).length > 0;

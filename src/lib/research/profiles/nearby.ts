@@ -294,6 +294,24 @@ function formatSuiteLabel(suiteToken: string | null): string | null {
 	return `${kind.charAt(0).toUpperCase() + kind.slice(1)} ${val.toUpperCase()}`;
 }
 
+/**
+ * Same-building / nearby panels only use real street addresses.
+ * City-only rows ("New York, NY") flood candidate queries (22k+ NY rows) and starve
+ * ZIP / building matches for the profile's actual branch address.
+ */
+function isFullStreetAddressLoc(loc: ParsedLocFingerprint): boolean {
+	if (loc.isPoBox) return false;
+	if (loc.buildingFingerprint) return true;
+	if (loc.houseNumber && (loc.streetCanon || loc.streetCoreTokens.length > 0)) return true;
+	const raw = String(loc.raw || '').trim();
+	if (raw.length < 12) return false;
+	const withoutZip = raw.replace(/\b\d{5}(?:-\d{4})?\b/g, ' ');
+	if (!/\d/.test(withoutZip)) return false;
+	return /\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|cir|circle|hwy|highway|pkwy|parkway|pl|place|ter|terrace|trl|trail|broadway|row|m-\d+)\b/i.test(
+		raw,
+	);
+}
+
 export function findNearbyProfilesForProfile(
 	profileId: string,
 	opts?: {
@@ -323,9 +341,12 @@ export function findNearbyProfilesForProfile(
 		confirmed: boolean;
 	}>;
 
-	const srcParsed = srcRows
+	const srcAll = srcRows
 		.map(parseLocationFingerprint)
 		.filter((l) => !isTooGenericLocation(l));
+	// Prefer full street addresses only. City-only employment theaters must not drive nearby.
+	const srcFull = srcAll.filter(isFullStreetAddressLoc);
+	const srcParsed = srcFull.length > 0 ? srcFull : [];
 
 	const connectedIds = new Set<string>();
 	const linkedPeerInfo = new Map<
@@ -420,45 +441,72 @@ export function findNearbyProfilesForProfile(
 		};
 	}
 
-	// Build a fast SQL candidate query covering same city/state, same geo_key, same ZIP, and nearby coords.
-	const whereClauses: string[] = [];
-	const params: Array<string | number> = [profileId];
+	// Build candidate queries from FULL street addresses only.
+	// Prioritize ZIP + house-number matches so a city like New York (20k+ rows) cannot
+	// exhaust LIMIT before same-building peers in Raleigh / Clarkston appear.
+	const tightClauses: string[] = [];
+	const tightParams: Array<string | number> = [];
+	const cityClauses: string[] = [];
+	const cityParams: Array<string | number> = [];
 
 	const seenGeoKeys = new Set<string>();
 	const seenCityState = new Set<string>();
 	const seenZips = new Set<string>();
+	const seenHouse = new Set<string>();
 
 	for (const s of srcParsed) {
-		if (s.geoKey && !/^country:/i.test(s.geoKey) && !seenGeoKeys.has(s.geoKey)) {
+		if (s.zip && !seenZips.has(s.zip)) {
+			seenZips.add(s.zip);
+			tightClauses.push('pl.raw LIKE ?');
+			tightParams.push(`%${s.zip}%`);
+		}
+		if (s.houseNumber && !seenHouse.has(s.houseNumber)) {
+			seenHouse.add(s.houseNumber);
+			tightClauses.push('pl.raw LIKE ?');
+			tightParams.push(`%${s.houseNumber}%`);
+		}
+		if (s.geoKey && /^us:[a-z]{2}:city:/i.test(s.geoKey) && !seenGeoKeys.has(s.geoKey)) {
 			seenGeoKeys.add(s.geoKey);
-			whereClauses.push('pl.geo_key = ?');
-			params.push(s.geoKey);
+			// City geo_key peers that still look like street addresses (digit in raw).
+			cityClauses.push('(pl.geo_key = ? AND pl.raw GLOB \'*[0-9]*\')');
+			cityParams.push(s.geoKey);
 		}
 		if (s.city && s.state) {
 			const csKey = `${s.city.toLowerCase()}|${s.state.toUpperCase()}`;
 			if (!seenCityState.has(csKey)) {
 				seenCityState.add(csKey);
-				whereClauses.push('(lower(pl.city) = ? AND upper(pl.state) = ?)');
-				params.push(s.city.toLowerCase(), s.state.toUpperCase());
+				cityClauses.push('(lower(pl.city) = ? AND upper(pl.state) = ? AND pl.raw GLOB \'*[0-9]*\')');
+				cityParams.push(s.city.toLowerCase(), s.state.toUpperCase());
 			}
 		}
-		if (s.zip && !seenZips.has(s.zip) && !(s.city && s.state)) {
-			seenZips.add(s.zip);
-			whereClauses.push('pl.raw LIKE ?');
-			params.push(`%${s.zip}%`);
-		}
 		if (s.lat != null && s.lon != null) {
-			// ~6 miles bounding box
-			whereClauses.push('(pl.lat BETWEEN ? AND ? AND pl.lon BETWEEN ? AND ?)');
-			params.push(s.lat - 0.09, s.lat + 0.09, s.lon - 0.11, s.lon + 0.11);
+			tightClauses.push('(pl.lat BETWEEN ? AND ? AND pl.lon BETWEEN ? AND ?)');
+			tightParams.push(s.lat - 0.09, s.lat + 0.09, s.lon - 0.11, s.lon + 0.11);
 		}
 	}
 
-	const candidateRows =
-		whereClauses.length > 0
-			? (db
-					.prepare(
-						`SELECT p.id, p.slug, p.name, p.profile_type, p.status, p.summary, p.metadata_json,
+	type CandidateRow = {
+		id: string;
+		slug: string;
+		name: string;
+		profile_type: ProfileType;
+		status: string;
+		summary: string | null;
+		metadata_json: string | null;
+		start_date: string | null;
+		end_date: string | null;
+		raw: string;
+		city: string | null;
+		state: string | null;
+		country: string | null;
+		geo_key: string;
+		lat: number | null;
+		lon: number | null;
+		role: string | null;
+		confirmed: boolean;
+	};
+
+	const candidateSql = `SELECT p.id, p.slug, p.name, p.profile_type, p.status, p.summary, p.metadata_json,
               p.start_date, p.end_date,
               pl.raw, pl.city, pl.state, pl.country, pl.geo_key, pl.lat, pl.lon, pl.role, pl.confirmed
        FROM profile_locations pl
@@ -466,30 +514,35 @@ export function findNearbyProfilesForProfile(
        WHERE p.id != ?
          AND p.status NOT IN ('archived', 'merged')
          AND p.profile_type != 'historic_event'
-         AND (${whereClauses.join(' OR ')})
-       LIMIT 1800`,
-					)
-					.all(...params) as Array<{
-					id: string;
-					slug: string;
-					name: string;
-					profile_type: ProfileType;
-					status: string;
-					summary: string | null;
-					metadata_json: string | null;
-					start_date: string | null;
-					end_date: string | null;
-					raw: string;
-					city: string | null;
-					state: string | null;
-					country: string | null;
-					geo_key: string;
-					lat: number | null;
-					lon: number | null;
-					role: string | null;
-					confirmed: boolean;
-				}>)
-			: [];
+         AND (%CLAUSES%)
+       LIMIT ?`;
+
+	const seenCandidateKeys = new Set<string>();
+	const candidateRows: CandidateRow[] = [];
+	const pushCandidates = (rows: CandidateRow[]) => {
+		for (const row of rows) {
+			const key = `${row.id}|${row.raw}`;
+			if (seenCandidateKeys.has(key)) continue;
+			seenCandidateKeys.add(key);
+			candidateRows.push(row);
+		}
+	};
+
+	if (tightClauses.length > 0) {
+		pushCandidates(
+			db
+				.prepare(candidateSql.replace('%CLAUSES%', tightClauses.join(' OR ')))
+				.all(profileId, ...tightParams, 1600) as CandidateRow[],
+		);
+	}
+	// Fill remaining capacity from same-city street addresses when ZIP/house set is thin.
+	if (cityClauses.length > 0 && candidateRows.length < 900) {
+		pushCandidates(
+			db
+				.prepare(candidateSql.replace('%CLAUSES%', cityClauses.join(' OR ')))
+				.all(profileId, ...cityParams, Math.max(200, 1600 - candidateRows.length)) as CandidateRow[],
+		);
+	}
 
 	// Also pick up any explicit non-dismissed building_colocation alignment peers
 	const buildingAlignedPeerIds = new Set<string>();
@@ -755,15 +808,9 @@ export function findNearbyProfilesForProfile(
 				}
 			}
 
-			// Same city fallback (lower priority than street/ZIP/coords)
-			if (localeMatches && src.city) {
-				const cityLabel = src.state ? `${src.city}, ${src.state}` : src.city;
-				recordMatch(bestNearby, {
-					item: makeItem('same_city', `Same city · ${cityLabel}`),
-					distanceRank: hasStreetAddress ? 4.5 : 6.0,
-					subRank: (isPinned ? 20 : 0) + (row.summary?.length || 0) / 1000,
-				});
-			}
+			// Same-city fallback is intentionally omitted when the profile has full street
+			// addresses — city-only matches (e.g. every NY firm) drown out ZIP/street peers.
+			// Profiles without any full address never enter srcParsed in that mode.
 		}
 	};
 
@@ -892,17 +939,8 @@ export function findNearbyProfilesForProfile(
 
 	const sameBuildingSorted = [...bestSameBuilding.values()].sort(sortClosestFirst);
 
-	// For Nearby: prefer tight proximity matches (coords, same street, same ZIP, linked nearby);
-	// only fill with broad same-city entries if tight nearby matches are sparse (< 12).
-	const nearbyAll = [...bestNearby.values()];
-	const tightNearby = nearbyAll.filter((m) => m.distanceRank < 4.0);
-	const cityOnly = nearbyAll.filter((m) => m.distanceRank >= 4.0);
-	const nearbyPool =
-		tightNearby.length >= 12
-			? tightNearby
-			: [...tightNearby, ...cityOnly.sort(sortClosestFirst).slice(0, Math.max(0, 20 - tightNearby.length))];
-
-	const nearbySorted = nearbyPool.sort(sortClosestFirst);
+	// Nearby list is street / ZIP / coords / linked proximity only (no same-city filler).
+	const nearbySorted = [...bestNearby.values()].sort(sortClosestFirst);
 
 	const sameBuildingItems = sameBuildingSorted.slice(0, limit).map((m) => m.item);
 	const nearbyItems = nearbySorted.slice(0, limit).map((m) => m.item);

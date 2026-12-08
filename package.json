@@ -50,6 +50,7 @@
     "profiles:repair-city-geokeys:apply": "node scripts/repair-malformed-city-geokeys.mjs --apply",
     "profiles:enrich": "node scripts/profiles-enrich.mjs",
     "profiles:enrich:milestones": "node scripts/enrich-sparse-milestone-timelines.mjs",
+    "profiles:enrich:crd-dossiers": "node scripts/enrich-crd-dossier-overviews.mjs",
     "profiles:crawl:articles": "node scripts/crawl-article-entities.mjs",
     "profiles:import-ok-hospitals": "node scripts/import-oklahoma-hospitals.mjs",
     "profiles:import-bryan-oil": "node scripts/import-bryan-oil-companies.mjs",

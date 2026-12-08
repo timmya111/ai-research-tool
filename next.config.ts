@@ -17,6 +17,8 @@ const nextConfig: NextConfig = {
 		'192.168.1.136',
 		'192.168.1.146',
 		'192.168.1.216',
+		// LAN HTTPS (Caddy + mkcert) — see scripts/setup-lan-https.sh
+		'creater.local',
 		...extraDevOrigins,
 	],
 	compress: true,

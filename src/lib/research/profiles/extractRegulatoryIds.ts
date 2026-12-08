@@ -14,6 +14,18 @@ export type ExtractedRegulatoryIds = {
 	iaSecFiles: string[];
 };
 
+/** Firm/person scope chips parsed from dossier lead prose when visualizer sync is empty. */
+export type ExtractedFinraScopeFacts = {
+	/** BrokerCheck / FINRA BD scope: ACTIVE | INACTIVE | TERMINATED | … */
+	bcScope: string | null;
+	/** SEC IA scope when stated. */
+	iaScope: string | null;
+	/** Specific firm status token when more precise than bcScope (e.g. Terminated). */
+	firmStatus: string | null;
+	firmType: string | null;
+	formedState: string | null;
+};
+
 function uniq(values: string[]): string[] {
 	const seen = new Set<string>();
 	const out: string[] = [];
@@ -81,9 +93,10 @@ export function extractRegulatoryIdsFromText(text: string): ExtractedRegulatoryI
 	}
 
 	// Require FINRA before CRD so principal lines like "Thatcher (CRD #2564782)" stay off the firm card.
+	// Allow 1–10 digits — historic firms use short CRDs (e.g. Reynolds Securities CRD #712).
 	const crds: string[] = [];
 	for (const m of src.matchAll(
-		/\bFINRA\s+`?CRD\s*(?:#|No\.?|Number)?\s*[:|]?\s*`?(\d{4,10})`?\b/gi,
+		/\bFINRA\s+(?:Firm\s+|Individual\s+)?`?CRD\s*(?:#|No\.?|Number)?\s*[:|]?\s*`?(\d{1,10})`?\b/gi,
 	)) {
 		if (m[1]) crds.push(m[1]);
 	}
@@ -91,9 +104,9 @@ export function extractRegulatoryIdsFromText(text: string): ExtractedRegulatoryI
 	const bdSecFiles: string[] = [];
 	const iaSecFiles: string[] = [];
 
-	// Labeled SEC File / SEC# / BD SEC / IA SEC
+	// Labeled SEC File / SEC# / BD SEC / IA SEC / SEC Broker-Dealer File No.
 	for (const m of src.matchAll(
-		/\b(?:SEC\s+File(?:\s*Number)?|SEC\s*#|BD\s*SEC(?:\s*#|Number)?|IA\s*SEC(?:\s*#|Number)?)\s*[:|]?\s*`?((?:8|80[12])-\d{3,8}|\d{4,8})`?\b/gi,
+		/\b(?:SEC\s+(?:Broker[- ]?Dealer\s+)?File(?:\s*(?:No\.?|Number))?|SEC\s*#|BD\s*SEC(?:\s*#|Number)?|IA\s*SEC(?:\s*#|Number)?|SEC\s+BD\s*#?)\s*[:|]?\s*`?((?:8|80[12])-\d{3,8}|\d{4,8})`?\b/gi,
 	)) {
 		const raw = (m[1] || '').trim();
 		const label = (m[0] || '').toUpperCase();
@@ -125,4 +138,98 @@ export function extractRegulatoryIdsFromText(text: string): ExtractedRegulatoryI
 		bdSecFiles: uniq(bdSecFiles),
 		iaSecFiles: uniq(iaSecFiles),
 	};
+}
+
+const SCOPE_TOKEN_RE =
+	/\b(ACTIVE|INACTIVE|TERMINATED|REVOKED|SUSPENDED|WITHDRAWN|BARRED|EXPELLED|DENIED|CANCELLED|CANCELED|PREVIOUSLY\s+REGISTERED|NOT\s*IN\s*SCOPE|NOTINSCOPE)\b/i;
+
+/**
+ * Parse FINRA/SEC scope + firm formation facts from dossier / overview prose.
+ * Used when BrokerCheck visualizer has no live hit (historic CRDs) but the lead
+ * already states `FINRA: TERMINATED` / `SEC Broker-Dealer File No. 8-#####`.
+ */
+export function extractFinraScopeFactsFromText(text: string): ExtractedFinraScopeFacts {
+	const src = String(text || '');
+	const empty: ExtractedFinraScopeFacts = {
+		bcScope: null,
+		iaScope: null,
+		firmStatus: null,
+		firmType: null,
+		formedState: null,
+	};
+	if (!src.trim()) return empty;
+
+	let bcScope: string | null = null;
+	let iaScope: string | null = null;
+	let firmStatus: string | null = null;
+
+	// `FINRA: TERMINATED` / `FINRA BC scope: Active` / `BrokerCheck: INACTIVE`
+	for (const m of src.matchAll(
+		/\b(?:FINRA(?:\s+BC)?(?:\s+scope)?|BrokerCheck)\s*[:|]?\s*`?(ACTIVE|INACTIVE|TERMINATED|REVOKED|SUSPENDED|WITHDRAWN|BARRED|EXPELLED|PREVIOUSLY\s+REGISTERED)`?/gi,
+	)) {
+		const tok = String(m[1] || '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.toUpperCase();
+		if (!tok) continue;
+		if (tok === 'PREVIOUSLY REGISTERED' || tok === 'TERMINATED') {
+			bcScope = bcScope || 'TERMINATED';
+			firmStatus = firmStatus || 'Terminated';
+		} else {
+			bcScope = bcScope || tok;
+		}
+	}
+
+	// `SEC: ACTIVE` / `IA: NotInScope` / `FINRA IA scope: Active`
+	for (const m of src.matchAll(
+		/\b(?:SEC(?:\s+IA)?|IA(?:\s+scope)?|FINRA\s+IA(?:\s+scope)?)\s*[:|]?\s*`?(ACTIVE|INACTIVE|TERMINATED|NOT\s*IN\s*SCOPE|NOTINSCOPE|NOT\s+IN\s+SCOPE)`?/gi,
+	)) {
+		const raw = String(m[1] || '').trim();
+		const compact = raw.replace(/[^a-z0-9]+/gi, '').toLowerCase();
+		if (compact === 'notinscope') {
+			iaScope = iaScope || 'NOT IN SCOPE';
+		} else if (raw) {
+			iaScope = iaScope || raw.toUpperCase().replace(/\s+/g, ' ');
+		}
+	}
+
+	// Fallback: first FINRA-adjacent scope token in the lead sentence.
+	if (!bcScope) {
+		const lead = src.slice(0, 600);
+		if (/\bFINRA\b/i.test(lead)) {
+			const m = lead.match(SCOPE_TOKEN_RE);
+			if (m?.[1]) {
+				const tok = m[1].toUpperCase().replace(/\s+/g, ' ');
+				if (/TERMINATED|PREVIOUSLY\s+REGISTERED/i.test(tok)) {
+					bcScope = 'TERMINATED';
+					firmStatus = 'Terminated';
+				} else if (!/NOT\s*IN\s*SCOPE/i.test(tok)) {
+					bcScope = tok;
+				}
+			}
+		}
+	}
+
+	let firmType: string | null = null;
+	const typeM = src.match(
+		/\b(?:Entity\s+Type|Firm\s+Type|Organization\s+Type)\s*[:|]?\s*`?(Corporation|LLC|Limited Liability Company|Partnership|LP|LLP|Sole Proprietorship|Bank|Trust)\b/i,
+	);
+	if (typeM?.[1]) {
+		const t = typeM[1].trim();
+		firmType = /limited liability company/i.test(t) ? 'LLC' : t;
+	} else if (/\bDelaware corporation\b/i.test(src) || /\bcorporation\b[^.|]{0,40}\bDelaware\b/i.test(src)) {
+		firmType = 'Corporation';
+	} else if (/\bCorporation\s*[—–-]\s*State of\b/i.test(src)) {
+		firmType = 'Corporation';
+	}
+
+	let formedState: string | null = null;
+	const stateM = src.match(
+		/\b(?:Formed in|State of|Incorporated in(?:\s+the\s+State of)?)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/,
+	);
+	if (stateM?.[1] && !/^(?:the|a|an|our|its)$/i.test(stateM[1])) {
+		formedState = stateM[1];
+	}
+
+	return { bcScope, iaScope, firmStatus, firmType, formedState };
 }

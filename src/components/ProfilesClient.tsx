@@ -12,6 +12,11 @@ import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresSha
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
 import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN } from '@/lib/research/uiTheme';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
+import {
+	bdSecNumberForMetadata,
+	extractFinraScopeFactsFromText,
+	extractRegulatoryIdsFromText,
+} from '@/lib/research/profiles/extractRegulatoryIds';
 import { detectFirmActiveFinraScope, detectFirmActiveTicker, detectFirmLiveSourceUrl, detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
 import { formatTickerListing } from '@/lib/research/profiles/tickerListing';
@@ -325,6 +330,33 @@ function firmOrPersonHasFinraCrd(metadata: Record<string, unknown> | null | unde
 }
 
 /**
+ * SEC IA file (801-/802-) or BD file (8-) on metadata / identifiers.
+ * IA SEC File always implies a CRD in the IARD/BrokerCheck universe — treat as
+ * FINRA/SEC chrome even before finra_crd is stamped.
+ */
+function firmOrPersonHasSecFileEvidence(
+	metadata: Record<string, unknown> | null | undefined,
+	identifiers?: Array<{ scheme: string; value: string }> | null,
+): boolean {
+	if (resolveIaSecNumber(metadata || {}, identifiers)) return true;
+	if (resolveBdSecNumber(metadata || {}, identifiers)) return true;
+	for (const id of identifiers || []) {
+		const scheme = String(id.scheme || '').toLowerCase();
+		const value = String(id.value || '').trim();
+		if (scheme === 'source_id' && /^sec:(?:8|80[12])-\d{3,8}$/i.test(value)) return true;
+	}
+	return false;
+}
+
+/** CRD and/or SEC BD/IA file — enough to show CRD header tags + mint Firm badge. */
+function firmOrPersonHasFinraOrSecEvidence(
+	metadata: Record<string, unknown> | null | undefined,
+	identifiers?: Array<{ scheme: string; value: string }> | null,
+): boolean {
+	return firmOrPersonHasFinraCrd(metadata, identifiers) || firmOrPersonHasSecFileEvidence(metadata, identifiers);
+}
+
+/**
  * Known-inactive FINRA/SEC firm: every recorded BC/IA scope is inactive (or firm
  * status is terminated). Missing scopes (Redis stub / not yet synced) are not inactive.
  */
@@ -436,9 +468,10 @@ function isCurrentPersonOrFirm(
 		if (profileHasStartDate(p) || firmHasLiveSourceUrl(p, identifiers) || firmHasActiveFinraScope(p) || firmHasActiveTicker(p, identifiers) || firmHasRecentActivity(p)) {
 			return true;
 		}
-		// FINRA/SEC CRD firms get the same mint Firm badge as Truist even before
-		// scope metadata is synced — unless BrokerCheck/IA scopes (or status) say inactive.
-		return firmOrPersonHasFinraCrd(p.metadata, identifiers) && !firmLooksFinraInactive(p);
+		// FINRA/SEC CRD (or IA/BD SEC file) firms get the same mint Firm badge as Truist
+		// even before scope metadata is synced — unless BrokerCheck/IA scopes say inactive.
+		// IA SEC File always implies a CRD in IARD; do not wait for finra_crd to stamp.
+		return firmOrPersonHasFinraOrSecEvidence(p.metadata, identifiers) && !firmLooksFinraInactive(p);
 	}
 	if (ORG_TYPES_DEFAULT_CURRENT.has(p.profileType)) {
 		return !orgHasClosedClues(p);
@@ -1271,40 +1304,79 @@ function resolveBdSecNumber(meta: Record<string, unknown>, identifiers?: Array<{
 }
 
 function resolveIaSecNumber(meta: Record<string, unknown>, identifiers?: Array<{ scheme: string; value: string }> | null): string {
-	const fromMeta = String(meta.iaSecNumber || meta.secIaNumber || '').trim();
-	if (fromMeta) return fromMeta.replace(/^801-/, '');
+	const normalizeIa = (raw: string): string => {
+		const t = String(raw || '').trim();
+		if (!t) return '';
+		const m = t.match(/^(80[12])-(\d{3,8})$/i);
+		if (m) return `${m[1]}-${m[2]}`;
+		if (/^\d{3,8}$/.test(t)) return `801-${t}`;
+		return t;
+	};
+	const fromMeta = normalizeIa(String(meta.iaSecNumber || meta.secIaNumber || '').trim());
+	if (fromMeta) return fromMeta;
 	for (const id of identifiers || []) {
 		const scheme = String(id.scheme || '').toLowerCase();
+		const value = String(id.value || '').trim();
 		if (scheme === 'sec_ia' || scheme === 'sec_ia_number' || scheme === 'ia_sec_number') {
-			return String(id.value || '').trim().replace(/^801-/, '');
+			const n = normalizeIa(value);
+			if (n) return n;
+		}
+		if (scheme === 'source_id') {
+			const m = value.match(/^sec:(80[12]-\d{3,8})$/i);
+			if (m) return normalizeIa(m[1]);
 		}
 	}
 	return '';
 }
 
 /**
- * Visualizer-style header tags for firm/person CRDs.
+ * Visualizer-style header tags for firm/person CRDs / SEC IA·BD files.
  * Always prefer structured FINRA/SEC metadata; when merges leave scopes empty, fall back to
  * current employment (branch / firm scope / SEC file nos) so stub CRDs are not a bare "FINRA".
+ * IA SEC File (801-/802-) alone is enough — those firms always have a CRD in IARD even when
+ * finra_crd is not stamped yet.
  */
 function buildFinraCrdHeaderTags(opts: {
 	profileType: ProfileType;
-	crd: string;
+	/** Digits-only CRD when known; omit / empty still emits SEC IA / BD / role chips. */
+	crd?: string | null;
 	metadata: Record<string, unknown> | null | undefined;
 	employment?: FinraCrdHeaderEmployment[] | null;
 	identifiers?: Array<{ scheme: string; value: string }> | null;
+	/** Optional overview prose — fills missing scope/SEC chips for historic CRDs with no visualizer hit. */
+	summary?: string | null;
 }): FinraCrdHeaderTag[] {
 	const meta = opts.metadata || {};
 	const currentEmp = opts.profileType === 'person' ? pickCurrentFinraEmployment(opts.employment) : null;
+	const summaryFacts =
+		opts.summary && (!meta.finraBcScope || !meta.bdSecNumber || !meta.finraFirmStatus)
+			? extractFinraScopeFactsFromText(opts.summary)
+			: null;
+	const needSummaryIds =
+		Boolean(opts.summary) &&
+		(!resolveBdSecNumber(meta, opts.identifiers) || !resolveIaSecNumber(meta, opts.identifiers));
+	const summaryIds = needSummaryIds && opts.summary ? extractRegulatoryIdsFromText(opts.summary) : null;
 
-	let bcScope = formatFinraScopeLabel(meta.finraBcScope);
-	let iaScope = formatFinraScopeLabel(meta.finraIaScope);
+	let bcScope = formatFinraScopeLabel(meta.finraBcScope) || formatFinraScopeLabel(summaryFacts?.bcScope);
+	let iaScope = formatFinraScopeLabel(meta.finraIaScope) || formatFinraScopeLabel(summaryFacts?.iaScope);
+	const firmStatusFromSummary = summaryFacts?.firmStatus || null;
 
-	const bdSecNumber = resolveBdSecNumber(meta, opts.identifiers);
+	const bdSecNumber =
+		resolveBdSecNumber(meta, opts.identifiers) ||
+		(summaryIds?.bdSecFiles[0] ? bdSecNumberForMetadata(summaryIds.bdSecFiles[0]) : '');
 	// Person employment.secNumber is usually the *firm* BD/IA file — keep it as firm context, not a personal SEC chip.
-	const iaSecNumber = resolveIaSecNumber(meta, opts.identifiers);
-	const empFirmSecNumber = currentEmp?.secNumber ? String(currentEmp.secNumber).trim().replace(/^8-/, '').replace(/^801-/, '') : '';
+	const iaSecNumber =
+		resolveIaSecNumber(meta, opts.identifiers) ||
+		(summaryIds?.iaSecFiles[0] ? String(summaryIds.iaSecFiles[0]).trim() : '');
+	const empFirmSecNumber = currentEmp?.secNumber
+		? String(currentEmp.secNumber)
+				.trim()
+				.replace(/^8-/, '')
+				.replace(/^80[12]-/i, '')
+		: '';
 	const effectiveBdSec = bdSecNumber;
+	const crdDigits = String(opts.crd || '').trim();
+	const hasCrd = /^\d{1,10}$/.test(crdDigits);
 
 	// Sparse person CRD merges often keep employment rows but not finraBcScope/finraIaScope.
 	// Never copy an inactive *firm* BrokerCheck scope onto a currently-registered person —
@@ -1329,14 +1401,19 @@ function buildFinraCrdHeaderTags(opts: {
 	}
 
 	const tags: FinraCrdHeaderTag[] = [];
-	tags.push({
-		kind: 'crd',
-		label: `CRD ${opts.crd}`,
-		className: 'p-crd-tag p-crd-tag--sky',
-	});
+	if (hasCrd) {
+		tags.push({
+			kind: 'crd',
+			label: `CRD ${crdDigits}`,
+			className: 'p-crd-tag p-crd-tag--sky',
+		});
+	}
 
 	// FINRA: ACTIVE|INACTIVE|TERMINATED|… — never invent ACTIVE without meta/employment signal.
-	const firmStatusChip = opts.profileType === 'firm' ? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus) : bcScope;
+	const firmStatusChip =
+		opts.profileType === 'firm'
+			? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus || firmStatusFromSummary)
+			: bcScope;
 	if (firmStatusChip) {
 		const inactive = scopeLooksInactive(firmStatusChip);
 		tags.push({
@@ -1380,6 +1457,17 @@ function buildFinraCrdHeaderTags(opts: {
 		});
 	}
 
+	// When both IA + BD files are present and the middle chip was IA-only, still surface BD file as a fact.
+	if (iaSecNumber && effectiveBdSec && !(iaScope && iaScope !== 'NOT IN SCOPE')) {
+		tags.push({
+			kind: 'fact',
+			label: 'SEC BD',
+			value: effectiveBdSec,
+			title: 'SEC Broker-Dealer file number on file',
+			className: 'p-crd-tag p-crd-tag--fact',
+		});
+	}
+
 	// BD / IA role chips — show when that registration family is evidenced.
 	const hasBd =
 		Boolean(firmStatusChip) ||
@@ -1409,7 +1497,7 @@ function buildFinraCrdHeaderTags(opts: {
 	}
 
 	// Last resort presence chip when CRD exists but no scope/file/role evidence yet.
-	if (!firmStatusChip && !iaScope && !iaSecNumber && !effectiveBdSec && meta.hasSecData !== true) {
+	if (hasCrd && !firmStatusChip && !iaScope && !iaSecNumber && !effectiveBdSec && meta.hasSecData !== true) {
 		tags.push({
 			kind: 'role',
 			label: 'FINRA',
@@ -1421,8 +1509,8 @@ function buildFinraCrdHeaderTags(opts: {
 	if (opts.profileType === 'firm') {
 		const facts: Array<{ label: string; value: string }> = [
 			{ label: 'District', value: String(meta.finraDistrict || '').trim() },
-			{ label: 'Type', value: String(meta.finraFirmType || '').trim() },
-			{ label: 'State', value: String(meta.finraFormedState || '').trim() },
+			{ label: 'Type', value: String(meta.finraFirmType || summaryFacts?.firmType || '').trim() },
+			{ label: 'State', value: String(meta.finraFormedState || summaryFacts?.formedState || '').trim() },
 			{ label: 'Size', value: String(meta.finraFirmSize || '').trim() },
 		].filter((f) => f.value !== '');
 		for (const fact of facts) {
@@ -1441,7 +1529,7 @@ function buildFinraCrdHeaderTags(opts: {
 		const role = String(currentEmp.role || '').trim();
 		const personFacts: Array<{ label: string; value: string }> = [];
 		if (role) personFacts.push({ label: 'Role', value: role });
-		if (firmCrd && firmCrd !== opts.crd) personFacts.push({ label: 'Firm CRD', value: firmCrd });
+		if (firmCrd && firmCrd !== crdDigits) personFacts.push({ label: 'Firm CRD', value: firmCrd });
 		if (empFirmSecNumber) {
 			personFacts.push({
 				label: currentEmp.iaOnly ? 'Firm SEC IA' : 'Firm SEC BD',
@@ -10392,14 +10480,17 @@ export default function ProfilesClient({
 													}
 
 													const headerCrd = resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers);
+													const headerHasSecFile = firmOrPersonHasSecFileEvidence(meta, detail.identifiers);
 													const crdHeaderTags =
-														headerCrd && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
+														(detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') &&
+														(headerCrd || headerHasSecFile) ?
 															buildFinraCrdHeaderTags({
 																profileType: detail.profile.profileType,
 																crd: headerCrd,
 																metadata: meta,
 																employment: detail.employmentHistory,
 																identifiers: detail.identifiers,
+																summary: detail.profile.summary,
 															})
 														:	[];
 													const historicSourceTags =

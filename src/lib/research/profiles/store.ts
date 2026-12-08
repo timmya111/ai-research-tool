@@ -3245,13 +3245,23 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		for (const lr of locRows) {
 			const pid = String(lr.profile_id);
 			const list = locByPid.get(pid) || [];
-			list.push({
+			const rawLoc = {
 				raw: String(lr.raw || ''),
 				city: lr.city != null ? String(lr.city) : null,
 				county: lr.county != null ? String(lr.county) : null,
 				state: lr.state != null ? String(lr.state) : null,
 				country: lr.country != null ? String(lr.country) : null,
-				geoKey: String(lr.geo_key || ''),
+			};
+			// Normalize so unparsed FINRA branch rows (state/country null, raw geoKey) still
+			// resolve US for sidebar flags — same path detail views already use via deduplicateLocations.
+			const norm = normalizeLocationRecord(rawLoc);
+			list.push({
+				raw: norm.raw || rawLoc.raw,
+				city: norm.city,
+				county: norm.county,
+				state: norm.state,
+				country: norm.country,
+				geoKey: norm.geoKey || String(lr.geo_key || ''),
 				role: lr.role != null ? String(lr.role) : null,
 				confirmed: Boolean(lr.confirmed),
 			});

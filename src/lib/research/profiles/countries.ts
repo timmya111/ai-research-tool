@@ -66,6 +66,10 @@ const US_STATE_ABBR_SET = new Set([
 const US_STATE_FULL_RE =
 	/\b(Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington,?\s*D\.?C\.?|West Virginia|Wisconsin|Wyoming)\b/i;
 
+/** US state abbr in address text: ", OH 44333", " OH,", trailing " OH", "OH 44333". */
+const US_STATE_ABBR_IN_ADDRESS_RE =
+	/(?:^|[,;\s])(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)(?:\s*,?\s*\d{5}(?:-\d{4})?\b|\s*,|\s*$)/i;
+
 /**
  * Unambiguous country / demonym / major-city patterns for clear country association.
  * Ambiguous names (Georgia, Jordan, Chad, Jersey, Guinea, Mali, Niger, Oman, Togo, Benin, Turkey)
@@ -472,6 +476,16 @@ function scanTextForCountries(text: string, add: (code: string, weight: number) 
 	}
 }
 
+/** Location roles that establish a primary/office footprint (vs weak "associated" co-mentions). */
+const STRONG_LOCATION_ROLES = new Set([
+	'hq',
+	'residence',
+	'birthplace',
+	'branch',
+	'event_site',
+	'jurisdiction',
+]);
+
 export type DetectCountryInput = {
 	name: string;
 	profileType?: string;
@@ -482,11 +496,88 @@ export type DetectCountryInput = {
 		state?: string | null;
 		country?: string | null;
 		geoKey?: string | null;
+		role?: string | null;
 		confirmed?: boolean;
 	}>;
 	identifiers?: Array<{ scheme: string; value: string }>;
 	metadata?: Record<string, unknown>;
 };
+
+/**
+ * Soft US detection from unparsed address text / raw: geoKeys (e.g. "Fairlawn, OH 44333").
+ * List views often skip normalizeLocationRecord, so state may still be null in structured fields.
+ */
+function softUsFromAddressText(text: string): boolean {
+	const t = String(text || '').trim();
+	if (!t) return false;
+	if (US_STATE_FULL_RE.test(t)) return true;
+	if (US_STATE_ABBR_IN_ADDRESS_RE.test(t)) return true;
+	if (/\b(?:USA|U\.S\.A?\.?|United States)\b/i.test(t)) return true;
+	return false;
+}
+
+function resolveLocationCountryCodes(
+	loc: NonNullable<DetectCountryInput['locations']>[number],
+	exactNames: Map<string, string>,
+	validMap: Map<string, CountryMeta>,
+): Set<string> {
+	const gk = String(loc.geoKey || '').toLowerCase();
+	const locationCodes = new Set<string>();
+	if (gk.startsWith('us:')) {
+		locationCodes.add('us');
+	} else if (gk.startsWith('country:')) {
+		const slug = gk.slice('country:'.length).replace(/-/g, ' ');
+		const mapped = exactNames.get(slug);
+		if (mapped) locationCodes.add(mapped);
+	} else if (/^[a-z]{2}:/.test(gk) && !gk.startsWith('raw:')) {
+		const cc = gk.slice(0, 2);
+		if (validMap.has(cc)) locationCodes.add(cc);
+	}
+	if (loc.state && US_STATE_ABBR_SET.has(String(loc.state).toUpperCase())) {
+		locationCodes.add('us');
+	}
+	if (loc.country) {
+		const cNorm = String(loc.country).trim().toLowerCase();
+		const mapped = exactNames.get(cNorm) || (cNorm === 'us' || cNorm === 'usa' ? 'us' : '');
+		if (mapped) locationCodes.add(mapped);
+	}
+
+	const softFromRaw = String(loc.raw || loc.city || '').trim();
+	const softFromGeo =
+		gk.startsWith('raw:') ? gk.slice(4).replace(/-/g, ' ').replace(/\s+/g, ' ').trim() : '';
+	const soft = softFromRaw || softFromGeo;
+
+	// Soft US from state abbr / ZIP in unparsed branch addresses
+	if (locationCodes.size !== 1 && soft && softUsFromAddressText(soft)) {
+		locationCodes.add('us');
+	}
+
+	// Soft "City, Country/region" (and raw:city-country geoKeys) when structured fields
+	// did not already resolve a single country. Prefer the trailing segment
+	// ("Cambridge, England" → England) so city names like Cambridge do not invent a flag.
+	if (locationCodes.size !== 1 && soft) {
+		const parts = soft
+			.split(/[,;/|·]+/)
+			.map((p) => p.trim())
+			.filter(Boolean);
+		const spaceParts =
+			parts.length === 1 ? soft.split(/\s+/).map((p) => p.trim()).filter(Boolean) : parts;
+		const softCodes = new Set<string>();
+		if (spaceParts.length > 0) {
+			const trailing = exactNames.get(spaceParts[spaceParts.length - 1].toLowerCase());
+			if (trailing) softCodes.add(trailing);
+		}
+		if (softCodes.size !== 1) {
+			for (const part of spaceParts) {
+				const mapped = exactNames.get(part.toLowerCase());
+				if (mapped) softCodes.add(mapped);
+			}
+		}
+		if (softCodes.size === 1) locationCodes.add([...softCodes][0]);
+	}
+
+	return locationCodes;
+}
 
 /**
  * Determine clear country associations (single or multiple for multinational entities)
@@ -498,6 +589,8 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 	const weights = new Map<string, number>();
 	/** Country codes established from structured location rows (confirmed checkbox not required). */
 	const addressLocationCodes = new Set<string>();
+	const strongAddressCodes = new Set<string>();
+	const weakAddressCodes = new Set<string>();
 
 	const add = (codeRaw: string, w: number) => {
 		const c = String(codeRaw || '').trim().toLowerCase();
@@ -513,67 +606,35 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 	}
 
 	const isHistoricEvent = input.profileType === 'historic_event';
+	const hasFinraAnchor =
+		(input.identifiers || []).some((id) => id.scheme === 'finra_crd') ||
+		Boolean(meta.finraCrd && /^\d{1,10}$/.test(String(meta.finraCrd).trim()));
 
 	// 1. Structured location records establish address-based flags (geoKey / US state / country).
 	// Confirmed is not required — plain address text like "Stockholm, Sweden" or geoKey
 	// `raw:stockholm-sweden` is enough when it resolves to a single country.
+	// Prefer strong roles (branch/hq/residence/…) over weak "associated" co-mentions so
+	// cross-corpus pollution (e.g. WEF Luxembourg on a FINRA Fairlawn registrant) cannot
+	// steal the sidebar flag.
 	for (const loc of input.locations || []) {
-		const gk = String(loc.geoKey || '').toLowerCase();
-		const locationCodes = new Set<string>();
-		if (gk.startsWith('us:')) {
-			locationCodes.add('us');
-		} else if (gk.startsWith('country:')) {
-			const slug = gk.slice('country:'.length).replace(/-/g, ' ');
-			const mapped = exactNames.get(slug);
-			if (mapped) locationCodes.add(mapped);
-		} else if (/^[a-z]{2}:/.test(gk) && !gk.startsWith('raw:')) {
-			const cc = gk.slice(0, 2);
-			if (validMap.has(cc)) locationCodes.add(cc);
-		}
-		if (loc.state && US_STATE_ABBR_SET.has(String(loc.state).toUpperCase())) {
-			locationCodes.add('us');
-		}
-		if (loc.country) {
-			const cNorm = String(loc.country).trim().toLowerCase();
-			const mapped = exactNames.get(cNorm);
-			if (mapped) locationCodes.add(mapped);
-		}
-
-		// Soft "City, Country/region" (and raw:city-country geoKeys) when structured fields
-		// did not already resolve a single country. Prefer the trailing segment
-		// ("Cambridge, England" → England) so city names like Cambridge do not invent a flag.
-		if (locationCodes.size !== 1) {
-			const softFromRaw = String(loc.raw || loc.city || '').trim();
-			const softFromGeo =
-				gk.startsWith('raw:') ? gk.slice(4).replace(/-/g, ' ').replace(/\s+/g, ' ').trim() : '';
-			const soft = softFromRaw || softFromGeo;
-			if (soft) {
-				const parts = soft
-					.split(/[,;/|·]+/)
-					.map((p) => p.trim())
-					.filter(Boolean);
-				// Also try whitespace-split trailing token for geoKey forms like "stockholm sweden".
-				const spaceParts =
-					parts.length === 1 ? soft.split(/\s+/).map((p) => p.trim()).filter(Boolean) : parts;
-				const softCodes = new Set<string>();
-				if (spaceParts.length > 0) {
-					const trailing = exactNames.get(spaceParts[spaceParts.length - 1].toLowerCase());
-					if (trailing) softCodes.add(trailing);
-				}
-				if (softCodes.size !== 1) {
-					for (const part of spaceParts) {
-						const mapped = exactNames.get(part.toLowerCase());
-						if (mapped) softCodes.add(mapped);
-					}
-				}
-				if (softCodes.size === 1) locationCodes.add([...softCodes][0]);
-			}
-		}
+		const role = String(loc.role || 'associated').toLowerCase();
+		const isStrongRole = STRONG_LOCATION_ROLES.has(role);
+		const locationCodes = resolveLocationCountryCodes(loc, exactNames, validMap);
 
 		if (locationCodes.size === 1) {
 			const code = [...locationCodes][0];
-			addressLocationCodes.add(code);
-			add(code, 10);
+			if (isStrongRole) {
+				strongAddressCodes.add(code);
+				add(code, 10);
+			} else {
+				// Associated-only: keep for fallback, but never let it override a strong footprint.
+				// With a FINRA CRD lock, ignore non-US associated countries entirely.
+				if (hasFinraAnchor && code !== 'us') {
+					continue;
+				}
+				weakAddressCodes.add(code);
+				add(code, 4);
+			}
 			continue;
 		}
 		// Historic events often have theater/region text (e.g. "Antarctica") without a full address.
@@ -581,6 +642,12 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 			const soft = [loc.raw, loc.city, loc.country].filter(Boolean).join(' · ');
 			if (soft.trim()) scanTextForCountries(soft, add, 5);
 		}
+	}
+
+	if (strongAddressCodes.size > 0) {
+		for (const code of strongAddressCodes) addressLocationCodes.add(code);
+	} else {
+		for (const code of weakAddressCodes) addressLocationCodes.add(code);
 	}
 
 	// 2. Structured identifiers (US regulatory IDs & ISIN prefix)
