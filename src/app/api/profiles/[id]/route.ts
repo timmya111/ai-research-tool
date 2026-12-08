@@ -463,8 +463,21 @@ export async function PATCH(request: Request, context: Ctx) {
 			touchProfilesForUserAction([updated.id]);
 			updated = getProfile(updated.id) || updated;
 		}
-		// Immediately refresh duplicate candidates in /profiles/alignments after profile updates.
-		recordDuplicateAlignmentCandidates(updated.id);
+		// Org duplicate scan does multi-LIKE sweeps over ~1M profiles (~20s+). Only run when
+		// identity fields change — Apply's final userTouch / summary / location patches were
+		// hanging remote clients long enough to look like a crash.
+		const identityChanged =
+			body.name != null ||
+			body.profileType != null ||
+			body.addAlias != null ||
+			body.updateAlias != null ||
+			body.replaceOtherNames != null ||
+			body.deleteAlias != null ||
+			body.addIdentifier != null ||
+			body.deleteIdentifier != null;
+		if (identityChanged) {
+			recordDuplicateAlignmentCandidates(updated.id);
+		}
 
 		/** Sync Overview ## Timeline dated bullets → Timeline tab (+ linked historic_event mirrors). */
 		const syncFlag = body.syncTimelineFromSummary;

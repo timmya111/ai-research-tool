@@ -140,19 +140,119 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
 	const s = String(raw || '')
 		.replace(/\*\*|__|\*|`/g, '')
 		.trim();
+	if (!s) return null;
+	// Exact "lat, lon" decimal pair
 	const dec = s.match(/^([+-]?\d{1,2}\.\d{2,})\s*,\s*([+-]?\d{1,3}\.\d{2,})$/);
 	if (dec) {
 		const lat = Number(dec[1]);
 		const lon = Number(dec[2]);
 		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
 	}
+	// Exact "30.65°N, 114.27°E"
 	const hemi = s.match(/^(\d{1,2}\.\d{2,})\s*°?\s*([NS])\s*,\s*(\d{1,3}\.\d{2,})\s*°?\s*([EW])$/i);
 	if (hemi) {
 		const lat = Number(hemi[1]) * (hemi[2].toUpperCase() === 'S' ? -1 : 1);
 		const lon = Number(hemi[3]) * (hemi[4].toUpperCase() === 'W' ? -1 : 1);
 		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
 	}
+	// Embedded in longer text, e.g. "… China (~30.653°N, 114.277°E)" or "30.653 N, 114.277 E"
+	const embeddedHemi = s.match(/([~≈]?\s*)(\d{1,2}\.\d{2,})\s*°?\s*([NS])\s*,\s*(\d{1,3}\.\d{2,})\s*°?\s*([EW])/i);
+	if (embeddedHemi) {
+		const lat = Number(embeddedHemi[2]) * (embeddedHemi[3].toUpperCase() === 'S' ? -1 : 1);
+		const lon = Number(embeddedHemi[4]) * (embeddedHemi[5].toUpperCase() === 'W' ? -1 : 1);
+		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
+	}
+	const embeddedDec = s.match(/([+-]?\d{1,2}\.\d{2,})\s*,\s*([+-]?\d{1,3}\.\d{2,})/);
+	if (embeddedDec) {
+		const lat = Number(embeddedDec[1]);
+		const lon = Number(embeddedDec[2]);
+		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
+	}
 	return null;
+}
+
+/** Strip markdown/noise and optional trailing parenthetical coords for address matching. */
+function stripMarkdownInline(raw: string): string {
+	return String(raw || '')
+		.replace(/\*\*|__|\*|`/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/**
+ * From overview table/grid cell text, recover a Maps target when the cell holds a
+ * full street address and/or coordinates (including combined "Address & Coordinates" rows).
+ */
+function mapsTargetFromRichLocationText(raw: string): { address?: string; lat?: number; lon?: number } | null {
+	const cleaned = stripMarkdownInline(raw);
+	if (!cleaned) return null;
+	const coords = parseCoordinatePairText(cleaned);
+	const addressCandidate = cleaned
+		.replace(/\(\s*[~≈]?\s*\d{1,2}\.\d{2,}\s*°?\s*[NS]\s*,\s*\d{1,3}\.\d{2,}\s*°?\s*[EW]\s*\)/gi, ' ')
+		.replace(/\(\s*[+-]?\d{1,2}\.\d{2,}\s*,\s*[+-]?\d{1,3}\.\d{2,}\s*\)/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/[,;]+$/g, '');
+	const address = isFullStreetAddress(addressCandidate) ? addressCandidate : isFullStreetAddress(cleaned) ? cleaned : null;
+	if (!address && !coords) return null;
+	return {
+		...(address ? { address } : {}),
+		...(coords ? { lat: coords.lat, lon: coords.lon } : {}),
+	};
+}
+
+/**
+ * Labels that should show a separate Map control beside the value.
+ * Excludes notes/corrections that merely mention an address.
+ */
+function isLocationMapLabel(label: string | null | undefined): boolean {
+	const s = stripMarkdownInline(String(label || ''));
+	if (!s) return false;
+	if (/\b(note|notes|correction|corrections|errata|warning|disclaimer|remove|removed|belongs to|do not use)\b/i.test(s)) {
+		return false;
+	}
+	return /\b(address|addresses|coordinates?|location|locations|headquarters|\bhq\b|campus|campuses|site|facility|street|map)\b/i.test(s);
+}
+
+/**
+ * Render overview location text as normal copy, with Map ↗ as a separate control
+ * (not wrapping the address itself in the link).
+ */
+function renderLocationMapsLinkedText(opts: {
+	text: string;
+	name?: string | null;
+	className?: string;
+	inlineMarkdown?: boolean;
+	/** When false, never attach a Map control (caller already decided). */
+	showMap?: boolean;
+}): ReactNode {
+	const body = opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
+	if (opts.showMap === false) return body;
+
+	const target = mapsTargetFromRichLocationText(opts.text);
+	if (!target) return body;
+
+	const mapsOpts = {
+		name: opts.name || null,
+		address: target.address || null,
+		lat: target.lat ?? null,
+		lon: target.lon ?? null,
+	};
+	const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+	if (!mapsUrl) return body;
+
+	return (
+		<span className='overview-summary-panel__loc-with-map'>
+			<span className='overview-summary-panel__loc-text'>{body}</span>{' '}
+			<GoogleMapsLink
+				opts={mapsOpts}
+				href={mapsUrl}
+				title={`Open map: ${target.address || `${target.lat}, ${target.lon}`}`}
+				className={opts.className || 'overview-summary-panel__maps-link overview-summary-panel__maps-link--separate'}>
+				<span className='overview-summary-panel__maps-pill'>Map ↗</span>
+			</GoogleMapsLink>
+		</span>
+	);
 }
 
 /** Default Maps zoom (lower = more zoomed out). Regional view; street-level is ~15. */
@@ -1361,13 +1461,15 @@ function buildFinraCrdHeaderTags(opts: {
 	let iaScope = formatFinraScopeLabel(meta.finraIaScope) || formatFinraScopeLabel(summaryFacts?.iaScope);
 	const firmStatusFromSummary = summaryFacts?.firmStatus || null;
 
-	const bdSecNumber =
-		resolveBdSecNumber(meta, opts.identifiers) ||
-		(summaryIds?.bdSecFiles[0] ? bdSecNumberForMetadata(summaryIds.bdSecFiles[0]) : '');
 	// Person employment.secNumber is usually the *firm* BD/IA file — keep it as firm context, not a personal SEC chip.
 	const iaSecNumber =
 		resolveIaSecNumber(meta, opts.identifiers) ||
 		(summaryIds?.iaSecFiles[0] ? String(summaryIds.iaSecFiles[0]).trim() : '');
+	// When BrokerCheck is NOT IN SCOPE, ignore BD file nos scraped from sister-entity prose in the dossier.
+	const bcIsNotInScope = formatFinraScopeLabel(meta.finraBcScope) === 'NOT IN SCOPE';
+	const bdSecNumber =
+		resolveBdSecNumber(meta, opts.identifiers) ||
+		(!bcIsNotInScope && summaryIds?.bdSecFiles[0] ? bdSecNumberForMetadata(summaryIds.bdSecFiles[0]) : '');
 	const empFirmSecNumber = currentEmp?.secNumber
 		? String(currentEmp.secNumber)
 				.trim()
@@ -1404,16 +1506,18 @@ function buildFinraCrdHeaderTags(opts: {
 	if (hasCrd) {
 		tags.push({
 			kind: 'crd',
-			label: `CRD ${crdDigits}`,
+			label: `CRD #${crdDigits}`,
 			className: 'p-crd-tag p-crd-tag--sky',
 		});
 	}
 
 	// FINRA: ACTIVE|INACTIVE|TERMINATED|… — never invent ACTIVE without meta/employment signal.
-	const firmStatusChip =
+	// NOT IN SCOPE = no BrokerCheck BD registration (common on SEC IA-only CRDs like MSIM 110353).
+	const firmStatusRaw =
 		opts.profileType === 'firm'
 			? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus || firmStatusFromSummary)
 			: bcScope;
+	const firmStatusChip = firmStatusRaw && firmStatusRaw !== 'NOT IN SCOPE' ? firmStatusRaw : '';
 	if (firmStatusChip) {
 		const inactive = scopeLooksInactive(firmStatusChip);
 		tags.push({
@@ -1469,11 +1573,13 @@ function buildFinraCrdHeaderTags(opts: {
 	}
 
 	// BD / IA role chips — show when that registration family is evidenced.
+	// Do not treat BrokerCheck NOT IN SCOPE as BD (IA-only advisers still carry a firm CRD).
+	const bcScopeIsBd = Boolean(bcScope && bcScope !== 'NOT IN SCOPE');
 	const hasBd =
 		Boolean(firmStatusChip) ||
 		Boolean(effectiveBdSec) ||
-		Boolean(formatFinraScopeLabel(meta.finraBcScope)) ||
-		(opts.profileType === 'firm' && meta.hasFinraData === true);
+		bcScopeIsBd ||
+		(opts.profileType === 'firm' && meta.hasFinraData === true && (Boolean(effectiveBdSec) || bcScopeIsBd));
 	const hasIa =
 		Boolean(iaScope && iaScope !== 'NOT IN SCOPE') ||
 		Boolean(iaSecNumber) ||
@@ -5464,25 +5570,16 @@ function ProfileSummaryText({
 							{block.rows.map((cells, ri) => (
 								<tr key={ri}>
 									{cells.map((cell, ci) => {
-										const coords = ci >= 1 ? parseCoordinatePairText(cell) : null;
+										const isValueCell = ci >= 1;
+										const labelCell = String(cells[0] || '');
+										const showMap =
+											isValueCell &&
+											isLocationMapLabel(labelCell) &&
+											Boolean(mapsTargetFromRichLocationText(cell));
 										return (
 											<td key={ci} className={ci === 0 ? 'overview-summary-panel__td-key' : 'overview-summary-panel__td-val'}>
-												{coords ?
-													(() => {
-														const mapsOpts = { lat: coords.lat, lon: coords.lon };
-														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
-														if (!mapsUrl) return cell;
-														return (
-															<GoogleMapsLink
-																opts={mapsOpts}
-																href={mapsUrl}
-																title={`Open ${coords.lat}, ${coords.lon} in Map`}
-																className='overview-summary-panel__maps-link'>
-																<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
-																<span className='overview-summary-panel__maps-pill'>Map ↗</span>
-															</GoogleMapsLink>
-														);
-													})()
+												{showMap ?
+													renderLocationMapsLinkedText({ text: cell, inlineMarkdown: true })
 												:	<SummaryMarkdown text={cell} inline disableAutoLinks={isKeyValueTable && ci === 0} />}
 											</td>
 										);
@@ -5519,6 +5616,8 @@ function ProfileSummaryText({
 									}))
 							:	null;
 						const hasSegmentLink = Boolean(segments?.some((s) => s.hit));
+						const showMap =
+							isLocationMapLabel(row.label) && Boolean(mapsTargetFromRichLocationText(String(row.value || '')));
 						return (
 							<SummarySectionCard key={`r-${idx}-${ri}`} label={row.label}>
 								{hasSegmentLink && segments && onOpenProfile ?
@@ -5540,6 +5639,8 @@ function ProfileSummaryText({
 											</span>
 										))}
 									</div>
+								: showMap ?
+									renderLocationMapsLinkedText({ text: String(row.value || ''), inlineMarkdown: true })
 								:	<SummaryMarkdown text={row.value} inline />}
 							</SummarySectionCard>
 						);
@@ -9052,7 +9153,7 @@ export default function ProfilesClient({
 					includeFreeOrgEnrich: true,
 					includeFullFlow: true,
 					includeLegalDocs: true,
-					includeGenerateImage: true,
+					// Enrichment never generates images (chat generate_image only).
 				}),
 			});
 			const data = await res.json();
@@ -9255,10 +9356,16 @@ export default function ProfilesClient({
 					<div className='p-header__row'>
 						<button
 							type='button'
-							title='Refresh list, stats, and open profile'
+							title='Refresh list, stats, and open profile (Ctrl+click: hard reload browser)'
 							aria-label='Refresh'
-							disabled={loadingList || loadingDetail}
-							onClick={() => {
+							aria-busy={loadingList || loadingDetail}
+							onClick={(e) => {
+								if (e.ctrlKey || e.metaKey) {
+									// Hard refresh: full browser reload, bypassing in-app soft refresh.
+									window.location.reload();
+									return;
+								}
+								if (loadingList || loadingDetail) return;
 								void (async () => {
 									try {
 										const statsRes = await fetch('/api/profiles?statsOnly=1', { cache: 'no-store' });
@@ -10255,7 +10362,7 @@ export default function ProfilesClient({
 													if (hasCrd) {
 														bits.push({
 															key: 'crd',
-															node: <span className='p-sidebar__crd'>{`CRD:${rowCrd}`}</span>,
+															node: <span className='p-sidebar__crd'>{`CRD #${rowCrd}`}</span>,
 														});
 													}
 													if (hasEventDate) {

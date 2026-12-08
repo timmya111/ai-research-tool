@@ -1,6 +1,8 @@
 /**
- * Optional Z-Image-Turbo hero illustration for profile enrich.
+ * Optional Z-Image-Turbo hero illustration for profile enrich (opt-in).
  * Soft-fails when ComfyUI is down or the profile type should not get AI likeness art.
+ * Not used by profile enrichment (enrich route ignores image flags).
+ * Call explicitly from tooling if needed; chat generate_image uses ComfyUI directly.
  */
 import fs from 'node:fs';
 import path from 'node:path';

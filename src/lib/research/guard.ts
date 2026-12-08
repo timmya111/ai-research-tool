@@ -25,10 +25,17 @@ function isPrivateOrLoopbackIpv4(host: string): boolean {
 	return false;
 }
 
-/** True for loopback or private LAN hosts used by local Next + Ollama workflows. */
+/** True for loopback, LAN IPs, or local mDNS names (e.g. creater.local via Caddy HTTPS). */
 export function isLocalResearchHost(host: string | null | undefined): boolean {
 	const raw = stripHostPort(String(host || ''));
 	if (raw === 'localhost' || raw === '[::1]' || raw === '::1') return true;
+	// LAN HTTPS front (mkcert + Caddy): creater.local / *.local stay on the private network.
+	if (raw === 'creater.local' || raw.endsWith('.local')) return true;
+	const extra = String(process.env.RESEARCH_ALLOWED_DEV_ORIGINS || '')
+		.split(',')
+		.map((s) => stripHostPort(s))
+		.filter(Boolean);
+	if (extra.includes(raw)) return true;
 	return isPrivateOrLoopbackIpv4(raw);
 }
 

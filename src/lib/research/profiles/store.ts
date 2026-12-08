@@ -1801,6 +1801,62 @@ export function addIdentifier(
 			| { id: string; slug: string; profile_type: string; metadata_json: string }
 			| undefined;
 		if (!row) return;
+
+		// One FINRA CRD per person/firm profile. Never attach a second, different CRD
+		// to this node (common-name collisions like "Henry David Smith"). If another
+		// same-kind holder already owns `clean`, ensure the identifier sits there;
+		// otherwise skip — caller must mint a separate profile for the new CRD.
+		const existingOnProfile = db
+			.prepare(
+				`SELECT value FROM profile_identifiers
+           WHERE profile_id = ? AND scheme = 'finra_crd'`,
+			)
+			.all(input.profileId) as Array<{ value?: string }>;
+		const otherCrds = existingOnProfile
+			.map((r) => String(r.value || '').trim())
+			.filter((v) => v && v !== clean);
+		if (otherCrds.length > 0) {
+			const holderForNew = findSameKindFinraCrdHolder(
+				clean,
+				row.profile_type,
+				{ excludeProfileId: input.profileId },
+				db,
+			);
+			if (holderForNew?.id) {
+				db.prepare(
+					`INSERT OR IGNORE INTO profile_identifiers(
+               id, profile_id, scheme, value, normalized_value, source_corpus
+             ) VALUES (?, ?, ?, ?, ?, ?)`,
+				).run(
+					crypto.randomUUID(),
+					holderForNew.id,
+					'finra_crd',
+					clean,
+					norm,
+					input.sourceCorpus || null,
+				);
+				const holderRow = db
+					.prepare(`SELECT id, metadata_json FROM profiles WHERE id = ?`)
+					.get(holderForNew.id) as { id: string; metadata_json: string } | undefined;
+				if (holderRow) {
+					let hMeta: Record<string, unknown> = {};
+					try {
+						hMeta = JSON.parse(String(holderRow.metadata_json || '{}') || '{}') as Record<
+							string,
+							unknown
+						>;
+					} catch {
+						hMeta = {};
+					}
+					hMeta.hasFinra = true;
+					hMeta.hasFinraData = true;
+					hMeta.finraCrd = clean;
+					updateProfileFields(holderRow.id, { metadata: hMeta }, db);
+				}
+			}
+			return;
+		}
+
 		const holder = findSameKindFinraCrdHolder(
 			clean,
 			row.profile_type,
@@ -4018,7 +4074,8 @@ function buildOwnershipGroup(
 	_links: ProfileLink[],
 	db: DatabaseSync,
 ): FirmOwnershipGroup {
-	const OWNERSHIP_NEST_DEPTH = 4;
+	/** Genstar → GC → Aretec → Cetera/Avantax → operating BD/RIA needs ~7 hops. */
+	const OWNERSHIP_NEST_DEPTH = 8;
 
 	const toSubNode = (
 		id: string,

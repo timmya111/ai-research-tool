@@ -208,10 +208,15 @@ export default function ArchitectureDashboard() {
 					<div className='dashboard-header__row'>
 						<button
 							type='button'
-							title='Refresh dashboard'
+							title='Refresh dashboard (Ctrl+click: hard reload browser)'
 							aria-label='Refresh'
-							disabled={loading}
-							onClick={() => {
+							aria-busy={loading}
+							onClick={(e) => {
+								if (e.ctrlKey || e.metaKey) {
+									window.location.reload();
+									return;
+								}
+								if (loading) return;
 								void load({ showSpinner: true });
 							}}
 							className={TOP_CHROME_ICON_BTN}

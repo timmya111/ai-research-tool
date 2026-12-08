@@ -5305,3 +5305,17 @@
 	align-items: center;
 	gap: 0.375rem;
 }
+
+.overview-summary-panel__loc-with-map {
+	display: inline;
+}
+.overview-summary-panel__loc-text {
+	display: inline;
+}
+.overview-summary-panel__maps-link--separate {
+	display: inline-flex;
+	align-items: center;
+	margin-left: 0.35rem;
+	white-space: nowrap;
+	vertical-align: baseline;
+}
