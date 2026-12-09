@@ -1,0 +1,3368 @@
+/**
+ * Automatic background validation, API/RSS cross-check, internet crawl (websites, PDFs,
+ * data layers), Ollama "auto" milestone synthesis, and named-entity discovery pipeline.
+ *
+ * Triggered asynchronously via Next.js `after(...)` whenever a profile is created
+ * (`POST /api/profiles`) or updated (`PATCH /api/profiles/[id]`).
+ *
+ * Stages:
+ *  1) Local validation: enrichProfile (Kiwix/Wiki, BrokerCheck, Knowledge SQLite, Bryan UCC,
+ *     Free Org Enrich) + duplicate/alignment check + local RSS historic_event cross-linking.
+ *  2) External APIs & RSS: Wikipedia Action API + Wikidata Entity API + ProPublica Nonprofits
+ *     + recent RSS feed index matches.
+ *  3) Internet crawl: SearXNG targeted queries for websites, PDFs, and GIS/data layers,
+ *     crawled via `runResearchTool('fetch_url', { url, maxPdfs: 3 })` (extracts HTML, PDFs,
+ *     JSON/GeoJSON/ArcGIS data layers).
+ *  4) Ollama "auto" model synthesis (via existing `orchestrator.ts` `routeResearchModel` +
+ *     optional `runResearchAgent({ model: 'auto' })` fallback): extracts grounded dated
+ *     milestones and named entities across all profile categories.
+ *  5) Timeline & entity graph update: adds dated milestones to `timeline_entries` (and
+ *     upgrades sparse Overview summaries into lead + ## Timeline), then runs Strong ID +
+ *     Fuzzy Name Matching (`identity.ts`) on every discovered entity to either UPDATE an
+ *     existing profile or CREATE a new linked profile with its own milestone timeline.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { getProfilesDb } from '@/lib/research/profiles/db';
+import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
+import {
+	inferMissingProfileDatesFromEvidence,
+	lookupProPublicaByNameOrEin,
+	lookupTexasComptrollerEntity,
+	resolveEntityStartEndDates,
+	type ProPublicaOrgHit,
+} from '@/lib/research/profiles/dateResolver';
+import { enrichProfile } from '@/lib/research/profiles/enrich';
+import {
+	buildProfileIdentityContext,
+	evaluateIdentityMatch,
+	hasStrongLocationAlignments,
+} from '@/lib/research/profiles/identity';
+import { verifyPersonIdentityWithOllama } from '@/lib/research/profiles/ollamaIdentityVerify';
+import {
+	classifyOrgType,
+	makeProfileSlug,
+	normalizeIsoDate,
+	normalizeText,
+	sha256Key,
+	stripLegalSuffixes,
+} from '@/lib/research/profiles/normalize';
+import {
+	addAlias,
+	addIdentifier,
+	addLocation,
+	addPersonEmployment,
+	findExistingOrgByNameOrAlias,
+	findExistingProfileDuplicate,
+	getProfile,
+	getProfileDetail,
+	recordDuplicateAlignmentCandidates,
+	updateProfileFields,
+	upsertAlignmentCandidate,
+	upsertProfile,
+	upsertProfileLink,
+	upsertTimelineEntry,
+} from '@/lib/research/profiles/store';
+import {
+	ensureSummaryTimelineNewestFirst,
+	syncSummaryTimelineToEntries,
+} from '@/lib/research/profiles/syncSummaryTimeline';
+import {
+	ingestMatchedMilestone,
+	loadNotableProfilesForMatching,
+	resolveCandidateProfiles,
+	type NotableProfileRef,
+} from '@/lib/research/profiles/appendMatchedMilestones';
+import { summaryAlreadyHasTimelinedView } from '@/lib/research/profiles/historicEventTimeline';
+import {
+	buildStrongAnchorDeepenQueries,
+	collectStrongAnchors,
+	contentMatchesStrongAnchors,
+	discoverStrongAnchorsFromText,
+	mergeNewAnchors,
+	type StrongAnchor,
+} from '@/lib/research/profiles/strongIdentityAnchors';
+import type {
+	ProfileDetail,
+	ProfileRelationType,
+	ProfileType,
+} from '@/lib/research/profiles/types';
+import {
+	assistantMessageText,
+	findInstalledDecisionModel,
+	ollamaChat,
+	ollamaDecide,
+	ollamaTags,
+} from '@/lib/research/ollama';
+import {
+	finishOllamaActivity,
+	startOllamaActivity,
+	updateOllamaActivity,
+} from '@/lib/research/ollamaActivity';
+import {
+	RESEARCH_AUTO_MODEL,
+	routeResearchModel,
+} from '@/lib/research/orchestrator';
+import { runResearchAgent } from '@/lib/research/agent';
+import { runResearchTool } from '@/lib/research/tools';
+import { searchWeb, type WebSearchHit } from '@/lib/research/webSearch';
+
+const UA = 'AI-Research-Tool/1.0 (local research; +http://localhost:3333)';
+const PIPELINE_CORPUS = 'auto-profile-pipeline';
+const COOLDOWN_MS = Math.max(15_000, Number(process.env.AUTO_RESEARCH_COOLDOWN_MS || 90_000));
+const MAX_CRAWL_URLS = Math.max(1, Math.min(6, Number(process.env.AUTO_RESEARCH_MAX_URLS || 4)));
+const MAX_ENTITIES = Math.max(4, Math.min(30, Number(process.env.AUTO_RESEARCH_MAX_ENTITIES || 20)));
+
+const VALID_ENTITY_TYPES = new Set<ProfileType>([
+	'person',
+	'firm',
+	'government',
+	'nonprofit',
+	'education',
+	'medical_hospital',
+	'historic_event',
+	'region',
+	'structure',
+]);
+
+const NEWS_OUTLET_SKIP_RE =
+	/^(?:bbc|bbc news|un news|federal news network|reuters|associated press|ap news|enr|engineering news-record|defense daily|breaking defense|defense one|construction dive|construction exec|construction executive|ground engineering|the guardian|new york times|washington post|bloomberg|cnn|fox news|nbc news|cbs news|abc news|npr|al jazeera|wikipedia|wikidata)$/i;
+
+const GEO_OR_CONCEPT_SKIP_RE =
+	/\b(?:ocean|routes?|ring road|neighbourhood|neighborhood|city centre|parliamentary bloc|coalition government|stock exchange index|small island economies|least developed countries|developing countries|regional public prosecutor|public prosecutor|prosecutors?|state-owned media|local authorities)\b/i;
+
+/** Broad/general historical, geographic, demographic, or unnamed institutional terms that must NOT become standalone profiles. */
+const GENERAL_TERM_SKIP_RE =
+	/^(?:the\s+)?(?:indian territor(?:y|ies)|oklahoma territory|louisiana territory|missouri territory|arkansas territory|northwest territory|western territory|unassigned lands|southeastern united states|southern united states|northern united states|western united states|eastern united states|american south|midwest|great plains|old west|wild west|new england|england\s*(?:&|and)\s*wales|great britain|united kingdom|north america|south america|latin america|middle east|southeast asia|sub-saharan africa|western europe|eastern europe|colonial america|new world|old world|native americans?|american indians?|indigenous peoples?|five civilized tribes|federal government|u\.?s\.?\s+federal government|state government|local government|tribal governments?|indian removal|manifest destiny|reconstruction era|antebellum(?:\s+south)?|gilded age|great depression|progressive era|national advisory council|advisory council|advisory board|executive committee|board of directors|supreme court|district court|federal court|state court|state legislature|congress|senate|parliament|civil war|american civil war|world war|cold war)$/i;
+
+/** Auto-created `region` profiles must name a specific physical/geographic/boundary feature — not a broad historical territory or vague area. */
+const SPECIFIC_REGION_CUE_RE =
+	/\b(?:aquifer|lake|reservoir|dam|creek|river|basin|watershed|valley|canyon|bay|gulf|strait|island|mountain|peak|ridge|fault|shale|oilfield|gas field|reservation|national park|state park|park|forest|trail|corridor|port|harbor|harbour|canal|mine)\b/i;
+
+/** Wikipedia leads that explicitly define the subject as a general/umbrella term rather than a specific entity. */
+const WIKI_GENERAL_TERM_LEAD_RE =
+	/\b(?:is a (?:general |broad |collective |umbrella )?term|are terms? that (?:generally )?describe|refers? generally to|general term for|umbrella term|collective term|loosely defined (?:region|area|territory)|informal (?:region|name|term)|broad geographic(?:al)?|geographical concept)\b/i;
+
+function isGeneralTermEntity(
+	name: string,
+	profileType: ProfileType,
+	wikiExtract?: string | null,
+): boolean {
+	const cleaned = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!cleaned) return true;
+	if (GENERAL_TERM_SKIP_RE.test(cleaned)) return true;
+	// Broad historical/colonial territories (e.g. "Indian Territory", "Missouri Territory") are general terms, not specific entities.
+	if (/\bterritor(?:y|ies)\b/i.test(cleaned)) return true;
+	if ((profileType === 'region' || profileType === 'structure') && !SPECIFIC_REGION_CUE_RE.test(cleaned)) return true;
+	if (wikiExtract) {
+		const lead = String(wikiExtract).split(/\n{2,}/)[0]?.slice(0, 420) || '';
+		if (WIKI_GENERAL_TERM_LEAD_RE.test(lead)) return true;
+	}
+	return false;
+}
+
+/** Matches laws, treaties, acts, statutes, compacts, or two-party legal disputes ("X v. Y" / "X vs. Y"). */
+const LEGAL_STATUTE_OR_DISPUTE_RE =
+	/\b(?:law|laws|statute|statutes|treaty|treaties|compact|doctrine|ordinance|case\s+no\.|lawsuit|litigation|settlement\s+agreement)\b|\b(?:act\s+of\s+\d{4}|[A-Z][A-Za-z0-9&'’ -]{1,60}\s+Act(?:\s*\([^)]+\))?)\b|\b[A-Z][A-Za-z0-9.&'’ -]{1,60}\s+(?:v\.|vs\.?|versus)\s+[A-Z][A-Za-z0-9.&'’ -]{1,60}\b/i;
+
+/**
+ * Abbreviation-safe sentence splitter that will NOT chop legal citations (`v.`, `vs.`, `No.`, `W.D. Okla.`),
+ * federal references (`U.S.`, `U.K.`), honorifics (`Dr.`, `St.`, `Sen.`), or middle initials (`Robert J. Troester`).
+ */
+function splitSentencesSafe(text: string): string[] {
+	const src = String(text || '').replace(/\r/g, '').trim();
+	if (!src) return [];
+	const out: string[] = [];
+	const ABBREV_TAIL_RE =
+		/(?:^|[\s([{"'“])(?:U\.S|U\.K|U\.N|D\.C|W\.D|E\.D|N\.D|S\.D|Okla|Tex|Cal|Cir|Dist|Supp|App|Rev|Stat|Fed|Rep|Sen|Gov|Gen|Pres|Hon|Mr|Mrs|Ms|Dr|Prof|St|Mt|Ft|Jr|Sr|Inc|Corp|Ltd|Co|No|Nos|Sec|Art|Ch|Vol|Pt|Ed|Dept|Assn|Assoc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|v|vs|[A-Z])\.$/i;
+	let start = 0;
+	for (let i = 0; i < src.length; i++) {
+		const ch = src[i];
+		if (ch !== '.' && ch !== '!' && ch !== '?') continue;
+		// Include closing quotes/parens right after punctuation
+		let end = i + 1;
+		while (end < src.length && /[)"'”’\]]/.test(src[end]!)) end++;
+		// Must be followed by whitespace + uppercase/digit/quote (or end of string)
+		if (end < src.length) {
+			if (!/\s/.test(src[end]!)) continue;
+			let nextNonWs = end;
+			while (nextNonWs < src.length && /\s/.test(src[nextNonWs]!)) nextNonWs++;
+			if (nextNonWs < src.length && !/[A-Z0-9"“'‘(\[]/.test(src[nextNonWs]!)) continue;
+		}
+		const candidate = src.slice(start, end).trim();
+		if (ch === '.' && ABBREV_TAIL_RE.test(src.slice(start, i + 1))) {
+			continue;
+		}
+		if (candidate) out.push(candidate);
+		start = end;
+		while (start < src.length && /\s/.test(src[start]!)) start++;
+		i = Math.max(i, start - 1);
+	}
+	const tail = src.slice(start).trim();
+	if (tail) out.push(tail);
+	return out;
+}
+
+/**
+ * Extract any pre-existing summary lines or sentences mentioning laws, treaties, acts,
+ * or two-party legal disputes (`v.` / `vs.`) so hydration/summary upgrades NEVER drop them.
+ */
+function collectLegalContentToPreserve(
+	previousSummary: string,
+	nextSummary: string,
+): { datedBullets: string[]; undatedLines: string[] } {
+	const prev = String(previousSummary || '').trim();
+	const nextNorm = normalizeText(nextSummary || '');
+	if (!prev) return { datedBullets: [], undatedLines: [] };
+
+	const datedBullets: string[] = [];
+	const undatedLines: string[] = [];
+	const seen = new Set<string>();
+
+	const isAlreadyCovered = (line: string): boolean => {
+		const n = normalizeText(line);
+		if (!n || n.length < 12) return true;
+		if (nextNorm.includes(n.slice(0, 60))) return true;
+		// Also check distinctive legal phrases (specific law/act/treaty/vs dispute name)
+		const legalMatches = line.match(
+			/\b(?:\d{4}\s+[A-Z][A-Za-z0-9&'’ -]{3,60}\s+(?:Law|Act|Treaty)|[A-Z][A-Za-z0-9&'’ -]{2,60}\s+(?:Act|Treaty|Law)(?:\s+of\s+\d{4})?|[A-Z][A-Za-z0-9.&'’ -]{2,50}\s+(?:v\.|vs\.?|versus)\s+[A-Z][A-Za-z0-9.&'’ -]{2,50})\b/g,
+		);
+		if (legalMatches && legalMatches.length > 0) {
+			return legalMatches.every((ph) => nextNorm.includes(normalizeText(ph)));
+		}
+		return false;
+	};
+
+	let inSources = false;
+	for (const rawLine of prev.split('\n')) {
+		const line = rawLine.trim();
+		if (!line) continue;
+		if (/^##\s+Sources?\b/i.test(line)) {
+			inSources = true;
+			continue;
+		}
+		if (/^##\s+/.test(line)) {
+			inSources = false;
+			continue;
+		}
+		if (inSources) continue;
+
+		// Dated markdown bullet: keep intact if it mentions a law/treaty/act/vs dispute
+		if (/^[-*•]\s+\*\*[^*]+\*\*/.test(line)) {
+			if (LEGAL_STATUTE_OR_DISPUTE_RE.test(line) && !isAlreadyCovered(line)) {
+				const k = normalizeText(line).slice(0, 70);
+				if (!seen.has(k)) {
+					seen.add(k);
+					datedBullets.push(line.replace(/^[*•]/, '-'));
+				}
+			}
+			continue;
+		}
+
+		// Prose paragraph or undated bullet: check individual sentences
+		const cleaned = line.replace(/^[-*•]\s+/, '').trim();
+		for (const sent of splitSentencesSafe(cleaned)) {
+			if (sent.length < 20 || !LEGAL_STATUTE_OR_DISPUTE_RE.test(sent)) continue;
+			if (isAlreadyCovered(sent)) continue;
+			const k = normalizeText(sent).slice(0, 70);
+			if (seen.has(k)) continue;
+			seen.add(k);
+			const date = extractMilestoneDateFromText(sent);
+			if (date) {
+				datedBullets.push(`- **${date}** — ${sent}`);
+			} else {
+				undatedLines.push(`- ${sent}`);
+			}
+		}
+	}
+
+	return { datedBullets, undatedLines };
+}
+
+const HOSPITAL_NAME_CUE_RE =
+	/\b(?:hospital|medical|clinic|health|cancer|infirmary|sanatorium|centre|center|veterans affairs|va\b|children'?s|memorial|general|university medical)\b/i;
+
+const EDUCATION_NAME_CUE_RE =
+	/\b(?:university|college|institute of technology|school|academy|polytechnic|seminary|faculty|conservatory|mit\b|caltech|eth\b)\b/i;
+
+const DATA_LAYER_URL_RE =
+	/(?:\.geojson|\.json|\.csv|\.kml|\.kmz|\.shp|arcgis|mapserver|featureserver|wms|wfs|data\.gov|opendata|hub\.arcgis|catalog\.data|census\.gov\/data|usgs\.gov.*\/fdsnws|sec\.gov\/Archives\/edgar)/i;
+
+const PDF_URL_RE = /\.pdf(?:$|\?|#)/i;
+
+export type AutoResearchStatus = {
+	status: 'queued' | 'running' | 'completed' | 'failed';
+	trigger: 'create' | 'update' | 'manual';
+	startedAt: string;
+	finishedAt?: string;
+	model?: string | null;
+	currentStep?: string | null;
+	stepNumber?: number | null;
+	totalSteps?: number | null;
+	stages: {
+		localValidation: {
+			enrichValidatedSources: number;
+			duplicateAlignments: number;
+			rssEventsLinked: number;
+			rssFeedHits: number;
+		};
+		apiLookup: {
+			wikipedia: boolean;
+			wikidataQid: string | null;
+			propublica: boolean;
+		};
+		internetCrawl: {
+			queriesRun: number;
+			urlsCrawled: number;
+			pdfsExtracted: number;
+			dataLayersFound: number;
+			milestonesAdded: number;
+			agentFallbackUsed: boolean;
+			/** Peer entity Timeline appends/proposes from extracted milestones (Stage 5 fan-out). */
+			peerMilestones?: { writes: number; cap: number };
+		};
+		entitiesDiscovered: {
+			extracted: number;
+			matchedUpdated: number;
+			created: number;
+			skippedAmbiguous: number;
+			skippedMissingDates?: number;
+			slugs: string[];
+		};
+		summaryUpgraded: boolean;
+	};
+	error?: string | null;
+};
+
+type GlobalPipelineState = {
+	running: Set<string>;
+	lastFinishedAt: Map<string, number>;
+};
+
+function getGlobalState(): GlobalPipelineState {
+	const g = globalThis as unknown as { __autoResearchPipelineState?: GlobalPipelineState };
+	if (!g.__autoResearchPipelineState) {
+		g.__autoResearchPipelineState = {
+			running: new Set<string>(),
+			lastFinishedAt: new Map<string, number>(),
+		};
+	}
+	return g.__autoResearchPipelineState;
+}
+
+/** Check whether a pipeline run should be queued for this profile (dedupe + cooldown). */
+export function shouldScheduleAutoResearch(
+	profileId: string,
+	opts: { force?: boolean } = {},
+): boolean {
+	if (/^(0|false|no|off)$/i.test(String(process.env.AUTO_PROFILE_RESEARCH ?? '1'))) {
+		return false;
+	}
+	const state = getGlobalState();
+	if (state.running.has(profileId)) return false;
+	if (!opts.force) {
+		const last = state.lastFinishedAt.get(profileId);
+		if (last != null && Date.now() - last < COOLDOWN_MS) return false;
+	}
+	return true;
+}
+
+async function fetchJsonSafe(url: string, timeoutMs = 15_000): Promise<unknown | null> {
+	try {
+		const res = await fetch(url, {
+			headers: { 'User-Agent': UA, Accept: 'application/json' },
+			signal: AbortSignal.timeout(timeoutMs),
+		});
+		if (!res.ok) return null;
+		return await res.json();
+	} catch {
+		return null;
+	}
+}
+
+type WikiHit = {
+	title: string;
+	url: string;
+	qid: string | null;
+	extract: string;
+	inception: string | null;
+	dissolved: string | null;
+};
+
+async function fetchWikidataClaims(qid: string): Promise<{
+	enwikiTitle: string | null;
+	description: string | null;
+	inception: string | null;
+	dissolved: string | null;
+} | null> {
+	if (!qid || !/^Q\d+$/i.test(qid)) return null;
+	const data = (await fetchJsonSafe(
+		`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(qid)}&props=descriptions|claims|sitelinks&languages=en&format=json`,
+		12_000,
+	)) as Record<string, unknown> | null;
+	const entities = (data?.entities || {}) as Record<string, Record<string, unknown>>;
+	const ent = entities[qid.toUpperCase()];
+	if (!ent) return null;
+	const sitelinks = ent.sitelinks as Record<string, { title?: string }> | undefined;
+	const descriptions = ent.descriptions as Record<string, { value?: string }> | undefined;
+	const claims = ent.claims as Record<string, Array<{ mainsnak?: { datavalue?: { value?: { time?: string } } } }>> | undefined;
+	const claimTime = (prop: string): string | null => {
+		const raw = claims?.[prop]?.[0]?.mainsnak?.datavalue?.value?.time;
+		if (!raw) return null;
+		const m = String(raw).match(/^\+?(\d{4})-(\d{2})-(\d{2})/);
+		if (!m) return null;
+		if (m[2] === '00') return m[1]!;
+		if (m[3] === '00') return `${m[1]}-${m[2]}`;
+		return `${m[1]}-${m[2]}-${m[3]}`;
+	};
+	return {
+		enwikiTitle: sitelinks?.enwiki?.title || null,
+		description: descriptions?.en?.value || null,
+		inception: claimTime('P571') || claimTime('P569') || claimTime('P580') || claimTime('P585'),
+		dissolved: claimTime('P576') || claimTime('P570') || claimTime('P582'),
+	};
+}
+
+async function fetchWikipediaByTitle(title: string, introOnly = false): Promise<WikiHit | null> {
+	if (!title) return null;
+	const url = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts|pageprops&ppprop=wikibase_item&explaintext=1${introOnly ? '&exintro=1' : '&exsectionformat=plain'}&titles=${encodeURIComponent(title)}&format=json&redirects=1`;
+	const data = (await fetchJsonSafe(url, 15_000)) as { query?: { pages?: Record<string, Record<string, unknown>> } } | null;
+	const pages = data?.query?.pages || {};
+	const page = Object.values(pages)[0];
+	if (!page || page.missing != null || !page.extract) return null;
+	const extract = String(page.extract || '').trim();
+	if (extract.length < 80 || /may refer to:/i.test(extract.slice(0, 220))) return null;
+	const qid = ((page.pageprops as Record<string, unknown> | undefined)?.wikibase_item as string | undefined) || null;
+	const wd = qid ? await fetchWikidataClaims(qid) : null;
+	const resolvedTitle = String(page.title || title);
+	return {
+		title: resolvedTitle,
+		url: `https://en.wikipedia.org/wiki/${encodeURIComponent(resolvedTitle.replace(/ /g, '_'))}`,
+		qid,
+		extract,
+		inception: wd?.inception || null,
+		dissolved: wd?.dissolved || null,
+	};
+}
+
+function profileFinraCrd(detail: ProfileDetail): string | null {
+	const fromIdent = detail.identifiers.find((i) => i.scheme === 'finra_crd')?.value;
+	if (fromIdent) return String(fromIdent).replace(/\D/g, '') || null;
+	const metaCrd = (detail.profile.metadata as { finraCrd?: string | number } | undefined)?.finraCrd;
+	if (metaCrd != null) return String(metaCrd).replace(/\D/g, '') || null;
+	return null;
+}
+
+/** Wikipedia pages for common names must not attach to FINRA CRD people unless the article is clearly about that registrant. */
+function wikipediaCompatibleWithFinraCrd(hit: WikiHit, crd: string | null): boolean {
+	if (!crd) return true;
+	const blob = `${hit.title}\n${hit.url}\n${hit.extract}`.slice(0, 5000);
+	if (blob.includes(crd)) return true;
+	if (/\b(?:FINRA|BrokerCheck|Form U4|registered representative|investment adviser representative)\b/i.test(blob)) {
+		return true;
+	}
+	// Hard reject famous non-finance disambiguators when the profile is a CRD registrant.
+	if (
+		/\b(?:video game|game designer|game developer|film (?:director|producer)|actor|musician|footballer|soccer player|cricketer|politician)\b/i.test(
+			blob,
+		)
+	) {
+		return false;
+	}
+	// Name-only Wikipedia hit with no FINRA/CRD signal → refuse (chris-roberts / Captrust vs Wing Commander case).
+	return false;
+}
+
+async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise<WikiHit | null> {
+	const idCtx = buildProfileIdentityContext(detail);
+	const finraCrd = profileFinraCrd(detail);
+	const existingQid = detail.identifiers.find((i) => i.scheme === 'wikidata')?.value || null;
+	if (existingQid) {
+		const wd = await fetchWikidataClaims(existingQid);
+		if (wd?.enwikiTitle) {
+			const hit = await fetchWikipediaByTitle(wd.enwikiTitle);
+			if (hit && wikipediaCompatibleWithFinraCrd(hit, finraCrd)) return hit;
+		}
+	}
+	const existingWikiUrl = detail.identifiers.find(
+		(i) => i.scheme === 'url' && /en\.wikipedia\.org\/wiki\//i.test(i.value) && !/\/wiki\/List_of_/i.test(i.value),
+	)?.value;
+	if (existingWikiUrl) {
+		const m = existingWikiUrl.match(/\/wiki\/([^#?]+)/i);
+		if (m) {
+			const hit = await fetchWikipediaByTitle(decodeURIComponent(m[1]!).replace(/_/g, ' '));
+			if (hit && wikipediaCompatibleWithFinraCrd(hit, finraCrd)) return hit;
+		}
+	}
+
+	// FINRA CRD people: do not name-search Wikipedia. Common names (Chris Roberts, Peter Smith, Li Liu)
+	// routinely resolve to unrelated notables and poison employment/timeline graphs.
+	if (finraCrd && detail.profile.profileType === 'person') {
+		return null;
+	}
+
+	const cleanName = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+	if (cleanName.length < 3) return null;
+	const search = (await fetchJsonSafe(
+		`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanName)}&srlimit=3&format=json`,
+		10_000,
+	)) as { query?: { search?: Array<{ title?: string }> } } | null;
+	const hits = search?.query?.search || [];
+	for (const h of hits) {
+		const title = String(h.title || '').trim();
+		if (!title || /^List of /i.test(title)) continue;
+		const art = await fetchWikipediaByTitle(title);
+		if (!art) continue;
+		if (!wikipediaCompatibleWithFinraCrd(art, finraCrd)) continue;
+		const evalRes = evaluateIdentityMatch(idCtx, {
+			candidateName: art.title,
+			candidateIdentifiers: art.qid ? [{ scheme: 'wikidata', value: art.qid }] : [],
+			candidateText: art.extract.slice(0, 2400),
+		});
+		const normTitle = normalizeText(art.title.replace(/\s*\([^)]*\)\s*$/, ''));
+		const normName = normalizeText(cleanName);
+		const exactTitle =
+			normTitle === normName || normTitle.replace(/^the /, '') === normName.replace(/^the /, '');
+		if (
+			evalRes.decision === 'validated_merge' ||
+			(exactTitle && !evalRes.dateConflict && detail.profile.profileType !== 'person') ||
+			(exactTitle && !evalRes.dateConflict && detail.profile.profileType === 'person' && evalRes.score >= 0.45)
+		) {
+			return art;
+		}
+	}
+	return null;
+}
+
+async function lookupProPublica(detail: ProfileDetail): Promise<ProPublicaOrgHit | null> {
+	const pType = detail.profile.profileType;
+	const sum = String(detail.profile.summary || '');
+	const eligible =
+		pType === 'nonprofit' ||
+		pType === 'education' ||
+		pType === 'medical_hospital' ||
+		(pType === 'firm' && /\b(?:501\(c\)|non-?profit|supporting organization|charitable|foundation|public charity|EIN\s*[:#-])/i.test(sum));
+	if (!eligible) return null;
+	const einIdent = detail.identifiers.find((i) => i.scheme === 'irs_ein')?.value || null;
+	const hit = await lookupProPublicaByNameOrEin(detail.profile.name, einIdent);
+	if (!hit) return null;
+	if (!detail.identifiers.some((i) => i.scheme === 'irs_ein' && i.value.replace(/\D/g, '') === hit.ein.replace(/\D/g, ''))) {
+		addIdentifier({ profileId: detail.profile.id, scheme: 'irs_ein', value: hit.ein, sourceCorpus: PIPELINE_CORPUS });
+	}
+	if (!detail.identifiers.some((i) => i.scheme === 'url' && i.value === hit.url)) {
+		addIdentifier({ profileId: detail.profile.id, scheme: 'url', value: hit.url, sourceCorpus: PIPELINE_CORPUS });
+	}
+	if (!detail.profile.startDate && hit.rulingDate) {
+		const normRuling = normalizeIsoDate(hit.rulingDate).date;
+		if (normRuling) updateProfileFields(detail.profile.id, { startDate: normRuling });
+	}
+	return hit;
+}
+
+/** Extract explicit strong IDs (EIN, CIK, CRD) and US street addresses directly from the profile summary. */
+function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
+	const sum = String(detail.profile.summary || '');
+	if (!sum.trim()) return;
+	const pid = detail.profile.id;
+
+	// 1. Explicit EIN / FEIN (XX-XXXXXXX)
+	for (const m of sum.matchAll(/\b(?:IRS\s+)?(?:F?EIN)\s*[:#-]?\s*(\d{2}-\d{7})\b/gi)) {
+		const ein = m[1]?.trim();
+		if (ein && !detail.identifiers.some((i) => i.scheme === 'irs_ein' && i.value.replace(/\D/g, '') === ein.replace(/\D/g, ''))) {
+			addIdentifier({ profileId: pid, scheme: 'irs_ein', value: ein, sourceCorpus: PIPELINE_CORPUS });
+		}
+	}
+
+	// 2. Explicit SEC CIK
+	for (const m of sum.matchAll(/\bSEC\s+CIK\s*[:#-]?\s*0*(\d{4,10})\b/gi)) {
+		const cik = m[1]?.trim();
+		if (cik && !detail.identifiers.some((i) => i.scheme === 'sec_cik')) {
+			addIdentifier({ profileId: pid, scheme: 'sec_cik', value: cik.padStart(10, '0'), sourceCorpus: PIPELINE_CORPUS });
+		}
+	}
+
+	// 3. Explicit US street addresses (e.g., "6012 FM 2729, Whitesboro, TX 76273", "3612 McKinney Ave., Suite 200, Dallas, TX 75204")
+	const streetRe =
+		/\b(\d{1,6}\s+(?:(?:FM|RM|CR|SH|RR|US\s+Hwy\.?|State\s+Hwy\.?|Hwy\.?|Highway|Loop|County\s+Rd\.?)\s+\d+[A-Za-z]?|(?:[NSEW]\.?\s+)?[A-Za-z0-9.\s'-]{2,42}?(?:St\.?|Street|Ave\.?|Avenue|Blvd\.?|Boulevard|Dr\.?|Drive|Rd\.?|Road|Ln\.?|Lane|Way|Pkwy\.?|Parkway|Hwy\.?|Highway|Pl\.?|Place|Ct\.?|Court))(?:,?\s+(?:Suite|Ste\.?|Unit|Bldg\.?|Floor|Fl\.?|#)\s*[A-Za-z0-9-]+)?,\s*[A-Za-z.\s'-]{2,30},\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\s+\d{5}(?:-\d{4})?)\b/g;
+	const existingLocNorms = new Set(detail.locations.map((l) => normalizeText(l.raw)));
+	let addedLocs = 0;
+	for (const m of sum.matchAll(streetRe)) {
+		const rawAddr = m[1]!.replace(/\s+/g, ' ').trim();
+		const normAddr = normalizeText(rawAddr);
+		if (!normAddr || existingLocNorms.has(normAddr)) continue;
+		existingLocNorms.add(normAddr);
+		const partsM = rawAddr.match(/,\s*([A-Za-z.\s'-]{2,30}),\s*([A-Z]{2})\s+\d{5}/);
+		addLocation({
+			profileId: pid,
+			raw: rawAddr,
+			city: partsM?.[1]?.trim() || null,
+			state: partsM?.[2]?.trim() || null,
+			country: 'US',
+			role: detail.locations.length === 0 && addedLocs === 0 ? 'hq' : 'branch',
+			confirmed: true,
+			sourceCorpus: PIPELINE_CORPUS,
+		});
+		if (++addedLocs >= 3) break;
+	}
+}
+
+/** Stage 1a: Check local profiles.sqlite for duplicate/alias alignments + matching RSS historic_events. */
+function runLocalDbCrossChecks(detail: ProfileDetail): {
+	duplicateAlignments: number;
+	rssEventsLinked: number;
+	rssExcerpts: string[];
+} {
+	const db = getProfilesDb();
+	const p = detail.profile;
+	const idCtx = buildProfileIdentityContext(detail);
+	let duplicateAlignments = 0;
+	let rssEventsLinked = 0;
+	const rssExcerpts: string[] = [];
+
+	const norm = normalizeText(p.name);
+	const stripped = stripLegalSuffixes(p.name);
+
+	// 1. Check potential duplicate profiles (canonical org variants, aliases, cross-category orgs, shared IDs, person names)
+	duplicateAlignments += recordDuplicateAlignmentCandidates(p.id);
+	const dupIds = new Set<string>();
+	for (const ident of detail.identifiers) {
+		if (!['wikidata', 'finra_crd', 'sec_cik', 'irs_ein', 'ticker', 'ror', 'orcid'].includes(ident.scheme)) continue;
+		const rows = db
+			.prepare(
+				`SELECT profile_id FROM profile_identifiers
+         WHERE scheme = ? AND normalized_value = ? AND profile_id != ?
+         LIMIT 5`,
+			)
+			.all(ident.scheme, ident.normalizedValue, p.id) as Array<{ profile_id?: string }>;
+		for (const r of rows) if (r.profile_id) dupIds.add(String(r.profile_id));
+	}
+	if (norm.length >= 4) {
+		const nameRows = db
+			.prepare(
+				`SELECT id FROM profiles
+         WHERE id != ? AND status IN ('active', 'pinned')
+           AND (normalized_name = ? OR normalized_name = ?)
+         LIMIT 8`,
+			)
+			.all(p.id, norm, stripped) as Array<{ id?: string }>;
+		for (const r of nameRows) if (r.id) dupIds.add(String(r.id));
+	}
+
+	for (const peerId of dupIds) {
+		const peer = getProfileDetail(peerId);
+		if (!peer) continue;
+		if (p.profileType === 'person' && peer.profile.profileType !== 'person') continue;
+		if (p.profileType !== 'person' && peer.profile.profileType === 'person') continue;
+		const evalRes = evaluateIdentityMatch(idCtx, {
+			candidateName: peer.profile.name,
+			candidateAliases: peer.aliases.map((a) => a.alias),
+			candidateIdentifiers: peer.identifiers.map((i) => ({ scheme: i.scheme, value: i.value })),
+			candidateLocations: peer.locations.map((l) => l.raw),
+			candidateStartDate: peer.profile.startDate,
+			candidateEndDate: peer.profile.endDate,
+			candidateText: `${peer.profile.name} ${peer.profile.summary.slice(0, 800)}`,
+		});
+		if (evalRes.decision === 'reject') continue;
+		const hasSharedId = evalRes.corroborations.some(
+			(c) => c.kind === 'shared_identifier' && !c.value.startsWith('ticker:'),
+		);
+		const alignKind = hasSharedId
+			? 'shared_identifier'
+			: evalRes.decision === 'validated_merge'
+				? 'same_entity_alias'
+				: 'possible_match_name_only';
+		const [leftId, rightId] = [p.id, peer.profile.id].sort();
+		upsertAlignmentCandidate({
+			dedupeKey: sha256Key([PIPELINE_CORPUS, alignKind, leftId, rightId]),
+			leftProfileId: p.id,
+			rightProfileId: peer.profile.id,
+			alignmentKind: alignKind,
+			score: evalRes.score,
+			cautionTier: hasSharedId || evalRes.decision === 'validated_merge' ? 'stronger_indicator' : 'closer_look',
+			rationale: `Auto-validation check: ${evalRes.rationale}`,
+			evidence: [
+				{
+					corpus: PIPELINE_CORPUS,
+					label: `Identity validation (${evalRes.decision})`,
+					snippet: evalRes.corroborations.map((c) => c.detail).join('; ') || evalRes.rationale,
+				},
+			],
+		});
+		duplicateAlignments += 1;
+	}
+
+	// 2. Cross-check local RSS historic_event cards mentioning this profile
+	if (p.profileType !== 'historic_event' && p.name.trim().length >= 5) {
+		const needle = p.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+		const shortNeedle = stripLegalSuffixes(needle);
+		const searchTerms = [...new Set([needle, shortNeedle].filter((t) => t.length >= 5))].slice(0, 2);
+		const seenEvent = new Set<string>();
+		for (const term of searchTerms) {
+			const rows = db
+				.prepare(
+					`SELECT id, slug, name, start_date, substr(summary, 1, 600) AS summary, metadata_json
+           FROM profiles
+           WHERE profile_type = 'historic_event'
+             AND status IN ('active', 'pinned')
+             AND (metadata_json LIKE '%newsFeedId%' OR slug LIKE 'historic_event:news-%')
+             AND (lower(name) LIKE ? OR lower(summary) LIKE ?)
+           ORDER BY COALESCE(start_date, '') DESC
+           LIMIT 8`,
+				)
+				.all(`%${term.toLowerCase()}%`, `%${term.toLowerCase()}%`) as Array<{
+				id: string;
+				slug: string;
+				name: string;
+				start_date: string | null;
+				summary: string;
+				metadata_json: string | null;
+			}>;
+			for (const ev of rows) {
+				if (seenEvent.has(ev.id)) continue;
+				// Require word-boundary match so short names don't substring-collide
+				const esc = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+				const wb = new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z0-9]|$)`, 'i');
+				if (!wb.test(`${ev.name}\n${ev.summary}`)) continue;
+				seenEvent.add(ev.id);
+
+				let evUrl: string | null = null;
+				try {
+					evUrl = (JSON.parse(ev.metadata_json || '{}') as { sourceUrl?: string }).sourceUrl || null;
+				} catch {
+					evUrl = null;
+				}
+				upsertProfileLink({
+					fromProfileId: p.id,
+					toProfileId: ev.id,
+					relationType: 'mentioned_in',
+					startDate: ev.start_date,
+					status: 'observed',
+					confidence: 0.85,
+					sourceCorpus: PIPELINE_CORPUS,
+					evidenceNote: `Matched local RSS event: ${ev.name}`,
+				});
+				upsertTimelineEntry({
+					profileId: p.id,
+					eventDate: ev.start_date,
+					title: ev.name.slice(0, 180),
+					summary: ev.summary.replace(/\s+/g, ' ').trim().slice(0, 420),
+					angle: 'general',
+					entryKind: 'observation',
+					sourceCorpus: PIPELINE_CORPUS,
+					dedupeHint: `rss-event|${ev.id}`,
+					confidence: 0.85,
+					metadata: { linkedProfileId: ev.id, sourceUrl: evUrl, sourceKind: 'rss' },
+				});
+				rssEventsLinked += 1;
+				rssExcerpts.push(
+					`[Local RSS Event ${ev.start_date || 'undated'}] ${ev.name}${evUrl ? ` (${evUrl})` : ''}: ${ev.summary.replace(/\s+/g, ' ').slice(0, 320)}`,
+				);
+			}
+		}
+	}
+
+	// 2b. Reverse direction: when this profile IS a historic_event / news article,
+	// deterministically match capitalized firm/org/person keywords in the article text
+	// against existing active/pinned profiles in profiles.sqlite and link them immediately.
+	if (p.profileType === 'historic_event') {
+		const articleBody = `${p.name}\n${(p.summary || '').split(/\n##\s+(?:Local Wikipedia cross-check|Source articles)\b/i)[0] || ''}`;
+		if (articleBody.trim().length >= 30) {
+			const GENERIC_ARTICLE_MATCH_SKIP = new Set([
+				'united states',
+				'united kingdom',
+				'european union',
+				'united nations',
+				'north america',
+				'south america',
+				'middle east',
+				'new york',
+				'los angeles',
+				'white house',
+				'supreme court',
+				'foreign secretary',
+				'attorney general',
+				'prime minister',
+				'secretary of state',
+				'falkland islands',
+				'british overseas',
+				'international law',
+				'marine environment',
+				'november',
+				'december',
+				'january',
+				'february',
+				'march',
+				'april',
+				'august',
+				'september',
+				'october',
+				'saturday',
+				'sunday',
+				'monday',
+				'tuesday',
+				'wednesday',
+				'thursday',
+				'friday',
+				'employees',
+				'various',
+				'government',
+				'president',
+				'company',
+				'companies',
+			]);
+			const candNorms = new Set<string>();
+			const phraseRe = /\b[A-Z][A-Za-z0-9&.'’-]*(?:\s+(?:of|for|the|and|&|in|on|de|la|del|van|von|[A-Z][A-Za-z0-9&.'’-]*)){0,6}\b/g;
+			let pm: RegExpExecArray | null;
+			while ((pm = phraseRe.exec(articleBody)) !== null) {
+				const rawPhrase = pm[0].trim();
+				const words = rawPhrase.split(/\s+/).filter(Boolean);
+				const maxLen = Math.min(words.length, 6);
+				for (let start = 0; start < words.length; start += 1) {
+					if (!/^[A-Z]/.test(words[start]!)) continue;
+					for (let len = 1; len <= maxLen - start; len += 1) {
+						const slice = words.slice(start, start + len).join(' ').replace(/[.,;:!?]+$/, '').trim();
+						if (len === 1 && slice.length < 6) continue;
+						if (slice.length < 5) continue;
+						const norm = normalizeText(slice);
+						if (!norm || norm.length < 5 || GENERIC_ARTICLE_MATCH_SKIP.has(norm)) continue;
+						candNorms.add(norm);
+						const stripped = stripLegalSuffixes(slice);
+						if (stripped && stripped.length >= 5 && !GENERIC_ARTICLE_MATCH_SKIP.has(stripped)) {
+							candNorms.add(stripped);
+						}
+					}
+				}
+			}
+
+			if (candNorms.size > 0) {
+				const normArr = [...candNorms].slice(0, 260);
+				const placeholders = normArr.map(() => '?').join(',');
+				const matchedByProfile = new Map<string, { id: string; name: string; profileType: string; matchedTerm: string }>();
+				const byNameRows = db
+					.prepare(
+						`SELECT id, name, profile_type, normalized_name
+             FROM profiles
+             WHERE id != ?
+               AND status IN ('active', 'pinned')
+               AND profile_type IN ('firm', 'government', 'nonprofit', 'education', 'medical_hospital', 'person')
+               AND normalized_name IN (${placeholders})
+             LIMIT 30`,
+					)
+					.all(p.id, ...normArr) as Array<{ id: string; name: string; profile_type: string; normalized_name: string }>;
+				for (const r of byNameRows) {
+					if (!matchedByProfile.has(r.id)) {
+						matchedByProfile.set(r.id, { id: r.id, name: r.name, profileType: r.profile_type, matchedTerm: r.name });
+					}
+				}
+				const byAliasRows = db
+					.prepare(
+						`SELECT p.id, p.name, p.profile_type, pa.alias
+             FROM profile_aliases pa
+             JOIN profiles p ON p.id = pa.profile_id
+             WHERE p.id != ?
+               AND p.status IN ('active', 'pinned')
+               AND p.profile_type IN ('firm', 'government', 'nonprofit', 'education', 'medical_hospital', 'person')
+               AND pa.alias_kind IN ('name', 'other_name', 'former_name', 'legal_name')
+               AND pa.normalized_alias IN (${placeholders})
+             LIMIT 30`,
+					)
+					.all(p.id, ...normArr) as Array<{ id: string; name: string; profile_type: string; alias: string }>;
+				for (const r of byAliasRows) {
+					if (!matchedByProfile.has(r.id)) {
+						matchedByProfile.set(r.id, { id: r.id, name: r.name, profileType: r.profile_type, matchedTerm: r.alias });
+					}
+				}
+
+				for (const hit of matchedByProfile.values()) {
+					const esc = hit.matchedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+					const wb = new RegExp(`(?:^|[^A-Za-z0-9])${esc}(?:[^A-Za-z0-9]|$)`);
+					if (!wb.test(articleBody)) continue;
+					upsertProfileLink({
+						fromProfileId: hit.id,
+						toProfileId: p.id,
+						relationType: 'mentioned_in',
+						roleLabel: `Named in article (${hit.profileType.replace(/_/g, ' ')})`,
+						startDate: p.startDate,
+						status: 'observed',
+						confidence: 0.9,
+						angle: 'corporate',
+						sourceCorpus: PIPELINE_CORPUS,
+						evidenceNote: `Matched "${hit.matchedTerm}" in ${p.name}`,
+					});
+					upsertTimelineEntry({
+						profileId: hit.id,
+						eventDate: p.startDate,
+						title: p.name.slice(0, 180),
+						summary: articleBody.replace(/\s+/g, ' ').trim().slice(0, 420),
+						angle: 'general',
+						entryKind: 'observation',
+						sourceCorpus: PIPELINE_CORPUS,
+						dedupeHint: `rss-event|${p.id}`,
+						confidence: 0.9,
+						metadata: { linkedProfileId: p.id, sourceKind: 'rss' },
+					});
+					rssEventsLinked += 1;
+				}
+			}
+		}
+	}
+
+	return { duplicateAlignments, rssEventsLinked, rssExcerpts };
+}
+
+/** Check recently seen RSS feed state files under .data/news-feeds/*-state.json for matches. */
+function checkLocalRssStateFiles(profileName: string): Array<{ title: string; url: string; at: string; feedId: string }> {
+	const needle = profileName.replace(/\s*\([^)]*\)\s*/g, ' ').trim().toLowerCase();
+	if (needle.length < 5) return [];
+	const dir = path.join(process.cwd(), '.data', 'news-feeds');
+	if (!fs.existsSync(dir)) return [];
+	const hits: Array<{ title: string; url: string; at: string; feedId: string }> = [];
+	try {
+		for (const file of fs.readdirSync(dir)) {
+			if (!file.endsWith('-state.json')) continue;
+			const raw = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as {
+				seenUrls?: Record<string, { title?: string; at?: string; feedId?: string }>;
+			};
+			for (const [url, info] of Object.entries(raw.seenUrls || {})) {
+				const title = String(info?.title || '');
+				if (title.toLowerCase().includes(needle)) {
+					hits.push({
+						title,
+						url,
+						at: String(info?.at || '').slice(0, 10),
+						feedId: String(info?.feedId || 'rss'),
+					});
+					if (hits.length >= 6) return hits;
+				}
+			}
+		}
+	} catch {
+		/* best effort */
+	}
+	return hits;
+}
+
+type CrawledResource = {
+	url: string;
+	title: string;
+	kind: 'website' | 'pdf' | 'data_layer';
+	excerpt: string;
+	pdfsExtracted: number;
+};
+
+type LocalDeedRecord = {
+	knowledgeDocumentId: string;
+	date: string | null;
+	county: string;
+	instrument: string;
+	docType: string;
+	grantor: string;
+	grantee: string;
+	partyRole: string;
+	book: string;
+	pages: string;
+	legal: string;
+	legalReadable: string;
+	consideration: string;
+	mortgageAmount: string;
+	detailUrl: string;
+};
+
+function translatePlssToReadable(legal: string): string {
+	const raw = String(legal || '').replace(/\s+/g, ' ').trim();
+	if (!raw || /^unknown$/i.test(raw) || /^see inst/i.test(raw)) return '';
+	const parts: string[] = [];
+	// Match S17 T3N R20E SE NW or S17 T3 R20 SE NW Partial
+	const m1 = raw.match(
+		/\b[Ss](\d{1,2})\s+[Tt](\d{1,2})([NnSs])?\s+[Rr](\d{1,2})([EeWw])?(?:\s+((?:(?:NE4?|NW4?|SE4?|SW4?|N2|S2|E2|W2|Partial|Part)\s*)+))?/i,
+	);
+	if (m1) {
+		const sec = m1[1];
+		const twp = `${m1[2]}${m1[3] ? m1[3].toUpperCase() : ''}`;
+		const rng = `${m1[4]}${m1[5] ? m1[5].toUpperCase() : ''}`;
+		const qtr = (m1[6] || '').trim();
+		parts.push(`${qtr ? `${qtr} of ` : ''}Section ${sec}, Township ${twp}, Range ${rng}`);
+	}
+	// Match compact lowercase: pt se4 nw4 s17 t3 r20 or nw-sw sec 15-3n-19e
+	const m2 = raw.match(
+		/\b((?:pt\s+)?(?:(?:ne4?|nw4?|se4?|sw4?|n2|s2|e2|w2)[-\s]*){1,4})\s+sec\.?\s+(\d{1,2})-(\d{1,2}[ns]?)-(\d{1,2}[ew]?)\b/i,
+	);
+	if (!m1 && m2) {
+		parts.push(
+			`${m2[1].trim().toUpperCase()} of Section ${m2[2]}, Township ${m2[3].toUpperCase()}, Range ${m2[4].toUpperCase()}`,
+		);
+	}
+	const m3 = raw.match(
+		/\b((?:pt\s+)?(?:(?:ne4?|nw4?|se4?|sw4?|n2|s2|e2|w2)\s+){1,4})[Ss](\d{1,2})\s+[Tt](\d{1,2})([NnSs])?\s+[Rr](\d{1,2})([EeWw])?\b/i,
+	);
+	if (!m1 && !m2 && m3) {
+		parts.push(
+			`${m3[1].trim().toUpperCase()} of Section ${m3[2]}, Township ${m3[3]}${(m3[4] || '').toUpperCase()}, Range ${m3[5]}${(m3[6] || '').toUpperCase()}`,
+		);
+	}
+	return parts.join('; ') || raw;
+}
+
+function parseOkcrDocToLocalDeed(
+	doc: { id: string; title: string; url: string | null; raw_text: string },
+	subjectNamesLower: string[],
+): LocalDeedRecord | null {
+	const txt = String(doc.raw_text || '');
+	if (!txt) return null;
+	const field = (label: string) => {
+		const m = txt.match(new RegExp(`^-\\s*${label}\\s*:\\s*(.+)$`, 'im'));
+		return m ? String(m[1] || '').trim() : '';
+	};
+	const county = (field('County') || doc.title.split(':')[0] || '').replace(/^LeFlore County$/i, 'Le Flore County').trim();
+	const instrument = field('Instrument') || doc.title.match(/\b(I-?\d{4}-\d+)\b/i)?.[1] || '';
+	const docType = field('Type') || doc.title.split(/\s+I-/i)[0]?.trim() || 'Deed';
+	const recordedRaw = field('Recorded');
+	let date: string | null = null;
+	const us = recordedRaw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+	if (us) date = `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
+	else {
+		const iso = recordedRaw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+		if (iso) date = iso[0];
+	}
+	const grantor = field('Grantor') || field('Grantors') || '';
+	const grantee = field('Grantee') || field('Grantees') || '';
+	const book = field('Book');
+	const pages = field('Pages');
+	const legal = field('Legal');
+	const consideration = field('Consideration');
+	const mortgageAmount = field('Mortgage amount');
+	const detailUrl = field('Detail URL') || doc.url || '';
+
+	const g1Low = grantor.toLowerCase();
+	const g2Low = grantee.toLowerCase();
+	const inG1 = subjectNamesLower.some((n) => n.length >= 5 && g1Low.includes(n));
+	const inG2 = subjectNamesLower.some((n) => n.length >= 5 && g2Low.includes(n));
+	const partyRole = inG1 && inG2 ? 'Grantor & Grantee' : inG1 ? 'Grantor' : inG2 ? 'Grantee' : 'Party';
+
+	return {
+		knowledgeDocumentId: doc.id,
+		date,
+		county: county || 'Unknown County',
+		instrument,
+		docType,
+		grantor,
+		grantee,
+		partyRole,
+		book: book && !/^unknown$/i.test(book) ? book : '',
+		pages: pages && !/^unknown$/i.test(pages) ? pages : '',
+		legal: legal && !/^unknown$/i.test(legal) ? legal : '',
+		legalReadable: translatePlssToReadable(legal),
+		consideration: consideration && !/^unknown$/i.test(consideration) ? consideration : '',
+		mortgageAmount: mortgageAmount && !/^unknown$/i.test(mortgageAmount) ? mortgageAmount : '',
+		detailUrl,
+	};
+}
+
+/**
+ * Gather all recorded county deeds for this profile from its timeline_entries AND
+ * cross-search local knowledge.sqlite across the profile's county-recorder aliases
+ * so historical deeds (prior purchases, affidavits, releases) are automatically surfaced.
+ */
+function gatherLocalDeedsForProfile(detail: ProfileDetail): LocalDeedRecord[] {
+	const kPath = getKnowledgeSqlitePath();
+	if (!fs.existsSync(kPath)) return [];
+
+	const pdb = getProfilesDb();
+	let kdb: DatabaseSync | null = null;
+	try {
+		kdb = new DatabaseSync(kPath, { readOnly: true });
+		const byDocId = new Map<string, LocalDeedRecord>();
+
+		// Build lowercase needle set from canonical name + recorder aliases (e.g. "BURRIS, ALAN R.", "BURNS, ALAN")
+		const nameNeedles = new Set<string>();
+		const addNeedle = (s: string) => {
+			const clean = String(s || '').replace(/\s+/g, ' ').trim();
+			if (clean.length >= 5) nameNeedles.add(clean.toLowerCase());
+		};
+		addNeedle(detail.profile.name);
+		for (const al of detail.aliases || []) {
+			if (al.aliasKind === 'slug') continue;
+			addNeedle(al.alias);
+		}
+		// Also build "LAST, FIRST" from canonical person name ("Alan R. Burris" -> "burris, alan")
+		if (detail.profile.profileType === 'person') {
+			const parts = detail.profile.name.replace(/\b(?:jr\.?|sr\.?|ii|iii|iv)\b/gi, '').trim().split(/\s+/).filter(Boolean);
+			if (parts.length >= 2) {
+				const first = parts[0]!;
+				const last = parts[parts.length - 1]!;
+				if (first.length >= 2 && last.length >= 3) {
+					addNeedle(`${last}, ${first}`);
+					addNeedle(`${last} ${first}`);
+				}
+			}
+		}
+		const needlesArr = [...nameNeedles];
+
+		const getDoc = kdb.prepare('SELECT id, title, url, raw_text FROM documents WHERE id = ?');
+
+		// 1. Load all existing land_records timeline entries for this profile
+		const existingTl = pdb
+			.prepare(`SELECT metadata_json FROM timeline_entries WHERE profile_id = ? AND angle = 'land_records' LIMIT 60`)
+			.all(detail.profile.id) as Array<{ metadata_json: string | null }>;
+		const knownCounties = new Set<string>();
+		for (const row of existingTl) {
+			try {
+				const m = JSON.parse(row.metadata_json || '{}') as { knowledgeDocumentId?: string };
+				if (!m.knowledgeDocumentId || byDocId.has(m.knowledgeDocumentId)) continue;
+				const doc = getDoc.get(m.knowledgeDocumentId) as { id: string; title: string; url: string | null; raw_text: string } | undefined;
+				if (!doc) continue;
+				const parsed = parseOkcrDocToLocalDeed(doc, needlesArr);
+				if (parsed) {
+					byDocId.set(doc.id, parsed);
+					if (parsed.county && parsed.county !== 'Unknown County') knownCounties.add(parsed.county.toLowerCase());
+				}
+			} catch {
+				/* skip */
+			}
+		}
+
+		// Also collect county names from profile locations
+		for (const loc of detail.locations || []) {
+			if (loc.county) knownCounties.add(loc.county.toLowerCase());
+			const mCty = String(loc.raw || '').match(/\b([A-Za-z ]+ County)\b/i);
+			if (mCty) knownCounties.add(mCty[1]!.trim().toLowerCase());
+		}
+
+		// 2. Cross-search local knowledge.sqlite FTS for additional county deeds matching recorder aliases
+		// (only when we have a county constraint OR a distinctive multi-word recorder alias, to avoid false hits)
+		const ftsQueries = new Set<string>();
+		for (const al of detail.aliases || []) {
+			if (al.aliasKind === 'slug') continue;
+			const clean = String(al.alias || '').replace(/["']/g, '').trim();
+			if (clean.includes(',') || (clean === clean.toUpperCase() && clean.split(/\s+/).length >= 2 && clean.length >= 7)) {
+				ftsQueries.add(clean);
+			}
+		}
+		if (detail.profile.profileType === 'person' && knownCounties.size > 0) {
+			const parts = detail.profile.name.replace(/\b(?:jr\.?|sr\.?|ii|iii|iv)\b/gi, '').trim().split(/\s+/).filter(Boolean);
+			if (parts.length >= 2) {
+				ftsQueries.add(`${parts[parts.length - 1]}, ${parts[0]}`);
+			}
+		}
+
+		if (ftsQueries.size > 0 && knownCounties.size > 0) {
+			const ftsStmt = kdb.prepare(
+				`SELECT DISTINCT d.id, d.title, d.url, d.raw_text
+         FROM chunks_fts f
+         JOIN chunks c ON c.rowid = f.rowid
+         JOIN documents d ON d.id = c.document_id
+         WHERE chunks_fts MATCH ?
+           AND d.url LIKE '%okcountyrecords.com/detail/%'
+         LIMIT 20`,
+			);
+			const countyTerm = [...knownCounties][0]!.replace(/\s+county$/i, '').replace(/[^a-z ]/gi, '').trim();
+			for (const qTerm of [...ftsQueries].slice(0, 4)) {
+				const safePhrase = qTerm.replace(/"/g, '').trim();
+				if (safePhrase.length < 5) continue;
+				try {
+					const matchExpr = countyTerm ? `"${safePhrase}" AND "${countyTerm}"` : `"${safePhrase}"`;
+					const rows = ftsStmt.all(matchExpr) as Array<{ id: string; title: string; url: string | null; raw_text: string }>;
+					for (const doc of rows) {
+						if (byDocId.has(doc.id)) continue;
+						const parsed = parseOkcrDocToLocalDeed(doc, needlesArr);
+						if (!parsed) continue;
+						// Verify exact match in Grantor or Grantee (not just random mention)
+						if (parsed.partyRole === 'Party') continue;
+						// Verify county matches one of the profile's counties
+						if (knownCounties.size > 0 && !knownCounties.has(parsed.county.toLowerCase())) continue;
+						byDocId.set(doc.id, parsed);
+						// Persist newly discovered historical county deed onto timeline_entries!
+						const summaryParts = [
+							`${parsed.grantor} → ${parsed.grantee}`,
+							parsed.legal ? `Legal: ${parsed.legal}` : null,
+							parsed.book && parsed.pages ? `Book ${parsed.book}, Pages ${parsed.pages}` : null,
+						].filter(Boolean);
+						upsertTimelineEntry({
+							profileId: detail.profile.id,
+							eventDate: parsed.date,
+							title: `${parsed.county}: ${parsed.docType} ${parsed.instrument} (${parsed.partyRole})`.trim(),
+							summary: summaryParts.join(' · '),
+							angle: 'land_records',
+							entryKind: 'observation',
+							geoLabel: `${parsed.county}, Oklahoma`,
+							sourceCorpus: 'knowledge-sqlite',
+							dedupeHint: `land_deed|${detail.profile.id}|${doc.id}|${parsed.partyRole}`,
+							confidence: 0.9,
+							metadata: {
+								knowledgeDocumentId: doc.id,
+								partyRole: parsed.partyRole,
+								instrument: parsed.instrument,
+								docType: parsed.docType,
+								county: parsed.county,
+								detailUrl: parsed.detailUrl || undefined,
+							},
+						});
+					}
+				} catch {
+					/* ignore FTS syntax edge cases */
+				}
+			}
+		}
+
+		return [...byDocId.values()].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+	} catch {
+		return [];
+	} finally {
+		try {
+			kdb?.close();
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
+const US_STATE_FULL_NAMES: Record<string, string> = {
+	AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California',
+	CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia',
+	HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa',
+	KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland',
+	MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri',
+	MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey',
+	NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio',
+	OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina',
+	SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont',
+	VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming',
+	DC: 'District of Columbia',
+};
+
+function expandUsStateName(raw: string | null | undefined): { abbrev: string; full: string } {
+	const s = String(raw || '').trim();
+	if (!s) return { abbrev: '', full: '' };
+	const upper = s.toUpperCase();
+	if (US_STATE_FULL_NAMES[upper]) return { abbrev: upper, full: US_STATE_FULL_NAMES[upper]! };
+	for (const [abbr, full] of Object.entries(US_STATE_FULL_NAMES)) {
+		if (full.toLowerCase() === s.toLowerCase()) return { abbrev: abbr, full };
+	}
+	return { abbrev: s.length === 2 ? upper : '', full: s };
+}
+
+function extractSubdivisionOrTownHint(legal: string): string {
+	const raw = String(legal || '').replace(/\s+/g, ' ').trim();
+	if (!raw || /^unknown$/i.test(raw) || /^see inst/i.test(raw)) return '';
+	// Match leading subdivision/townsite before B## L## or L## (e.g. "PHILLIPS B89 L10" -> "Phillips")
+	const m = raw.match(/^([A-Z][A-Z0-9'’./ -]{2,32}?)\s+(?:B\d+[A-Z]?\s+L\d+|BLK\.?\s*\d+|L\d+)/);
+	if (m && !/^S\d{1,2}\s+T\d/i.test(m[1]!)) {
+		const candidate = m[1]!.replace(/\b(?:ORIG|ADD|ADDITION|SUBDIVISION|SUBD|TOWN OF|CITY OF)\b/gi, '').trim();
+		if (candidate.length >= 3) {
+			return candidate
+				.toLowerCase()
+				.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+		}
+	}
+	return '';
+}
+
+/** Stage 3: Live internet crawl via SearXNG + existing `fetch_url` (websites, PDFs, data layers). */
+/** Firm-marketing / employer-history noise that should not pad a person Timeline. */
+const FIRM_BOILERPLATE_MILESTONE_RE =
+	/\b(?:assets under management|\bAUM\b|manages?\s+\$[\d.,]+\s*(?:billion|million|trillion)|serves?\s+[\d,]+\s+(?:states?|clients?|advisors?|households?)|licensed advisors?|founded as|began in\s+(?:1[6-9]|20)\d{2}|investors syndicate|headquartered in|corporate parent|subsidiary of|nasdaq\s*:\s*[A-Z]{1,5}|nyse\s*:\s*[A-Z]{1,5}|client(?:s)?\s+across|wealth-management network|retail wealth-management)\b/i;
+
+function personNameTokens(name: string): string[] {
+	return String(name || '')
+		.replace(/\s*\([^)]*\)\s*/g, ' ')
+		.split(/\s+/)
+		.map((t) => t.replace(/[^A-Za-z'-]/g, ''))
+		.filter((t) => t.length >= 3 && !/^(?:jr|sr|iii|ii|iv|the|and)$/i.test(t));
+}
+
+function textMentionsPerson(hay: string, personName: string): boolean {
+	const tokens = personNameTokens(personName);
+	if (!tokens.length) return false;
+	const last = tokens[tokens.length - 1]!;
+	const reLast = new RegExp(`\\b${last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+	if (reLast.test(hay)) return true;
+	if (tokens.length >= 2) {
+		const first = tokens[0]!;
+		const reFirst = new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+		return reFirst.test(hay) && reLast.test(hay);
+	}
+	return false;
+}
+
+/** Drop employer founding / AUM / client-count milestones that never name the registrant. */
+function isPersonCentricMilestone(
+	personName: string,
+	m: { title: string; summary: string },
+	opts: { finraPerson?: boolean } = {},
+): boolean {
+	const hay = `${m.title}\n${m.summary}`;
+	const mentions = textMentionsPerson(hay, personName);
+	if (opts.finraPerson) {
+		if (FIRM_BOILERPLATE_MILESTONE_RE.test(hay) && !mentions) return false;
+		if (
+			/\b(?:founded|incorporated|established|ipo|went public|acquired by|merger with)\b/i.test(hay) &&
+			!mentions
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function summaryHasFirmBoilerplateNoise(summary: string, personName: string): boolean {
+	const raw = String(summary || '');
+	const tl = raw.match(/##\s+Timeline\b([\s\S]*?)(?=\n##\s+|$)/i)?.[1] || '';
+	if (!tl.trim()) return false;
+	const bullets = tl.split(/\n/).filter((l) => /^\s*[-*]\s+/.test(l));
+	let firmOnly = 0;
+	for (const b of bullets) {
+		if (FIRM_BOILERPLATE_MILESTONE_RE.test(b) && !textMentionsPerson(b, personName)) firmOnly += 1;
+	}
+	return firmOnly >= 1 && firmOnly >= Math.ceil(Math.max(bullets.length, 1) / 2);
+}
+
+
+
+async function crawlInternetForProfile(
+	detail: ProfileDetail,
+	localDeeds: LocalDeedRecord[] = [],
+): Promise<{
+	queriesRun: number;
+	resources: CrawledResource[];
+	searchSnippets: string[];
+	pdfsExtracted: number;
+	dataLayersFound: number;
+}> {
+	const name = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+	const primaryLoc = detail.locations[0];
+	// Also pull county/state & site context (e.g. dam, pond, lake, ranch) from linked region profiles when researching a person
+	let linkedSiteName = '';
+	let linkedSiteCounty = '';
+	let linkedSiteState = '';
+	let linkedSiteRiver = '';
+	if (detail.profile.profileType === 'person') {
+		for (const lnk of detail.links || []) {
+			const peerType = lnk.fromProfileId === detail.profile.id ? lnk.toType : lnk.fromType;
+			const peerId = lnk.fromProfileId === detail.profile.id ? lnk.toProfileId : lnk.fromProfileId;
+			if (peerType !== 'region' || !peerId) continue;
+			const peerDetail = getProfileDetail(peerId);
+			if (!peerDetail) continue;
+			const pm = (peerDetail.profile.metadata || {}) as Record<string, unknown>;
+			linkedSiteName = peerDetail.profile.name
+				.replace(/\s*\([^)]*\)\s*$/, '')
+				.replace(/\b(?:dam|no\.?\s*\d+|#\d+)\b/gi, ' ')
+				.replace(/\s+/g, ' ')
+				.trim();
+			linkedSiteCounty = String(pm.county || peerDetail.locations[0]?.county || '').trim();
+			linkedSiteState = String(pm.stateAbbrev || pm.state || peerDetail.locations[0]?.state || '').trim();
+			linkedSiteRiver = String(pm.river || '').replace(/^tr-/i, '').trim();
+			break;
+		}
+	}
+	const countyHint = (primaryLoc?.county || localDeeds[0]?.county || linkedSiteCounty || '').trim();
+	const stateInfo = expandUsStateName(primaryLoc?.state || linkedSiteState || (localDeeds.length ? 'OK' : ''));
+	const stateFull = stateInfo.full || (localDeeds.length ? 'Oklahoma' : '');
+	const stateAbbrev = stateInfo.abbrev;
+	const cityHint = (primaryLoc?.city || '').trim();
+	const locHint = [cityHint, countyHint, stateFull].filter(Boolean).slice(0, 2).join(' ') || '';
+	const quoted = `"${name.replace(/"/g, '')}"`;
+	const nameNoMiddle = name.replace(/\s+[A-Z]\.?\s+/g, ' ').replace(/\s+/g, ' ').trim();
+	const isPersonWithDeeds =
+		detail.profile.profileType === 'person' &&
+		(localDeeds.length > 0 || Boolean(countyHint) || Boolean(linkedSiteName));
+
+	// Collect distinct alternate / other names (e.g. maiden/married names or recorder variants)
+	const altNameVariants: string[] = [];
+	const seenVar = new Set<string>([name.toLowerCase()]);
+	if (nameNoMiddle !== name && nameNoMiddle.split(/\s+/).length >= 2) {
+		seenVar.add(nameNoMiddle.toLowerCase());
+		altNameVariants.push(nameNoMiddle);
+	}
+	for (const al of detail.aliases || []) {
+		if (al.aliasKind === 'slug') continue;
+		const clean = String(al.alias || '').replace(/\s+/g, ' ').trim();
+		if (!clean || clean.length < 5) continue;
+		// Flip "LAST, FIRST" into "FIRST LAST" so web search can also match natural-order pages
+		const flipped = clean.includes(',')
+			? clean
+					.split(',')
+					.map((s) => s.trim())
+					.reverse()
+					.join(' ')
+					.replace(/\s+/g, ' ')
+					.trim()
+			: clean;
+		for (const cand of [flipped, clean]) {
+			const low = cand.toLowerCase();
+			if (cand.length >= 5 && !seenVar.has(low) && altNameVariants.length < 3) {
+				seenVar.add(low);
+				altNameVariants.push(cand);
+			}
+		}
+	}
+
+	const subdivTownHint =
+		localDeeds.map((d) => extractSubdivisionOrTownHint(d.legal)).find(Boolean) || cityHint || '';
+
+	const queries: Array<{ q: string; preferKind: 'website' | 'pdf' | 'data_layer' }> = [];
+	if (isPersonWithDeeds) {
+		const naturalAlts = altNameVariants.filter((v) => !v.includes(',')).slice(0, 2);
+		const nameTerms = [quoted, ...naturalAlts.map((v) => `"${v.replace(/"/g, '')}"`)];
+		const nameGroup = nameTerms.length > 1 ? `(${nameTerms.join(' OR ')})` : nameTerms[0]!;
+		const geoRequired = [countyHint ? `"${countyHint}"` : '', stateFull ? `"${stateFull}"` : '']
+			.filter(Boolean)
+			.join(' ');
+		// Query 1: exact name / other names + county + state (both required!)
+		queries.push({
+			q: `${nameGroup} ${geoRequired || '"Oklahoma"'}`.replace(/\s+/g, ' ').trim(),
+			preferKind: 'website',
+		});
+		// Query 2: name / other names + state REQUIRED + parenthesized OR cues (county, townsite, public record terms)
+		const cueParts = [
+			countyHint ? `"${countyHint}"` : '',
+			subdivTownHint ? `"${subdivTownHint}"` : '',
+			linkedSiteName && linkedSiteName.length >= 4 ? `"${linkedSiteName.replace(/"/g, '')}"` : '',
+			linkedSiteRiver && linkedSiteRiver.length >= 4 ? `"${linkedSiteRiver.replace(/"/g, '')}"` : '',
+			'deed',
+			'property',
+			'ranch',
+			'dam',
+			'lake',
+			'pond',
+			'residence',
+			'obituary',
+		].filter(Boolean);
+		queries.push({
+			q: `${nameGroup} "${stateFull || 'Oklahoma'}" (${cueParts.join(' OR ')})`.replace(/\s+/g, ' ').trim(),
+			preferKind: 'website',
+		});
+		// Query 3: recorder alias OR parcel/townsite geography lookup anchored strictly to County + State
+		const recorderAlias = altNameVariants.find((v) => v.includes(','));
+		if (recorderAlias && geoRequired) {
+			queries.push({
+				q: `"${recorderAlias.replace(/"/g, '')}" ${geoRequired}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+			});
+		} else if ((subdivTownHint || localDeeds[0]?.legalReadable) && geoRequired) {
+			const parcelHint = (subdivTownHint || localDeeds[0]!.legalReadable).slice(0, 60);
+			queries.push({
+				q: `${geoRequired} "${parcelHint.replace(/"/g, '')}"`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+			});
+		}
+	} else {
+		const finraCrd = profileFinraCrd(detail);
+		if (finraCrd && detail.profile.profileType === 'person') {
+			// Always pin common-name FINRA people to their CRD in web search (chris-roberts vs game designer).
+			// Prefer person-centric disclosure/exam/U4 hits over generic employer review pages.
+			queries.push(
+				{
+					q: `${quoted} CRD ${finraCrd} FINRA OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `"CRD ${finraCrd}" OR "CRD#${finraCrd}" ${locHint}`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${quoted} CRD ${finraCrd} (disclosure OR "Customer Dispute" OR "Form U4" OR "Series 7" OR "Series 66" OR "registered representative")`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${quoted} CRD ${finraCrd} filetype:pdf OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'pdf',
+				},
+			);
+		} else {
+			queries.push(
+				{ q: `${quoted} ${locHint} history timeline official`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
+				{ q: `${quoted} ${locHint} filetype:pdf OR "annual report" OR "filing" OR "press release"`.replace(/\s+/g, ' ').trim(), preferKind: 'pdf' },
+				{
+					q: `${quoted} ${locHint} ("geojson" OR "arcgis" OR "mapserver" OR "featureserver" OR "dataset" OR "data.gov" OR "registry")`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'data_layer',
+				},
+			);
+		}
+	}
+
+	// Once CIK / ticker / full address / EIN / CRD exist, deepen with ID-keyed queries.
+	let strongAnchors: StrongAnchor[] = collectStrongAnchors(detail);
+	const deepen = buildStrongAnchorDeepenQueries(name, strongAnchors, { locHint, limit: 6 });
+	for (const d of deepen) {
+		if (queries.some((q) => q.q === d.q)) continue;
+		queries.push({ q: d.q, preferKind: d.preferKind });
+	}
+
+	// Relevance guard for US county-deed person profiles: reject unrelated foreign / wrong-state hits
+	const countyStem = countyHint.replace(/\s+county$/i, '').trim().toLowerCase();
+	const isRelevantPersonDeedContent = (url: string, title: string, body: string): boolean => {
+		if (!isPersonWithDeeds) return true;
+		const hay = `${title} ${body}`.toLowerCase();
+		const hasState =
+			(stateFull && hay.includes(stateFull.toLowerCase())) ||
+			(stateAbbrev && new RegExp(`(?:,\\s*|\\b)${stateAbbrev.toLowerCase()}\\s+\\d{5}\\b|\\b${stateAbbrev.toLowerCase()}\\b`, 'i').test(`${title} ${body}`));
+		const hasCounty = Boolean(countyStem && countyStem.length >= 3 && hay.includes(countyStem));
+		const hasTown = Boolean(subdivTownHint && subdivTownHint.length >= 4 && hay.includes(subdivTownHint.toLowerCase()));
+		const hasChoctaw = /\bchoctaw\b/i.test(hay);
+		const isForeignTld = /\.(?:co\.uk|org\.uk|gov\.uk|ac\.uk|uk|au|nz|ie|ca|de|fr|nl|es|it)(?:\/|$)/i.test(url);
+		if (isForeignTld && !hasState && !hasCounty) return false;
+		return Boolean(hasState || hasCounty || (hasTown && hasChoctaw));
+	};
+
+	const hitMatchesIdentity = (url: string, title: string, snippet: string): boolean => {
+		const blob = `${title}\n${url}\n${snippet}`;
+		if (!strongAnchors.length) return true;
+		// BrokerCheck pages are CRD-keyed even when the snippet omits digits.
+		if (/brokercheck\.finra\.org/i.test(url)) return true;
+		if (/sec\.gov\/.*[?&]CIK=/i.test(url) || /edgar.*cik/i.test(url)) return true;
+		return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
+	};
+
+	// Optional `/v1/systemone` decision model triage (no-op when no local decision model is installed).
+	const decisionModel = await findInstalledDecisionModel();
+
+	const candidateUrls: Array<{ hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' }> = [];
+	const searchSnippets: string[] = [];
+	const seenUrl = new Set<string>();
+	let queriesRun = 0;
+
+	const ingestSearchHits = async (
+		queryItems: Array<{ q: string; preferKind: 'website' | 'pdf' | 'data_layer' }>,
+	) => {
+		for (const item of queryItems) {
+			queriesRun += 1;
+			const res = await searchWeb({ query: item.q, limit: 5 });
+			if (!res.ok || !res.hits.length) continue;
+			for (const hit of res.hits) {
+				const cleanUrl = hit.url.split('#')[0] || hit.url;
+				if (!cleanUrl || seenUrl.has(cleanUrl)) continue;
+				// Skip Wikipedia (already checked directly) and noisy social walls
+				if (/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|linkedin\.com\/in\/)/i.test(cleanUrl)) {
+					continue;
+				}
+				// Drop name-only hits when strong IDs (CRD/CIK/ticker/address/…) are known.
+				if (!hitMatchesIdentity(cleanUrl, hit.title || '', hit.snippet || '')) {
+					continue;
+				}
+				// FINRA person: skip employer review / AUM marketing pages that never name the registrant.
+				if (profileFinraCrd(detail) && detail.profile.profileType === 'person') {
+					const hitHay = `${hit.title || ''}\n${hit.snippet || ''}\n${cleanUrl}`;
+					const firmReview =
+						/advisorsearch\.org\/rias\//i.test(cleanUrl) ||
+						/\/companies\/[\w-]+\/\d+/i.test(cleanUrl) ||
+						FIRM_BOILERPLATE_MILESTONE_RE.test(hitHay);
+					if (firmReview && !textMentionsPerson(hitHay, name) && !hitHay.includes(String(profileFinraCrd(detail)))) {
+						continue;
+					}
+				}
+				// Drop obviously irrelevant foreign / off-state results before crawling or keeping snippets
+				if (isPersonWithDeeds && !isRelevantPersonDeedContent(cleanUrl, hit.title || '', hit.snippet || '')) {
+					continue;
+				}
+				if (decisionModel && isPersonWithDeeds) {
+					const triage = await ollamaDecide({
+						model: decisionModel,
+						state: `Target profile: ${name} (${detail.profile.profileType})${locHint ? ` in ${locHint}` : ''}.\nWeb hit title: ${hit.title || ''}\nURL: ${cleanUrl}\nSnippet: ${(hit.snippet || '').slice(0, 400)}`,
+						questions: [
+							{
+								id: 'relevant',
+								type: 'boolean',
+								question: `Is this web result about the target profile "${name}"${locHint ? ` (${locHint})` : ''} rather than an unrelated namesake or generic spam page?`,
+							},
+						],
+					});
+					const prob = triage?.answers[0]?.yesProbability;
+					if (typeof prob === 'number' && prob < 0.35) continue;
+				}
+				seenUrl.add(cleanUrl);
+				if (hit.snippet && hit.snippet.length >= 35 && searchSnippets.length < 10) {
+					searchSnippets.push(`- [${hit.title}](${cleanUrl}): ${hit.snippet.replace(/\s+/g, ' ').trim().slice(0, 320)}`);
+				}
+				const detectedKind: 'website' | 'pdf' | 'data_layer' = PDF_URL_RE.test(cleanUrl)
+					? 'pdf'
+					: DATA_LAYER_URL_RE.test(cleanUrl)
+						? 'data_layer'
+						: item.preferKind === 'data_layer' &&
+							  /\b(?:gis|geojson|arcgis|dataset|shapefile|map layer|data portal|api)\b/i.test(`${hit.title} ${hit.snippet}`)
+							? 'data_layer'
+							: 'website';
+				candidateUrls.push({ hit, kind: detectedKind });
+			}
+		}
+	};
+
+	await ingestSearchHits(queries);
+
+	// Pick a balanced mix: up to 1 PDF, 1 data layer, and 2 primary websites (total <= MAX_CRAWL_URLS)
+	const picked: Array<{ hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' }> = [];
+	const takeFirst = (kind: 'website' | 'pdf' | 'data_layer', count: number) => {
+		let taken = 0;
+		for (const c of candidateUrls) {
+			if (c.kind !== kind || picked.includes(c)) continue;
+			picked.push(c);
+			taken += 1;
+			if (taken >= count || picked.length >= MAX_CRAWL_URLS) break;
+		}
+	};
+	takeFirst('pdf', 1);
+	takeFirst('data_layer', 1);
+	takeFirst('website', MAX_CRAWL_URLS);
+	for (const c of candidateUrls) {
+		if (picked.length >= MAX_CRAWL_URLS) break;
+		if (!picked.includes(c)) picked.push(c);
+	}
+
+	const resources: CrawledResource[] = [];
+	let totalPdfs = 0;
+	let totalDataLayers = 0;
+
+	for (const item of picked) {
+		try {
+			const fetched = await runResearchTool('fetch_url', {
+				url: item.hit.url,
+				maxPdfs: 2,
+			});
+			const payload = (fetched.result || {}) as Record<string, unknown>;
+			const contentType = String(payload.contentType || '');
+			const isPdf = item.kind === 'pdf' || /application\/pdf/i.test(contentType);
+			const isDataLayer =
+				item.kind === 'data_layer' ||
+				/application\/(?:geo\+)?json|text\/csv/i.test(contentType) ||
+				DATA_LAYER_URL_RE.test(item.hit.url);
+
+			const pdfDownloads = Array.isArray(payload.pdfDownloads)
+				? (payload.pdfDownloads as Array<Record<string, unknown>>)
+				: [];
+			const pdfExcerpts = pdfDownloads
+				.map((d) => String(d.textPreview || d.text || '').trim())
+				.filter((t) => t.length >= 40)
+				.slice(0, 2);
+
+			const pdfCount = (isPdf ? 1 : 0) + pdfDownloads.length;
+			const bodyText = String(payload.text || payload.body || payload.preview || item.hit.snippet || '')
+				.replace(/\s+/g, ' ')
+				.trim();
+			const combinedExcerpt = [bodyText.slice(0, 1800), ...pdfExcerpts.map((p) => `[PDF] ${p.slice(0, 900)}`)]
+				.filter(Boolean)
+				.join('\n')
+				.slice(0, 2400);
+			const pageTitle = String(payload.title || item.hit.title || item.hit.url);
+
+			const identityOk =
+				!strongAnchors.length ||
+				hitMatchesIdentity(item.hit.url, pageTitle, combinedExcerpt) ||
+				contentMatchesStrongAnchors(combinedExcerpt, strongAnchors, { requirePrimary: true });
+			if (
+				combinedExcerpt.length >= 60 &&
+				identityOk &&
+				isRelevantPersonDeedContent(item.hit.url, pageTitle, combinedExcerpt)
+			) {
+				totalPdfs += pdfCount;
+				if (isDataLayer) totalDataLayers += 1;
+				resources.push({
+					url: item.hit.url,
+					title: pageTitle,
+					kind: isPdf ? 'pdf' : isDataLayer ? 'data_layer' : 'website',
+					excerpt: combinedExcerpt,
+					pdfsExtracted: pdfCount,
+				});
+			}
+		} catch {
+			if (
+				item.hit.snippet.length >= 50 &&
+				hitMatchesIdentity(item.hit.url, item.hit.title || '', item.hit.snippet) &&
+				isRelevantPersonDeedContent(item.hit.url, item.hit.title || '', item.hit.snippet)
+			) {
+				resources.push({
+					url: item.hit.url,
+					title: item.hit.title,
+					kind: item.kind,
+					excerpt: item.hit.snippet,
+					pdfsExtracted: 0,
+				});
+			}
+		}
+	}
+
+	// Second pass: if crawl text revealed a new CIK / ticker / full address / EIN, deepen on it.
+	const discoveredFromCrawl = discoverStrongAnchorsFromText(
+		resources.map((r) => `${r.title}\n${r.excerpt}`).join('\n'),
+	);
+	const newlyFound = mergeNewAnchors(strongAnchors, discoveredFromCrawl).filter((a) =>
+		['sec_cik', 'ticker', 'irs_ein', 'street_address', 'bd_sec_file', 'ia_sec_file'].includes(a.kind),
+	);
+	if (newlyFound.length && resources.length < MAX_CRAWL_URLS) {
+		strongAnchors = [...strongAnchors, ...newlyFound];
+		const beforeCandidates = candidateUrls.length;
+		const deepenMore = buildStrongAnchorDeepenQueries(name, newlyFound, { locHint, limit: 4 });
+		await ingestSearchHits(deepenMore.map((d) => ({ q: d.q, preferKind: d.preferKind })));
+		if (candidateUrls.length > beforeCandidates) {
+			const extra = candidateUrls.filter((c) => !picked.includes(c)).slice(0, MAX_CRAWL_URLS - picked.length);
+			for (const item of extra) {
+				picked.push(item);
+				try {
+					const fetched = await runResearchTool('fetch_url', { url: item.hit.url, maxPdfs: 1 });
+					const payload = (fetched.result || {}) as Record<string, unknown>;
+					const bodyText = String(payload.text || payload.body || payload.preview || item.hit.snippet || '')
+						.replace(/\s+/g, ' ')
+						.trim()
+						.slice(0, 2400);
+					const pageTitle = String(payload.title || item.hit.title || item.hit.url);
+					if (
+						bodyText.length >= 60 &&
+						hitMatchesIdentity(item.hit.url, pageTitle, bodyText) &&
+						isRelevantPersonDeedContent(item.hit.url, pageTitle, bodyText)
+					) {
+						resources.push({
+							url: item.hit.url,
+							title: pageTitle,
+							kind: item.kind,
+							excerpt: bodyText,
+							pdfsExtracted: 0,
+						});
+					}
+				} catch {
+					/* non-fatal */
+				}
+			}
+		}
+	}
+
+	return {
+		queriesRun,
+		resources,
+		searchSnippets,
+		pdfsExtracted: totalPdfs,
+		dataLayersFound: totalDataLayers,
+	};
+}
+
+type SynthesizedMilestone = {
+	date: string;
+	title: string;
+	summary: string;
+	sourceUrl?: string | null;
+	sourceKind?: string | null;
+};
+
+type DiscoveredEntity = {
+	name: string;
+	profileType: ProfileType;
+	role: string | null;
+	affiliation: string | null;
+	location: string | null;
+	milestone: string;
+	relationType: ProfileRelationType;
+};
+
+function refineEntityType(entity: DiscoveredEntity, wikiHit: WikiHit | null): ProfileType {
+	if (entity.profileType === 'person' || entity.profileType === 'historic_event' || entity.profileType === 'region' || entity.profileType === 'structure') {
+		return entity.profileType;
+	}
+	const name = entity.name;
+	if (/\b(?:aquifer|lake|reservoir|creek|river basin|watershed)\b/i.test(name) && !/\b(?:litigation|case|v\.|settlement|act|law|compact|authority|district|board|commission)\b/i.test(name)) {
+		return 'region';
+	}
+	if (/\b(?:litigation|settlement|\bv\.\s+[A-Z]|ground\s*water\s+law|groundwater\s+act|water\s+use\s+act|comprehensive\s+water\s+plan|water\s+for\s+\d{4}\s+act|compact)\b/i.test(name)) {
+		return 'historic_event';
+	}
+	const wikiLead = String(wikiHit?.extract || '').slice(0, 280).toLowerCase();
+	if (entity.profileType === 'medical_hospital' && !HOSPITAL_NAME_CUE_RE.test(name) && !/\bhospital|medical center|clinic\b/.test(wikiLead)) {
+		return classifyOrgType(name);
+	}
+	if (entity.profileType === 'education' && !EDUCATION_NAME_CUE_RE.test(name) && !/\buniversity|college|school\b/.test(wikiLead)) {
+		return classifyOrgType(name);
+	}
+	if (/\b(?:stock exchange|airways|airlines?|corporation|company|inc\.?|llc|ltd\.?|plc|group|capital|ventures|partners|technologies|solutions|systems|data centers?|grid|energy|space)\b/i.test(name)) {
+		return 'firm';
+	}
+	if (/\b(?:stock exchange|airline|public company|private company|corporation|multinational|conglomerate)\b/.test(wikiLead)) {
+		return 'firm';
+	}
+	if (/\b(?:united nations|federal agency|government agency|executive department|ministry|district court|court of appeals|supreme court|commission|bureau|office of personnel|administration|force|army|navy|air force|marines|police department)\b/i.test(`${name} ${wikiLead}`)) {
+		return 'government';
+	}
+	if (/\b(?:trade union|labor union|labour union|federation of|association|foundation|charity|nonprofit|non-profit)\b/i.test(`${name} ${wikiLead}`)) {
+		return 'nonprofit';
+	}
+	return entity.profileType;
+}
+
+const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
+	type: 'object',
+	properties: {
+		lead: { type: 'string' },
+		milestones: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					date: { type: 'string' },
+					title: { type: 'string' },
+					summary: { type: 'string' },
+					sourceUrl: { type: ['string', 'null'] },
+					sourceKind: { type: 'string', enum: ['website', 'pdf', 'data_layer', 'api', 'rss', 'local'] },
+				},
+				required: ['date', 'title', 'summary'],
+			},
+		},
+		notes: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					label: { type: 'string' },
+					text: { type: 'string' },
+				},
+				required: ['label', 'text'],
+			},
+		},
+		entities: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					name: { type: 'string' },
+					profileType: {
+						type: 'string',
+						enum: [
+							'person',
+							'firm',
+							'government',
+							'nonprofit',
+							'education',
+							'medical_hospital',
+							'historic_event',
+							'region',
+							'structure',
+						],
+					},
+					role: { type: ['string', 'null'] },
+					affiliation: { type: ['string', 'null'] },
+					location: { type: ['string', 'null'] },
+					milestone: { type: 'string' },
+					relationType: {
+						type: 'string',
+						enum: ['participated_in', 'affiliated_with', 'business_tie', 'employed_by', 'mentioned_in'],
+					},
+				},
+				required: ['name', 'profileType'],
+			},
+		},
+	},
+	required: ['lead', 'milestones', 'notes', 'entities'],
+};
+
+
+/** Stage 4: Use the existing Ollama "auto"-routed model to extract grounded milestones & discovered entities. */
+async function extractMilestonesAndEntitiesWithAutoModel(
+	detail: ProfileDetail,
+	evidenceBundle: string,
+	model: string,
+	opts: { hasLocalDeeds?: boolean } = {},
+): Promise<{
+	lead: string;
+	milestones: SynthesizedMilestone[];
+	notes: Array<{ label: string; text: string }>;
+	entities: DiscoveredEntity[];
+}> {
+	const p = detail.profile;
+	const deedInstructions = opts.hasLocalDeeds
+		? `
+DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land deeds):
+- "lead": Write a crisp 2-3 sentence biographical/property overview naming **${p.name}** in bold, listing any recorder/clerical name variants in backticks (if multiple aliases exist), identifying the county/state, translated PLSS/subdivision location (e.g. "Section 17, Township 3 North, Range 20 East"), and key counterparty (e.g. **Choctaw Nation of Oklahoma** or co-parties).
+- "milestones": Create a rich newest-first dated milestone for EVERY county land deed in the evidence (including full date like "October 2, 2025", descriptive headline with instrument number e.g. "Latimer County Release Filing (I-2025-002123)", and a 1-2 sentence narrative citing Book/Page, Grantor → Grantee, and human-readable legal description). ALSO include any verified residential, biographical, or local public-record milestones grounded ONLY in the crawled web sources/snippets (NEVER fabricate addresses, birthdates, or history not explicitly in the evidence).
+- "notes": Return 2-3 concise analytical bullets grounded strictly in the deeds/sources:
+  * "Name Normalization" (if multiple recorder/clerical/maiden-name variants appear on the same parcel)
+  * "Parcel Context" (translating PLSS Section/Township/Range or platted townsite/subdivision shorthand — e.g. "PHILLIPS B89 L10" means Block 89, Lot 10 in the townsite/subdivision of Phillips — NEVER invent surveyor lore or unverified geographic claims)
+  * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma county / tribal land records)
+- "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.`
+		: '';
+
+	const finraCrdForSynth = profileFinraCrd(detail);
+	const isFinraPerson = p.profileType === 'person' && Boolean(finraCrdForSynth);
+	const personFinraInstructions = isFinraPerson
+		? `
+PERSON / FINRA REGISTRANT DOSSIER FORMAT (CRITICAL — profile is CRD #${finraCrdForSynth}):
+- "lead": 2-3 sentences about **${p.name}** the individual only: CRD number, BD/IA registration status, current employer **name** + branch city/state, years of experience, exams or disclosures **if present in the evidence**. Name the employer once. Do NOT narrate the employer's corporate history, founding year, AUM, client counts, advisor headcount, parent ticker, subsidiary lineage, or branch real-estate/market context unless the evidence explicitly ties that fact to ${p.name} by name.
+- "milestones": ONLY dated events that involve ${p.name} personally (registration/start dates, firm joins or leaves, exams, disclosures, licenses, lawsuits or local public records that name them). REJECT firm-level milestones (employer founding, AUM reports, industry rankings, parent-company news, "serves N states") that do not name ${p.name}. Prefer fewer accurate person milestones over a padded firm timeline.
+- "notes": Prefer exams, disclosures, employment span, aliases — never firm marketing copy.
+- When crawled pages are mostly firm reviews, keep the lead short and return an empty or sparse milestones array rather than filling with employer history.
+`
+		: '';
+
+	const historicEventInstructions =
+		p.profileType === 'historic_event'
+			? `
+HISTORIC EVENT / NEWS DOSSIER FORMAT (CRITICAL):
+- "lead": 2-3 sentences on what happened, who the key public entities are (agencies, firms, people), and why it matters — grounded ONLY in the evidence.
+- "milestones": Build a detailed NEWEST-first chronology of the **current event** PLUS verified **lead-up** events (prior policies, disclosures, standards, related incidents, predecessor announcements) that explain how we got here. Prefer 6–12 milestones when the evidence supports them. Keep the culminating/current event as the newest milestone(s).
+- "entities": Extract the concrete firms, people, government agencies, nonprofits, universities, and other public entities involved or repeatedly cited, with relationType participated_in / mentioned_in / business_tie / affiliated_with as appropriate.
+- Preserve every Source / outlet URL already present; never invent sources.`
+			: '';
+
+	const prompt = `Analyze the verified research material below for "${p.name}" (profile type: ${p.profileType}).
+
+Return STRICT JSON ONLY with this exact shape:
+{
+  "lead": "Concise 2-3 sentence overview paragraph grounded ONLY in the material below.",
+  "milestones": [
+    {
+      "date": "YYYY or Month YYYY or Month DD, YYYY (real dates from the sources only)",
+      "title": "Short milestone headline (<= 100 chars)",
+      "summary": "1-2 sentence grounded factual milestone",
+      "sourceUrl": "exact URL from sources or null",
+      "sourceKind": "website|pdf|data_layer|api|rss|local"
+    }
+  ],
+  "notes": [
+    {
+      "label": "Short analytical note label (e.g. Name Normalization, Parcel Context, Instrument Function)",
+      "text": "1-2 sentence grounded note"
+    }
+  ],
+  "entities": [
+    {
+      "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation) mentioned in the profile or crawled sources — NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'",
+      "profileType": "person|firm|government|nonprofit|education|medical_hospital|historic_event|region|structure",
+      "role": "concise role/title/category or null",
+      "affiliation": "employer/parent org/agency or null",
+      "location": "city/county/state/country if stated or null",
+      "milestone": "1-2 sentence factual connection/claim involving this entity (include exact date if known)",
+      "relationType": "participated_in|affiliated_with|business_tie|employed_by|mentioned_in"
+    }
+  ]
+}
+
+Rules:
+- Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
+- Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
+- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
+- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${historicEventInstructions}${personFinraInstructions}
+
+=== VERIFIED RESEARCH MATERIAL ===
+${evidenceBundle.slice(0, 16_000)}`;
+
+	const synthThink = String(process.env.RESEARCH_PROFILE_SYNTH_THINK || '0').trim() === '1';
+	const synthMessages = [
+		{
+			role: 'system' as const,
+			content:
+				'You are a careful local research analyst specializing in county land records, public filings, and historical timelines. Never hallucinate dates, addresses, or facts. Output valid JSON matching the schema.',
+		},
+		{ role: 'user' as const, content: prompt },
+	];
+
+	let message: Awaited<ReturnType<typeof ollamaChat>>['message'];
+	try {
+		({ message } = await ollamaChat({
+			model,
+			numCtx: 16384,
+			format: PROFILE_SYNTHESIS_JSON_SCHEMA,
+			think: synthThink,
+			messages: synthMessages,
+		}));
+	} catch {
+		// Graceful fallback if an older/custom model rejects JSON Schema `format` or `think`
+		({ message } = await ollamaChat({
+			model,
+			numCtx: 16384,
+			messages: synthMessages,
+		}));
+	}
+
+	let raw = assistantMessageText(message).trim();
+	if (/^```/.test(raw)) {
+		raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+	}
+	let parsed: Record<string, unknown> = {};
+	try {
+		parsed = JSON.parse(raw) as Record<string, unknown>;
+	} catch {
+		const m = raw.match(/\{[\s\S]*\}/);
+		if (m) {
+			try {
+				parsed = JSON.parse(m[0]) as Record<string, unknown>;
+			} catch {
+				parsed = {};
+			}
+		}
+	}
+
+	const lead = typeof parsed.lead === 'string' ? parsed.lead.replace(/\s+/g, ' ').trim() : '';
+	const rawMilestones = Array.isArray(parsed.milestones) ? parsed.milestones : [];
+	const milestones: SynthesizedMilestone[] = [];
+	const seenM = new Set<string>();
+	for (const m of rawMilestones as Array<Record<string, unknown>>) {
+		const date = String(m?.date || '').trim();
+		const title = String(m?.title || '').replace(/\s+/g, ' ').trim();
+		const summary = String(m?.summary || '').replace(/\s+/g, ' ').trim();
+		if (!date || (!title && !summary)) continue;
+		if (!/\b(?:1[6-9]|20)\d{2}\b/.test(date)) continue;
+		const key = `${date.toLowerCase()}|${(title || summary).toLowerCase().slice(0, 50)}`;
+		if (seenM.has(key)) continue;
+		seenM.add(key);
+		milestones.push({
+			date,
+			title: (title || summary).slice(0, 160),
+			summary: (summary || title).slice(0, 600),
+			sourceUrl: typeof m?.sourceUrl === 'string' && /^https?:\/\//i.test(m.sourceUrl) ? m.sourceUrl : null,
+			sourceKind: typeof m?.sourceKind === 'string' ? m.sourceKind : null,
+		});
+		if (milestones.length >= 12) break;
+	}
+
+	const rawNotes = Array.isArray(parsed.notes) ? parsed.notes : [];
+	const notes: Array<{ label: string; text: string }> = [];
+	for (const n of rawNotes as Array<Record<string, unknown>>) {
+		const label = String(n?.label || '').replace(/\s+/g, ' ').trim();
+		const text = String(n?.text || '').replace(/\s+/g, ' ').trim();
+		if (label && text && text.length >= 20) {
+			notes.push({ label: label.slice(0, 60), text: text.slice(0, 520) });
+		}
+		if (notes.length >= 4) break;
+	}
+
+	const selfNorm = normalizeText(p.name);
+	const rawEntities = Array.isArray(parsed.entities) ? parsed.entities : [];
+	const entities: DiscoveredEntity[] = [];
+	const seenE = new Set<string>();
+	for (const item of rawEntities as Array<Record<string, unknown>>) {
+		const name = String(item?.name || '').replace(/\s+/g, ' ').trim();
+		const pType = String(item?.profileType || '').trim().toLowerCase() as ProfileType;
+		if (!name || name.length < 3 || name.length > 120) continue;
+		if (!VALID_ENTITY_TYPES.has(pType)) continue;
+		if (normalizeText(name) === selfNorm) continue;
+		if (NEWS_OUTLET_SKIP_RE.test(name) || GEO_OR_CONCEPT_SKIP_RE.test(name)) continue;
+		if (isGeneralTermEntity(name, pType)) continue;
+		// Never create single-word person, region, or historic_event profiles (strip honorifics first for people)
+		if (pType === 'person') {
+			const withoutHonorific = name
+				.replace(/^(?:mr|mrs|ms|miss|dr|prof|judge|justice|chief\s+justice|associate\s+justice|sen|rep|gov|gen|lt\s*gen|maj\s*gen|brig\s*gen|col|lt\s*col|maj|capt|lt|sgt|rev|hon|sir|lord|lady)\.?\s+/i, '')
+				.trim();
+			const nameTokens = withoutHonorific.split(/\s+/).filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
+			if (nameTokens.length < 2) continue;
+		} else if ((pType === 'region' || pType === 'structure' || pType === 'historic_event') && !/\s/.test(name)) {
+			continue;
+		}
+		if (
+			/^(?:the\s+)?(?:united states|u\.s\.|uk|britain|israel|egypt|texas|oklahoma|china|russia|iran|europe|eu|european union|gaza|cairo)$/i.test(
+				name,
+			)
+		) {
+			continue;
+		}
+		const key = `${pType === 'person' ? 'person' : 'org'}:${normalizeText(name)}`;
+		if (seenE.has(key)) continue;
+		seenE.add(key);
+		const relRaw = String(item?.relationType || 'mentioned_in').trim().toLowerCase();
+		const relationType: ProfileRelationType = (
+			['participated_in', 'affiliated_with', 'business_tie', 'employed_by', 'mentioned_in'].includes(relRaw)
+				? relRaw
+				: 'mentioned_in'
+		) as ProfileRelationType;
+		entities.push({
+			name,
+			profileType: pType,
+			role: item?.role ? String(item.role).trim().slice(0, 140) : null,
+			affiliation: item?.affiliation ? String(item.affiliation).trim().slice(0, 140) : null,
+			location: item?.location ? String(item.location).trim().slice(0, 120) : null,
+			milestone: String(item?.milestone || '').replace(/\s+/g, ' ').trim().slice(0, 420),
+			relationType,
+		});
+		if (entities.length >= MAX_ENTITIES) break;
+	}
+
+	const finraPerson = p.profileType === 'person' && Boolean(profileFinraCrd(detail));
+	const filteredMilestones = milestones.filter((m) =>
+		isPersonCentricMilestone(p.name, m, { finraPerson }),
+	);
+	const filteredNotes = finraPerson
+		? notes.filter((n) => {
+				const hay = `${n.label}\n${n.text}`;
+				if (FIRM_BOILERPLATE_MILESTONE_RE.test(hay) && !textMentionsPerson(hay, p.name)) return false;
+				return true;
+		  })
+		: notes;
+	let nextLead = lead;
+	if (finraPerson && nextLead && FIRM_BOILERPLATE_MILESTONE_RE.test(nextLead) && !textMentionsPerson(nextLead, p.name)) {
+		nextLead = '';
+	}
+	// If lead is mostly employer marketing, keep only sentences that mention the person or CRD/registration.
+	if (finraPerson && nextLead) {
+		const keep = nextLead
+			.split(/(?<=[.!?])\s+/)
+			.filter((s) => textMentionsPerson(s, p.name) || /\b(?:CRD|BrokerCheck|FINRA|Series\s+\d+|disclosure)/i.test(s));
+		if (keep.length) nextLead = keep.join(' ').trim();
+	}
+
+	return { lead: nextLead, milestones: filteredMilestones, notes: filteredNotes, entities };
+}
+
+function extractMilestoneDateFromText(text: string): string | null {
+	const raw = String(text || '');
+	if (!raw) return null;
+	const iso = raw.match(/\b(1[6-9]\d{2}|20[0-2]\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/);
+	if (iso) return iso[0];
+	const mdy = raw.match(
+		/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(1[6-9]\d{2}|20[0-2]\d)\b/i,
+	);
+	if (mdy) return normalizeIsoDate(mdy[0]).date;
+	const dmy = raw.match(
+		/\b(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(1[6-9]\d{2}|20[0-2]\d)\b/i,
+	);
+	if (dmy) return normalizeIsoDate(dmy[0]).date;
+	const my = raw.match(
+		/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(1[6-9]\d{2}|20[0-2]\d)\b/i,
+	);
+	if (my) return normalizeIsoDate(my[0]).date;
+	const yr = raw.match(/\b(1[89]\d{2}|20[0-2]\d)\b/);
+	return yr ? yr[1]! : null;
+}
+
+function extractHistoricalTimelineBullets(
+	fullText: string,
+	maxBullets = 10,
+): Array<{ date: string; text: string }> {
+	const cleaned = String(fullText || '')
+		.replace(/\r/g, '')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+	if (cleaned.length < 180) return [];
+	const sentences = splitSentencesSafe(cleaned)
+		.map((s) => s.replace(/\s+/g, ' ').trim())
+		.filter((s) => s.length >= 45 && s.length <= 380);
+	const MILESTONE_CUE_RE =
+		/\b(founded|established|incorporated|formed|launched|listed|ipo|initial public offering|acquir|merg|bought|sold|divest|discover|farmed|sanction|award|contract|deal|expand|opened|headquarter|rebrand|renamed|spin[- ]?off|spinoff|ruling|judgment|tribunal|approved|completed|entered|commenced|production|first oil|inaugurated|elected|appointed|joined|retired|filed|bankrupt|restructur|law|laws|treaty|treaties|act|statute|compact|doctrine|lawsuit|litigation|dispute|settlement|enacted|ratified|signed|passed|appealed|v\.|vs\.?|versus)\b/i;
+	const picked: Array<{ date: string; text: string; score: number }> = [];
+	const seenKey = new Set<string>();
+	for (const s of sentences) {
+		if (/^(see also|references|external links|bibliography|notes|further reading)\b/i.test(s)) break;
+		const date = extractMilestoneDateFromText(s);
+		if (!date) continue;
+		const hasCue = MILESTONE_CUE_RE.test(s);
+		const isFull = /^\d{4}-\d{2}-\d{2}$/.test(date);
+		const isMonth = /^\d{4}-\d{2}$/.test(date);
+		if (!hasCue && !isFull && !isMonth) continue;
+		const normKey = `${date.slice(0, 7)}|${normalizeText(s).slice(0, 48)}`;
+		if (seenKey.has(normKey)) continue;
+		seenKey.add(normKey);
+		const score = (hasCue ? 3 : 1) + (isFull ? 3 : isMonth ? 2 : 0) + (s.length >= 90 && s.length <= 260 ? 1 : 0);
+		picked.push({ date, text: s, score });
+	}
+	const byYearCount = new Map<string, number>();
+	const selected: Array<{ date: string; text: string }> = [];
+	for (const item of picked.sort((a, b) => b.score - a.score || b.date.localeCompare(a.date))) {
+		const y = item.date.slice(0, 4);
+		const count = byYearCount.get(y) || 0;
+		if (count >= 2) continue;
+		byYearCount.set(y, count + 1);
+		selected.push({ date: item.date, text: item.text });
+		if (selected.length >= maxBullets) break;
+	}
+	return selected.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+const INVALID_DISCOVERED_ENTITY_NAMES = new Set([
+	'employees',
+	'partners',
+	'shareholders',
+	'members',
+	'founders',
+	'management',
+	'public',
+	'private',
+	'various',
+	'none',
+	'unknown',
+	'government',
+	'tribunal',
+	'court',
+	'company',
+	'companies',
+	'venture',
+	'oilfield',
+	'oil company',
+	'oil companies',
+]);
+
+/** Stage 5: Match discovered entity via strong ID + fuzzy name (`identity.ts`), then update or create. */
+async function matchUpdateOrCreateDiscoveredEntity(
+	entity: DiscoveredEntity,
+	parentDetail: ProfileDetail,
+): Promise<{
+	action: 'updated' | 'created' | 'skipped_ambiguous' | 'skipped_missing_dates';
+	slug: string | null;
+	profileId?: string | null;
+}> {
+	const db = getProfilesDb();
+	// Collect verified start/end dates + Wikipedia/Wikidata/TX-SOS/ProPublica IDs BEFORE merging or creating
+	let wikiHit: WikiHit | null = null;
+	let txHit: Awaited<ReturnType<typeof lookupTexasComptrollerEntity>> = null;
+	let ppHit: ProPublicaOrgHit | null = null;
+	let resolvedDates = {
+		startDate: null as string | null,
+		endDate: null as string | null,
+	};
+	// Pull surrounding snippet from parent summary where this entity is mentioned (captures e.g. "Ron Williams (1946–2022)")
+	let parentMentionSnippet = '';
+	const parentSum = String(parentDetail.profile.summary || '');
+	const mentionIdx = parentSum.toLowerCase().indexOf(entity.name.toLowerCase());
+	if (mentionIdx >= 0) {
+		parentMentionSnippet = parentSum.slice(Math.max(0, mentionIdx - 80), Math.min(parentSum.length, mentionIdx + 240));
+	}
+	try {
+		const dateRes = await resolveEntityStartEndDates({
+			name: entity.name,
+			profileType: entity.profileType,
+			contextText: `${entity.role || ''} ${entity.affiliation || ''} ${entity.milestone || ''} ${parentMentionSnippet}`,
+			allowWebLookup: true,
+		});
+		resolvedDates = { startDate: dateRes.startDate, endDate: dateRes.endDate };
+		if (dateRes.source === 'texas_comptroller') {
+			txHit = await lookupTexasComptrollerEntity(entity.name);
+		} else if (dateRes.source === 'propublica') {
+			ppHit = await lookupProPublicaByNameOrEin(entity.name);
+		}
+		if (dateRes.wikiTitle && dateRes.wikiExtract) {
+			let acceptWiki = true;
+			if (entity.profileType === 'person') {
+				const hay = dateRes.wikiExtract.toLowerCase();
+				const cues = [entity.affiliation, entity.role, entity.location]
+					.filter(Boolean)
+					.flatMap((c) => normalizeText(String(c)).split(' '))
+					.filter((w) => w.length >= 4 && !/^(?:president|director|vice|chief|staff|officer|member|senior|former)$/.test(w));
+				if (cues.length > 0 && !cues.some((w) => hay.includes(w))) acceptWiki = false;
+			}
+			if (acceptWiki) {
+				wikiHit = {
+					title: dateRes.wikiTitle,
+					url: dateRes.wikiUrl || `https://en.wikipedia.org/wiki/${encodeURIComponent(dateRes.wikiTitle.replace(/ /g, '_'))}`,
+					qid: dateRes.qid,
+					extract: dateRes.wikiExtract,
+					inception: dateRes.startDate,
+					dissolved: dateRes.endDate,
+				};
+			} else {
+				resolvedDates = { startDate: null, endDate: null };
+			}
+		}
+	} catch {
+		/* best effort */
+	}
+
+	entity.profileType = refineEntityType(entity, wikiHit);
+
+	const candidateIds = new Set<string>();
+	if (wikiHit?.qid) {
+		const rows = db
+			.prepare(`SELECT profile_id FROM profile_identifiers WHERE scheme = 'wikidata' AND upper(value) = upper(?) LIMIT 5`)
+			.all(wikiHit.qid) as Array<{ profile_id?: string }>;
+		for (const r of rows) if (r.profile_id) candidateIds.add(String(r.profile_id));
+	}
+	if (wikiHit?.url) {
+		const rows = db
+			.prepare(`SELECT profile_id FROM profile_identifiers WHERE scheme = 'url' AND lower(value) = lower(?) LIMIT 5`)
+			.all(wikiHit.url) as Array<{ profile_id?: string }>;
+		for (const r of rows) if (r.profile_id) candidateIds.add(String(r.profile_id));
+	}
+
+	const norm = normalizeText(entity.name);
+	const stripped = stripLegalSuffixes(entity.name);
+	const expectedSlug = makeProfileSlug(entity.profileType, entity.name);
+
+	const exactRows = db
+		.prepare(
+			`SELECT id FROM profiles
+       WHERE status IN ('active', 'pinned')
+         AND id != ?
+         AND (slug = ? OR normalized_name = ? OR normalized_name = ?)
+       LIMIT 10`,
+		)
+		.all(parentDetail.profile.id, expectedSlug, norm, stripped) as Array<{ id?: string }>;
+	for (const r of exactRows) if (r.id) candidateIds.add(String(r.id));
+
+	const aliasRows = db
+		.prepare(
+			`SELECT pa.profile_id FROM profile_aliases pa
+       JOIN profiles p ON p.id = pa.profile_id
+       WHERE p.status IN ('active', 'pinned')
+         AND p.id != ?
+         AND (pa.normalized_alias = ? OR pa.normalized_alias = ?)
+       LIMIT 10`,
+		)
+		.all(parentDetail.profile.id, norm, stripped) as Array<{ profile_id?: string }>;
+	for (const r of aliasRows) if (r.profile_id) candidateIds.add(String(r.profile_id));
+
+	// Extra validation check across canonical variants (leading "The", "U.S." <-> "United States",
+	// legal suffixes, parenthesized acronyms, cross-category orgs, and unique identifiers/URLs).
+	const extraDupHit = findExistingProfileDuplicate({
+		name: entity.name,
+		profileType: entity.profileType,
+		aliases: wikiHit?.title && wikiHit.title !== entity.name ? [wikiHit.title] : [],
+		identifiers: [
+			...(wikiHit?.qid ? [{ scheme: 'wikidata', value: wikiHit.qid }] : []),
+			...(wikiHit?.url ? [{ scheme: 'url', value: wikiHit.url }] : []),
+		],
+		startDate: wikiHit?.inception || null,
+		excludeProfileId: parentDetail.profile.id,
+	});
+	if (extraDupHit) {
+		candidateIds.add(extraDupHit.profile.id);
+	}
+	if (entity.profileType !== 'person' && entity.profileType !== 'historic_event') {
+		const orgHit = findExistingOrgByNameOrAlias(entity.name, entity.profileType);
+		if (orgHit && orgHit.id !== parentDetail.profile.id) {
+			candidateIds.add(orgHit.id);
+		}
+	}
+
+	const tokens = norm.split(' ').filter((t) => t.length >= 3);
+	if (tokens.length > 0) {
+		const keyTok = entity.profileType === 'person' ? tokens[tokens.length - 1]! : tokens[0]!;
+		const fuzzyRows = (
+			entity.profileType === 'person'
+				? db
+						.prepare(
+							`SELECT id FROM profiles WHERE status IN ('active','pinned') AND id != ? AND profile_type = 'person' AND normalized_name LIKE ? LIMIT 20`,
+						)
+						.all(parentDetail.profile.id, `%${keyTok}%`)
+				: db
+						.prepare(
+							`SELECT id FROM profiles WHERE status IN ('active','pinned') AND id != ? AND profile_type IN ('firm','government','nonprofit','education','medical_hospital','historic_event') AND normalized_name LIKE ? LIMIT 25`,
+						)
+						.all(parentDetail.profile.id, `%${keyTok}%`)
+		) as Array<{ id?: string }>;
+		for (const r of fuzzyRows) if (r.id) candidateIds.add(String(r.id));
+	}
+
+	const candInput = {
+		candidateName: entity.name,
+		candidateAliases: wikiHit?.title && wikiHit.title !== entity.name ? [wikiHit.title] : [],
+		candidateIdentifiers: [
+			...(wikiHit?.qid ? [{ scheme: 'wikidata', value: wikiHit.qid }] : []),
+			...(wikiHit?.url ? [{ scheme: 'url', value: wikiHit.url }] : []),
+		],
+		candidateLocations: entity.location ? [entity.location] : [],
+		candidateFirms: entity.affiliation ? [entity.affiliation] : [],
+		candidateInstitutions: entity.affiliation ? [entity.affiliation] : [],
+		candidateStartDate: wikiHit?.inception || null,
+		candidateText: `${entity.name} ${entity.role || ''} ${entity.affiliation || ''} ${entity.location || ''} ${entity.milestone} ${wikiHit?.extract || ''} ${parentDetail.profile.name}`,
+	};
+
+	let bestMatch: {
+		detail: ProfileDetail;
+		score: number;
+		hasSharedId: boolean;
+		evalRes: ReturnType<typeof evaluateIdentityMatch>;
+		ollamaRationale?: string | null;
+	} | null = null;
+	let ambiguousDetail: ProfileDetail | null = null;
+	let ambiguousEval: ReturnType<typeof evaluateIdentityMatch> | null = null;
+
+	for (const pid of candidateIds) {
+		const detail = getProfileDetail(pid);
+		if (!detail) continue;
+		if (entity.profileType === 'person' && detail.profile.profileType !== 'person') continue;
+		if (entity.profileType !== 'person' && detail.profile.profileType === 'person') continue;
+		const idCtx = buildProfileIdentityContext(detail);
+		const evalRes = evaluateIdentityMatch(idCtx, candInput);
+		const hasSharedId = evalRes.corroborations.some(
+			(c) => c.kind === 'shared_identifier' && !c.value.startsWith('ticker:'),
+		);
+		const exactName =
+			normalizeText(detail.profile.name) === norm ||
+			stripLegalSuffixes(detail.profile.name) === stripped;
+		const isStrong =
+			(hasSharedId && !evalRes.dateConflict) ||
+			evalRes.decision === 'validated_merge' ||
+			(entity.profileType !== 'person' && (exactName || evalRes.nameMatch === 'exact_name') && !evalRes.dateConflict);
+		if (isStrong) {
+			if (!bestMatch || evalRes.score > bestMatch.score || (hasSharedId && !bestMatch.hasSharedId)) {
+				bestMatch = { detail, score: evalRes.score, hasSharedId, evalRes };
+			}
+		} else if (evalRes.decision === 'name_only_note' || exactName) {
+			ambiguousDetail = detail;
+			ambiguousEval = evalRes;
+		}
+	}
+
+	// Ollama strict person identity verification gate (runs on contextual/borderline person matches without a shared strict ID)
+	if (entity.profileType === 'person') {
+		if (bestMatch && !bestMatch.hasSharedId) {
+			const audit = await verifyPersonIdentityWithOllama({
+				profileDetail: bestMatch.detail,
+				candidate: candInput,
+				precomputedEval: bestMatch.evalRes,
+			});
+			if (audit.decision === 'reject') {
+				bestMatch = null;
+			} else if (audit.decision === 'name_only_note') {
+				ambiguousDetail = bestMatch.detail;
+				ambiguousEval = bestMatch.evalRes;
+				bestMatch = null;
+			} else {
+				bestMatch.ollamaRationale = `Ollama verified (${Math.round(audit.confidence * 100)}%): ${audit.matchedSignals.slice(0, 3).join('; ')}`;
+			}
+		} else if (!bestMatch && ambiguousDetail && ambiguousEval && ambiguousEval.decision !== 'reject') {
+			const audit = await verifyPersonIdentityWithOllama({
+				profileDetail: ambiguousDetail,
+				candidate: candInput,
+				precomputedEval: ambiguousEval,
+			});
+			if (audit.decision === 'validated_merge') {
+				bestMatch = {
+					detail: ambiguousDetail,
+					score: Math.max(ambiguousEval.score, audit.confidence),
+					hasSharedId: false,
+					evalRes: {
+						...ambiguousEval,
+						decision: 'validated_merge',
+						score: audit.confidence,
+						rationale: audit.rationale,
+					},
+					ollamaRationale: `Ollama verified (${Math.round(audit.confidence * 100)}%): ${audit.matchedSignals.slice(0, 3).join('; ')}`,
+				};
+				ambiguousDetail = null;
+			}
+		}
+	}
+
+	const milestoneOwnDate = extractMilestoneDateFromText(entity.milestone || '');
+	const eventDate =
+		milestoneOwnDate ||
+		(parentDetail.profile.profileType === 'historic_event' ? parentDetail.profile.startDate : null) ||
+		null;
+
+	if (bestMatch) {
+		const existing = bestMatch.detail.profile;
+		const allowLocationUpdate = hasStrongLocationAlignments(bestMatch.evalRes, 2);
+		// Fill missing start/end dates on the matched existing profile when verified dates were collected
+		const nextStart = !existing.startDate && resolvedDates.startDate ? normalizeIsoDate(resolvedDates.startDate).date : null;
+		const nextEnd = !existing.endDate && resolvedDates.endDate ? normalizeIsoDate(resolvedDates.endDate).date : null;
+		if (nextStart || nextEnd) {
+			updateProfileFields(existing.id, {
+				...(nextStart ? { startDate: nextStart } : {}),
+				...(nextEnd ? { endDate: nextEnd } : {}),
+			});
+		}
+		if (wikiHit?.qid && !bestMatch.detail.identifiers.some((i) => i.scheme === 'wikidata')) {
+			addIdentifier({ profileId: existing.id, scheme: 'wikidata', value: wikiHit.qid, sourceCorpus: PIPELINE_CORPUS });
+		}
+		if (wikiHit?.url && !bestMatch.detail.identifiers.some((i) => i.scheme === 'url' && /wikipedia\.org/i.test(i.value))) {
+			addIdentifier({ profileId: existing.id, scheme: 'url', value: wikiHit.url, sourceCorpus: PIPELINE_CORPUS });
+		}
+		if (entity.location && allowLocationUpdate && bestMatch.detail.locations.length === 0) {
+			addLocation({ profileId: existing.id, raw: entity.location, role: 'associated', sourceCorpus: PIPELINE_CORPUS });
+		}
+		if (normalizeText(entity.name) !== normalizeText(existing.name)) {
+			addAlias({ profileId: existing.id, alias: entity.name, aliasKind: 'name', sourceCorpus: PIPELINE_CORPUS });
+		}
+		upsertProfileLink({
+			fromProfileId: existing.id,
+			toProfileId: parentDetail.profile.id,
+			relationType: entity.relationType,
+			roleLabel: entity.role,
+			startDate: eventDate,
+			status: 'observed',
+			confidence: Math.max(0.8, Math.min(0.98, bestMatch.score || 0.85)),
+			sourceCorpus: PIPELINE_CORPUS,
+			evidenceNote: [entity.milestone || `Discovered from ${parentDetail.profile.name}`, bestMatch.ollamaRationale || '']
+				.filter(Boolean)
+				.join(' · '),
+		});
+		if (existing.profileType === 'person' && entity.affiliation) {
+			try {
+				addPersonEmployment({
+					personIdOrSlug: existing.id,
+					orgName: entity.affiliation,
+					role: entity.role,
+					location: entity.location,
+					notes: entity.milestone,
+					sourceCorpus: PIPELINE_CORPUS,
+					skipLocationUpdate: !allowLocationUpdate,
+					skipOrgLocationUpdate: true,
+				});
+			} catch {
+				/* non-fatal */
+			}
+		}
+		if (entity.milestone) {
+			upsertTimelineEntry({
+				profileId: existing.id,
+				eventDate,
+				title: parentDetail.profile.name.slice(0, 180),
+				summary: entity.milestone.slice(0, 600),
+				angle: 'general',
+				entryKind: 'observation',
+				sourceCorpus: PIPELINE_CORPUS,
+				dedupeHint: `${parentDetail.profile.id}|${entity.name}`,
+				confidence: 0.88,
+				metadata: { linkedProfileId: parentDetail.profile.id },
+			});
+		}
+		return { action: 'updated', slug: existing.slug, profileId: existing.id };
+	}
+
+	let customSlug: string | undefined;
+	if (ambiguousDetail) {
+		if (entity.profileType === 'person' && entity.affiliation) {
+			customSlug = makeProfileSlug(
+				'person',
+				`${entity.name} ${entity.affiliation.split(/\s+/).slice(0, 2).join(' ')}`,
+			);
+		} else {
+			return { action: 'skipped_ambiguous', slug: ambiguousDetail.profile.slug };
+		}
+	}
+
+	// Gate: Validate entity name is a real, corroborated, specific entity (not a general term/broad territory) before creating a new profile.
+	if (
+		INVALID_DISCOVERED_ENTITY_NAMES.has(norm) ||
+		INVALID_DISCOVERED_ENTITY_NAMES.has(stripped) ||
+		isGeneralTermEntity(entity.name, entity.profileType, wikiHit?.extract)
+	) {
+		return { action: 'skipped_missing_dates', slug: null };
+	}
+	const verifiedStartDate = resolvedDates.startDate
+		? normalizeIsoDate(resolvedDates.startDate).date
+		: wikiHit?.inception
+			? normalizeIsoDate(wikiHit.inception).date
+			: null;
+	const verifiedEndDate = resolvedDates.endDate
+		? normalizeIsoDate(resolvedDates.endDate).date
+		: wikiHit?.dissolved
+			? normalizeIsoDate(wikiHit.dissolved).date
+			: null;
+	if (!verifiedStartDate && entity.profileType !== 'region' && entity.profileType !== 'structure') {
+		return { action: 'skipped_missing_dates', slug: null };
+	}
+	const isLegalStatuteOrDispute = LEGAL_STATUTE_OR_DISPUTE_RE.test(entity.name);
+	if (
+		entity.profileType === 'historic_event' &&
+		(!verifiedStartDate || (!isLegalStatuteOrDispute && !/^\d{4}-\d{2}-\d{2}$/.test(verifiedStartDate)))
+	) {
+		return { action: 'skipped_missing_dates', slug: null };
+	}
+
+	// Gather full Wikipedia article history when we only had a short intro extract so the
+	// newly created profile gets a strong top Summary + rich dated ## Timeline history view.
+	let fullWikiExtract = wikiHit?.extract || '';
+	if (wikiHit?.title && fullWikiExtract.length < 1500) {
+		try {
+			const fullHit = await fetchWikipediaByTitle(wikiHit.title, false);
+			if (fullHit?.extract && fullHit.extract.length > fullWikiExtract.length) {
+				fullWikiExtract = fullHit.extract;
+			}
+		} catch {
+			/* keep existing extract */
+		}
+	}
+
+	// Build grounded top Summary (2–4 sentences) + rich newest-first ## Timeline milestones
+	const leadSentences = fullWikiExtract
+		? splitSentencesSafe(fullWikiExtract.split(/\n{2,}/)[0] || '')
+				.slice(0, 4)
+				.join(' ')
+				.trim()
+		: '';
+	const roleContext =
+		entity.role || entity.affiliation || entity.location
+			? `${entity.name}${entity.role ? ` — ${entity.role}` : ''}${entity.affiliation ? ` (${entity.affiliation})` : ''}${entity.location ? `, ${entity.location}` : ''}.`
+			: '';
+	const lead = leadSentences
+		? roleContext && !leadSentences.toLowerCase().includes((entity.role || '').toLowerCase().slice(0, 20))
+			? `${leadSentences}\n\n${roleContext}`
+			: leadSentences
+		: roleContext || `${entity.name} (${entity.profileType.replace(/_/g, ' ')}).`;
+
+	const timelineItems: Array<{ date: string; text: string }> = [];
+	const seenBullet = new Set<string>();
+	const pushBullet = (dateRaw: string | null | undefined, textRaw: string) => {
+		const d = dateRaw ? normalizeIsoDate(dateRaw).date || dateRaw : 'Undated';
+		const t = String(textRaw || '').replace(/\s+/g, ' ').trim();
+		if (!t) return;
+		const key = `${d.slice(0, 7)}|${normalizeText(t).slice(0, 45)}`;
+		if (seenBullet.has(key)) return;
+		seenBullet.add(key);
+		timelineItems.push({ date: d, text: t });
+	};
+
+	if (entity.milestone) {
+		pushBullet(eventDate || verifiedStartDate, entity.milestone);
+	}
+	if (fullWikiExtract) {
+		for (const m of extractHistoricalTimelineBullets(fullWikiExtract, 10)) {
+			pushBullet(m.date, m.text);
+		}
+	}
+	if (txHit?.startDate) {
+		pushBullet(
+			txHit.startDate,
+			`Registered with the Texas Secretary of State (Filing No. ${txHit.sosFileNumber || 'on record'}${txHit.address ? `, ${txHit.address}` : ''}).`,
+		);
+	}
+	if (ppHit?.ein && ppHit.rulingDate) {
+		pushBullet(ppHit.rulingDate, `IRS tax-exempt ruling recorded (EIN ${ppHit.ein}).`);
+	}
+	if (verifiedStartDate && !timelineItems.some((b) => b.date.startsWith(verifiedStartDate.slice(0, 4)))) {
+		const verb = entity.profileType === 'person' ? 'Born' : 'Founded / established';
+		pushBullet(verifiedStartDate, `${verb}${wikiHit?.title ? ` (${wikiHit.title})` : ''}.`);
+	}
+	if (verifiedEndDate) {
+		const verb = entity.profileType === 'person' ? 'Died' : 'Dissolved / merged / ended';
+		pushBullet(verifiedEndDate, `${verb}${wikiHit?.title ? ` (${wikiHit.title})` : ''}.`);
+	}
+	timelineItems.sort((a, b) => {
+		if (a.date === 'Undated' && b.date !== 'Undated') return 1;
+		if (b.date === 'Undated' && a.date !== 'Undated') return -1;
+		return b.date.localeCompare(a.date);
+	});
+
+	const bullets = timelineItems.slice(0, 14).map((b) => `- **${b.date}** — ${b.text}`);
+	const summaryLines = [
+		lead,
+		'',
+		'## Timeline',
+		...(bullets.length ? bullets : [`- **${verifiedStartDate || eventDate || 'Undated'}** — Associated with ${parentDetail.profile.name}.`]),
+	];
+	const sources: string[] = [];
+	if (wikiHit?.url) sources.push(`- ${wikiHit.url}`);
+	if (ppHit?.url) sources.push(`- ${ppHit.url}`);
+	if (sources.length) {
+		summaryLines.push('', '## Sources', ...sources);
+	}
+	const newSummary = `${summaryLines.join('\n').trim()}\n`;
+
+	const created = upsertProfile({
+		profileType: entity.profileType,
+		name: entity.name,
+		slug: customSlug,
+		status: 'active',
+		summary: newSummary,
+		startDate: verifiedStartDate,
+		endDate: verifiedEndDate,
+		sourceCorpus: PIPELINE_CORPUS,
+		skipDuplicateCheck: Boolean(customSlug && entity.profileType === 'person'),
+		metadata: {
+			discoveredFromProfileSlug: parentDetail.profile.slug,
+			discoveredRole: entity.role,
+			discoveredAffiliation: entity.affiliation,
+			overviewStyle: 'lead_plus_timeline_rail',
+			formatMode: 'dated_expressive',
+		},
+	});
+	if (wikiHit?.qid) addIdentifier({ profileId: created.id, scheme: 'wikidata', value: wikiHit.qid, sourceCorpus: PIPELINE_CORPUS });
+	if (wikiHit?.url) addIdentifier({ profileId: created.id, scheme: 'url', value: wikiHit.url, sourceCorpus: PIPELINE_CORPUS });
+	if (txHit?.sosFileNumber) addIdentifier({ profileId: created.id, scheme: 'tx_sos_file', value: txHit.sosFileNumber, sourceCorpus: 'texas-comptroller' });
+	if (txHit?.taxpayerNumber) addIdentifier({ profileId: created.id, scheme: 'tx_taxpayer', value: txHit.taxpayerNumber, sourceCorpus: 'texas-comptroller' });
+	if (txHit?.address) {
+		addLocation({
+			profileId: created.id,
+			raw: txHit.address,
+			city: txHit.city || undefined,
+			state: txHit.state || undefined,
+			country: 'US',
+			role: 'hq',
+			confirmed: true,
+			sourceCorpus: 'texas-comptroller',
+		});
+	}
+	if (ppHit?.ein) addIdentifier({ profileId: created.id, scheme: 'irs_ein', value: ppHit.ein, sourceCorpus: 'propublica' });
+	if (ppHit?.url) addIdentifier({ profileId: created.id, scheme: 'url', value: ppHit.url, sourceCorpus: 'propublica' });
+	if (entity.location) addLocation({ profileId: created.id, raw: entity.location, role: 'associated', sourceCorpus: PIPELINE_CORPUS });
+
+	upsertProfileLink({
+		fromProfileId: created.id,
+		toProfileId: parentDetail.profile.id,
+		relationType: entity.relationType,
+		roleLabel: entity.role,
+		startDate: eventDate,
+		status: 'observed',
+		confidence: 0.88,
+		sourceCorpus: PIPELINE_CORPUS,
+		evidenceNote: entity.milestone || `Discovered from ${parentDetail.profile.name}`,
+	});
+	if (created.profileType === 'person' && entity.affiliation) {
+		try {
+			addPersonEmployment({
+				personIdOrSlug: created.id,
+				orgName: entity.affiliation,
+				role: entity.role,
+				location: entity.location,
+				notes: entity.milestone,
+				sourceCorpus: PIPELINE_CORPUS,
+				skipOrgLocationUpdate: true,
+			});
+		} catch {
+			/* non-fatal */
+		}
+	}
+	syncSummaryTimelineToEntries(created.id, { summary: newSummary });
+	// Run lightweight local Wikipedia/FreeOrg enrichment so HQ, identifiers, and extra infobox timelines populate immediately
+	try {
+		await enrichProfile(created.id, {
+			includeWikipedia: true,
+			includeBrokercheck: false,
+			includeKnowledge: false,
+			includeBryanUcc: false,
+			includeFreeOrgEnrich: true,
+		});
+	} catch {
+		/* non-fatal */
+	}
+	return { action: 'created', slug: created.slug, profileId: created.id };
+}
+
+function saveStatusMetadata(profileId: string, status: AutoResearchStatus): void {
+	try {
+		updateProfileFields(profileId, {
+			metadata: {
+				autoResearch: status,
+			},
+		});
+	} catch {
+		/* best effort */
+	}
+}
+
+/**
+ * Execute the full automatic validation + API/RSS + internet crawl + Ollama "auto"
+ * milestone & entity discovery pipeline for a created or updated profile.
+ */
+export async function runAutoProfileResearchPipeline(
+	profileId: string,
+	opts: { trigger?: 'create' | 'update' | 'manual'; force?: boolean; skipLocalEnrich?: boolean } = {},
+): Promise<AutoResearchStatus | null> {
+	const state = getGlobalState();
+	if (state.running.has(profileId)) return null;
+	state.running.add(profileId);
+
+	const status: AutoResearchStatus = {
+		status: 'running',
+		trigger: opts.trigger || 'update',
+		startedAt: new Date().toISOString(),
+		model: null,
+		currentStep: 'Initializing auto-research pipeline',
+		stepNumber: 1,
+		totalSteps: 6,
+		stages: {
+			localValidation: {
+				enrichValidatedSources: 0,
+				duplicateAlignments: 0,
+				rssEventsLinked: 0,
+				rssFeedHits: 0,
+			},
+			apiLookup: {
+				wikipedia: false,
+				wikidataQid: null,
+				propublica: false,
+			},
+			internetCrawl: {
+				queriesRun: 0,
+				urlsCrawled: 0,
+				pdfsExtracted: 0,
+				dataLayersFound: 0,
+				milestonesAdded: 0,
+				agentFallbackUsed: false,
+			},
+			entitiesDiscovered: {
+				extracted: 0,
+				matchedUpdated: 0,
+				created: 0,
+				skippedAmbiguous: 0,
+				slugs: [],
+			},
+			summaryUpgraded: false,
+		},
+		error: null,
+	};
+
+	const initialDetail = getProfileDetail(profileId);
+	const activityId = startOllamaActivity({
+		kind: 'auto_research',
+		title: initialDetail?.profile?.name ? `Auto-Research: ${initialDetail.profile.name}` : 'Profile Auto-Research',
+		step: 'Selecting Ollama model',
+		stepNumber: 1,
+		totalSteps: 6,
+		targetSlug: initialDetail?.profile?.slug || null,
+	});
+	const setStep = (stepNumber: number, stepLabel: string, model?: string | null) => {
+		status.stepNumber = stepNumber;
+		status.totalSteps = 6;
+		status.currentStep = stepLabel;
+		if (model !== undefined) status.model = model;
+		updateOllamaActivity(activityId, {
+			step: stepLabel,
+			stepNumber,
+			totalSteps: 6,
+			...(model !== undefined ? { model } : {}),
+		});
+		saveStatusMetadata(profileId, status);
+	};
+
+	saveStatusMetadata(profileId, status);
+
+	try {
+		let detail = initialDetail || getProfileDetail(profileId);
+		if (!detail) {
+			status.status = 'failed';
+			status.error = 'Profile not found';
+			status.finishedAt = new Date().toISOString();
+			return status;
+		}
+
+		// 1. Resolve "auto" Ollama model using existing orchestrator
+		setStep(1, 'Selecting Ollama model');
+		const tags = await ollamaTags();
+		const route = await routeResearchModel({
+			question: `Research and extract dated milestones and named entities for ${detail.profile.name}`,
+			availableModels: tags.models,
+		});
+		const autoModel = route.model;
+		status.model = autoModel;
+
+		// 2. Stage 1 — Local validation checks (built-in enrichProfile + DB duplicate/RSS cross-checks)
+		setStep(2, 'Local validation, deeds & RSS cross-checks', autoModel);
+		if (!opts.skipLocalEnrich) {
+			try {
+				const enrichReport = await enrichProfile(profileId, {
+					includeWikipedia: true,
+					includeBrokercheck: true,
+					includeKnowledge: true,
+					includeBryanUcc: false,
+					includeFreeOrgEnrich: true,
+				});
+				status.stages.localValidation.enrichValidatedSources = enrichReport?.validatedSources ?? 0;
+			} catch {
+				/* continue even if one local source errors */
+			}
+		}
+
+		detail = getProfileDetail(profileId) || detail;
+		const localCross = runLocalDbCrossChecks(detail);
+		status.stages.localValidation.duplicateAlignments = localCross.duplicateAlignments;
+		status.stages.localValidation.rssEventsLinked = localCross.rssEventsLinked;
+
+		const rssStateHits = checkLocalRssStateFiles(detail.profile.name);
+		status.stages.localValidation.rssFeedHits = rssStateHits.length;
+
+		// 3. Stage 2 — External & Local Offline Wikipedia / Wikidata / ProPublica APIs
+		setStep(3, 'Looking up Wikipedia, Wikidata, ProPublica & TX SOS', autoModel);
+		const finraCrdForWiki = profileFinraCrd(detail);
+		let wikiHit = await lookupVerifiedWikipediaForProfile(detail);
+		if (!wikiHit) {
+			try {
+				// Skip open Wikipedia date-resolver name search for FINRA CRD people — same-name
+				// notables (e.g. Chris Roberts the game designer vs CRD #5779828) cause false merges.
+				const allowWikiDateResolve = !(finraCrdForWiki && detail.profile.profileType === 'person');
+				const dateHit = await resolveEntityStartEndDates({
+					name: detail.profile.name,
+					profileType: detail.profile.profileType,
+					summary: detail.profile.summary,
+					existingQid: detail.identifiers.find((i) => i.scheme === 'wikidata')?.value || null,
+					existingWikiUrl:
+						detail.identifiers.find((i) => i.scheme === 'url' && /wikipedia\.org/i.test(i.value))?.value || null,
+					allowWebLookup: allowWikiDateResolve,
+				});
+				if (dateHit.wikiTitle && dateHit.wikiExtract) {
+					const candidate: WikiHit = {
+						title: dateHit.wikiTitle,
+						url: dateHit.wikiUrl || `https://en.wikipedia.org/wiki/${encodeURIComponent(dateHit.wikiTitle.replace(/ /g, '_'))}`,
+						qid: dateHit.qid,
+						extract: dateHit.wikiExtract,
+						inception: dateHit.startDate,
+						dissolved: dateHit.endDate,
+					};
+					if (wikipediaCompatibleWithFinraCrd(candidate, finraCrdForWiki)) {
+						wikiHit = candidate;
+					}
+				} else if (dateHit.startDate || dateHit.endDate) {
+					if (!detail.profile.startDate && dateHit.startDate) {
+						updateProfileFields(profileId, { startDate: dateHit.startDate });
+					}
+					if (!detail.profile.endDate && dateHit.endDate) {
+						updateProfileFields(profileId, { endDate: dateHit.endDate });
+					}
+				}
+			} catch {
+				/* non-fatal */
+			}
+		}
+		if (wikiHit) {
+			status.stages.apiLookup.wikipedia = true;
+			status.stages.apiLookup.wikidataQid = wikiHit.qid;
+			if (wikiHit.qid && !detail.identifiers.some((i) => i.scheme === 'wikidata')) {
+				addIdentifier({ profileId, scheme: 'wikidata', value: wikiHit.qid, sourceCorpus: PIPELINE_CORPUS });
+			}
+			if (!detail.identifiers.some((i) => i.scheme === 'url' && /wikipedia\.org/i.test(i.value))) {
+				addIdentifier({ profileId, scheme: 'url', value: wikiHit.url, sourceCorpus: PIPELINE_CORPUS });
+			}
+			if (!detail.profile.startDate && wikiHit.inception) {
+				const normStart = normalizeIsoDate(wikiHit.inception).date;
+				if (normStart) updateProfileFields(profileId, { startDate: normStart });
+			}
+			if (!detail.profile.endDate && wikiHit.dissolved) {
+				const normEnd = normalizeIsoDate(wikiHit.dissolved).date;
+				if (normEnd) updateProfileFields(profileId, { endDate: normEnd });
+			}
+		}
+
+		// Extract explicit strong IDs (EIN, CIK) & street addresses from the profile's own summary
+		extractStrongIdsAndAddressesFromSummary(detail);
+		detail = getProfileDetail(profileId) || detail;
+
+		const pp = await lookupProPublica(detail);
+		if (pp) status.stages.apiLookup.propublica = true;
+
+		// Query official Texas Comptroller / SOS Open Data for verified TX SOS File #, Taxpayer #, charter date, and HQ address
+		let txSosHit: Awaited<ReturnType<typeof lookupTexasComptrollerEntity>> = null;
+		if (
+			detail.profile.profileType === 'firm' ||
+			detail.profile.profileType === 'nonprofit' ||
+			detail.profile.profileType === 'education' ||
+			detail.profile.profileType === 'medical_hospital'
+		) {
+			txSosHit = await lookupTexasComptrollerEntity(detail.profile.name);
+			if (txSosHit) {
+				if (txSosHit.sosFileNumber && !detail.identifiers.some((i) => i.scheme === 'tx_sos_file')) {
+					addIdentifier({ profileId, scheme: 'tx_sos_file', value: txSosHit.sosFileNumber, sourceCorpus: 'texas-comptroller' });
+				}
+				if (txSosHit.taxpayerNumber && !detail.identifiers.some((i) => i.scheme === 'tx_taxpayer')) {
+					addIdentifier({ profileId, scheme: 'tx_taxpayer', value: txSosHit.taxpayerNumber, sourceCorpus: 'texas-comptroller' });
+				}
+				if (!detail.profile.startDate && txSosHit.startDate) {
+					updateProfileFields(profileId, { startDate: txSosHit.startDate });
+				}
+				if (!detail.profile.endDate && txSosHit.endDate) {
+					updateProfileFields(profileId, { endDate: txSosHit.endDate });
+				}
+				if (txSosHit.address && detail.locations.length === 0) {
+					addLocation({
+						profileId,
+						raw: txSosHit.address,
+						city: txSosHit.city || null,
+						state: txSosHit.state || null,
+						country: 'US',
+						role: 'hq',
+						confirmed: true,
+						sourceCorpus: 'texas-comptroller',
+					});
+				}
+			}
+		}
+
+		// 3b. Gather local county deeds (existing land_records timeline + FTS cross-check across recorder aliases)
+		detail = getProfileDetail(profileId) || detail;
+		const localDeeds = gatherLocalDeedsForProfile(detail);
+
+		// 4. Stage 3 — New Internet Crawl for websites, PDFs, and data layers (person/deed-aware when applicable)
+		setStep(4, 'Crawling websites, PDFs & public data layers', autoModel);
+		const crawl = await crawlInternetForProfile(detail, localDeeds);
+		status.stages.internetCrawl.queriesRun = crawl.queriesRun;
+		status.stages.internetCrawl.urlsCrawled = crawl.resources.length;
+		status.stages.internetCrawl.pdfsExtracted = crawl.pdfsExtracted;
+		status.stages.internetCrawl.dataLayersFound = crawl.dataLayersFound;
+
+		// Assemble grounded evidence bundle for Ollama "auto" extraction
+		const curDetail = getProfileDetail(profileId) || detail;
+		detail = curDetail;
+		const bundleParts: string[] = [
+			`Profile Name: ${curDetail.profile.name}`,
+			`Profile Type: ${curDetail.profile.profileType}`,
+		];
+		if (curDetail.profile.startDate) bundleParts.push(`Start Date: ${curDetail.profile.startDate}`);
+		if (curDetail.profile.endDate) bundleParts.push(`End Date: ${curDetail.profile.endDate}`);
+		const visibleAliases = (curDetail.aliases || [])
+			.filter((a) => a.aliasKind !== 'slug' && a.alias.toLowerCase() !== curDetail.profile.name.toLowerCase())
+			.map((a) => `${a.alias} (${a.aliasKind})`);
+		if (visibleAliases.length) {
+			bundleParts.push(`Known Aliases / County Recorder Variants: ${visibleAliases.slice(0, 12).join('; ')}`);
+		}
+		if (curDetail.profile.summary.trim()) {
+			bundleParts.push(`Current Profile Summary:\n${curDetail.profile.summary.slice(0, 8500)}`);
+		}
+		if (txSosHit) {
+			bundleParts.push(
+				`Texas Comptroller / SOS: ${txSosHit.taxpayerName} · SOS File ${txSosHit.sosFileNumber || 'n/a'} · Taxpayer ${txSosHit.taxpayerNumber || 'n/a'} · Charter ${txSosHit.startDate || 'n/a'} · Address ${txSosHit.address || 'n/a'}`,
+			);
+		}
+		if (curDetail.locations.length) {
+			bundleParts.push(`Locations: ${curDetail.locations.slice(0, 8).map((l) => l.raw).join('; ')}`);
+		}
+		if (curDetail.links.length) {
+			const linkLines = curDetail.links.slice(0, 12).map((l) => {
+				const peer = l.fromProfileId === curDetail.profile.id ? l.toName : l.fromName;
+				return `- ${l.relationType}: ${peer}${l.roleLabel ? ` (${l.roleLabel})` : ''}${l.evidenceNote ? ` — ${l.evidenceNote.slice(0, 180)}` : ''}`;
+			});
+			bundleParts.push(`Connected Profiles:\n${linkLines.join('\n')}`);
+		}
+		if (localDeeds.length) {
+			const deedLines = localDeeds.slice(0, 18).map((d) => {
+				const bp = d.book && d.pages ? `Book ${d.book}, Pages ${d.pages}` : '';
+				const extra = [
+					bp,
+					d.legal ? `Raw Legal: ${d.legal}` : '',
+					d.legalReadable && d.legalReadable !== d.legal ? `Translated Parcel: ${d.legalReadable}` : '',
+					d.consideration ? `Consideration: ${d.consideration}` : '',
+					d.mortgageAmount ? `Mortgage: ${d.mortgageAmount}` : '',
+				]
+					.filter(Boolean)
+					.join(' | ');
+				return `- ${d.date || 'Undated'} | ${d.county} | ${d.docType} ${d.instrument} (${d.partyRole}) | Grantor: ${d.grantor} → Grantee: ${d.grantee}${extra ? ` | ${extra}` : ''}`;
+			});
+			bundleParts.push(`Recorded County Land Deeds (Verified from OKCountyRecords / knowledge.sqlite):\n${deedLines.join('\n')}`);
+		}
+		if (wikiHit) {
+			bundleParts.push(`Wikipedia (${wikiHit.title} — ${wikiHit.url}):\n${wikiHit.extract.slice(0, 3500)}`);
+		}
+		if (pp) {
+			bundleParts.push(
+				`ProPublica Nonprofits (EIN ${pp.ein}, ${pp.url}): ${pp.name}, ${pp.city || ''}, ${pp.state || ''}, ruling=${pp.rulingDate || 'n/a'}, assets=${pp.assets ?? 'n/a'}`,
+			);
+		}
+		if (localCross.rssExcerpts.length) {
+			bundleParts.push(`Local RSS Events:\n${localCross.rssExcerpts.join('\n')}`);
+		}
+		if (rssStateHits.length) {
+			bundleParts.push(
+				`Recent RSS Feed Matches:\n${rssStateHits.map((r) => `- [${r.at} | ${r.feedId}] ${r.title} (${r.url})`).join('\n')}`,
+			);
+		}
+		if (crawl.resources.length) {
+			bundleParts.push(
+				`Crawled Internet Resources (Websites / PDFs / Data Layers):\n${crawl.resources
+					.map((r) => `--- [${r.kind.toUpperCase()}] ${r.title} (${r.url}) ---\n${r.excerpt}`)
+					.join('\n\n')}`,
+			);
+		} else if (crawl.searchSnippets.length) {
+			bundleParts.push(`Web Search Snippets (SearXNG):\n${crawl.searchSnippets.join('\n')}`);
+		}
+
+		// Optional AI App "auto" Research Agent fallback when evidence is still thin
+		if (!wikiHit && crawl.resources.length === 0 && detail.profile.summary.trim().length < 240 && localDeeds.length === 0) {
+			try {
+				const agentRes = await runResearchAgent({
+					question: `Research "${detail.profile.name}" (${detail.profile.profileType}). Find verified dates, key milestones, official websites, PDFs, or datasets, and key connected people or organizations. Cite only verified facts and URLs.`,
+					model: RESEARCH_AUTO_MODEL,
+				});
+				if (agentRes.ok && agentRes.answer && agentRes.answer.length >= 120) {
+					status.stages.internetCrawl.agentFallbackUsed = true;
+					bundleParts.push(`AI App Auto Research Agent Findings:\n${agentRes.answer.slice(0, 2600)}`);
+				}
+			} catch {
+				/* non-fatal */
+			}
+		}
+
+		// 5. Stage 4 — Ollama "auto" extraction of milestones, analytical notes & discovered named entities
+		setStep(5, `Synthesizing timeline & entities via Ollama (${autoModel})`, autoModel);
+		const extracted = await extractMilestonesAndEntitiesWithAutoModel(
+			detail,
+			bundleParts.join('\n\n'),
+			autoModel,
+			{ hasLocalDeeds: localDeeds.length > 0 },
+		);
+
+		// Ensure every local deed has a milestone in extracted.milestones so none are silently omitted
+		if (localDeeds.length > 0) {
+			const coveredInsts = new Set<string>();
+			for (const m of extracted.milestones) {
+				for (const im of `${m.title} ${m.summary}`.matchAll(/\b(I-\d{4}-\d+)\b/gi)) {
+					coveredInsts.add(im[1]!.toUpperCase());
+				}
+			}
+			for (const d of localDeeds.slice(0, 10)) {
+				if (!d.date || (d.instrument && coveredInsts.has(d.instrument.toUpperCase()))) continue;
+				const bp = d.book && d.pages ? `, Book ${d.book}, Pages ${d.pages}` : '';
+				const parcel = d.legalReadable ? ` covering ${d.legalReadable}` : '';
+				extracted.milestones.push({
+					date: d.date,
+					title: `${d.county} ${d.docType} Filing${d.instrument ? ` (${d.instrument})` : ''}`,
+					summary: `${d.grantor} → ${d.grantee} recorded in ${d.county} (Instrument \`${d.instrument || 'on record'}\`${bp})${parcel}.`,
+					sourceUrl: null,
+					sourceKind: 'local',
+				});
+			}
+		}
+
+		// Add discovered dated milestones to timeline_entries
+		for (const m of extracted.milestones) {
+			const normDate = normalizeIsoDate(m.date).date;
+			upsertTimelineEntry({
+				profileId,
+				eventDate: normDate,
+				title: m.title,
+				summary: m.summary,
+				angle: 'general',
+				entryKind: 'observation',
+				sourceCorpus: PIPELINE_CORPUS,
+				dedupeHint: `${normDate || m.date}|${m.title.slice(0, 70)}`,
+				confidence: 0.88,
+				metadata: {
+					sourceUrl: m.sourceUrl || null,
+					sourceKind: m.sourceKind || 'website',
+					rawDateLabel: m.date,
+				},
+			});
+			status.stages.internetCrawl.milestonesAdded += 1;
+		}
+
+		// Upgrade Overview summary into Lead + ## Timeline (+ Record & Parcel Notes + preserved ## Land Deeds)
+		// when the profile currently lacks a real ## Timeline (do NOT let bare ## Land Deeds block upgrade,
+		// and do NOT clobber an already user-curated narrative timeline).
+		const latestBeforeUpgrade = getProfile(profileId);
+		const currentSum = String(latestBeforeUpgrade?.summary || '').trim();
+		const hasNarrativeTimelineHeading = /^##\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b/im.test(currentSum);
+		const hasOnlyDeedsStub =
+			localDeeds.length > 0 &&
+			!hasNarrativeTimelineHeading &&
+			!(latestBeforeUpgrade?.metadata?.userTouchedAt && currentSum.length >= 600);
+		const finraCrdSubject = profileFinraCrd(detail);
+		const isFinraPersonSubject = detail.profile.profileType === 'person' && Boolean(finraCrdSubject);
+		const firmBoilerSummary = isFinraPersonSubject && summaryHasFirmBoilerplateNoise(currentSum, detail.profile.name);
+		const needsSummaryUpgrade =
+			(extracted.milestones.length >= (localDeeds.length > 0 ? 1 : 2) ||
+				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400))) &&
+			(hasOnlyDeedsStub ||
+				currentSum.length < 260 ||
+				!summaryAlreadyHasTimelinedView(currentSum) ||
+				firmBoilerSummary);
+
+		if (needsSummaryUpgrade && latestBeforeUpgrade) {
+			// Preserve existing ## Land Deeds block (or build one from localDeeds) so deed tables & clickable links stay intact
+			const existingLandDeedsMatch = currentSum.match(/(##\s+Land Deeds\b[\s\S]*?)(?=\n##\s+|$)/i);
+			let preservedLandDeeds = existingLandDeedsMatch ? existingLandDeedsMatch[1]!.trim() : '';
+			if (!preservedLandDeeds && localDeeds.length > 0) {
+				const deedBullets = localDeeds.slice(0, 20).map((d) => {
+					const bp = d.book && d.pages ? ` (Book ${d.book}, Pages ${d.pages})` : '';
+					const leg = d.legal ? ` · _${d.legal}_` : '';
+					return `- **${d.date || 'Undated'}** — ${d.county} ${d.docType} (\`${d.instrument}\`, ${d.partyRole}): ${d.grantor} → ${d.grantee}${leg}${bp}`;
+				});
+				preservedLandDeeds = `## Land Deeds\n\n${deedBullets.join('\n')}`;
+			} else if (preservedLandDeeds && localDeeds.length > 0) {
+				// Append any newly discovered local deeds not yet listed in ## Land Deeds, then sort bullets newest-first
+				const missingDeedLines = localDeeds
+					.filter((d) => d.instrument && !preservedLandDeeds.includes(d.instrument))
+					.map((d) => {
+						const bp = d.book && d.pages ? ` (Book ${d.book}, Pages ${d.pages})` : '';
+						const leg = d.legal ? ` · _${d.legal}_` : '';
+						return `- **${d.date || 'Undated'}** — ${d.county} ${d.docType} (\`${d.instrument}\`, ${d.partyRole}): ${d.grantor} → ${d.grantee}${leg}${bp}`;
+					});
+				if (missingDeedLines.length > 0) {
+					const existingLines = preservedLandDeeds.split('\n');
+					const headerLines = existingLines.filter((l) => !/^- \*\*\d{4}/.test(l.trim()));
+					const bulletLines = [...existingLines.filter((l) => /^- \*\*\d{4}/.test(l.trim())), ...missingDeedLines];
+					bulletLines.sort((a, b) => {
+						const da = a.match(/\*\*(\d{4}-\d{2}-\d{2})/)?.[1] || '';
+						const db = b.match(/\*\*(\d{4}-\d{2}-\d{2})/)?.[1] || '';
+						return db.localeCompare(da);
+					});
+					preservedLandDeeds = [...headerLines, ...bulletLines].join('\n').trim();
+				}
+			}
+
+			const leadText = extracted.lead || currentSum.replace(/\n*##\s+Land Deeds\b[\s\S]*$/i, '').trim() || `${latestBeforeUpgrade.name}.`;
+			const tlLines = extracted.milestones.map((m) => {
+				const hasTitleInSummary = m.summary.toLowerCase().includes(m.title.toLowerCase().slice(0, 24));
+				return hasTitleInSummary
+					? `- **${m.date}** — ${m.summary}`
+					: `- **${m.date}** — **${m.title}**: ${m.summary}`;
+			});
+			const verifiedUrlSet = new Set<string>([
+				...(wikiHit?.url ? [wikiHit.url] : []),
+				...(pp?.url ? [pp.url] : []),
+				...crawl.resources.map((r) => r.url),
+				...localDeeds.map((d) => d.detailUrl).filter(Boolean),
+			]);
+			const srcUrls = [
+				...new Set([
+					...(wikiHit?.url ? [wikiHit.url] : []),
+					...(pp?.url ? [pp.url] : []),
+					...crawl.resources.map((r) => r.url),
+					...extracted.milestones
+						.map((m) => m.sourceUrl)
+						.filter((u): u is string => Boolean(u && verifiedUrlSet.has(u))),
+				]),
+			].slice(0, 6);
+
+			const nextSummaryLines: string[] = [leadText, '', '## Timeline', ...tlLines];
+			if (extracted.notes.length > 0) {
+				nextSummaryLines.push(
+					'',
+					'## Record & Parcel Notes',
+					...extracted.notes.map((n) => `- **${n.label}:** ${n.text}`),
+				);
+			}
+			// Preserve any prior laws, treaties, acts, or "v." / "vs." legal disputes from the pre-hydration summary
+			const preservedLegal = collectLegalContentToPreserve(currentSum, nextSummaryLines.join('\n'));
+			if (preservedLegal.datedBullets.length > 0) {
+				const tlIdx = nextSummaryLines.indexOf('## Timeline');
+				if (tlIdx !== -1) {
+					nextSummaryLines.splice(tlIdx + 1, 0, ...preservedLegal.datedBullets);
+				}
+			}
+			if (preservedLegal.undatedLines.length > 0) {
+				nextSummaryLines.push('', '## Laws, Treaties & Legal Disputes', ...preservedLegal.undatedLines);
+			}
+			if (preservedLandDeeds) {
+				nextSummaryLines.push('', preservedLandDeeds);
+			}
+			if (srcUrls.length) {
+				nextSummaryLines.push('', '## Sources', ...srcUrls.map((u) => `- ${u}`));
+			}
+			const nextRaw = `${nextSummaryLines.join('\n').trim()}\n`;
+			const reordered = await ensureSummaryTimelineNewestFirst(nextRaw, { useOllama: false });
+			updateProfileFields(profileId, {
+				summary: reordered.summary,
+				metadata: {
+					overviewStyle: 'lead_plus_timeline_rail',
+					formatMode: 'dated_expressive',
+				},
+			});
+			syncSummaryTimelineToEntries(profileId, { summary: reordered.summary });
+			const refreshedForAddr = getProfileDetail(profileId);
+			if (refreshedForAddr) extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
+			status.stages.summaryUpgraded = true;
+		}
+
+		// 5b. Fill missing start/end from upgraded summary + milestones; record recent activity
+		// so listed firms / small contractors tint active without a wiki founding date.
+		{
+			const afterHydrate = getProfileDetail(profileId) || detail;
+			const inferred = inferMissingProfileDatesFromEvidence({
+				profileType: afterHydrate.profile.profileType,
+				name: afterHydrate.profile.name,
+				summary: afterHydrate.profile.summary,
+				milestones: extracted.milestones,
+				existingStartDate: afterHydrate.profile.startDate,
+				existingEndDate: afterHydrate.profile.endDate,
+			});
+			const datePatch: {
+				startDate?: string;
+				endDate?: string;
+				metadata?: Record<string, unknown>;
+			} = {};
+			const metaPatch: Record<string, unknown> = {};
+			if (!afterHydrate.profile.startDate && inferred.startDate) {
+				datePatch.startDate = inferred.startDate;
+				if (inferred.startDateSource) metaPatch.startDateSource = inferred.startDateSource;
+			}
+			if (!afterHydrate.profile.endDate && inferred.endDate) {
+				datePatch.endDate = inferred.endDate;
+				if (inferred.endDateSource) metaPatch.endDateSource = inferred.endDateSource;
+			}
+			if (inferred.recentActivityAt) {
+				metaPatch.recentActivityAt = inferred.recentActivityAt;
+			}
+			if (Object.keys(metaPatch).length) {
+				datePatch.metadata = metaPatch;
+			}
+			if (datePatch.startDate || datePatch.endDate || datePatch.metadata) {
+				updateProfileFields(profileId, datePatch);
+			}
+		}
+
+		// 6. Stage 5 — Strong ID + Fuzzy Name Matching → update or create profiles for discovered names
+		setStep(6, `Verifying & linking ${extracted.entities.length} discovered entities`, autoModel);
+		detail = getProfileDetail(profileId) || detail;
+		status.stages.entitiesDiscovered.extracted = extracted.entities.length;
+		const resolvedPeerIds: string[] = [];
+		for (const ent of extracted.entities) {
+			try {
+				const res = await matchUpdateOrCreateDiscoveredEntity(ent, detail);
+				if (res.action === 'updated') {
+					status.stages.entitiesDiscovered.matchedUpdated += 1;
+					if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);
+					if (res.profileId) resolvedPeerIds.push(res.profileId);
+				} else if (res.action === 'created') {
+					status.stages.entitiesDiscovered.created += 1;
+					if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);
+					if (res.profileId) resolvedPeerIds.push(res.profileId);
+				} else if (res.action === 'skipped_missing_dates') {
+					status.stages.entitiesDiscovered.skippedMissingDates =
+						(status.stages.entitiesDiscovered.skippedMissingDates || 0) + 1;
+				} else {
+					status.stages.entitiesDiscovered.skippedAmbiguous += 1;
+				}
+			} catch {
+				/* continue on single entity failure */
+			}
+		}
+
+		// 6b. Append subject milestones onto strongly matched peer entity Timelines
+		// (high → auto-append rail+Overview; medium → proposed queue). Cap fan-out.
+		try {
+			const peerAppendCap = Math.max(
+				0,
+				Number(process.env.AUTO_RESEARCH_PEER_MILESTONE_CAP || 20),
+			);
+			if (peerAppendCap > 0 && extracted.milestones.length > 0) {
+				const notable = loadNotableProfilesForMatching(1500);
+				const byId = new Map(notable.map((n) => [n.id, n]));
+				for (const pid of resolvedPeerIds) {
+					if (byId.has(pid)) continue;
+					const p = getProfile(pid);
+					if (!p || p.id === profileId) continue;
+					byId.set(p.id, {
+						id: p.id,
+						slug: p.slug,
+						name: p.name,
+						profileType: p.profileType,
+						status: p.status,
+						identifiers: [],
+						aliases: [],
+					} satisfies NotableProfileRef);
+				}
+				const peerPool = [...byId.values()].filter((n) => n.id !== profileId);
+				let peerWrites = 0;
+				for (const m of extracted.milestones) {
+					if (peerWrites >= peerAppendCap) break;
+					const hay = `${m.title}\n${m.summary}\n${m.date}`;
+					const matches = resolveCandidateProfiles(hay, peerPool).slice(0, 4);
+					for (const match of matches) {
+						if (peerWrites >= peerAppendCap) break;
+						if (match.profile.id === profileId) continue;
+						const disposition = ingestMatchedMilestone(
+							{
+								eventDate: normalizeIsoDate(m.date).date,
+								dateLabel: m.date,
+								title: m.title,
+								summary: m.summary,
+								sourceCorpus: 'auto-research-peer-milestone',
+								sourceUrl: m.sourceUrl || null,
+								evidenceText: hay,
+								historicEventProfileId:
+									detail.profile.profileType === 'historic_event' ? profileId : null,
+							},
+							match,
+						);
+						if (disposition.action === 'appended' || disposition.action === 'proposed') {
+							peerWrites += 1;
+						}
+					}
+				}
+				status.stages.internetCrawl.peerMilestones = {
+					writes: peerWrites,
+					cap: peerAppendCap,
+				};
+			}
+		} catch {
+			/* peer append is best-effort */
+		}
+
+		status.status = 'completed';
+		status.currentStep = null;
+		status.finishedAt = new Date().toISOString();
+		saveStatusMetadata(profileId, status);
+		return status;
+	} catch (error: unknown) {
+		status.status = 'failed';
+		status.currentStep = null;
+		status.error = error instanceof Error ? error.message : String(error);
+		status.finishedAt = new Date().toISOString();
+		saveStatusMetadata(profileId, status);
+		return status;
+	} finally {
+		finishOllamaActivity(activityId);
+		state.running.delete(profileId);
+		state.lastFinishedAt.set(profileId, Date.now());
+	}
+}

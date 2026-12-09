@@ -1260,6 +1260,130 @@ function extractSubdivisionOrTownHint(legal: string): string {
 }
 
 /** Stage 3: Live internet crawl via SearXNG + existing `fetch_url` (websites, PDFs, data layers). */
+/** Firm-marketing / employer-history noise that should not pad a person Timeline. */
+const FIRM_BOILERPLATE_MILESTONE_RE =
+	/\b(?:assets under management|\bAUM\b|manages?\s+\$[\d.,]+\s*(?:billion|million|trillion)|serves?\s+[\d,]+\s+(?:states?|clients?|advisors?|households?)|licensed advisors?|founded as|began in\s+(?:1[6-9]|20)\d{2}|investors syndicate|headquartered in|corporate parent|subsidiary of|nasdaq\s*:\s*[A-Z]{1,5}|nyse\s*:\s*[A-Z]{1,5}|client(?:s)?\s+across|wealth-management network|retail wealth-management)\b/i;
+
+function personNameTokens(name: string): string[] {
+	return String(name || '')
+		.replace(/\s*\([^)]*\)\s*/g, ' ')
+		.split(/\s+/)
+		.map((t) => t.replace(/[^A-Za-z'-]/g, ''))
+		.filter((t) => t.length >= 3 && !/^(?:jr|sr|iii|ii|iv|the|and)$/i.test(t));
+}
+
+function textMentionsPerson(hay: string, personName: string): boolean {
+	const tokens = personNameTokens(personName);
+	if (!tokens.length) return false;
+	const last = tokens[tokens.length - 1]!;
+	const reLast = new RegExp(`\\b${last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+	if (reLast.test(hay)) return true;
+	if (tokens.length >= 2) {
+		const first = tokens[0]!;
+		const reFirst = new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+		return reFirst.test(hay) && reLast.test(hay);
+	}
+	return false;
+}
+
+/** Drop employer founding / AUM / client-count milestones that never name the registrant. */
+function isPersonCentricMilestone(
+	personName: string,
+	m: { title: string; summary: string },
+	opts: { finraPerson?: boolean } = {},
+): boolean {
+	const hay = `${m.title}\n${m.summary}`;
+	const mentions = textMentionsPerson(hay, personName);
+	if (opts.finraPerson) {
+		if (FIRM_BOILERPLATE_MILESTONE_RE.test(hay) && !mentions) return false;
+		if (
+			/\b(?:founded|incorporated|established|ipo|went public|acquired by|merger with)\b/i.test(hay) &&
+			!mentions
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function summaryHasFirmBoilerplateNoise(summary: string, personName: string): boolean {
+	const raw = String(summary || '');
+	const tl = raw.match(/##\s+Timeline\b([\s\S]*?)(?=\n##\s+|$)/i)?.[1] || '';
+	if (!tl.trim()) return false;
+	const bullets = tl.split(/\n/).filter((l) => /^\s*[-*]\s+/.test(l));
+	let firmOnly = 0;
+	for (const b of bullets) {
+		if (FIRM_BOILERPLATE_MILESTONE_RE.test(b) && !textMentionsPerson(b, personName)) firmOnly += 1;
+	}
+	return firmOnly >= 1 && firmOnly >= Math.ceil(Math.max(bullets.length, 1) / 2);
+}
+
+
+/** Seed Overview Timeline from BrokerCheck employment / exams already on the profile. */
+function collectFinraPersonMilestonesFromProfile(detail: ProfileDetail): SynthesizedMilestone[] {
+	const crd = profileFinraCrd(detail);
+	const out: SynthesizedMilestone[] = [];
+	const seen = new Set<string>();
+	const push = (date: string, title: string, summary: string, sourceUrl: string | null = null) => {
+		const d = String(date || '').trim();
+		const t = String(title || '').replace(/\s+/g, ' ').trim();
+		const s = String(summary || '').replace(/\s+/g, ' ').trim();
+		if (!d || !/\b(?:1[6-9]|20)\d{2}\b/.test(d) || (!t && !s)) return;
+		const key = `${d}|${(t || s).toLowerCase().slice(0, 60)}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push({
+			date: d,
+			title: (t || s).slice(0, 160),
+			summary: (s || t).slice(0, 600),
+			sourceUrl,
+			sourceKind: 'api',
+		});
+	};
+	const bcUrl = crd ? `https://brokercheck.finra.org/individual/summary/${crd}` : null;
+	for (const te of detail.recentTimeline || []) {
+		const corpus = String(te.sourceCorpus || '');
+		const title = String(te.title || '');
+		const summary = String(te.summary || '');
+		const hay = `${title}\n${summary}`;
+		if (
+			!/(?:finra|brokercheck|employment)/i.test(corpus) &&
+			!/(?:Exam|registration|disclosure|Criminal|Customer Dispute)/i.test(title)
+		) {
+			continue;
+		}
+		if (FIRM_BOILERPLATE_MILESTONE_RE.test(hay) && !textMentionsPerson(hay, detail.profile.name)) {
+			continue;
+		}
+		push(String(te.eventDate || ''), title, summary, bcUrl);
+	}
+	// Prefer structured employmentHistory when timeline rail is thin
+	if (out.length < 3) {
+		for (const emp of detail.employmentHistory || []) {
+			const start = String(emp.startDate || '').trim();
+			if (!start || !emp.orgName) continue;
+			if (FIRM_BOILERPLATE_MILESTONE_RE.test(emp.evidenceNote || '') && !textMentionsPerson(emp.evidenceNote || '', detail.profile.name)) {
+				// still keep the registration span itself; strip marketing from summary body
+			}
+			const end = String(emp.endDate || '').trim();
+			const span = end ? `${start} → ${end}` : `${start} → Present`;
+			const loc = String(emp.location || '').trim();
+			const label = emp.isCurrent ? 'Current' : 'Previous';
+			push(
+				start,
+				`${label} registration at ${emp.orgName}`,
+				`${span}${loc ? ` · ${loc}` : ''}${crd ? ` · CRD# ${crd}` : ''}${emp.firmCrd ? ` · Firm CRD# ${emp.firmCrd}` : ''}`,
+				bcUrl,
+			);
+		}
+	}
+	out.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+	return out.slice(0, 12);
+}
+
+
+
+
 async function crawlInternetForProfile(
 	detail: ProfileDetail,
 	localDeeds: LocalDeedRecord[] = [],
@@ -1391,6 +1515,7 @@ async function crawlInternetForProfile(
 		const finraCrd = profileFinraCrd(detail);
 		if (finraCrd && detail.profile.profileType === 'person') {
 			// Always pin common-name FINRA people to their CRD in web search (chris-roberts vs game designer).
+			// Prefer person-centric disclosure/exam/U4 hits over generic employer review pages.
 			queries.push(
 				{
 					q: `${quoted} CRD ${finraCrd} FINRA OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
@@ -1398,6 +1523,10 @@ async function crawlInternetForProfile(
 				},
 				{
 					q: `"CRD ${finraCrd}" OR "CRD#${finraCrd}" ${locHint}`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${quoted} CRD ${finraCrd} (disclosure OR "Customer Dispute" OR "Form U4" OR "Series 7" OR "Series 66" OR "registered representative")`.replace(/\s+/g, ' ').trim(),
 					preferKind: 'website',
 				},
 				{
@@ -1444,9 +1573,23 @@ async function crawlInternetForProfile(
 	const hitMatchesIdentity = (url: string, title: string, snippet: string): boolean => {
 		const blob = `${title}\n${url}\n${snippet}`;
 		if (!strongAnchors.length) return true;
-		// BrokerCheck pages are CRD-keyed even when the snippet omits digits.
-		if (/brokercheck\.finra\.org/i.test(url)) return true;
-		if (/sec\.gov\/.*[?&]CIK=/i.test(url) || /edgar.*cik/i.test(url)) return true;
+		const finraCrdAnchor = strongAnchors.find((a) => a.kind === 'finra_crd')?.value;
+		// BrokerCheck / IAPD individual pages must match THIS registrant's CRD — never accept another CRD's page.
+		if (/brokercheck\.finra\.org/i.test(url) || /adviserinfo\.sec\.gov/i.test(url)) {
+			if (!finraCrdAnchor) return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
+			return (
+				url.includes(finraCrdAnchor) ||
+				new RegExp(`\\b${finraCrdAnchor}\\b`).test(blob) ||
+				contentMatchesStrongAnchors(blob, strongAnchors.filter((a) => a.kind === 'finra_crd'), {
+					requirePrimary: true,
+				})
+			);
+		}
+		if (/sec\.gov\/.*[?&]CIK=/i.test(url) || /edgar.*cik/i.test(url)) {
+			const cik = strongAnchors.find((a) => a.kind === 'sec_cik')?.value;
+			if (cik) return url.includes(cik) || blob.includes(cik);
+			return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
+		}
 		return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
 	};
 
@@ -1475,6 +1618,17 @@ async function crawlInternetForProfile(
 				// Drop name-only hits when strong IDs (CRD/CIK/ticker/address/…) are known.
 				if (!hitMatchesIdentity(cleanUrl, hit.title || '', hit.snippet || '')) {
 					continue;
+				}
+				// FINRA person: skip employer review / AUM marketing pages that never name the registrant.
+				if (profileFinraCrd(detail) && detail.profile.profileType === 'person') {
+					const hitHay = `${hit.title || ''}\n${hit.snippet || ''}\n${cleanUrl}`;
+					const firmReview =
+						/advisorsearch\.org\/rias\//i.test(cleanUrl) ||
+						/\/companies\/[\w-]+\/\d+/i.test(cleanUrl) ||
+						FIRM_BOILERPLATE_MILESTONE_RE.test(hitHay);
+					if (firmReview && !textMentionsPerson(hitHay, name) && !hitHay.includes(String(profileFinraCrd(detail)))) {
+						continue;
+					}
 				}
 				// Drop obviously irrelevant foreign / off-state results before crawling or keeping snippets
 				if (isPersonWithDeeds && !isRelevantPersonDeedContent(cleanUrl, hit.title || '', hit.snippet || '')) {
@@ -1774,6 +1928,7 @@ const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
 	required: ['lead', 'milestones', 'notes', 'entities'],
 };
 
+
 /** Stage 4: Use the existing Ollama "auto"-routed model to extract grounded milestones & discovered entities. */
 async function extractMilestonesAndEntitiesWithAutoModel(
 	detail: ProfileDetail,
@@ -1797,6 +1952,18 @@ DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land
   * "Parcel Context" (translating PLSS Section/Township/Range or platted townsite/subdivision shorthand — e.g. "PHILLIPS B89 L10" means Block 89, Lot 10 in the townsite/subdivision of Phillips — NEVER invent surveyor lore or unverified geographic claims)
   * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma county / tribal land records)
 - "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.`
+		: '';
+
+	const finraCrdForSynth = profileFinraCrd(detail);
+	const isFinraPerson = p.profileType === 'person' && Boolean(finraCrdForSynth);
+	const personFinraInstructions = isFinraPerson
+		? `
+PERSON / FINRA REGISTRANT DOSSIER FORMAT (CRITICAL — profile is CRD #${finraCrdForSynth}):
+- "lead": 2-3 sentences about **${p.name}** the individual only: CRD number, BD/IA registration status, current employer **name** + branch city/state, years of experience, exams or disclosures **if present in the evidence**. Name the employer once. Do NOT narrate the employer's corporate history, founding year, AUM, client counts, advisor headcount, parent ticker, subsidiary lineage, or branch real-estate/market context unless the evidence explicitly ties that fact to ${p.name} by name.
+- "milestones": ONLY dated events that involve ${p.name} personally (registration/start dates, firm joins or leaves, exams, disclosures, licenses, lawsuits or local public records that name them). REJECT firm-level milestones (employer founding, AUM reports, industry rankings, parent-company news, "serves N states") that do not name ${p.name}. Prefer fewer accurate person milestones over a padded firm timeline.
+- "notes": Prefer exams, disclosures, employment span, aliases — never firm marketing copy.
+- When crawled pages are mostly firm reviews, keep the lead short and return an empty or sparse milestones array rather than filling with employer history.
+`
 		: '';
 
 	const historicEventInstructions =
@@ -1846,7 +2013,7 @@ Rules:
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
 - Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
-- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${historicEventInstructions}
+- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${historicEventInstructions}${personFinraInstructions}
 
 === VERIFIED RESEARCH MATERIAL ===
 ${evidenceBundle.slice(0, 16_000)}`;
@@ -1981,7 +2148,30 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		if (entities.length >= MAX_ENTITIES) break;
 	}
 
-	return { lead, milestones, notes, entities };
+	const finraPerson = p.profileType === 'person' && Boolean(profileFinraCrd(detail));
+	const filteredMilestones = milestones.filter((m) =>
+		isPersonCentricMilestone(p.name, m, { finraPerson }),
+	);
+	const filteredNotes = finraPerson
+		? notes.filter((n) => {
+				const hay = `${n.label}\n${n.text}`;
+				if (FIRM_BOILERPLATE_MILESTONE_RE.test(hay) && !textMentionsPerson(hay, p.name)) return false;
+				return true;
+		  })
+		: notes;
+	let nextLead = lead;
+	if (finraPerson && nextLead && FIRM_BOILERPLATE_MILESTONE_RE.test(nextLead) && !textMentionsPerson(nextLead, p.name)) {
+		nextLead = '';
+	}
+	// If lead is mostly employer marketing, keep only sentences that mention the person or CRD/registration.
+	if (finraPerson && nextLead) {
+		const keep = nextLead
+			.split(/(?<=[.!?])\s+/)
+			.filter((s) => textMentionsPerson(s, p.name) || /\b(?:CRD|BrokerCheck|FINRA|Series\s+\d+|disclosure)/i.test(s));
+		if (keep.length) nextLead = keep.join(' ').trim();
+	}
+
+	return { lead: nextLead, milestones: filteredMilestones, notes: filteredNotes, entities };
 }
 
 function extractMilestoneDateFromText(text: string): string | null {
@@ -2949,6 +3139,36 @@ export async function runAutoProfileResearchPipeline(
 			{ hasLocalDeeds: localDeeds.length > 0 },
 		);
 
+		// FINRA person: if web crawl yielded no person-centric milestones, seed from BrokerCheck employment/exams already on the profile.
+		if (
+			detail.profile.profileType === 'person' &&
+			profileFinraCrd(detail) &&
+			extracted.milestones.length < 2
+		) {
+			const seeded = collectFinraPersonMilestonesFromProfile(getProfileDetail(profileId) || detail);
+			const seenSeed = new Set(
+				extracted.milestones.map((m) => `${m.date.toLowerCase()}|${m.title.toLowerCase().slice(0, 50)}`),
+			);
+			for (const m of seeded) {
+				const key = `${m.date.toLowerCase()}|${m.title.toLowerCase().slice(0, 50)}`;
+				if (seenSeed.has(key)) continue;
+				seenSeed.add(key);
+				extracted.milestones.push(m);
+			}
+			extracted.milestones.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+			if (!extracted.lead || extracted.lead.length < 80) {
+				const crd = profileFinraCrd(detail)!;
+				const firms = (getProfileDetail(profileId) || detail).links
+					.filter((l) => /employed_by|registered_at/i.test(l.relationType))
+					.map((l) => (l.fromProfileId === detail.profile.id ? l.toName : l.fromName))
+					.filter(Boolean);
+				const uniqFirms = [...new Set(firms)].slice(0, 4);
+				extracted.lead = `**${detail.profile.name}** (FINRA CRD# ${crd}) is a FINRA/SEC registered individual${
+					uniqFirms.length ? ` with registrations including ${uniqFirms.join(', ')}` : ''
+				}. Overview below prioritizes BrokerCheck registration, exam, and disclosure events for this CRD.`;
+			}
+		}
+
 		// Ensure every local deed has a milestone in extracted.milestones so none are silently omitted
 		if (localDeeds.length > 0) {
 			const coveredInsts = new Set<string>();
@@ -3003,9 +3223,16 @@ export async function runAutoProfileResearchPipeline(
 			localDeeds.length > 0 &&
 			!hasNarrativeTimelineHeading &&
 			!(latestBeforeUpgrade?.metadata?.userTouchedAt && currentSum.length >= 600);
+		const finraCrdSubject = profileFinraCrd(detail);
+		const isFinraPersonSubject = detail.profile.profileType === 'person' && Boolean(finraCrdSubject);
+		const firmBoilerSummary = isFinraPersonSubject && summaryHasFirmBoilerplateNoise(currentSum, detail.profile.name);
 		const needsSummaryUpgrade =
-			extracted.milestones.length >= (localDeeds.length > 0 ? 1 : 2) &&
-			(hasOnlyDeedsStub || currentSum.length < 260 || !summaryAlreadyHasTimelinedView(currentSum));
+			(extracted.milestones.length >= (localDeeds.length > 0 ? 1 : 2) ||
+				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400))) &&
+			(hasOnlyDeedsStub ||
+				currentSum.length < 260 ||
+				!summaryAlreadyHasTimelinedView(currentSum) ||
+				firmBoilerSummary);
 
 		if (needsSummaryUpgrade && latestBeforeUpgrade) {
 			// Preserve existing ## Land Deeds block (or build one from localDeeds) so deed tables & clickable links stay intact
@@ -3053,22 +3280,41 @@ export async function runAutoProfileResearchPipeline(
 				...crawl.resources.map((r) => r.url),
 				...localDeeds.map((d) => d.detailUrl).filter(Boolean),
 			]);
+			const finraCrdForSources = profileFinraCrd(detail);
+			const srcUrlCandidates = [
+				...(wikiHit?.url ? [wikiHit.url] : []),
+				...(pp?.url ? [pp.url] : []),
+				...crawl.resources.map((r) => r.url),
+				...extracted.milestones
+					.map((m) => m.sourceUrl)
+					.filter((u): u is string => Boolean(u && verifiedUrlSet.has(u))),
+			];
+			if (finraCrdForSources && detail.profile.profileType === 'person') {
+				srcUrlCandidates.unshift(`https://brokercheck.finra.org/individual/summary/${finraCrdForSources}`);
+			}
 			const srcUrls = [
-				...new Set([
-					...(wikiHit?.url ? [wikiHit.url] : []),
-					...(pp?.url ? [pp.url] : []),
-					...crawl.resources.map((r) => r.url),
-					...extracted.milestones
-						.map((m) => m.sourceUrl)
-						.filter((u): u is string => Boolean(u && verifiedUrlSet.has(u))),
-				]),
+				...new Set(
+					srcUrlCandidates.filter((u) => {
+						if (!u) return false;
+						if (!(finraCrdForSources && detail.profile.profileType === 'person')) return true;
+						if (u.includes(finraCrdForSources)) return true;
+						if (/brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(u)) return false;
+						// Drop clearly unrelated advisor profile pages
+						if (/financial-advisors\/advisor\//i.test(u) && !textMentionsPerson(u, detail.profile.name)) return false;
+						return true;
+					}),
+				),
 			].slice(0, 6);
 
 			const nextSummaryLines: string[] = [leadText, '', '## Timeline', ...tlLines];
 			if (extracted.notes.length > 0) {
+				const notesHeading =
+					isFinraPersonSubject || (detail.profile.profileType === 'person' && profileFinraCrd(detail))
+						? '## Registration Notes'
+						: '## Record & Parcel Notes';
 				nextSummaryLines.push(
 					'',
-					'## Record & Parcel Notes',
+					notesHeading,
 					...extracted.notes.map((n) => `- **${n.label}:** ${n.text}`),
 				);
 			}

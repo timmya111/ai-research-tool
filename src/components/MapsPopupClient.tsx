@@ -33,7 +33,7 @@ function osmEmbedUrl(lat: number, lon: number, zoomDelta = 0.35): string {
  * reuse when opened directly.
  *
  * Google’s legacy `output=embed` iframe URL now 404s / blocks framing, so the
- * embedded view uses OpenStreetMap. “Open full map” still goes to Google Maps.
+ * embedded view uses OpenStreetMap. “Map ↗” still goes to Google Maps.
  */
 export default function MapsPopupClient() {
 	const searchParams = useSearchParams();
@@ -113,7 +113,7 @@ export default function MapsPopupClient() {
 						target='_blank'
 						rel='noopener noreferrer'
 						className='maps-popup__open-link'>
-						Open full map ↗
+						Map ↗
 					</a>
 				:	null}
 			</header>
@@ -130,8 +130,8 @@ export default function MapsPopupClient() {
 					<p className='maps-popup-fallback__text'>
 						{geocoding ? 'Locating place…'
 						: geocodeError ?
-							`${geocodeError} Use “Open full map” above.`
-						:	'Map preview unavailable. Use “Open full map” above.'}
+							`${geocodeError} Use “Map ↗” above.`
+						:	'Map preview unavailable. Use “Map ↗” above.'}
 					</p>
 				</main>
 			}

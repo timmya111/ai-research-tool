@@ -172,6 +172,12 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
 }
 
 /** Strip markdown/noise and optional trailing parenthetical coords for address matching. */
+function normalizeGoogleMapsLinkLabel(md: string): string {
+	return String(md || '')
+		.replace(/\[Open in Google Maps\]/gi, '[Map ↗]')
+		.replace(/>\s*Open in Google Maps\s*</gi, '>Map ↗<');
+}
+
 function stripMarkdownInline(raw: string): string {
 	return String(raw || '')
 		.replace(/\*\*|__|\*|`/g, '')
@@ -214,9 +220,19 @@ function isLocationMapLabel(label: string | null | undefined): boolean {
 	return /\b(address|addresses|coordinates?|location|locations|headquarters|\bhq\b|campus|campuses|site|facility|street|map)\b/i.test(s);
 }
 
+/** True when the cell already has an inline Map link (avoid a second Map ↗ tag). */
+function textAlreadyHasInlineMapLink(raw: string): boolean {
+	const s = String(raw || '');
+	if (/\[\s*Map\s*↗?\s*\]\s*\(/i.test(s)) return true;
+	if (/Map\s*↗/i.test(s)) return true;
+	if (/https?:\/\/(?:www\.)?google\.com\/maps/i.test(s)) return true;
+	if (/maps\.google\./i.test(s)) return true;
+	return false;
+}
+
 /**
  * Render overview location text as normal copy, with Map ↗ as a separate control
- * (not wrapping the address itself in the link).
+ * only when the value does not already include an inline Map link/tag.
  */
 function renderLocationMapsLinkedText(opts: {
 	text: string;
@@ -228,6 +244,9 @@ function renderLocationMapsLinkedText(opts: {
 }): ReactNode {
 	const body = opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
 	if (opts.showMap === false) return body;
+
+	// Cell already ends with "— Map ↗" / markdown map link: keep that, skip the extra tag.
+	if (textAlreadyHasInlineMapLink(opts.text)) return body;
 
 	const target = mapsTargetFromRichLocationText(opts.text);
 	if (!target) return body;
@@ -247,7 +266,7 @@ function renderLocationMapsLinkedText(opts: {
 			<GoogleMapsLink
 				opts={mapsOpts}
 				href={mapsUrl}
-				title={`Open map: ${target.address || `${target.lat}, ${target.lon}`}`}
+				title={`Map: ${target.address || `${target.lat}, ${target.lon}`}`}
 				className={opts.className || 'overview-summary-panel__maps-link overview-summary-panel__maps-link--separate'}>
 				<span className='overview-summary-panel__maps-pill'>Map ↗</span>
 			</GoogleMapsLink>
@@ -1849,7 +1868,10 @@ function compareOwnershipPeers(
 
 /** FY-style business-group buckets parsed from owned_by role labels (Emerson, Palantir, similar). */
 const OWNERSHIP_SEGMENT_ORDER = [
-	'U.S. Government & Intermediate Holdings',
+	'U.S. Government',
+	'Intermediate Holding Companies & Trust',
+	'Core Operating & Enterprise Platforms',
+	'Acquired / Consolidated Broker-Dealers & Legacy Units',
 	'Software & Systems',
 	'Intelligent Devices',
 	'Safety & Productivity',
@@ -1865,8 +1887,29 @@ function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | nul
 	if (ownershipPeerIsFormer(peer)) return 'Former / Divested';
 	const role = String(peer.role || '');
 	if (/\bjoint\s*ventures?\b|\bJV\b/i.test(role)) return 'Joint Ventures';
-	if (/U\.?S\.?\s*Government|Intermediate Holdings?|Defense\s*&\s*Intelligence|Cleared support|holding (company|entity|co\.?)/i.test(role)) {
-		return 'U.S. Government & Intermediate Holdings';
+	// Government / cleared work only — do NOT bucket ordinary corporate holding companies here.
+	if (/U\.?S\.?\s*Government|Defense\s*&\s*Intelligence|Cleared support|federal (agency|contractor)/i.test(role)) {
+		return 'U.S. Government';
+	}
+	if (
+		/Intermediate Holdings?|holding (company|entity|co\.?)|trust (company|bank)|intermediate holding/i.test(role)
+	) {
+		return 'Intermediate Holding Companies & Trust';
+	}
+	// Acquired / legacy M&A cohorts before Core — many acquired BD roles also contain "broker-dealer".
+	if (
+		/Acquired|Atria network|NPH network|platform_target|absorbed|legacy|Private Client Group|wealth management business acquired|consolidat/i.test(
+			role,
+		)
+	) {
+		return 'Acquired / Consolidated Broker-Dealers & Legacy Units';
+	}
+	if (
+		/Flagship|dual-registered|broker-dealer|\bRIA\b|enterprise channels|UHNW|insurance agency|HR and payroll|portfolio rebalancing|OCC Charter|national trust/i.test(
+			role,
+		)
+	) {
+		return 'Core Operating & Enterprise Platforms';
 	}
 	if (/Software\s*&\s*Systems/i.test(role)) return 'Software & Systems';
 	if (/Intelligent\s*Devices/i.test(role)) return 'Intelligent Devices';
@@ -3726,7 +3769,10 @@ function SummaryMarkdown({
 	const highlightMatcher = useContext(ProfileHighlightContext);
 	// Do not auto-bold year/date tokens inside summary prose — timeline rail date
 	// chips already carry the date styling via summaryTimelineDateLabel.
-	const rawHtml = styleResearchDriveCitationsInHtml(summaryMarkdownToHtml(String(text || ''), { inline }));
+	const normalizedText = normalizeGoogleMapsLinkLabel(String(text || ''));
+	const rawHtml = normalizeGoogleMapsLinkLabel(
+		styleResearchDriveCitationsInHtml(summaryMarkdownToHtml(normalizedText, { inline })),
+	);
 	const html =
 		disableAutoLinks ? rawHtml
 		: highlightMatches ? highlightProfileMatchesInHtml(rawHtml, highlightMatcher)
@@ -5575,6 +5621,7 @@ function ProfileSummaryText({
 										const showMap =
 											isValueCell &&
 											isLocationMapLabel(labelCell) &&
+											!textAlreadyHasInlineMapLink(cell) &&
 											Boolean(mapsTargetFromRichLocationText(cell));
 										return (
 											<td key={ci} className={ci === 0 ? 'overview-summary-panel__td-key' : 'overview-summary-panel__td-val'}>
@@ -5617,7 +5664,9 @@ function ProfileSummaryText({
 							:	null;
 						const hasSegmentLink = Boolean(segments?.some((s) => s.hit));
 						const showMap =
-							isLocationMapLabel(row.label) && Boolean(mapsTargetFromRichLocationText(String(row.value || '')));
+							isLocationMapLabel(row.label) &&
+							!textAlreadyHasInlineMapLink(String(row.value || '')) &&
+							Boolean(mapsTargetFromRichLocationText(String(row.value || '')));
 						return (
 							<SummarySectionCard key={`r-${idx}-${ri}`} label={row.label}>
 								{hasSegmentLink && segments && onOpenProfile ?
@@ -9126,7 +9175,6 @@ export default function ProfilesClient({
 			if (typeFilter === BOOKMARKS_FILTER) {
 				void loadList();
 			}
-			setBanner(data.bookmarked ? `Bookmarked “${detail.profile.name}”.` : `Removed bookmark for “${detail.profile.name}”.`);
 		} catch (e: unknown) {
 			setProfileBookmarked(prev);
 			setBookmarkCount((c) => Math.max(0, c + (prev ? 1 : -1)));
@@ -10853,7 +10901,7 @@ export default function ProfilesClient({
 																	<span className='p-badge p-badge--upper p-crd-tag--fact'>{match.role.replace(/_/g, ' ')}</span>
 																:	null}
 																{mapsUrl ?
-																	<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open Map' className='p-detail-head__gmaps-btn'>
+																	<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Map' className='p-detail-head__gmaps-btn'>
 																		<span>🗺️ Map</span>
 																		{primaryCoords ?
 																			<span className='p-detail-head__gmaps-coords'>
@@ -12032,7 +12080,7 @@ export default function ProfilesClient({
 																							if (!mapsUrl) return null;
 																							const hasCoords = isValidCoordinatePair(loc.lat, loc.lon);
 																							return (
-																								<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open Map' className='p-detail-head__gmaps-btn'>
+																								<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Map' className='p-detail-head__gmaps-btn'>
 																									<span>Map</span>
 																									{hasCoords ?
 																										<span className='p-detail-head__gmaps-coords'>
