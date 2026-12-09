@@ -81,39 +81,60 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	useEffect(() => {
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
+		let inFlight: AbortController | null = null;
+
+		const schedule = (ms: number) => {
+			if (cancelled) return;
+			if (timer) clearTimeout(timer);
+			timer = setTimeout(() => {
+				void poll();
+			}, ms);
+		};
 
 		const poll = async () => {
+			// Tab hidden: skip the network call but keep the cadence so we resume
+			// without waiting for a visibility event that some PWAs never fire.
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				schedule(8000);
 				return;
 			}
 			let nextMs = 5000;
+			inFlight?.abort();
+			const ac = new AbortController();
+			inFlight = ac;
+			const timeout = window.setTimeout(() => ac.abort(), 12000);
 			try {
-				const res = await fetch('/api/ollama/activity', { cache: 'no-store' });
+				const res = await fetch(`/api/ollama/activity?t=${Date.now()}`, {
+					cache: 'no-store',
+					signal: ac.signal,
+					headers: { Accept: 'application/json' },
+				});
 				if (res.ok) {
 					const data = (await res.json()) as OllamaActivitySnapshot;
 					if (!cancelled) {
 						setSnap(data);
-						nextMs = data.activeWork ? 2000 : 6000;
+						// Faster while models sit in VRAM or work is running so the strip moves.
+						nextMs =
+							data.activeWork ? 1500
+							: data.loadedModels.length > 0 ? 3000
+							: 5000;
 					}
+				} else {
+					nextMs = 8000;
 				}
 			} catch {
 				nextMs = 8000;
+			} finally {
+				window.clearTimeout(timeout);
+				if (inFlight === ac) inFlight = null;
 			}
-			if (!cancelled) {
-				timer = setTimeout(() => {
-					void poll();
-				}, nextMs);
-			}
+			schedule(nextMs);
 		};
 
 		const onVisibilityChange = () => {
 			if (cancelled) return;
 			if (document.visibilityState === 'visible') {
-				if (timer) clearTimeout(timer);
-				void poll();
-			} else if (timer) {
-				clearTimeout(timer);
-				timer = null;
+				schedule(0);
 			}
 		};
 
@@ -122,6 +143,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		return () => {
 			cancelled = true;
 			if (timer) clearTimeout(timer);
+			inFlight?.abort();
 			document.removeEventListener('visibilitychange', onVisibilityChange);
 		};
 	}, []);
@@ -156,9 +178,13 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 
 	/** Whole-GB host total (marketing-friendly: 15.9+6 → 22). */
 	const hostGb = snap.totalVramGb != null ? Math.round(snap.totalVramGb) : null;
+	const usedGb = snap.usedVramGb != null ? Number(snap.usedVramGb.toFixed(1)) : null;
 	const hostVram =
 		hostGb != null ?
-			snap.gpus.length > 1 ? `${hostGb}GB host (${snap.gpus.length} GPUs)`
+			snap.gpus.length > 1 ?
+				usedGb != null ? `${usedGb}/${hostGb}GB host (${snap.gpus.length} GPUs)`
+				:	`${hostGb}GB host (${snap.gpus.length} GPUs)`
+			: usedGb != null ? `${usedGb}/${hostGb}GB host`
 			:	`${hostGb}GB host`
 		:	null;
 	const hostVramTitle =

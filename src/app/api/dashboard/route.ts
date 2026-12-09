@@ -477,7 +477,7 @@ export async function GET(request: Request) {
 				},
 			},
 			pwa: {
-				swVersionHint: 'art-sw-v13',
+				swVersionHint: 'art-sw-v14',
 				dataApiCache: 'off',
 				shellCache: 'on (network-first navigations / _next)',
 			},

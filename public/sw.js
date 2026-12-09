@@ -2,7 +2,7 @@
  * Data/API GET cache is off (shouldCacheDataGet → false).
  * Ollama / chat / enrich POSTs are never cached (network-only).
  */
-const VERSION = 'art-sw-v13';
+const VERSION = 'art-sw-v14';
 const SHELL_CACHE = `${VERSION}-shell`;
 const DATA_CACHE = `${VERSION}-data`;
 
@@ -21,8 +21,6 @@ const PRECACHE_URLS = [
 function isNetworkOnly(url) {
 	const { pathname, search } = url;
 	if (pathname.startsWith('/api/chat')) return true;
-	if (pathname.startsWith('/api/ollama')) return true;
-	if (pathname.startsWith('/api/dashboard')) return true;
 	if (pathname.includes('/enrich')) return true;
 	if (pathname.includes('/finra-sync')) return true;
 	if (pathname.includes('/merge')) return true;
@@ -141,10 +139,11 @@ self.addEventListener('fetch', (event) => {
 	}
 
 	if (isStaticAsset(url)) {
-		// Next/Turbopack often reuses the same `/_next/static/chunks/*.js` URL while
-		// rewriting file contents — cache-first would pin a stale ProfilesClient (etc.).
+		// Turbopack reuses `/_next/static/chunks/*.js` URLs while rewriting contents.
+		// Never SW-cache those — networkFirst still wrote them into SHELL_CACHE and
+		// pinned stale OllamaStatusBar / ProfilesClient after deploys.
 		if (url.pathname.startsWith('/_next/')) {
-			event.respondWith(networkFirst(request, SHELL_CACHE));
+			event.respondWith(fetch(request, { cache: 'no-store' }));
 			return;
 		}
 		event.respondWith(cacheFirst(request, SHELL_CACHE));
