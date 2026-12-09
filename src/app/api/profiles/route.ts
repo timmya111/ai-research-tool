@@ -6,7 +6,7 @@ import {
 } from '@/lib/research/profiles/autoResearchPipeline';
 import { resolveEntityStartEndDates } from '@/lib/research/profiles/dateResolver';
 import { resolveFirmIdentityOnCreate } from '@/lib/research/profiles/firmIdentityFilter';
-import { normalizeIsoDate } from '@/lib/research/profiles/normalize';
+import { clampStartDateNotAfterToday, normalizeIsoDate } from '@/lib/research/profiles/normalize';
 import {
 	addAlias,
 	addIdentifier,
@@ -76,7 +76,7 @@ export async function GET(request: Request) {
 	if (statsOnly) {
 		try {
 			// Header / tab counts poll this every ~15s — always re-count so backfills show up.
-			const stats = getProfileStats();
+			const stats = getProfileStats({ fresh: true });
 			return NextResponse.json(
 				{ ok: true, profiles: [], total: stats.totalProfiles, stats },
 				{ headers: { 'Cache-Control': 'no-store' } },
@@ -145,15 +145,8 @@ export async function POST(request: Request) {
 				const withoutHonorific = name
 					.replace(/^(?:mr|mrs|ms|miss|dr|prof|judge|justice|chief\s+justice|associate\s+justice|sen|rep|gov|gen|lt\s*gen|maj\s*gen|brig\s*gen|col|lt\s*col|maj|capt|lt|sgt|rev|hon|sir|lord|lady)\.?\s+/i, '')
 					.trim();
-				// Count initials ("T.", "R.") as name tokens so "T. R. Roane" is a valid full name.
-				// Still require at least one substantial (≥2 letter) token so "T. R." alone fails.
-				const tokens = withoutHonorific.split(/\s+/).filter((t) => {
-					const letters = t.replace(/[^a-z]/gi, '');
-					if (letters.length >= 2) return true;
-					return /^[A-Za-z]\.?$/.test(t);
-				});
-				const hasSubstantial = tokens.some((t) => t.replace(/[^a-z]/gi, '').length >= 2);
-				if (tokens.length < 2 || !hasSubstantial) {
+				const tokens = withoutHonorific.split(/\s+/).filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
+				if (tokens.length < 2) {
 					return NextResponse.json(
 						{
 							ok: false,
@@ -166,7 +159,7 @@ export async function POST(request: Request) {
 				return NextResponse.json(
 					{
 						ok: false,
-						error: `${profileType === 'region' ? 'Region' : profileType === 'structure' ? 'Structure' : 'Event'} profiles require a specific multi-word name — single-word profiles are not allowed.`,
+						error: `${profileType === 'region' ? 'Region' : profileType === 'structure' ? 'Structure' : 'Historic event'} profiles require a specific multi-word name — single-word profiles are not allowed.`,
 					},
 					{ status: 400 },
 				);
@@ -269,7 +262,7 @@ export async function POST(request: Request) {
 				initialSummary = formatted.summary;
 				autoFormattedHistoric = true;
 				if (!initialStartDate && formatted.inferredStartDate) {
-					initialStartDate = formatted.inferredStartDate;
+					initialStartDate = clampStartDateNotAfterToday(formatted.inferredStartDate);
 				}
 				metaInput.overviewStyle = metaInput.overviewStyle || 'lead_plus_timeline_rail';
 				metaInput.formatMode = metaInput.formatMode || 'dated_expressive';

@@ -15,10 +15,17 @@
  *   "two months later" follow-ups, and multi-date clauses like "in December 2022 and later ... in December 2024").
  * - Ignores future-horizon clauses ("until at least December 2028", "expiration in 2029") so
  *   future deadlines stay anchored to the announcement/action date rather than creating future dates.
+ * - Never promotes a sourced date after local calendar today (America/Chicago) into inferredStartDate;
+ *   future effective/deadline dates may still appear as timeline milestones.
  * - Preserves precision without fabricating days (Month YYYY stays "December 2024", YYYY stays "2021").
  * - Groups current-date article beats into readable paragraph/quote milestones under the content date.
  * - Orders milestones newest → oldest (preserving narrative reading order within the same date).
  */
+
+import {
+	clampStartDateNotAfterToday,
+	isIsoDateAfterLocalToday,
+} from '@/lib/research/profiles/normalize';
 
 const MONTHS = [
 	'January',
@@ -432,7 +439,32 @@ function isFutureHorizon(text: string, matchIndex: number, candSortKey: number, 
 	if (/\b(?:will|would|expected|projected|planned|scheduled|slated|aims?\s+to|target)\b/i.test(before)) {
 		return true;
 	}
+	// "effective January 1, 2027" / "effective as of 2027" — keep as timeline milestone when ref exists,
+	// but treat as future-horizon when choosing anchors relative to an earlier announcement date.
+	if (/\beffective(?:\s+(?:on|as\s+of))?\s*$/i.test(before)) {
+		return true;
+	}
 	return false;
+}
+
+/**
+ * Prefer "2.0 of 2022" / "version 2 of 2022" when the title carries a matching version token.
+ */
+function pickVersionYearFromTitleAndText(title?: string | null, text?: string | null): string | null {
+	const titleStr = String(title || '');
+	const body = String(text || '');
+	if (!titleStr || !body) return null;
+	const verM = titleStr.match(/\b(\d+)\.(\d+)\b/) || titleStr.match(/\b(?:v(?:ersion)?\s*)?(\d+)(?:\.0)?\b/i);
+	if (!verM) return null;
+	const major = verM[1]!;
+	const minor = verM[2] != null ? verM[2] : null;
+	const variants = minor != null ? [`${major}\\.${minor}`, `${major}\\.0`, major] : [major, `${major}\\.0`];
+	for (const v of variants) {
+		const re = new RegExp(`\\b${v}\\s+of\\s+((?:1[6-9]|20)\\d{2})\\b`, 'i');
+		const m = body.match(re);
+		if (m?.[1] && !isIsoDateAfterLocalToday(m[1])) return m[1];
+	}
+	return null;
 }
 
 function makeDate(
@@ -791,22 +823,34 @@ export function formatHistoricEventSummaryToTimeline(
 	}
 
 	let ref = parseRefDate(options.startDate);
-	let inferredStartDate: string | null = ref.iso;
+	let inferredStartDate: string | null = clampStartDateNotAfterToday(ref.iso);
 
-	// If no startDate was supplied on the profile, infer reference date from the newest explicit full date in the text
+	// If no startDate was supplied on the profile, infer from sourced text — never a date after local today.
+	// Prefer "N.0 of YYYY" matching a version in the title (e.g. CNSA 2.0 → 2022), else earliest
+	// non-future hit (day > month > year specificity among equal earliest years).
 	if (!ref.iso) {
-		let bestFull: DateHit | null = null;
+		const versionYear = pickVersionYearFromTitleAndText(options.title, allSentences.map((s) => s.text).join(' '));
+		const versionIso = versionYear ? clampStartDateNotAfterToday(versionYear) : null;
+
+		let best: DateHit | null = null;
 		for (const s of allSentences) {
 			const hits = findDateHitsInSentence(s.text, ref, null);
 			for (const h of hits) {
-				if (h.precision === 'day' && (!bestFull || h.sortKey > bestFull.sortKey)) {
-					bestFull = h;
+				if (!h.iso || isIsoDateAfterLocalToday(h.iso)) continue;
+				if (
+					!best ||
+					h.sortKey < best.sortKey ||
+					(h.sortKey === best.sortKey && h.specificity > best.specificity)
+				) {
+					best = h;
 				}
 			}
 		}
-		if (bestFull?.iso) {
-			ref = parseRefDate(bestFull.iso);
-			inferredStartDate = bestFull.iso;
+
+		const chosenIso = versionIso || best?.iso || null;
+		if (chosenIso) {
+			ref = parseRefDate(chosenIso);
+			inferredStartDate = chosenIso;
 		}
 	}
 

@@ -9,7 +9,11 @@ import {
 	formatAlignmentForGeminiReview,
 } from '@/lib/research/profiles/alignmentGeminiExport';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
-import { makeProfileSlug, normalizeLocationRecord } from '@/lib/research/profiles/normalize';
+import {
+	clampStartDateNotAfterToday,
+	makeProfileSlug,
+	normalizeLocationRecord,
+} from '@/lib/research/profiles/normalize';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import {
 	addAlias,
@@ -898,7 +902,7 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 			if (formatted.changed) {
 				summary = formatted.summary;
 				if (effectiveStartDate === undefined && !existing?.startDate && formatted.inferredStartDate) {
-					effectiveStartDate = formatted.inferredStartDate;
+					effectiveStartDate = clampStartDateNotAfterToday(formatted.inferredStartDate);
 				}
 				metaIn.overviewStyle = metaIn.overviewStyle || 'lead_plus_timeline_rail';
 				metaIn.formatMode = metaIn.formatMode || 'dated_expressive';

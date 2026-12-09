@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { NextResponse } from 'next/server';
 import {
 	ARCHITECTURE_ASCII,
@@ -34,6 +35,51 @@ import { RESEARCH_TOOL_DEFINITIONS } from '@/lib/research/tools';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+function parseRedisInfo(raw: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const line of String(raw || '').split(/\r?\n/)) {
+		const t = line.trim();
+		if (!t || t.startsWith('#')) continue;
+		const i = t.indexOf(':');
+		if (i <= 0) continue;
+		out[t.slice(0, i)] = t.slice(i + 1);
+	}
+	return out;
+}
+
+function formatUptime(seconds: number): string {
+	const s = Math.max(0, Math.floor(seconds));
+	const d = Math.floor(s / 86400);
+	const h = Math.floor((s % 86400) / 3600);
+	const m = Math.floor((s % 3600) / 60);
+	if (d > 0) return `${d}d ${h}h`;
+	if (h > 0) return `${h}h ${m}m`;
+	return `${m}m`;
+}
+
+function gbFromBytes(n: number): number {
+	return Math.round((n / (1024 ** 3)) * 100) / 100;
+}
+
+function collectHostRuntime() {
+	const load = os.loadavg();
+	const port = String(process.env.PORT || '').trim() || '3333';
+	return {
+		hostname: os.hostname(),
+		platform: `${os.type()} ${os.release()}`,
+		arch: os.arch(),
+		node: process.version,
+		pid: process.pid,
+		cwd: process.cwd(),
+		uptimeSec: Math.floor(process.uptime()),
+		uptimeHuman: formatUptime(process.uptime()),
+		port,
+		loadavg: load.map((n) => Math.round(n * 100) / 100),
+		freememGb: gbFromBytes(os.freemem()),
+		totalmemGb: gbFromBytes(os.totalmem()),
+	};
+}
 
 function envRaw(name: string): string | null {
 	const v = process.env[name];
@@ -192,6 +238,20 @@ async function probeRedis(): Promise<{
 	url: string;
 	ms: number;
 	error?: string;
+	version?: string | null;
+	mode?: string | null;
+	role?: string | null;
+	uptimeSec?: number | null;
+	uptimeHuman?: string | null;
+	usedMemoryHuman?: string | null;
+	peakMemoryHuman?: string | null;
+	maxMemoryHuman?: string | null;
+	connectedClients?: number | null;
+	keys?: number | null;
+	keyspace?: string | null;
+	os?: string | null;
+	tcpPort?: string | null;
+	processId?: string | null;
 }> {
 	const url = envRaw('FINRA_REDIS_URL') || envRaw('REDIS_URL') || 'redis://127.0.0.1:6379';
 	const enabled = isFinraRedisEnabled();
@@ -212,12 +272,58 @@ async function probeRedis(): Promise<{
 			}),
 		]);
 		const ok = String(pong).toUpperCase() === 'PONG';
+		if (!ok) {
+			return {
+				ok: false,
+				enabled: true,
+				url,
+				ms: Date.now() - started,
+				error: `unexpected reply: ${String(pong)}`,
+			};
+		}
+
+		const [infoRaw, dbsize] = await Promise.all([
+			Promise.race([
+				client.info(),
+				new Promise<string>((_, reject) => {
+					setTimeout(() => reject(new Error('info timeout')), 2500);
+				}),
+			]),
+			Promise.race([
+				client.dbsize(),
+				new Promise<number>((_, reject) => {
+					setTimeout(() => reject(new Error('dbsize timeout')), 2500);
+				}),
+			]).catch(() => null),
+		]);
+		const info = parseRedisInfo(String(infoRaw || ''));
+		const uptimeSec = Number(info.uptime_in_seconds);
+		const clients = Number(info.connected_clients);
+		const keyspace =
+			Object.entries(info)
+				.filter(([k]) => k.startsWith('db'))
+				.map(([k, v]) => `${k}:${v}`)
+				.join(' · ') || null;
+
 		return {
-			ok,
+			ok: true,
 			enabled: true,
 			url,
 			ms: Date.now() - started,
-			error: ok ? undefined : `unexpected reply: ${String(pong)}`,
+			version: info.redis_version || null,
+			mode: info.redis_mode || null,
+			role: info.role || null,
+			uptimeSec: Number.isFinite(uptimeSec) ? uptimeSec : null,
+			uptimeHuman: Number.isFinite(uptimeSec) ? formatUptime(uptimeSec) : null,
+			usedMemoryHuman: info.used_memory_human || null,
+			peakMemoryHuman: info.used_memory_peak_human || null,
+			maxMemoryHuman: info.maxmemory_human && info.maxmemory_human !== '0B' ? info.maxmemory_human : null,
+			connectedClients: Number.isFinite(clients) ? clients : null,
+			keys: typeof dbsize === 'number' && Number.isFinite(dbsize) ? dbsize : null,
+			keyspace,
+			os: info.os || null,
+			tcpPort: info.tcp_port || null,
+			processId: info.process_id || null,
 		};
 	} catch (err: unknown) {
 		return {
@@ -360,6 +466,7 @@ export async function GET(request: Request) {
 				activity,
 				knowledge,
 				profiles,
+				host: collectHostRuntime(),
 				sidecars: {
 					kiwix: { origin: kiwixOrigin, ...kiwix },
 					searxng: { origin: searxOrigin, ...searxng },

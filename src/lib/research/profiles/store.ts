@@ -1,16 +1,16 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { resolveTickerListing, tickerListingKey } from '@/lib/research/profiles/tickerListing';
+import {
+	canonicalizeTickerIdentifier,
+	resolveTickerListing,
+	tickerIdentifierIsQualified,
+	tickerListingKey,
+} from '@/lib/research/profiles/tickerListing';
 import {
 	countryToIsoAbbrev,
 	detectProfileCountryCodes,
 	getCountryFilterHints,
 } from '@/lib/research/profiles/countries';
-import {
-	damStructureSlugNeedsSuffix,
-	ensureDamStructureTitle,
-	isDamStructureMetadata,
-} from '@/lib/research/profiles/damNaming';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import {
 	defaultConfidenceForRelation,
@@ -1038,25 +1038,13 @@ function indexParenthesizedAcronymAliases(
 
 export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSync): Profile {
 	const db = dbOverride ?? getProfilesDb();
-	let cleanName = String(input.name || '').trim();
+	const cleanName = String(input.name || '').trim();
 	if (!cleanName) throw new Error('Profile name is required');
 	if (!PROFILE_TYPES.includes(input.profileType)) {
 		throw new Error(`Invalid profileType: ${input.profileType}`);
 	}
 
-	const damMeta = input.profileType === 'structure' && isDamStructureMetadata(input.metadata || null);
-	if (damMeta) {
-		cleanName = ensureDamStructureTitle(cleanName);
-	}
-	const slugSourceName = damMeta
-		? cleanName.replace(/\s*\([^)]*\)\s*$/, '').trim() || cleanName
-		: cleanName;
-
-	let slug = input.slug ? makeProfileSlug(input.profileType, input.slug) : makeProfileSlug(input.profileType, slugSourceName);
-	if (damMeta && input.slug && damStructureSlugNeedsSuffix(slug)) {
-		// Weak slug like structure:berrenda-mesa — derive from the Dam title instead.
-		slug = makeProfileSlug(input.profileType, slugSourceName);
-	}
+	let slug = input.slug ? makeProfileSlug(input.profileType, input.slug) : makeProfileSlug(input.profileType, cleanName);
 	const normalizedName = normalizeText(cleanName);
 	const now = new Date().toISOString();
 	const inputStart =
@@ -1549,7 +1537,7 @@ export function updateProfileFields(
 				}
 			: undefined;
 
-	let nextName = patch.name != null && patch.name.trim() ? patch.name.trim() : current.name;
+	const nextName = patch.name != null && patch.name.trim() ? patch.name.trim() : current.name;
 	const nextType =
 		patch.profileType && PROFILE_TYPES.includes(patch.profileType)
 			? patch.profileType
@@ -1587,25 +1575,12 @@ export function updateProfileFields(
 	if (nextType === 'person') {
 		nextMeta = withInferredPersonGender(nextName, nextMeta);
 	}
-	if (nextType === 'structure' && isDamStructureMetadata(nextMeta)) {
-		nextName = ensureDamStructureTitle(nextName);
-	}
 
 	const nameOrTypeChanged =
 		nextName !== current.name || nextType !== current.profileType;
 	let nextSlug = current.slug;
-	const damSlugSource =
-		nextType === 'structure' && isDamStructureMetadata(nextMeta)
-			? nextName.replace(/\s*\([^)]*\)\s*$/, '').trim() || nextName
-			: nextName;
 	if (nameOrTypeChanged) {
-		nextSlug = allocateUniqueProfileSlug(db, nextType, damSlugSource, current.id);
-	} else if (
-		nextType === 'structure' &&
-		isDamStructureMetadata(nextMeta) &&
-		damStructureSlugNeedsSuffix(current.slug)
-	) {
-		nextSlug = allocateUniqueProfileSlug(db, nextType, damSlugSource, current.id);
+		nextSlug = allocateUniqueProfileSlug(db, nextType, nextName, current.id);
 	}
 
 	db.prepare(
@@ -1801,62 +1776,6 @@ export function addIdentifier(
 			| { id: string; slug: string; profile_type: string; metadata_json: string }
 			| undefined;
 		if (!row) return;
-
-		// One FINRA CRD per person/firm profile. Never attach a second, different CRD
-		// to this node (common-name collisions like "Henry David Smith"). If another
-		// same-kind holder already owns `clean`, ensure the identifier sits there;
-		// otherwise skip — caller must mint a separate profile for the new CRD.
-		const existingOnProfile = db
-			.prepare(
-				`SELECT value FROM profile_identifiers
-           WHERE profile_id = ? AND scheme = 'finra_crd'`,
-			)
-			.all(input.profileId) as Array<{ value?: string }>;
-		const otherCrds = existingOnProfile
-			.map((r) => String(r.value || '').trim())
-			.filter((v) => v && v !== clean);
-		if (otherCrds.length > 0) {
-			const holderForNew = findSameKindFinraCrdHolder(
-				clean,
-				row.profile_type,
-				{ excludeProfileId: input.profileId },
-				db,
-			);
-			if (holderForNew?.id) {
-				db.prepare(
-					`INSERT OR IGNORE INTO profile_identifiers(
-               id, profile_id, scheme, value, normalized_value, source_corpus
-             ) VALUES (?, ?, ?, ?, ?, ?)`,
-				).run(
-					crypto.randomUUID(),
-					holderForNew.id,
-					'finra_crd',
-					clean,
-					norm,
-					input.sourceCorpus || null,
-				);
-				const holderRow = db
-					.prepare(`SELECT id, metadata_json FROM profiles WHERE id = ?`)
-					.get(holderForNew.id) as { id: string; metadata_json: string } | undefined;
-				if (holderRow) {
-					let hMeta: Record<string, unknown> = {};
-					try {
-						hMeta = JSON.parse(String(holderRow.metadata_json || '{}') || '{}') as Record<
-							string,
-							unknown
-						>;
-					} catch {
-						hMeta = {};
-					}
-					hMeta.hasFinra = true;
-					hMeta.hasFinraData = true;
-					hMeta.finraCrd = clean;
-					updateProfileFields(holderRow.id, { metadata: hMeta }, db);
-				}
-			}
-			return;
-		}
-
 		const holder = findSameKindFinraCrdHolder(
 			clean,
 			row.profile_type,
@@ -1926,12 +1845,65 @@ export function addIdentifier(
 		}
 	}
 
+	let tickerValue = clean;
+	let tickerNorm = norm;
+	if (schemeLower === 'ticker') {
+		let exchangeHint: string | null = null;
+		const metaRow = db
+			.prepare(`SELECT metadata_json FROM profiles WHERE id = ?`)
+			.get(input.profileId) as { metadata_json?: string } | undefined;
+		if (metaRow?.metadata_json) {
+			try {
+				const meta = JSON.parse(String(metaRow.metadata_json || '{}')) as Record<string, unknown>;
+				const ex = meta.exchange ?? meta.listingExchange;
+				if (typeof ex === 'string' && ex.trim()) exchangeHint = ex.trim();
+			} catch {
+				/* ignore */
+			}
+		}
+		tickerValue = canonicalizeTickerIdentifier(clean, exchangeHint) || clean;
+		tickerNorm = tickerValue.toLowerCase().replace(/\s+/g, '');
+		const incomingKey = tickerListingKey(resolveTickerListing(tickerValue, exchangeHint));
+		if (incomingKey) {
+			const existing = db
+				.prepare(
+					`SELECT id, value FROM profile_identifiers
+           WHERE profile_id = ? AND lower(scheme) = 'ticker'`,
+				)
+				.all(input.profileId) as Array<{ id: string; value: string }>;
+			for (const row of existing) {
+				const existingKey = tickerListingKey(resolveTickerListing(row.value, exchangeHint));
+				if (!existingKey || existingKey !== incomingKey) continue;
+				const existingQualified = tickerIdentifierIsQualified(row.value);
+				const incomingQualified = tickerIdentifierIsQualified(tickerValue);
+				if (existingQualified && !incomingQualified) {
+					// Bare ARE when US:NYSE:ARE / NYSE:ARE already present — skip.
+					return;
+				}
+				if (!existingQualified && incomingQualified) {
+					// Upgrade bare symbol to MARKET:SYMBOL (or COUNTRY:MARKET:SYMBOL).
+					db.prepare(`DELETE FROM profile_identifiers WHERE id = ?`).run(row.id);
+					continue;
+				}
+				// Same listing already stored in an equally qualified form.
+				return;
+			}
+		}
+	}
+
 	const id = crypto.randomUUID();
 	db.prepare(
 		`INSERT OR IGNORE INTO profile_identifiers(
        id, profile_id, scheme, value, normalized_value, source_corpus
      ) VALUES (?, ?, ?, ?, ?, ?)`,
-	).run(id, input.profileId, input.scheme, clean, norm, input.sourceCorpus || null);
+	).run(
+		id,
+		input.profileId,
+		input.scheme,
+		schemeLower === 'ticker' ? tickerValue : clean,
+		schemeLower === 'ticker' ? tickerNorm : norm,
+		input.sourceCorpus || null,
+	);
 
 	// FINRA CRD belongs only on person (individual) or firm (org) profiles.
 	// Always promote metadata.finraCrd so list/header chips and dedupe stay in sync.
@@ -2878,7 +2850,7 @@ function prefixUpperBound(prefix: string): string {
 const gStats = globalThis as typeof globalThis & {
 	__researchProfileStatsCache?: { stats: ProfileStats; softJournalismCount: number; expiresAt: number };
 };
-const PROFILE_STATS_TTL_MS = 300_000;
+const PROFILE_STATS_TTL_MS = 15_000;
 
 export function invalidateProfileStatsCache(): void {
 	delete gStats.__researchProfileStatsCache;
@@ -3031,25 +3003,10 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	}
 
 	if (q) {
-		// Sidebar shows `CRD:4690768` — accept that typed form (and CRD# / CRD 4690768) as a CRD lookup.
-		const crdPrefixed = q.match(/^\s*crd\s*[#:：]?\s*(\d{1,10})\s*$/i);
-		const searchQ = crdPrefixed ? crdPrefixed[1] : q;
-		const fts = crdPrefixed ? null : buildSafeFtsQuery(searchQ);
-		const normQ = normalizeText(searchQ);
-		const compactQ = searchQ.toLowerCase().replace(/\s+/g, '');
-		if (crdPrefixed && compactQ) {
-			where.push(
-				`p.rowid IN (
-           SELECT p3.rowid FROM profile_identifiers pi
-           JOIN profiles p3 ON p3.id = pi.profile_id
-           WHERE lower(pi.scheme) = 'finra_crd' AND pi.normalized_value = ?
-           UNION
-           SELECT p4.rowid FROM profiles p4
-           WHERE CAST(json_extract(p4.metadata_json, '$.finraCrd') AS TEXT) = ?
-         )`,
-			);
-			params.push(compactQ, compactQ);
-		} else if (fts && normQ) {
+		const fts = buildSafeFtsQuery(q);
+		const normQ = normalizeText(q);
+		const compactQ = q.toLowerCase().replace(/\s+/g, '');
+		if (fts && normQ) {
 			const unionParts: string[] = [`SELECT rowid FROM profiles_fts WHERE profiles_fts MATCH ?`];
 			const unionParams: string[] = [fts];
 			unionParts.push(
@@ -3131,26 +3088,10 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	if (q) {
 		// Closest name matches first (exact → prefix → contains). Prefer primary name over
 		// alias; among prefix/contains hits, shorter names rank closer. Recency is secondary.
-		// CRD:###### searches rank exact finra_crd / metadata.finraCrd hits first.
-		const crdPrefixed = q.match(/^\s*crd\s*[#:：]?\s*(\d{1,10})\s*$/i);
-		const searchQ = crdPrefixed ? crdPrefixed[1] : q;
-		const normQ = normalizeText(searchQ);
+		const normQ = normalizeText(q);
 		const like = `%${normQ}%`;
 		const prefix = `${normQ}%`;
-		const compactIdent = searchQ.toLowerCase().replace(/\s+/g, '');
-		if (crdPrefixed && compactIdent) {
-			orderSql = `CASE
-             WHEN EXISTS (
-               SELECT 1 FROM profile_identifiers pi
-               WHERE pi.profile_id = p.id AND lower(pi.scheme) = 'finra_crd' AND pi.normalized_value = ?
-             ) THEN 0
-             WHEN CAST(json_extract(p.metadata_json, '$.finraCrd') AS TEXT) = ? THEN 1
-             ELSE 8
-           END ASC,
-           p.name ASC`;
-			orderParams.push(compactIdent, compactIdent);
-		} else {
-			orderSql = `CASE
+		orderSql = `CASE
              WHEN p.normalized_name = ? THEN 0
              WHEN EXISTS (
                SELECT 1 FROM profile_aliases pa
@@ -3175,17 +3116,16 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
            END ASC,
            length(p.normalized_name) ASC,
            p.name ASC`;
-			orderParams.push(
-				normQ,
-				normQ,
-				prefix,
-				prefix,
-				like,
-				like,
-				like,
-				`%${compactIdent}%`,
-			);
-		}
+		orderParams.push(
+			normQ,
+			normQ,
+			prefix,
+			prefix,
+			like,
+			like,
+			like,
+			`%${q.toLowerCase().replace(/\s+/g, '')}%`,
+		);
 	} else if (
 		filter.profileType === 'historic_event' ||
 		filter.profileType === 'narratives'
@@ -3301,23 +3241,13 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		for (const lr of locRows) {
 			const pid = String(lr.profile_id);
 			const list = locByPid.get(pid) || [];
-			const rawLoc = {
+			list.push({
 				raw: String(lr.raw || ''),
 				city: lr.city != null ? String(lr.city) : null,
 				county: lr.county != null ? String(lr.county) : null,
 				state: lr.state != null ? String(lr.state) : null,
 				country: lr.country != null ? String(lr.country) : null,
-			};
-			// Normalize so unparsed FINRA branch rows (state/country null, raw geoKey) still
-			// resolve US for sidebar flags — same path detail views already use via deduplicateLocations.
-			const norm = normalizeLocationRecord(rawLoc);
-			list.push({
-				raw: norm.raw || rawLoc.raw,
-				city: norm.city,
-				county: norm.county,
-				state: norm.state,
-				country: norm.country,
-				geoKey: norm.geoKey || String(lr.geo_key || ''),
+				geoKey: String(lr.geo_key || ''),
 				role: lr.role != null ? String(lr.role) : null,
 				confirmed: Boolean(lr.confirmed),
 			});
@@ -4074,8 +4004,7 @@ function buildOwnershipGroup(
 	_links: ProfileLink[],
 	db: DatabaseSync,
 ): FirmOwnershipGroup {
-	/** Genstar → GC → Aretec → Cetera/Avantax → operating BD/RIA needs ~7 hops. */
-	const OWNERSHIP_NEST_DEPTH = 8;
+	const OWNERSHIP_NEST_DEPTH = 4;
 
 	const toSubNode = (
 		id: string,
@@ -5008,67 +4937,57 @@ export function getProfileStats(opts?: { fresh?: boolean }): ProfileStats {
 		totalProfiles += Number(r.c || 0);
 	}
 
+	const countOf = (table: string): number =>
+		Number((db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c?: number })?.c || 0);
+
 	const alignmentsByStatus: Record<AlignmentStatus, number> = {
 		proposed: 0,
 		confirmed: 0,
 		dismissed: 0,
 	};
-	const alignStatusRows = db
+	for (const r of db
 		.prepare('SELECT status, COUNT(*) AS c FROM alignment_candidates GROUP BY status')
-		.all() as Array<{ status: string; c: number }>;
-	let totalAlignments = 0;
-	for (const r of alignStatusRows) {
-		const status = r.status as AlignmentStatus;
-		const c = Number(r.c || 0);
-		totalAlignments += c;
-		if (status in alignmentsByStatus) alignmentsByStatus[status] = c;
+		.all() as Array<{ status: string; c: number }>) {
+		if (r.status in alignmentsByStatus) {
+			alignmentsByStatus[r.status as AlignmentStatus] = Number(r.c || 0);
+		}
 	}
 
 	const alignmentsByKind: Record<string, number> = {};
-	const alignKindRows = db
-		.prepare(
-			`SELECT COALESCE(alignment_kind, '') AS kind, COUNT(*) AS c
-       FROM alignment_candidates
-       GROUP BY COALESCE(alignment_kind, '')
-       ORDER BY c DESC
-       LIMIT 24`,
-		)
-		.all() as Array<{ kind: string; c: number }>;
-	for (const r of alignKindRows) {
-		const kind = String(r.kind || '').trim() || '(none)';
-		alignmentsByKind[kind] = Number(r.c || 0);
+	for (const r of db
+		.prepare('SELECT alignment_kind, COUNT(*) AS c FROM alignment_candidates GROUP BY alignment_kind')
+		.all() as Array<{ alignment_kind: string; c: number }>) {
+		alignmentsByKind[String(r.alignment_kind)] = Number(r.c || 0);
 	}
 
 	const corpora = (
 		db
-			.prepare(
-				`SELECT COALESCE(corpus, '') AS corpus, COUNT(*) AS records
-         FROM source_records
-         GROUP BY COALESCE(corpus, '')
-         ORDER BY records DESC
-         LIMIT 24`,
-			)
+			.prepare('SELECT corpus, COUNT(*) AS records FROM source_records GROUP BY corpus ORDER BY records DESC')
 			.all() as Array<{ corpus: string; records: number }>
-	).map((r) => ({
-		corpus: String(r.corpus || '').trim() || '(none)',
-		records: Number(r.records || 0),
-	}));
+	).map((r) => ({ corpus: String(r.corpus), records: Number(r.records || 0) }));
 
-	const softJournalismCount = 0;
-
-	const countTable = (sql: string): number =>
-		Number((db.prepare(sql).get() as { c?: number } | undefined)?.c || 0);
+	const softJournalismCount = Number(
+		(
+			db
+				.prepare(
+					`SELECT COUNT(*) AS c FROM profiles
+           WHERE status = 'archived'
+             AND json_extract(metadata_json, '$.newsSkipReason') = 'soft_journalism'`,
+				)
+				.get() as { c?: number } | undefined
+		)?.c || 0,
+	);
 
 	const stats: ProfileStats = {
 		totalProfiles,
 		byType,
-		totalAliases: countTable('SELECT COUNT(*) AS c FROM profile_aliases'),
-		totalIdentifiers: countTable('SELECT COUNT(*) AS c FROM profile_identifiers'),
-		totalLocations: countTable('SELECT COUNT(*) AS c FROM profile_locations'),
-		totalSourceRecords: countTable('SELECT COUNT(*) AS c FROM source_records'),
-		totalTimelineEntries: countTable('SELECT COUNT(*) AS c FROM timeline_entries'),
-		totalLinks: countTable('SELECT COUNT(*) AS c FROM profile_links'),
-		totalAlignments,
+		totalAliases: countOf('profile_aliases'),
+		totalIdentifiers: countOf('profile_identifiers'),
+		totalLocations: countOf('profile_locations'),
+		totalSourceRecords: countOf('source_records'),
+		totalTimelineEntries: countOf('timeline_entries'),
+		totalLinks: countOf('profile_links'),
+		totalAlignments: countOf('alignment_candidates'),
 		alignmentsByStatus,
 		alignmentsByKind,
 		corpora,

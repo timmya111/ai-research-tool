@@ -14,7 +14,12 @@ import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN } from '@/lib/research/uiTheme';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
 import { detectFirmActiveFinraScope, detectFirmActiveTicker, detectFirmLiveSourceUrl, detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
-import { formatTickerListing } from '@/lib/research/profiles/tickerListing';
+import {
+	formatTickerListing,
+	resolveTickerListing,
+	tickerIdentifierIsQualified,
+	tickerListingKey,
+} from '@/lib/research/profiles/tickerListing';
 import { summaryMarkdownToHtml } from '@/lib/research/profiles/summaryMarkdown';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
 import { geometricsHeadingClass, isGeophysicalSectionTitle } from '@/lib/research/profiles/geometrics';
@@ -9789,6 +9794,250 @@ export default function ProfilesClient({
 									<div ref={detailTopRef} onContextMenu={handleDetailContextMenu}>
 										{/* Profile Header */}
 										<div className='p-detail-head'>
+											<div className='p-detail-head__actions'>
+												{profileEditing ?
+													<>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile || !nameDraft.trim()}
+															onClick={() => void handleApplyProfileEdit()}
+															className='p-btn p-detail-head__btn p-btn--emerald'>
+															{savingCore ? 'Applying…' : 'Apply'}
+														</button>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={cancelProfileEdit}
+															className='p-btn p-detail-head__btn'>
+															Cancel
+														</button>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={() => {
+																setDeleteConfirmOpen((open) => !open);
+																setDeleteConfirmName('');
+																setError(null);
+															}}
+															className='p-btn p-detail-head__btn p-btn--rose'
+															title='Permanently delete this profile and its linked rows'>
+															Delete…
+														</button>
+													</>
+												:	<>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={beginProfileEdit}
+															className='p-btn p-detail-head__btn'
+															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
+															{savingCore ? 'Applying…' : 'Edit'}
+														</button>
+														<button
+															type='button'
+															onClick={() => {
+																setMergePanelOpen((open) => !open);
+																setMergeConflictWarning(null);
+																setMergeForce(false);
+																setError(null);
+															}}
+															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
+															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
+															Merge…
+														</button>
+													</>
+												}
+												<button
+													type='button'
+													disabled={enriching || profileEditing}
+													onClick={() => void handleEnrichProfile()}
+													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+													className='p-btn p-detail-head__btn p-btn--accent'>
+													{enriching ? 'Researching…' : 'Research & Fill Details'}
+												</button>
+											</div>
+											{!profileEditing && mergePanelOpen ?
+												<div className='p-merge-panel'>
+													<div className='p-merge-panel__head'>
+														<p className='p-merge-panel__title'>Merge two profiles</p>
+														<button
+															type='button'
+															onClick={() => {
+																setMergePanelOpen(false);
+																setMergeTarget(null);
+																setMergeSearch('');
+																setMergeForce(false);
+																setMergeConflictWarning(null);
+															}}
+															className='p-btn p-btn--xs p-btn--surface'>
+															Close
+														</button>
+													</div>
+													<div className='p-merge-panel__search'>
+														<input
+															value={mergeSearch}
+															onChange={(e) => {
+																setMergeSearch(e.target.value);
+																if (mergeTarget && e.target.value !== mergeTarget.name) {
+																	setMergeTarget(null);
+																	setMergeConflictWarning(null);
+																	setMergeForce(false);
+																}
+																setMergeSearchOpen(true);
+															}}
+															onFocus={() => {
+																if (mergeHits.length > 0) setMergeSearchOpen(true);
+															}}
+															placeholder='Search for the second profile to merge (name or slug)…'
+															autoComplete='off'
+															disabled={mergingProfiles}
+															className='p-input p-merge-panel__input'
+														/>
+														{mergeSearchOpen && !mergeTarget && mergeHits.length > 0 ?
+															<ul className='p-merge-panel__hits'>
+																{mergeHits.map((hit) => (
+																	<li key={hit.id}>
+																		<button
+																			type='button'
+																			onClick={() => {
+																				setMergeTarget(hit);
+																				setMergeSearch(hit.name);
+																				setMergeHits([]);
+																				setMergeSearchOpen(false);
+																				setMergeConflictWarning(null);
+																				setMergeForce(false);
+																			}}
+																			className='p-merge-panel__hit-btn'>
+																			<span className='p-merge-panel__hit-main'>
+																				<span>{hit.name}</span>
+																				<span className='p-merge-panel__hit-slug'>{hit.slug}</span>
+																				{hit.primaryLocation ?
+																					<span className='p-merge-panel__hit-loc'>📍 {hit.primaryLocation}</span>
+																				:	null}
+																			</span>
+																			<span className={`p-badge ${TYPE_META[hit.profileType].badge}`}>{TYPE_META[hit.profileType].label}</span>
+																		</button>
+																	</li>
+																))}
+															</ul>
+														:	null}
+													</div>
+													{mergeTarget ?
+														(() => {
+															const keepCard =
+																mergeDirection === 'absorb_into_current' ?
+																	{ name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType }
+																:	{ name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType };
+															const absorbCard =
+																mergeDirection === 'absorb_into_current' ?
+																	{ name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType }
+																:	{ name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType };
+															return (
+																<div className='p-merge-panel__compare'>
+																	<div className='p-merge-panel__grid'>
+																		<div className='p-merge-card p-merge-card--keep'>
+																			<div className='p-merge-card__kicker p-merge-card__kicker--keep'>Keep (surviving profile)</div>
+																			<div className='p-merge-card__row'>
+																				<span>{keepCard.name}</span>
+																				<span className={`p-badge ${TYPE_META[keepCard.type].badge}`}>{TYPE_META[keepCard.type].label}</span>
+																			</div>
+																			<div className='p-merge-card__slug'>{keepCard.slug}</div>
+																		</div>
+																		<button
+																			type='button'
+																			disabled={mergingProfiles}
+																			onClick={() => setMergeDirection((d) => (d === 'absorb_into_current' ? 'merge_current_into_target' : 'absorb_into_current'))}
+																			title='Swap which profile is kept and which is absorbed'
+																			className='p-btn p-btn--surface p-detail-head__btn'>
+																			Swap ⇄
+																		</button>
+																		<div className='p-merge-card p-merge-card--absorb'>
+																			<div className='p-merge-card__kicker p-merge-card__kicker--absorb'>Absorb &amp; remove</div>
+																			<div className='p-merge-card__row'>
+																				<span>{absorbCard.name}</span>
+																				<span className={`p-badge ${TYPE_META[absorbCard.type].badge}`}>{TYPE_META[absorbCard.type].label}</span>
+																			</div>
+																			<div className='p-merge-card__slug'>{absorbCard.slug}</div>
+																		</div>
+																	</div>
+																	<p className='p-merge-panel__note'>
+																		All aliases, identifiers, locations, connected profiles, timeline entries, and unique overview text from <strong>{absorbCard.name}</strong> will
+																		be consolidated onto <strong>{keepCard.name}</strong>. This cannot be undone.
+																	</p>
+																	{mergeConflictWarning ?
+																		<div className='p-merge-panel__conflict'>
+																			<p className='p-merge-panel__conflict-msg'>{mergeConflictWarning}</p>
+																			<label className='p-merge-panel__conflict-check'>
+																				<input type='checkbox' checked={mergeForce} onChange={(e) => setMergeForce(e.target.checked)} />
+																				Force merge anyway (keep both profiles&apos; identifiers on {keepCard.name})
+																			</label>
+																		</div>
+																	:	null}
+																	<div className='p-merge-panel__btns'>
+																		<button
+																			type='button'
+																			disabled={mergingProfiles || (Boolean(mergeConflictWarning) && !mergeForce)}
+																			onClick={() => void handleManualMergeSubmit()}
+																			className='p-btn p-btn--primary'>
+																			{mergingProfiles ? 'Merging…' : `Merge "${absorbCard.name}" into "${keepCard.name}"`}
+																		</button>
+																		<button
+																			type='button'
+																			disabled={mergingProfiles}
+																			onClick={() => {
+																				setMergeTarget(null);
+																				setMergeSearch('');
+																				setMergeForce(false);
+																				setMergeConflictWarning(null);
+																			}}
+																			className='p-btn p-btn--surface p-detail-head__btn'>
+																			Pick another
+																		</button>
+																	</div>
+																</div>
+															);
+														})()
+													:	<p className='p-merge-panel__hint'>
+															Type at least 2 characters to find another profile to combine with <strong>{detail.profile.name}</strong>.
+														</p>
+													}
+												</div>
+											:	null}
+											{profileEditing && deleteConfirmOpen ?
+												<div className='p-delete-panel'>
+													<p className='p-delete-panel__title'>Delete “{detail.profile.name}”? This cannot be undone.</p>
+													<p className='p-delete-panel__desc'>
+														Removes the card and cascaded aliases, identifiers, locations, links, timeline rows, and alignments. Type the full name to confirm.
+													</p>
+													<div className='p-delete-panel__row'>
+														<input
+															value={deleteConfirmName}
+															onChange={(e) => setDeleteConfirmName(e.target.value)}
+															placeholder={detail.profile.name}
+															autoComplete='off'
+															disabled={deletingProfile}
+															className='p-input p-delete-panel__input'
+														/>
+														<button
+															type='button'
+															disabled={deletingProfile || deleteConfirmName.trim().toLowerCase() !== detail.profile.name.trim().toLowerCase()}
+															onClick={() => void handleDeleteProfile()}
+															className='p-btn p-btn--danger-solid'>
+															{deletingProfile ? 'Deleting…' : 'Delete permanently'}
+														</button>
+														<button
+															type='button'
+															disabled={deletingProfile}
+															onClick={() => {
+																setDeleteConfirmOpen(false);
+																setDeleteConfirmName('');
+															}}
+															className='p-btn p-detail-head__btn'>
+															Keep
+														</button>
+													</div>
+												</div>
+											:	null}
 											<div>
 												<div className='p-detail-head__meta-row'>
 													{(() => {
@@ -10293,250 +10542,6 @@ export default function ProfilesClient({
 													</div>
 												}
 											</div>
-											<div className='p-detail-head__actions'>
-												{profileEditing ?
-													<>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile || !nameDraft.trim()}
-															onClick={() => void handleApplyProfileEdit()}
-															className='p-btn p-detail-head__btn p-btn--emerald'>
-															{savingCore ? 'Applying…' : 'Apply'}
-														</button>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={cancelProfileEdit}
-															className='p-btn p-detail-head__btn'>
-															Cancel
-														</button>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={() => {
-																setDeleteConfirmOpen((open) => !open);
-																setDeleteConfirmName('');
-																setError(null);
-															}}
-															className='p-btn p-detail-head__btn p-btn--rose'
-															title='Permanently delete this profile and its linked rows'>
-															Delete…
-														</button>
-													</>
-												:	<>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={beginProfileEdit}
-															className='p-btn p-detail-head__btn'
-															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
-															{savingCore ? 'Applying…' : 'Edit'}
-														</button>
-														<button
-															type='button'
-															onClick={() => {
-																setMergePanelOpen((open) => !open);
-																setMergeConflictWarning(null);
-																setMergeForce(false);
-																setError(null);
-															}}
-															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
-															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
-															Merge…
-														</button>
-													</>
-												}
-												<button
-													type='button'
-													disabled={enriching || profileEditing}
-													onClick={() => void handleEnrichProfile()}
-													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
-													className='p-btn p-detail-head__btn p-btn--accent'>
-													{enriching ? 'Researching…' : 'Research & Fill Details'}
-												</button>
-											</div>
-											{!profileEditing && mergePanelOpen ?
-												<div className='p-merge-panel'>
-													<div className='p-merge-panel__head'>
-														<p className='p-merge-panel__title'>Merge two profiles</p>
-														<button
-															type='button'
-															onClick={() => {
-																setMergePanelOpen(false);
-																setMergeTarget(null);
-																setMergeSearch('');
-																setMergeForce(false);
-																setMergeConflictWarning(null);
-															}}
-															className='p-btn p-btn--xs p-btn--surface'>
-															Close
-														</button>
-													</div>
-													<div className='p-merge-panel__search'>
-														<input
-															value={mergeSearch}
-															onChange={(e) => {
-																setMergeSearch(e.target.value);
-																if (mergeTarget && e.target.value !== mergeTarget.name) {
-																	setMergeTarget(null);
-																	setMergeConflictWarning(null);
-																	setMergeForce(false);
-																}
-																setMergeSearchOpen(true);
-															}}
-															onFocus={() => {
-																if (mergeHits.length > 0) setMergeSearchOpen(true);
-															}}
-															placeholder='Search for the second profile to merge (name or slug)…'
-															autoComplete='off'
-															disabled={mergingProfiles}
-															className='p-input p-merge-panel__input'
-														/>
-														{mergeSearchOpen && !mergeTarget && mergeHits.length > 0 ?
-															<ul className='p-merge-panel__hits'>
-																{mergeHits.map((hit) => (
-																	<li key={hit.id}>
-																		<button
-																			type='button'
-																			onClick={() => {
-																				setMergeTarget(hit);
-																				setMergeSearch(hit.name);
-																				setMergeHits([]);
-																				setMergeSearchOpen(false);
-																				setMergeConflictWarning(null);
-																				setMergeForce(false);
-																			}}
-																			className='p-merge-panel__hit-btn'>
-																			<span className='p-merge-panel__hit-main'>
-																				<span>{hit.name}</span>
-																				<span className='p-merge-panel__hit-slug'>{hit.slug}</span>
-																				{hit.primaryLocation ?
-																					<span className='p-merge-panel__hit-loc'>📍 {hit.primaryLocation}</span>
-																				:	null}
-																			</span>
-																			<span className={`p-badge ${TYPE_META[hit.profileType].badge}`}>{TYPE_META[hit.profileType].label}</span>
-																		</button>
-																	</li>
-																))}
-															</ul>
-														:	null}
-													</div>
-													{mergeTarget ?
-														(() => {
-															const keepCard =
-																mergeDirection === 'absorb_into_current' ?
-																	{ name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType }
-																:	{ name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType };
-															const absorbCard =
-																mergeDirection === 'absorb_into_current' ?
-																	{ name: mergeTarget.name, slug: mergeTarget.slug, type: mergeTarget.profileType }
-																:	{ name: detail.profile.name, slug: detail.profile.slug, type: detail.profile.profileType };
-															return (
-																<div className='p-merge-panel__compare'>
-																	<div className='p-merge-panel__grid'>
-																		<div className='p-merge-card p-merge-card--keep'>
-																			<div className='p-merge-card__kicker p-merge-card__kicker--keep'>Keep (surviving profile)</div>
-																			<div className='p-merge-card__row'>
-																				<span>{keepCard.name}</span>
-																				<span className={`p-badge ${TYPE_META[keepCard.type].badge}`}>{TYPE_META[keepCard.type].label}</span>
-																			</div>
-																			<div className='p-merge-card__slug'>{keepCard.slug}</div>
-																		</div>
-																		<button
-																			type='button'
-																			disabled={mergingProfiles}
-																			onClick={() => setMergeDirection((d) => (d === 'absorb_into_current' ? 'merge_current_into_target' : 'absorb_into_current'))}
-																			title='Swap which profile is kept and which is absorbed'
-																			className='p-btn p-btn--surface p-detail-head__btn'>
-																			Swap ⇄
-																		</button>
-																		<div className='p-merge-card p-merge-card--absorb'>
-																			<div className='p-merge-card__kicker p-merge-card__kicker--absorb'>Absorb &amp; remove</div>
-																			<div className='p-merge-card__row'>
-																				<span>{absorbCard.name}</span>
-																				<span className={`p-badge ${TYPE_META[absorbCard.type].badge}`}>{TYPE_META[absorbCard.type].label}</span>
-																			</div>
-																			<div className='p-merge-card__slug'>{absorbCard.slug}</div>
-																		</div>
-																	</div>
-																	<p className='p-merge-panel__note'>
-																		All aliases, identifiers, locations, connected profiles, timeline entries, and unique overview text from <strong>{absorbCard.name}</strong> will
-																		be consolidated onto <strong>{keepCard.name}</strong>. This cannot be undone.
-																	</p>
-																	{mergeConflictWarning ?
-																		<div className='p-merge-panel__conflict'>
-																			<p className='p-merge-panel__conflict-msg'>{mergeConflictWarning}</p>
-																			<label className='p-merge-panel__conflict-check'>
-																				<input type='checkbox' checked={mergeForce} onChange={(e) => setMergeForce(e.target.checked)} />
-																				Force merge anyway (keep both profiles&apos; identifiers on {keepCard.name})
-																			</label>
-																		</div>
-																	:	null}
-																	<div className='p-merge-panel__btns'>
-																		<button
-																			type='button'
-																			disabled={mergingProfiles || (Boolean(mergeConflictWarning) && !mergeForce)}
-																			onClick={() => void handleManualMergeSubmit()}
-																			className='p-btn p-btn--primary'>
-																			{mergingProfiles ? 'Merging…' : `Merge "${absorbCard.name}" into "${keepCard.name}"`}
-																		</button>
-																		<button
-																			type='button'
-																			disabled={mergingProfiles}
-																			onClick={() => {
-																				setMergeTarget(null);
-																				setMergeSearch('');
-																				setMergeForce(false);
-																				setMergeConflictWarning(null);
-																			}}
-																			className='p-btn p-btn--surface p-detail-head__btn'>
-																			Pick another
-																		</button>
-																	</div>
-																</div>
-															);
-														})()
-													:	<p className='p-merge-panel__hint'>
-															Type at least 2 characters to find another profile to combine with <strong>{detail.profile.name}</strong>.
-														</p>
-													}
-												</div>
-											:	null}
-											{profileEditing && deleteConfirmOpen ?
-												<div className='p-delete-panel'>
-													<p className='p-delete-panel__title'>Delete “{detail.profile.name}”? This cannot be undone.</p>
-													<p className='p-delete-panel__desc'>
-														Removes the card and cascaded aliases, identifiers, locations, links, timeline rows, and alignments. Type the full name to confirm.
-													</p>
-													<div className='p-delete-panel__row'>
-														<input
-															value={deleteConfirmName}
-															onChange={(e) => setDeleteConfirmName(e.target.value)}
-															placeholder={detail.profile.name}
-															autoComplete='off'
-															disabled={deletingProfile}
-															className='p-input p-delete-panel__input'
-														/>
-														<button
-															type='button'
-															disabled={deletingProfile || deleteConfirmName.trim().toLowerCase() !== detail.profile.name.trim().toLowerCase()}
-															onClick={() => void handleDeleteProfile()}
-															className='p-btn p-btn--danger-solid'>
-															{deletingProfile ? 'Deleting…' : 'Delete permanently'}
-														</button>
-														<button
-															type='button'
-															disabled={deletingProfile}
-															onClick={() => {
-																setDeleteConfirmOpen(false);
-																setDeleteConfirmName('');
-															}}
-															className='p-btn p-detail-head__btn'>
-															Keep
-														</button>
-													</div>
-												</div>
-											:	null}
 										</div>
 										{(
 											(detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') &&
@@ -10835,14 +10840,43 @@ export default function ProfilesClient({
 														}
 													};
 													const wikiNorm = wikiUrl ? normalizeHref(wikiUrl) : '';
-													const publicIds = detail.identifiers.filter((idItem) => {
-														const scheme = String(idItem.scheme || '').toLowerCase();
-														if (!PUBLIC_IDENTIFIER_SCHEMES.has(scheme)) return false;
-														if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) {
-															return false;
+													const exchangeHintForTickers =
+														typeof meta.exchange === 'string' ? meta.exchange : null;
+													const publicIds = (() => {
+														const filtered = detail.identifiers.filter((idItem) => {
+															const scheme = String(idItem.scheme || '').toLowerCase();
+															if (!PUBLIC_IDENTIFIER_SCHEMES.has(scheme)) return false;
+															if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) {
+																return false;
+															}
+															return true;
+														});
+														// One row per listing: prefer NYSE:ARE / US:NYSE:ARE over bare ARE.
+														const seenTickerListings = new Set<string>();
+														const out: typeof filtered = [];
+														const tickers = filtered
+															.filter((idItem) => String(idItem.scheme || '').toLowerCase() === 'ticker')
+															.slice()
+															.sort((a, b) => {
+																const aq = tickerIdentifierIsQualified(a.value) ? 1 : 0;
+																const bq = tickerIdentifierIsQualified(b.value) ? 1 : 0;
+																return bq - aq;
+															});
+														const nonTickers = filtered.filter(
+															(idItem) => String(idItem.scheme || '').toLowerCase() !== 'ticker',
+														);
+														for (const idItem of tickers) {
+															const key =
+																tickerListingKey(
+																	resolveTickerListing(idItem.value, exchangeHintForTickers),
+																) || `raw:${String(idItem.value || '').toLowerCase()}`;
+															if (seenTickerListings.has(key)) continue;
+															seenTickerListings.add(key);
+															out.push(idItem);
 														}
-														return true;
-													});
+														out.push(...nonTickers);
+														return out;
+													})();
 													const hasMetaOnlyCrd = Boolean(
 														finraCrd && !publicIds.some((idItem) => String(idItem.scheme || '').toLowerCase() === 'finra_crd' && String(idItem.value || '').trim() === finraCrd),
 													);
@@ -11687,10 +11721,31 @@ export default function ProfilesClient({
 														return !empPeerIds.has(peerId);
 													});
 
+													/** Name needles for validating auto "Related news" ties (reject bare ticker false positives). */
+													const connNameNeedles = Array.from(
+														new Set(
+															[detail.profile.name, ...(detail.aliases || []).map((a) => a.alias || '')]
+																.map((s) =>
+																	String(s || '')
+																		.toLowerCase()
+																		.replace(/[^\p{L}\p{N}&]+/gu, ' ')
+																		.replace(/\s+/g, ' ')
+																		.trim(),
+																)
+																.filter((s) => s.length >= 4 && s !== 'inc' && s !== 'llc' && s !== 'corp'),
+														),
+													);
 													const historicEventAndRegionLinks = nonEmpLinks
 														.filter((l) => {
 															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
-															return peerType === 'historic_event' || peerType === 'region' || peerType === 'structure';
+															if (peerType !== 'historic_event' && peerType !== 'region' && peerType !== 'structure') return false;
+															// Auto news ties must mention this profile by real name — not ticker-letter noise in "can't"/HTML entities.
+															if ((l.roleLabel || '') === 'Related news / historic event') {
+																const peerName = (l.fromProfileId === detail.profile.id ? l.toName : l.fromName) || '';
+																const hay = `${l.evidenceNote || ''} ${l.peerSummary || ''} ${peerName}`.toLowerCase();
+																if (!connNameNeedles.some((n) => hay.includes(n))) return false;
+															}
+															return true;
 														})
 														.sort((a, b) => {
 															const da = a.startDate || a.peerStartDate || a.endDate || a.peerEndDate || '';

@@ -165,6 +165,167 @@ export function haystackIncludesName(
 	return re.test(hay);
 }
 
+/**
+ * Tickers that are common English words (or months) — bare whole-word hits
+ * false-positive on news prose (`allies are…`, `air force`, `main street`).
+ * Keep uppercase; compare with symbol.toUpperCase().
+ */
+const AMBIGUOUS_WORD_TICKERS = new Set(
+	[
+		'ARE',
+		'AIR',
+		'ALL',
+		'AND',
+		'ANY',
+		'ARM',
+		'ART',
+		'BAD',
+		'BIG',
+		'BIT',
+		'BOX',
+		'BUS',
+		'BUY',
+		'CAN',
+		'CAR',
+		'CUT',
+		'DAY',
+		'EAR',
+		'EAT',
+		'FAR',
+		'FEW',
+		'FIT',
+		'FLY',
+		'FOR',
+		'FUN',
+		'GAS',
+		'GUN',
+		'HAS',
+		'HER',
+		'HIS',
+		'HIT',
+		'HOT',
+		'ICE',
+		'ITS',
+		'JOB',
+		'KEY',
+		'LAB',
+		'LAW',
+		'LAY',
+		'LED',
+		'LEG',
+		'LIE',
+		'LOT',
+		'LOW',
+		'MAIN',
+		'MAN',
+		'MAP',
+		'MEN',
+		'MET',
+		'MID',
+		'NET',
+		'NEW',
+		'NOR',
+		'NOT',
+		'NOV',
+		'NOW',
+		'ODD',
+		'OFF',
+		'OIL',
+		'OLD',
+		'ONE',
+		'OUR',
+		'OUT',
+		'OWN',
+		'PAY',
+		'PER',
+		'PUT',
+		'RED',
+		'RUN',
+		'SAY',
+		'SEA',
+		'SEE',
+		'SET',
+		'SHE',
+		'SIR',
+		'SIT',
+		'SIX',
+		'SKY',
+		'SON',
+		'SUN',
+		'TAX',
+		'TEN',
+		'THE',
+		'TOO',
+		'TOP',
+		'TRY',
+		'TWO',
+		'USE',
+		'VIA',
+		'WAR',
+		'WAY',
+		'WELL',
+		'WHO',
+		'WHY',
+		'WIN',
+		'YES',
+		'YET',
+		'YOU',
+		// months often abbreviated in prose / dates
+		'JAN',
+		'FEB',
+		'MAR',
+		'APR',
+		'MAY',
+		'JUN',
+		'JUL',
+		'AUG',
+		'SEP',
+		'OCT',
+		'DEC',
+	].map((s) => s.toUpperCase()),
+);
+
+/** True when bare word-boundary ticker matching is unsafe. */
+export function tickerNeedsStrongContext(symbol: string): boolean {
+	const sym = String(symbol || '').trim();
+	if (!sym) return true;
+	if (sym.length <= 2) return true;
+	return AMBIGUOUS_WORD_TICKERS.has(sym.toUpperCase());
+}
+
+/**
+ * Ticker symbol hit. Short symbols (1–2 chars, e.g. AT&T → T) and common-word
+ * tickers (ARE, AIR, WELL, MAIN, …) must appear with exchange / $ / (T)
+ * context — bare letter boundaries false-positive on prose (`are`, `air`,
+ * contractions like `can't`) and HTML entities (`&rsquo;t`).
+ */
+export function haystackIncludesTicker(haystack: string, rawTicker: string): boolean {
+	const raw = String(rawTicker || '').trim();
+	if (!raw) return false;
+	const hay = String(haystack || '');
+	const symbol = (raw.includes(':') ? raw.split(':').pop() : raw) || raw;
+	const escSym = escapeRegExp(symbol);
+	const escRaw = escapeRegExp(raw);
+
+	if (tickerNeedsStrongContext(symbol)) {
+		const strong = [
+			new RegExp(`\\$${escSym}\\b`, 'i'),
+			new RegExp(`\\(${escSym}\\)`, 'i'),
+			new RegExp(`\\b(?:NYSE|NASDAQ|AMEX)\\s*[:\\s]+\\(?${escSym}\\)?\\b`, 'i'),
+			new RegExp(`\\bTicker\\s*[:\\s]+\\(?${escSym}\\)?\\b`, 'i'),
+			// Full qualified form stored on the profile (e.g. US:NYSE:T)
+			...(raw !== symbol ? [new RegExp(`\\b${escRaw}\\b`, 'i')] : []),
+		];
+		return strong.some((re) => re.test(hay));
+	}
+
+	const re = new RegExp(
+		`(?:^|[^A-Za-z0-9])(?:NYSE|NASDAQ|AMEX|Ticker)?[:\\s]*\\(?${escSym}\\)?(?:$|[^A-Za-z0-9])`,
+		'i',
+	);
+	return re.test(hay) || hay.includes(`$${symbol}`) || hay.includes(`(${symbol})`);
+}
+
 function precisionRank(p: string | null | undefined): number {
 	const v = String(p || '').toLowerCase();
 	if (v === 'day') return 3;
@@ -262,8 +423,7 @@ export function scoreProfileMatch(
 		const value = String(id.value || '').trim();
 		if (!value) continue;
 		if (scheme === 'ticker') {
-			const re = new RegExp(`(?:^|[^A-Za-z0-9])(?:NYSE|NASDAQ|AMEX|Ticker)?[:\\s]*\\(?${escapeRegExp(value)}\\)?(?:$|[^A-Za-z0-9])`, 'i');
-			if (re.test(hay) || hay.includes(`$${value}`) || hay.includes(`(${value})`)) {
+			if (haystackIncludesTicker(hay, value)) {
 				signals.push(`ticker:${value}`);
 				score = Math.max(score, 0.95);
 			}

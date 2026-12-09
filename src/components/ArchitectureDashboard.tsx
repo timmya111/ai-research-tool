@@ -105,6 +105,20 @@ type DashboardPayload = {
 		};
 		knowledge: Record<string, unknown>;
 		profiles: Record<string, unknown>;
+		host?: {
+			hostname: string;
+			platform: string;
+			arch: string;
+			node: string;
+			pid: number;
+			cwd: string;
+			uptimeSec: number;
+			uptimeHuman: string;
+			port: string;
+			loadavg: number[];
+			freememGb: number;
+			totalmemGb: number;
+		};
 		sidecars: {
 			kiwix: { origin: string; ok: boolean; ms: number; error?: string };
 			searxng: { origin: string; ok: boolean; ms: number; error?: string };
@@ -115,6 +129,20 @@ type DashboardPayload = {
 				url: string;
 				ms: number;
 				error?: string;
+				version?: string | null;
+				mode?: string | null;
+				role?: string | null;
+				uptimeSec?: number | null;
+				uptimeHuman?: string | null;
+				usedMemoryHuman?: string | null;
+				peakMemoryHuman?: string | null;
+				maxMemoryHuman?: string | null;
+				connectedClients?: number | null;
+				keys?: number | null;
+				keyspace?: string | null;
+				os?: string | null;
+				tcpPort?: string | null;
+				processId?: string | null;
 			};
 			nbi?: {
 				ok: boolean;
@@ -419,21 +447,6 @@ export default function ArchitectureDashboard() {
 									<p className='dashboard-card__sidecar dashboard-card__sidecar--mt'>
 										<StatusDot
 											ok={
-												data.live.sidecars.redis?.enabled === false ? null
-												: data.live.sidecars.redis ? data.live.sidecars.redis.ok
-												: false
-											}
-										/>
-										Redis{' '}
-										{data.live.sidecars.redis?.enabled === false ?
-											'off'
-										: data.live.sidecars.redis?.ok ?
-											`${data.live.sidecars.redis.ms}ms`
-										:	`down${data.live.sidecars.redis?.error ? ` · ${data.live.sidecars.redis.error}` : ''}`}
-									</p>
-									<p className='dashboard-card__sidecar dashboard-card__sidecar--mt'>
-										<StatusDot
-											ok={
 												!data.live.sidecars.comfyui ? false
 												: !data.live.sidecars.comfyui.ok ? false
 												: data.live.sidecars.comfyui.ms > 800 ? null
@@ -462,6 +475,108 @@ export default function ArchitectureDashboard() {
 									<p className='dashboard-card__line--mt-muted'>
 										SW {data.pwa.swVersionHint} · data cache {data.pwa.dataApiCache}
 									</p>
+									<p className='dashboard-card__line--mt-muted' title='HTTP origins for process sidecars'>
+										{[
+											data.live.sidecars.kiwix?.origin,
+											data.live.sidecars.searxng?.origin,
+											data.live.sidecars.comfyui?.origin,
+										]
+											.filter(Boolean)
+											.map((u) => String(u).replace(/^https?:\/\//, ''))
+											.join(' · ')}
+									</p>
+								</div>
+								<div className={`dashboard-card ${INNER_SURFACE}`}>
+									<div className='dashboard-card__head'>
+										<StatusDot
+											ok={
+												data.live.sidecars.redis?.enabled === false ? null
+												: data.live.sidecars.redis ? data.live.sidecars.redis.ok
+												: false
+											}
+										/>
+										Redis
+									</div>
+									{data.live.sidecars.redis?.enabled === false ? (
+										<p className='dashboard-card__line--muted'>Disabled by env</p>
+									) : !data.live.sidecars.redis ? (
+										<p className='dashboard-card__line--muted'>No Redis probe</p>
+									) : (
+										<>
+											<p className='dashboard-card__line--soft' title={data.live.sidecars.redis.url}>
+												{data.live.sidecars.redis.url}
+											</p>
+											<p className='dashboard-card__line--mt'>
+												{data.live.sidecars.redis.ok ?
+													`${data.live.sidecars.redis.ms}ms`
+												:	`down${data.live.sidecars.redis.error ? ` · ${data.live.sidecars.redis.error}` : ''}`}
+												{data.live.sidecars.redis.version ?
+													` · v${data.live.sidecars.redis.version}`
+												:	''}
+												{data.live.sidecars.redis.role ? ` · ${data.live.sidecars.redis.role}` : ''}
+												{data.live.sidecars.redis.mode && data.live.sidecars.redis.mode !== 'standalone' ?
+													` · ${data.live.sidecars.redis.mode}`
+												:	''}
+											</p>
+											<p className='dashboard-card__line--mt-muted'>
+												mem {data.live.sidecars.redis.usedMemoryHuman || '—'}
+												{data.live.sidecars.redis.peakMemoryHuman ?
+													` peak ${data.live.sidecars.redis.peakMemoryHuman}`
+												:	''}
+												{data.live.sidecars.redis.maxMemoryHuman ?
+													` max ${data.live.sidecars.redis.maxMemoryHuman}`
+												:	''}
+											</p>
+											<p className='dashboard-card__line--mt-muted'>
+												keys {fmtNum(data.live.sidecars.redis.keys)}
+												{data.live.sidecars.redis.connectedClients != null ?
+													` · ${data.live.sidecars.redis.connectedClients} clients`
+												:	''}
+												{data.live.sidecars.redis.uptimeHuman ?
+													` · up ${data.live.sidecars.redis.uptimeHuman}`
+												:	''}
+											</p>
+											{data.live.sidecars.redis.os || data.live.sidecars.redis.tcpPort || data.live.sidecars.redis.processId ?
+												<p className='dashboard-card__line--mt-muted'>
+													{[
+														data.live.sidecars.redis.tcpPort ? `:${data.live.sidecars.redis.tcpPort}` : null,
+														data.live.sidecars.redis.processId ? `pid ${data.live.sidecars.redis.processId}` : null,
+														data.live.sidecars.redis.os,
+													]
+														.filter(Boolean)
+														.join(' · ')}
+												</p>
+											:	null}
+										</>
+									)}
+								</div>
+								<div className={`dashboard-card ${INNER_SURFACE}`}>
+									<div className='dashboard-card__head'>
+										<StatusDot ok={Boolean(data.live.host)} />
+										Host · runtime
+									</div>
+									{data.live.host ? (
+										<>
+											<p className='dashboard-card__line--soft'>
+												{data.live.host.hostname}:{data.live.host.port}
+											</p>
+											<p className='dashboard-card__line--mt'>
+												{data.live.host.node} · {data.live.host.arch}
+											</p>
+											<p className='dashboard-card__line--mt-muted' title={data.live.host.platform}>
+												{data.live.host.platform}
+											</p>
+											<p className='dashboard-card__line--mt-muted'>
+												RAM {data.live.host.freememGb}/{data.live.host.totalmemGb} GB free · load{' '}
+												{data.live.host.loadavg.join(' ')} · up {data.live.host.uptimeHuman}
+											</p>
+											<p className='dashboard-card__line--mt-muted' title={data.live.host.cwd}>
+												pid {data.live.host.pid} · {data.live.host.cwd}
+											</p>
+										</>
+									) : (
+										<p className='dashboard-card__line--muted'>No host probe</p>
+									)}
 								</div>
 							</div>
 						</section>

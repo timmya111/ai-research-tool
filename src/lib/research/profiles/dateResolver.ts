@@ -1,5 +1,11 @@
 import http from 'node:http';
-import { normalizeIsoDate, normalizeText, stripLegalSuffixes } from '@/lib/research/profiles/normalize';
+import {
+	clampStartDateNotAfterToday,
+	isIsoDateAfterLocalToday,
+	normalizeIsoDate,
+	normalizeText,
+	stripLegalSuffixes,
+} from '@/lib/research/profiles/normalize';
 import type { ProfileType } from '@/lib/research/profiles/types';
 
 function fetchLocalHttpText(urlStr: string, timeoutMs = 4000, redirectsLeft = 4): Promise<string | null> {
@@ -430,25 +436,45 @@ export function extractDatesFromProse(
 
 	if (profileType === 'historic_event') {
 		// Prefer full YYYY-MM-DD dates from the lead text before falling back to partial/year tokens in the title.
+		// Never use a sourced start after local calendar today (future effective/deadline dates stay out of startDate).
 		const hayLead = leadSingle.slice(0, 700);
 		const hay = `${entityName || ''} ${hayLead}`;
+
+		// Title version cue: "CNSA 2.0" + "2.0 of 2022" → 2022
+		const verM = String(entityName || '').match(/\b(\d+)\.(\d+)\b/);
+		if (verM) {
+			const verRe = new RegExp(
+				`\\b${verM[1]}\\.${verM[2]}\\s+of\\s+((?:1[6-9]|20)\\d{2})\\b`,
+				'i',
+			);
+			const vm = hayLead.match(verRe);
+			if (vm?.[1]) {
+				const y = clampStartDateNotAfterToday(vm[1]);
+				if (y) return { startDate: y, endDate: null };
+			}
+		}
+
 		const spanM = hayLead.match(new RegExp(`(${DATE_TOKEN_RE})\\s*[–—-]\\s*(${DATE_TOKEN_RE})`, 'i'));
 		if (spanM) {
-			const s = parseDateToken(spanM[1]);
+			const s = clampStartDateNotAfterToday(parseDateToken(spanM[1]));
 			const e = parseDateToken(spanM[2]);
 			if (s && e && e >= s && /^\d{4}-\d{2}-\d{2}$/.test(s)) {
 				return { startDate: s, endDate: e };
 			}
 		}
 		const allMatches = hayLead.match(new RegExp(`\\b(?:${DATE_TOKEN_RE})\\b`, 'gi')) || [];
+		const dayCands: string[] = [];
+		const yearCands: string[] = [];
 		for (const rawTok of allMatches) {
 			const parsed = parseDateToken(rawTok);
-			if (parsed && /^\d{4}-\d{2}-\d{2}$/.test(parsed)) {
-				startDate = parsed;
-				break;
-			}
+			if (!parsed || isIsoDateAfterLocalToday(parsed)) continue;
+			if (/^\d{4}-\d{2}-\d{2}$/.test(parsed)) dayCands.push(parsed);
+			else if (/^\d{4}$/.test(parsed)) yearCands.push(parsed);
 		}
-		if (startDate) {
+		dayCands.sort();
+		yearCands.sort();
+		if (dayCands[0]) {
+			startDate = dayCands[0];
 			if (spanM) {
 				const e = parseDateToken(spanM[2]);
 				if (e && e >= startDate) endDate = e;
@@ -457,15 +483,19 @@ export function extractDatesFromProse(
 		}
 		const spanFallback = hay.match(new RegExp(`(${DATE_TOKEN_RE})\\s*[–—-]\\s*(${DATE_TOKEN_RE})`, 'i'));
 		if (spanFallback) {
-			const s = parseDateToken(spanFallback[1]);
+			const s = clampStartDateNotAfterToday(parseDateToken(spanFallback[1]));
 			const e = parseDateToken(spanFallback[2]);
 			if (s && e && e >= s) {
 				return { startDate: s, endDate: e };
 			}
 		}
+		if (yearCands[0]) {
+			startDate = yearCands[0];
+			return { startDate, endDate };
+		}
 		const singleM = hay.match(new RegExp(`\\b(${DATE_TOKEN_RE})\\b`, 'i'));
 		if (singleM) {
-			startDate = parseDateToken(singleM[1]);
+			startDate = clampStartDateNotAfterToday(parseDateToken(singleM[1]));
 		}
 		return { startDate, endDate };
 	}
@@ -567,9 +597,16 @@ export function inferMissingProfileDatesFromEvidence(input: {
 		input.name,
 	);
 
-	let startDate = existingStart || prose.startDate || null;
+	let startDate =
+		existingStart ||
+		clampStartDateNotAfterToday(prose.startDate) ||
+		null;
 	let endDate = existingEnd || prose.endDate || null;
-	let startDateSource: string | null = existingStart ? 'existing' : prose.startDate ? 'prose' : null;
+	let startDateSource: string | null = existingStart
+		? 'existing'
+		: startDate && prose.startDate
+			? 'prose'
+			: null;
 	let endDateSource: string | null = existingEnd ? 'existing' : prose.endDate ? 'prose' : null;
 
 	const milestoneDates: string[] = [];
@@ -577,7 +614,12 @@ export function inferMissingProfileDatesFromEvidence(input: {
 		const d = parseDateToken(m.date) || normalizeIsoDate(m.date).date;
 		if (!d) continue;
 		milestoneDates.push(d);
-		if (!startDate && FOUNDING_MILESTONE_RE.test(`${m.title} ${m.summary || ''}`)) {
+		if (
+			!startDate &&
+			d &&
+			!isIsoDateAfterLocalToday(d) &&
+			FOUNDING_MILESTONE_RE.test(`${m.title} ${m.summary || ''}`)
+		) {
 			startDate = d;
 			startDateSource = 'milestone_founding';
 		}
@@ -594,7 +636,7 @@ export function inferMissingProfileDatesFromEvidence(input: {
 			const d = parseDateToken(dm[1]!);
 			if (!d) continue;
 			milestoneDates.push(d);
-			if (!startDate && FOUNDING_MILESTONE_RE.test(line)) {
+			if (!startDate && d && !isIsoDateAfterLocalToday(d) && FOUNDING_MILESTONE_RE.test(line)) {
 				startDate = d;
 				startDateSource = 'timeline_founding';
 			}
@@ -850,7 +892,7 @@ export async function resolveEntityStartEndDates(input: {
 		input.profileType,
 		input.name,
 	);
-	let startDate = prose.startDate;
+	let startDate = clampStartDateNotAfterToday(prose.startDate);
 	let endDate = prose.endDate;
 	let qid = input.existingQid ? String(input.existingQid).trim().toUpperCase() : null;
 	let wikiUrl = input.existingWikiUrl || null;

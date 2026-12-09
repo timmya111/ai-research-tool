@@ -122,6 +122,8 @@ function pickVenue(parsed: Venue | null, hint: Venue | null): Venue | null {
  * Resolve a ticker value plus an optional exchange hint (metadata.exchange)
  * to one listing. Returns null when the country or market is missing,
  * or when the value and the hint name different venues.
+ *
+ * Accepts `ARE`, `NYSE:ARE`, and `US:NYSE:ARE` (country:market:symbol).
  */
 export function resolveTickerListing(
 	symbol: string,
@@ -131,18 +133,35 @@ export function resolveTickerListing(
 	if (!raw) return null;
 
 	let parsed: Venue | null = null;
-	const colon = raw.indexOf(':');
-	if (colon > 0 && colon < raw.length - 1) {
-		parsed = venueFromToken(raw.slice(0, colon));
-		raw = raw.slice(colon + 1);
+	const parts = raw.split(':').filter(Boolean);
+	if (parts.length >= 3) {
+		const countryTok = parts[0]!;
+		const marketTok = parts[1]!;
+		const sym = parts.slice(2).join(':');
+		const venue = venueFromToken(marketTok);
+		if (venue && sym) {
+			const country =
+				venue.country ||
+				(/^[A-Z]{2}$/.test(countryTok) ? countryTok : null);
+			if (country) {
+				return { symbol: sym, market: venue.market, country };
+			}
+		}
+		// Fall through if the middle token is not a known market.
+	}
+	if (parts.length === 2) {
+		parsed = venueFromToken(parts[0]!);
+		raw = parts[1]!;
 		if (!raw) return null;
-	} else {
+	} else if (parts.length === 1) {
 		const suffix = raw.match(/\.([A-Z]{1,4})$/);
-		if (suffix && SUFFIXES[suffix[1]]) {
-			parsed = SUFFIXES[suffix[1]];
-			raw = raw.slice(0, -(suffix[1].length + 1));
+		if (suffix && SUFFIXES[suffix[1]!]) {
+			parsed = SUFFIXES[suffix[1]!];
+			raw = raw.slice(0, -(suffix[1]!.length + 1));
 			if (!raw) return null;
 		}
+	} else {
+		return null;
 	}
 
 	const hint = venueFromToken(String(exchangeHint || ''));
@@ -155,6 +174,27 @@ export function resolveTickerListing(
 export function tickerListingKey(listing: TickerListing | null): string {
 	if (!listing) return '';
 	return `${listing.country}:${listing.market}:${listing.symbol}`.toLowerCase();
+}
+
+/**
+ * Preferred stored ticker form when the venue is known: `NYSE:ARE`.
+ * Falls back to the cleaned raw symbol when country/market cannot be resolved.
+ */
+export function canonicalizeTickerIdentifier(
+	symbol: string,
+	exchangeHint?: string | null,
+): string {
+	const listing = resolveTickerListing(symbol, exchangeHint);
+	if (listing) return `${listing.market}:${listing.symbol}`;
+	return String(symbol || '')
+		.trim()
+		.toUpperCase()
+		.replace(/\s+/g, '');
+}
+
+/** True when `value` already encodes exchange/country (not a bare symbol). */
+export function tickerIdentifierIsQualified(value: string): boolean {
+	return String(value || '').includes(':');
 }
 
 export function sameTickerListing(

@@ -524,9 +524,12 @@ function buildWikiCandidateInput(article: ParsedWikiArticle): CandidateIdentityI
 
 	const identifiers: Array<{ scheme: string; value: string }> = [];
 	const traded = article.infobox['traded as']?.text || '';
-	const tickerM = traded.match(/\b(?:NYSE|NASDAQ|AMEX|LSE|TSX|BME)\s*:\s*([A-Z]{1,6})\b/i);
+	const tickerM = traded.match(/\b((?:NYSE|NASDAQ|AMEX|LSE|TSX|BME))\s*:\s*([A-Z]{1,6})\b/i);
 	if (tickerM) {
-		identifiers.push({ scheme: 'ticker', value: tickerM[1].toUpperCase() });
+		identifiers.push({
+			scheme: 'ticker',
+			value: `${tickerM[1]!.toUpperCase()}:${tickerM[2]!.toUpperCase()}`,
+		});
 	}
 
 	const foundedDate = article.infobox.founded?.text
@@ -974,13 +977,13 @@ function applyValidatedWikipediaEnrichment(
 		counts.identifiers += 1;
 
 		const traded = article.infobox['traded as']?.text || '';
-		const tickerM = traded.match(/\b(?:NYSE|NASDAQ|AMEX|LSE|TSX|BME)\s*:\s*([A-Z]{1,6})\b/i);
+		const tickerM = traded.match(/\b((?:NYSE|NASDAQ|AMEX|LSE|TSX|BME))\s*:\s*([A-Z]{1,6})\b/i);
 		if (tickerM) {
 			addIdentifier(
 				{
 					profileId,
 					scheme: 'ticker',
-					value: tickerM[1].toUpperCase(),
+					value: `${tickerM[1]!.toUpperCase()}:${tickerM[2]!.toUpperCase()}`,
 					sourceCorpus: 'wikipedia-local',
 				},
 				tx,

@@ -1204,6 +1204,73 @@ export function normalizeIsoDate(raw?: string | null): {
 	return { date: null, precision: 'unknown' };
 }
 
+/** Default calendar TZ for "today" comparisons (server may run UTC; profiles use local research day). */
+export const PROFILE_CALENDAR_TZ = 'America/Chicago';
+
+/**
+ * Local calendar date as YYYY-MM-DD in the given IANA time zone.
+ * Avoids UTC-midnight flipping the day relative to Central.
+ */
+export function localCalendarDateIso(
+	timeZone: string = PROFILE_CALENDAR_TZ,
+	at: Date = new Date(),
+): string {
+	try {
+		const parts = new Intl.DateTimeFormat('en-US', {
+			timeZone,
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+		}).formatToParts(at);
+		const y = parts.find((p) => p.type === 'year')?.value;
+		const m = parts.find((p) => p.type === 'month')?.value;
+		const d = parts.find((p) => p.type === 'day')?.value;
+		if (y && m && d) return `${y}-${m}-${d}`;
+	} catch {
+		/* fall through */
+	}
+	const y = at.getFullYear();
+	const m = String(at.getMonth() + 1).padStart(2, '0');
+	const d = String(at.getDate()).padStart(2, '0');
+	return `${y}-${m}-${d}`;
+}
+
+/**
+ * True when the ISO-ish date is strictly after the local calendar today.
+ * Year-only `2027` is after today in 2026; year-only `2026` is not (year still in progress).
+ * Month-only `2026-12` is not after today on 2026-12-09; `2027-01` is.
+ */
+export function isIsoDateAfterLocalToday(
+	raw: string | null | undefined,
+	timeZone: string = PROFILE_CALENDAR_TZ,
+	at: Date = new Date(),
+): boolean {
+	const { date, precision } = normalizeIsoDate(raw);
+	if (!date) return false;
+	const today = localCalendarDateIso(timeZone, at);
+	if (precision === 'year') {
+		return Number(date) > Number(today.slice(0, 4));
+	}
+	if (precision === 'month') {
+		return date > today.slice(0, 7);
+	}
+	return date > today;
+}
+
+/**
+ * Keep a sourced startDate only when it is not ahead of local today; otherwise null.
+ */
+export function clampStartDateNotAfterToday(
+	raw: string | null | undefined,
+	timeZone: string = PROFILE_CALENDAR_TZ,
+	at: Date = new Date(),
+): string | null {
+	const { date } = normalizeIsoDate(raw);
+	if (!date) return null;
+	if (isIsoDateAfterLocalToday(date, timeZone, at)) return null;
+	return date;
+}
+
 /**
  * Convert an ISO-ish date (YYYY-MM-DD / YYYY-MM / YYYY) to epoch days for gap math.
  */

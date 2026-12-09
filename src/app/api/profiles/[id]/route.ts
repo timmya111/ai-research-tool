@@ -5,9 +5,9 @@ import {
 	shouldScheduleAutoResearch,
 } from '@/lib/research/profiles/autoResearchPipeline';
 import { extractDatesFromProse } from '@/lib/research/profiles/dateResolver';
+import { clampStartDateNotAfterToday } from '@/lib/research/profiles/normalize';
 import {
 	bdSecNumberForMetadata,
-	extractFinraScopeFactsFromText,
 	extractRegulatoryIdsFromText,
 } from '@/lib/research/profiles/extractRegulatoryIds';
 import {
@@ -19,7 +19,6 @@ import {
 	deleteLocation,
 	deleteProfile,
 	findExistingProfileDuplicate,
-	findSameKindFinraCrdHolder,
 	getProfile,
 	getProfileDetail,
 	recordDuplicateAlignmentCandidates,
@@ -174,40 +173,13 @@ export async function PATCH(request: Request, context: Ctx) {
 			}
 		}
 
-		// SEC File numbers + FINRA scope chips from dossier prose when visualizer sync is empty
-		// (historic CRDs like Reynolds Securities #712 state TERMINATED + 8-##### in the lead).
-		const prevMeta = existingBeforeUpdate.metadata || {};
+		// SEC File numbers live in metadata (bdSecNumber / iaSecNumber); merge before save.
 		if (extractedIds) {
-			if (extractedIds.bdSecFiles[0] && metadataPatch.bdSecNumber == null && !prevMeta.bdSecNumber) {
+			if (extractedIds.bdSecFiles[0] && metadataPatch.bdSecNumber == null) {
 				metadataPatch.bdSecNumber = bdSecNumberForMetadata(extractedIds.bdSecFiles[0]);
 			}
-			if (extractedIds.iaSecFiles[0] && metadataPatch.iaSecNumber == null && !prevMeta.iaSecNumber) {
+			if (extractedIds.iaSecFiles[0] && metadataPatch.iaSecNumber == null) {
 				metadataPatch.iaSecNumber = extractedIds.iaSecFiles[0];
-			}
-		}
-		if (summaryForExtract) {
-			const scopeFacts = extractFinraScopeFactsFromText(summaryForExtract);
-			if (scopeFacts.bcScope && metadataPatch.finraBcScope == null && !prevMeta.finraBcScope) {
-				metadataPatch.finraBcScope = scopeFacts.bcScope;
-			}
-			if (scopeFacts.iaScope && metadataPatch.finraIaScope == null && !prevMeta.finraIaScope) {
-				metadataPatch.finraIaScope = scopeFacts.iaScope;
-			}
-			if (scopeFacts.firmStatus && metadataPatch.finraFirmStatus == null && !prevMeta.finraFirmStatus) {
-				metadataPatch.finraFirmStatus = scopeFacts.firmStatus;
-			}
-			if (scopeFacts.firmType && metadataPatch.finraFirmType == null && !prevMeta.finraFirmType) {
-				metadataPatch.finraFirmType = scopeFacts.firmType;
-			}
-			if (scopeFacts.formedState && metadataPatch.finraFormedState == null && !prevMeta.finraFormedState) {
-				metadataPatch.finraFormedState = scopeFacts.formedState;
-			}
-			if (
-				(scopeFacts.bcScope || extractedIds?.bdSecFiles[0]) &&
-				metadataPatch.hasFinraData == null &&
-				prevMeta.hasFinraData == null
-			) {
-				metadataPatch.hasFinraData = true;
 			}
 		}
 		const hasMetadataPatchFinal = Object.keys(metadataPatch).length > 0;
@@ -225,9 +197,7 @@ export async function PATCH(request: Request, context: Ctx) {
 			return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 		}
 
-		// Auto-extract labeled EIN / CIK / CRD / SEC File from updated summary prose → identifiers.
-		// Never merge this profile away when prose mentions another firm's CRD/CIK (e.g. LPL
-		// Employee Services summarizing Allen CRD 25) — that made Apply delete the card.
+		// Auto-extract labeled EIN / CIK / CRD / SEC File from updated summary prose → identifiers
 		if (extractedIds) {
 			for (const ein of extractedIds.eins) {
 				addIdentifier({
@@ -238,16 +208,6 @@ export async function PATCH(request: Request, context: Ctx) {
 				});
 			}
 			for (const cik of extractedIds.ciks) {
-				const cikDup = findExistingProfileDuplicate({
-					name: updated.name,
-					profileType: updated.profileType,
-					identifiers: [{ scheme: 'sec_cik', value: cik }],
-					excludeProfileId: updated.id,
-				});
-				if (cikDup?.matchReason?.includes('sec_cik')) {
-					// Parent/issuer CIK mentioned in prose — do not steal another card's sec_cik.
-					continue;
-				}
 				addIdentifier({
 					profileId: updated.id,
 					scheme: 'sec_cik',
@@ -256,13 +216,6 @@ export async function PATCH(request: Request, context: Ctx) {
 				});
 			}
 			for (const crd of extractedIds.crds) {
-				const holder = findSameKindFinraCrdHolder(crd, updated.profileType, {
-					excludeProfileId: updated.id,
-				});
-				if (holder?.id) {
-					// Affiliated CRD in prose — keep both profiles; do not mergeProfiles.
-					continue;
-				}
 				addIdentifier({
 					profileId: updated.id,
 					scheme: 'finra_crd',
@@ -483,21 +436,8 @@ export async function PATCH(request: Request, context: Ctx) {
 			touchProfilesForUserAction([updated.id]);
 			updated = getProfile(updated.id) || updated;
 		}
-		// Org duplicate scan does multi-LIKE sweeps over ~1M profiles (~20s+). Only run when
-		// identity fields change — Apply's final userTouch / summary / location patches were
-		// hanging remote clients long enough to look like a crash.
-		const identityChanged =
-			body.name != null ||
-			body.profileType != null ||
-			body.addAlias != null ||
-			body.updateAlias != null ||
-			body.replaceOtherNames != null ||
-			body.deleteAlias != null ||
-			body.addIdentifier != null ||
-			body.deleteIdentifier != null;
-		if (identityChanged) {
-			recordDuplicateAlignmentCandidates(updated.id);
-		}
+		// Immediately refresh duplicate candidates in /profiles/alignments after profile updates.
+		recordDuplicateAlignmentCandidates(updated.id);
 
 		/** Sync Overview ## Timeline dated bullets → Timeline tab (+ linked historic_event mirrors). */
 		const syncFlag = body.syncTimelineFromSummary;
@@ -553,7 +493,8 @@ export async function PATCH(request: Request, context: Ctx) {
 						summary: formatted.summary,
 					};
 					if (!updated.startDate && formatted.inferredStartDate) {
-						patchFields.startDate = formatted.inferredStartDate;
+						const clamped = clampStartDateNotAfterToday(formatted.inferredStartDate);
+						if (clamped) patchFields.startDate = clamped;
 					}
 					const rewritten = updateProfileFields(updated.id, patchFields);
 					if (rewritten) {
