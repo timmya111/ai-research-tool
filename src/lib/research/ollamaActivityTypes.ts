@@ -15,25 +15,21 @@ export type OllamaLoadedModel = {
 	name: string;
 	parameterSize: string | null;
 	quantization: string | null;
-	/** Weights currently in GPU VRAM (0 if the runner is on CPU). */
 	sizeVramGb: number | null;
-	/** Weights in system RAM (Ollama size minus size_vram). */
-	sizeSystemGb: number | null;
 	contextLength: number | null;
 	expiresAt: string | null;
 };
 
-export type OllamaGpuDeviceStatus = {
-	name: string | null;
-	totalGb: number | null;
-	usedGb: number | null;
-	freeGb: number | null;
-	utilPercent: number | null;
-};
-
-export type OllamaGpuStatus = OllamaGpuDeviceStatus & {
-	/** Per-device breakdown when Ollama can see more than one GPU (totals are summed). */
-	devices?: OllamaGpuDeviceStatus[];
+/** Host NVIDIA adapter inventory for the Ollama status strip. */
+export type OllamaGpuInfo = {
+	name: string;
+	uuid: string | null;
+	busId: string | null;
+	/** Total framebuffer VRAM in GiB (nvidia-smi MiB / 1024), or catalog estimate. */
+	totalVramGb: number | null;
+	usedVramGb: number | null;
+	/** False when nvidia-smi cannot open the device (driver error) but the card is still present. */
+	queryOk: boolean;
 };
 
 export type OllamaBackgroundWorkerStatus = {
@@ -57,15 +53,13 @@ export type OllamaActivitySnapshot = {
 	reachable: boolean;
 	activeWork: boolean;
 	loadedModels: OllamaLoadedModel[];
-	gpu: OllamaGpuStatus | null;
-	/** Models the running daemon reported from GET /api/tags. */
-	installedCount: number;
-	/** Manifests on disk (user ~/.ollama and/or the systemd ollama home). */
-	diskInstalledCount: number;
-	tagsError: string | null;
-	defaultModel: string | null;
-	version: string | null;
 	inAppTasks: OllamaActivityTask[];
 	workers: OllamaBackgroundWorkerStatus[];
+	/** Discrete NVIDIA GPUs visible to the host (incl. ones nvidia-smi cannot query). */
+	gpus: OllamaGpuInfo[];
+	/** Sum of per-GPU totalVramGb when known. */
+	totalVramGb: number | null;
+	/** Sum of per-GPU usedVramGb when known (partial if some GPUs failed query). */
+	usedVramGb: number | null;
 	checkedAt: string;
 };

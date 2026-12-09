@@ -145,8 +145,15 @@ export async function POST(request: Request) {
 				const withoutHonorific = name
 					.replace(/^(?:mr|mrs|ms|miss|dr|prof|judge|justice|chief\s+justice|associate\s+justice|sen|rep|gov|gen|lt\s*gen|maj\s*gen|brig\s*gen|col|lt\s*col|maj|capt|lt|sgt|rev|hon|sir|lord|lady)\.?\s+/i, '')
 					.trim();
-				const tokens = withoutHonorific.split(/\s+/).filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
-				if (tokens.length < 2) {
+				// Count initials ("T.", "R.") as name tokens so "T. R. Roane" is a valid full name.
+				// Still require at least one substantial (≥2 letter) token so "T. R." alone fails.
+				const tokens = withoutHonorific.split(/\s+/).filter((t) => {
+					const letters = t.replace(/[^a-z]/gi, '');
+					if (letters.length >= 2) return true;
+					return /^[A-Za-z]\.?$/.test(t);
+				});
+				const hasSubstantial = tokens.some((t) => t.replace(/[^a-z]/gi, '').length >= 2);
+				if (tokens.length < 2 || !hasSubstantial) {
 					return NextResponse.json(
 						{
 							ok: false,

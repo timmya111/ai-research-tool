@@ -19,6 +19,7 @@ import {
 	deleteLocation,
 	deleteProfile,
 	findExistingProfileDuplicate,
+	findSameKindFinraCrdHolder,
 	getProfile,
 	getProfileDetail,
 	recordDuplicateAlignmentCandidates,
@@ -224,7 +225,9 @@ export async function PATCH(request: Request, context: Ctx) {
 			return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 		}
 
-		// Auto-extract labeled EIN / CIK / CRD / SEC File from updated summary prose → identifiers
+		// Auto-extract labeled EIN / CIK / CRD / SEC File from updated summary prose → identifiers.
+		// Never merge this profile away when prose mentions another firm's CRD/CIK (e.g. LPL
+		// Employee Services summarizing Allen CRD 25) — that made Apply delete the card.
 		if (extractedIds) {
 			for (const ein of extractedIds.eins) {
 				addIdentifier({
@@ -235,6 +238,16 @@ export async function PATCH(request: Request, context: Ctx) {
 				});
 			}
 			for (const cik of extractedIds.ciks) {
+				const cikDup = findExistingProfileDuplicate({
+					name: updated.name,
+					profileType: updated.profileType,
+					identifiers: [{ scheme: 'sec_cik', value: cik }],
+					excludeProfileId: updated.id,
+				});
+				if (cikDup?.matchReason?.includes('sec_cik')) {
+					// Parent/issuer CIK mentioned in prose — do not steal another card's sec_cik.
+					continue;
+				}
 				addIdentifier({
 					profileId: updated.id,
 					scheme: 'sec_cik',
@@ -243,6 +256,13 @@ export async function PATCH(request: Request, context: Ctx) {
 				});
 			}
 			for (const crd of extractedIds.crds) {
+				const holder = findSameKindFinraCrdHolder(crd, updated.profileType, {
+					excludeProfileId: updated.id,
+				});
+				if (holder?.id) {
+					// Affiliated CRD in prose — keep both profiles; do not mergeProfiles.
+					continue;
+				}
 				addIdentifier({
 					profileId: updated.id,
 					scheme: 'finra_crd',

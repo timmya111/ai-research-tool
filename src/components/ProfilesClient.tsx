@@ -12,11 +12,6 @@ import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresSha
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
 import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN } from '@/lib/research/uiTheme';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
-import {
-	bdSecNumberForMetadata,
-	extractFinraScopeFactsFromText,
-	extractRegulatoryIdsFromText,
-} from '@/lib/research/profiles/extractRegulatoryIds';
 import { detectFirmActiveFinraScope, detectFirmActiveTicker, detectFirmLiveSourceUrl, detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
 import { formatTickerListing } from '@/lib/research/profiles/tickerListing';
@@ -113,8 +108,8 @@ const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: str
 		group: 'actor',
 	},
 	historic_event: {
-		label: 'Event',
-		plural: 'Events',
+		label: 'Historic Event',
+		plural: 'Historic Events',
 		badge: 'p-type-badge--historic_event',
 		group: 'narrative',
 	},
@@ -140,138 +135,19 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
 	const s = String(raw || '')
 		.replace(/\*\*|__|\*|`/g, '')
 		.trim();
-	if (!s) return null;
-	// Exact "lat, lon" decimal pair
 	const dec = s.match(/^([+-]?\d{1,2}\.\d{2,})\s*,\s*([+-]?\d{1,3}\.\d{2,})$/);
 	if (dec) {
 		const lat = Number(dec[1]);
 		const lon = Number(dec[2]);
 		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
 	}
-	// Exact "30.65°N, 114.27°E"
 	const hemi = s.match(/^(\d{1,2}\.\d{2,})\s*°?\s*([NS])\s*,\s*(\d{1,3}\.\d{2,})\s*°?\s*([EW])$/i);
 	if (hemi) {
 		const lat = Number(hemi[1]) * (hemi[2].toUpperCase() === 'S' ? -1 : 1);
 		const lon = Number(hemi[3]) * (hemi[4].toUpperCase() === 'W' ? -1 : 1);
 		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
 	}
-	// Embedded in longer text, e.g. "… China (~30.653°N, 114.277°E)" or "30.653 N, 114.277 E"
-	const embeddedHemi = s.match(/([~≈]?\s*)(\d{1,2}\.\d{2,})\s*°?\s*([NS])\s*,\s*(\d{1,3}\.\d{2,})\s*°?\s*([EW])/i);
-	if (embeddedHemi) {
-		const lat = Number(embeddedHemi[2]) * (embeddedHemi[3].toUpperCase() === 'S' ? -1 : 1);
-		const lon = Number(embeddedHemi[4]) * (embeddedHemi[5].toUpperCase() === 'W' ? -1 : 1);
-		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
-	}
-	const embeddedDec = s.match(/([+-]?\d{1,2}\.\d{2,})\s*,\s*([+-]?\d{1,3}\.\d{2,})/);
-	if (embeddedDec) {
-		const lat = Number(embeddedDec[1]);
-		const lon = Number(embeddedDec[2]);
-		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
-	}
 	return null;
-}
-
-/** Strip markdown/noise and optional trailing parenthetical coords for address matching. */
-function normalizeGoogleMapsLinkLabel(md: string): string {
-	return String(md || '')
-		.replace(/\[Open in Google Maps\]/gi, '[Map ↗]')
-		.replace(/>\s*Open in Google Maps\s*</gi, '>Map ↗<');
-}
-
-function stripMarkdownInline(raw: string): string {
-	return String(raw || '')
-		.replace(/\*\*|__|\*|`/g, '')
-		.replace(/\s+/g, ' ')
-		.trim();
-}
-
-/**
- * From overview table/grid cell text, recover a Maps target when the cell holds a
- * full street address and/or coordinates (including combined "Address & Coordinates" rows).
- */
-function mapsTargetFromRichLocationText(raw: string): { address?: string; lat?: number; lon?: number } | null {
-	const cleaned = stripMarkdownInline(raw);
-	if (!cleaned) return null;
-	const coords = parseCoordinatePairText(cleaned);
-	const addressCandidate = cleaned
-		.replace(/\(\s*[~≈]?\s*\d{1,2}\.\d{2,}\s*°?\s*[NS]\s*,\s*\d{1,3}\.\d{2,}\s*°?\s*[EW]\s*\)/gi, ' ')
-		.replace(/\(\s*[+-]?\d{1,2}\.\d{2,}\s*,\s*[+-]?\d{1,3}\.\d{2,}\s*\)/g, ' ')
-		.replace(/\s+/g, ' ')
-		.trim()
-		.replace(/[,;]+$/g, '');
-	const address = isFullStreetAddress(addressCandidate) ? addressCandidate : isFullStreetAddress(cleaned) ? cleaned : null;
-	if (!address && !coords) return null;
-	return {
-		...(address ? { address } : {}),
-		...(coords ? { lat: coords.lat, lon: coords.lon } : {}),
-	};
-}
-
-/**
- * Labels that should show a separate Map control beside the value.
- * Excludes notes/corrections that merely mention an address.
- */
-function isLocationMapLabel(label: string | null | undefined): boolean {
-	const s = stripMarkdownInline(String(label || ''));
-	if (!s) return false;
-	if (/\b(note|notes|correction|corrections|errata|warning|disclaimer|remove|removed|belongs to|do not use)\b/i.test(s)) {
-		return false;
-	}
-	return /\b(address|addresses|coordinates?|location|locations|headquarters|\bhq\b|campus|campuses|site|facility|street|map)\b/i.test(s);
-}
-
-/** True when the cell already has an inline Map link (avoid a second Map ↗ tag). */
-function textAlreadyHasInlineMapLink(raw: string): boolean {
-	const s = String(raw || '');
-	if (/\[\s*Map\s*↗?\s*\]\s*\(/i.test(s)) return true;
-	if (/Map\s*↗/i.test(s)) return true;
-	if (/https?:\/\/(?:www\.)?google\.com\/maps/i.test(s)) return true;
-	if (/maps\.google\./i.test(s)) return true;
-	return false;
-}
-
-/**
- * Render overview location text as normal copy, with Map ↗ as a separate control
- * only when the value does not already include an inline Map link/tag.
- */
-function renderLocationMapsLinkedText(opts: {
-	text: string;
-	name?: string | null;
-	className?: string;
-	inlineMarkdown?: boolean;
-	/** When false, never attach a Map control (caller already decided). */
-	showMap?: boolean;
-}): ReactNode {
-	const body = opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
-	if (opts.showMap === false) return body;
-
-	// Cell already ends with "— Map ↗" / markdown map link: keep that, skip the extra tag.
-	if (textAlreadyHasInlineMapLink(opts.text)) return body;
-
-	const target = mapsTargetFromRichLocationText(opts.text);
-	if (!target) return body;
-
-	const mapsOpts = {
-		name: opts.name || null,
-		address: target.address || null,
-		lat: target.lat ?? null,
-		lon: target.lon ?? null,
-	};
-	const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
-	if (!mapsUrl) return body;
-
-	return (
-		<span className='overview-summary-panel__loc-with-map'>
-			<span className='overview-summary-panel__loc-text'>{body}</span>{' '}
-			<GoogleMapsLink
-				opts={mapsOpts}
-				href={mapsUrl}
-				title={`Map: ${target.address || `${target.lat}, ${target.lon}`}`}
-				className={opts.className || 'overview-summary-panel__maps-link overview-summary-panel__maps-link--separate'}>
-				<span className='overview-summary-panel__maps-pill'>Map ↗</span>
-			</GoogleMapsLink>
-		</span>
-	);
 }
 
 /** Default Maps zoom (lower = more zoomed out). Regional view; street-level is ~15. */
@@ -347,18 +223,26 @@ type GoogleMapsLaunchOpts = {
 const GOOGLE_MAPS_LAUNCH_SPINNER_MS = 2800;
 
 /**
- * Open same-origin `/maps-popup` in a named window (reusable across clicks).
- * Direct google.com popups break reuse via Cross-Origin-Opener-Policy; the shell
- * embeds OpenStreetMap and links out to full Google Maps.
+ * Open the installed Google Maps Chrome app (desktop entry app-id mnhk…) via local API.
+ * Falls back to the documented Maps search URL in a browser popup if the API fails.
  */
 async function openGoogleMapsApp(opts: GoogleMapsLaunchOpts): Promise<void> {
 	const query = buildGoogleMapsSearchQuery(opts);
-	if (!query) return;
-	openAppPopup(`/maps-popup?q=${encodeURIComponent(query)}`, 'google-maps-popup', {
-		width: 1100,
-		height: 800,
-		scrollbars: true,
-	});
+	const mapsUrl = buildGoogleMapsSearchUrl(opts);
+	if (!query || !mapsUrl) return;
+
+	try {
+		const res = await fetch('/api/maps/open', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ query, url: mapsUrl }),
+		});
+		const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+		if (res.ok && data?.ok) return;
+	} catch {
+		/* fall through */
+	}
+	openAppPopup(mapsUrl, 'google-maps-popup', { width: 1100, height: 800, scrollbars: true });
 }
 
 function GoogleMapsLink({ opts, href, title, className, children }: { opts: GoogleMapsLaunchOpts; href: string; title?: string; className?: string; children: ReactNode }) {
@@ -377,7 +261,7 @@ function GoogleMapsLink({ opts, href, title, className, children }: { opts: Goog
 			href={href}
 			target='_blank'
 			rel='noopener noreferrer'
-			title={launching ? 'Opening Map…' : title}
+			title={launching ? 'Opening Google Maps…' : title}
 			aria-busy={launching}
 			aria-disabled={launching || undefined}
 			onClick={(event) => {
@@ -446,33 +330,6 @@ function firmHasActiveFinraScope(p: Pick<Profile, 'metadata' | 'hasActiveFinraSc
 /** True when the firm/person card carries a FINRA CRD (metadata or identifier). */
 function firmOrPersonHasFinraCrd(metadata: Record<string, unknown> | null | undefined, identifiers?: Array<{ scheme: string; value: string }> | null): boolean {
 	return Boolean(resolveProfileFinraCrd('firm', metadata, identifiers));
-}
-
-/**
- * SEC IA file (801-/802-) or BD file (8-) on metadata / identifiers.
- * IA SEC File always implies a CRD in the IARD/BrokerCheck universe — treat as
- * FINRA/SEC chrome even before finra_crd is stamped.
- */
-function firmOrPersonHasSecFileEvidence(
-	metadata: Record<string, unknown> | null | undefined,
-	identifiers?: Array<{ scheme: string; value: string }> | null,
-): boolean {
-	if (resolveIaSecNumber(metadata || {}, identifiers)) return true;
-	if (resolveBdSecNumber(metadata || {}, identifiers)) return true;
-	for (const id of identifiers || []) {
-		const scheme = String(id.scheme || '').toLowerCase();
-		const value = String(id.value || '').trim();
-		if (scheme === 'source_id' && /^sec:(?:8|80[12])-\d{3,8}$/i.test(value)) return true;
-	}
-	return false;
-}
-
-/** CRD and/or SEC BD/IA file — enough to show CRD header tags + mint Firm badge. */
-function firmOrPersonHasFinraOrSecEvidence(
-	metadata: Record<string, unknown> | null | undefined,
-	identifiers?: Array<{ scheme: string; value: string }> | null,
-): boolean {
-	return firmOrPersonHasFinraCrd(metadata, identifiers) || firmOrPersonHasSecFileEvidence(metadata, identifiers);
 }
 
 /**
@@ -587,10 +444,9 @@ function isCurrentPersonOrFirm(
 		if (profileHasStartDate(p) || firmHasLiveSourceUrl(p, identifiers) || firmHasActiveFinraScope(p) || firmHasActiveTicker(p, identifiers) || firmHasRecentActivity(p)) {
 			return true;
 		}
-		// FINRA/SEC CRD (or IA/BD SEC file) firms get the same mint Firm badge as Truist
-		// even before scope metadata is synced — unless BrokerCheck/IA scopes say inactive.
-		// IA SEC File always implies a CRD in IARD; do not wait for finra_crd to stamp.
-		return firmOrPersonHasFinraOrSecEvidence(p.metadata, identifiers) && !firmLooksFinraInactive(p);
+		// FINRA/SEC CRD firms get the same mint Firm badge as Truist even before
+		// scope metadata is synced — unless BrokerCheck/IA scopes (or status) say inactive.
+		return firmOrPersonHasFinraCrd(p.metadata, identifiers) && !firmLooksFinraInactive(p);
 	}
 	if (ORG_TYPES_DEFAULT_CURRENT.has(p.profileType)) {
 		return !orgHasClosedClues(p);
@@ -642,36 +498,8 @@ const LEFT_PANEL_TOP_CONTROLS = 'p-left-controls';
 const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'structure', 'person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
 const HISTORY_FILTER = 'history';
-const BOOKMARKS_FILTER = 'bookmarks';
 const HISTORY_STORAGE_KEY = 'profiles.viewHistory.v1';
 const HISTORY_LIMIT = 10_000;
-
-function BookmarkIcon({ filled }: { filled: boolean }) {
-	return (
-		<svg
-			xmlns='http://www.w3.org/2000/svg'
-			viewBox='0 0 24 24'
-			width='16'
-			height='16'
-			aria-hidden='true'
-			focusable='false'
-			className='p-bookmark-icon'>
-			{filled ?
-				<path
-					fill='currentColor'
-					d='M6 2.75A1.75 1.75 0 0 1 7.75 1h8.5A1.75 1.75 0 0 1 18 2.75v18.1a.75.75 0 0 1-1.175.62L12 17.98l-4.825 3.49A.75.75 0 0 1 6 20.85V2.75Z'
-				/>
-			:	<path
-					fill='none'
-					stroke='currentColor'
-					strokeWidth='1.75'
-					strokeLinejoin='round'
-					d='M7.75 2.5h8.5c.69 0 1.25.56 1.25 1.25v16.35l-5.075-3.67a.75.75 0 0 0-.85 0L6.5 20.1V3.75c0-.69.56-1.25 1.25-1.25Z'
-				/>
-			}
-		</svg>
-	);
-}
 
 type ViewHistoryEntry = {
 	id: string;
@@ -1384,159 +1212,32 @@ function firmFinraStatusChipLabel(bcScope: string, firmStatus: unknown): string 
 
 type FinraCrdHeaderTag =
 	| { kind: 'entity' | 'crd' | 'role'; label: string; title?: string; className: string }
-	| { kind: 'scope'; label: string; inactive: boolean; title?: string; className: string }
-	| { kind: 'fact'; label: string; value: string; title?: string; className: string };
-
-type FinraCrdHeaderEmployment = Pick<
-	PersonEmploymentEntry,
-	'orgName' | 'orgCategory' | 'firmCrd' | 'secNumber' | 'iaOnly' | 'firmFinraScope' | 'role' | 'isCurrent' | 'endDate' | 'location' | 'evidenceNote'
->;
-
-/** Prefer current firm employment when CRD metadata is a sparse FINRA/SEC merge. */
-function pickCurrentFinraEmployment(employment: FinraCrdHeaderEmployment[] | null | undefined): FinraCrdHeaderEmployment | null {
-	const rows = (employment || []).filter((e) => e.orgCategory === 'firm' || Boolean(e.firmCrd) || Boolean(e.firmFinraScope));
-	if (rows.length === 0) return null;
-	const explicit = rows.filter((e) => e.isCurrent === true);
-	if (explicit.length > 0) return explicit[0];
-	const open = rows.filter((e) => e.isCurrent !== false && !e.endDate);
-	return open[0] || rows[0] || null;
-}
-
-function evidenceSuggestsCurrentRegistration(note: string | null | undefined): boolean {
-	const n = String(note || '').toLowerCase();
-	if (!n) return false;
-	if (/\bstatus\s*=\s*(?:current|active)\b/.test(n)) return true;
-	if (/\b(?:currently registered|registration status:\s*active)\b/.test(n)) return true;
-	return false;
-}
-
-function resolveBdSecNumber(meta: Record<string, unknown>, identifiers?: Array<{ scheme: string; value: string }> | null): string {
-	const fromMeta = String(meta.bdSecNumber || meta.secBdNumber || meta.brokerDealerSecNumber || '').trim();
-	if (fromMeta) return fromMeta.replace(/^8-/, '');
-	for (const id of identifiers || []) {
-		const scheme = String(id.scheme || '').toLowerCase();
-		if (scheme === 'sec_bd' || scheme === 'sec_bd_number' || scheme === 'bd_sec_number') {
-			return String(id.value || '').trim().replace(/^8-/, '');
-		}
-	}
-	return '';
-}
-
-function resolveIaSecNumber(meta: Record<string, unknown>, identifiers?: Array<{ scheme: string; value: string }> | null): string {
-	const normalizeIa = (raw: string): string => {
-		const t = String(raw || '').trim();
-		if (!t) return '';
-		const m = t.match(/^(80[12])-(\d{3,8})$/i);
-		if (m) return `${m[1]}-${m[2]}`;
-		if (/^\d{3,8}$/.test(t)) return `801-${t}`;
-		return t;
-	};
-	const fromMeta = normalizeIa(String(meta.iaSecNumber || meta.secIaNumber || '').trim());
-	if (fromMeta) return fromMeta;
-	for (const id of identifiers || []) {
-		const scheme = String(id.scheme || '').toLowerCase();
-		const value = String(id.value || '').trim();
-		if (scheme === 'sec_ia' || scheme === 'sec_ia_number' || scheme === 'ia_sec_number') {
-			const n = normalizeIa(value);
-			if (n) return n;
-		}
-		if (scheme === 'source_id') {
-			const m = value.match(/^sec:(80[12]-\d{3,8})$/i);
-			if (m) return normalizeIa(m[1]);
-		}
-	}
-	return '';
-}
+	| { kind: 'scope'; label: string; inactive: boolean; className: string }
+	| { kind: 'fact'; label: string; value: string; className: string };
 
 /**
- * Visualizer-style header tags for firm/person CRDs / SEC IA·BD files.
- * Always prefer structured FINRA/SEC metadata; when merges leave scopes empty, fall back to
- * current employment (branch / firm scope / SEC file nos) so stub CRDs are not a bare "FINRA".
- * IA SEC File (801-/802-) alone is enough — those firms always have a CRD in IARD even when
- * finra_crd is not stamped yet.
+ * Visualizer-style header tags for firm/person CRDs: CRD + FINRA:/SEC: scopes
+ * (standalone FINRA/SEC presence chips, FIRM/INDIVIDUAL entity chips, and firm
+ * B/IA role chips omitted), plus District/Type/State/Size facts for firms.
+ * Type badge above the name already says Person/Firm.
  */
-function buildFinraCrdHeaderTags(opts: {
-	profileType: ProfileType;
-	/** Digits-only CRD when known; omit / empty still emits SEC IA / BD / role chips. */
-	crd?: string | null;
-	metadata: Record<string, unknown> | null | undefined;
-	employment?: FinraCrdHeaderEmployment[] | null;
-	identifiers?: Array<{ scheme: string; value: string }> | null;
-	/** Optional overview prose — fills missing scope/SEC chips for historic CRDs with no visualizer hit. */
-	summary?: string | null;
-}): FinraCrdHeaderTag[] {
+function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; metadata: Record<string, unknown> | null | undefined }): FinraCrdHeaderTag[] {
 	const meta = opts.metadata || {};
-	const currentEmp = opts.profileType === 'person' ? pickCurrentFinraEmployment(opts.employment) : null;
-	const summaryFacts =
-		opts.summary && (!meta.finraBcScope || !meta.bdSecNumber || !meta.finraFirmStatus)
-			? extractFinraScopeFactsFromText(opts.summary)
-			: null;
-	const needSummaryIds =
-		Boolean(opts.summary) &&
-		(!resolveBdSecNumber(meta, opts.identifiers) || !resolveIaSecNumber(meta, opts.identifiers));
-	const summaryIds = needSummaryIds && opts.summary ? extractRegulatoryIdsFromText(opts.summary) : null;
-
-	let bcScope = formatFinraScopeLabel(meta.finraBcScope) || formatFinraScopeLabel(summaryFacts?.bcScope);
-	let iaScope = formatFinraScopeLabel(meta.finraIaScope) || formatFinraScopeLabel(summaryFacts?.iaScope);
-	const firmStatusFromSummary = summaryFacts?.firmStatus || null;
-
-	// Person employment.secNumber is usually the *firm* BD/IA file — keep it as firm context, not a personal SEC chip.
-	const iaSecNumber =
-		resolveIaSecNumber(meta, opts.identifiers) ||
-		(summaryIds?.iaSecFiles[0] ? String(summaryIds.iaSecFiles[0]).trim() : '');
-	// When BrokerCheck is NOT IN SCOPE, ignore BD file nos scraped from sister-entity prose in the dossier.
-	const bcIsNotInScope = formatFinraScopeLabel(meta.finraBcScope) === 'NOT IN SCOPE';
-	const bdSecNumber =
-		resolveBdSecNumber(meta, opts.identifiers) ||
-		(!bcIsNotInScope && summaryIds?.bdSecFiles[0] ? bdSecNumberForMetadata(summaryIds.bdSecFiles[0]) : '');
-	const empFirmSecNumber = currentEmp?.secNumber
-		? String(currentEmp.secNumber)
-				.trim()
-				.replace(/^8-/, '')
-				.replace(/^80[12]-/i, '')
-		: '';
-	const effectiveBdSec = bdSecNumber;
-	const crdDigits = String(opts.crd || '').trim();
-	const hasCrd = /^\d{1,10}$/.test(crdDigits);
-
-	// Sparse person CRD merges often keep employment rows but not finraBcScope/finraIaScope.
-	// Never copy an inactive *firm* BrokerCheck scope onto a currently-registered person —
-	// that path is often SEC-active (e.g. Phillip D. Pidgeon @ Peak Securities CRD 107907).
-	if (opts.profileType === 'person' && !bcScope && !(iaScope && iaScope !== 'NOT IN SCOPE') && currentEmp) {
-		const personCurrent =
-			currentEmp.isCurrent === true || evidenceSuggestsCurrentRegistration(currentEmp.evidenceNote);
-		const firmScope = formatFinraScopeLabel(currentEmp.firmFinraScope);
-		const firmInactive = Boolean(firmScope && scopeLooksInactive(firmScope));
-		const secEvidence =
-			Boolean(empFirmSecNumber) || currentEmp.iaOnly === true || meta.hasSecData === true || Boolean(iaSecNumber);
-
-		if (personCurrent && firmInactive && secEvidence) {
-			iaScope = 'ACTIVE';
-		} else if (personCurrent && firmScope && !firmInactive) {
-			bcScope = firmScope;
-		} else if (personCurrent) {
-			bcScope = 'ACTIVE';
-		} else if (firmScope) {
-			bcScope = firmScope;
-		}
-	}
+	const bcScope = formatFinraScopeLabel(meta.finraBcScope);
+	const iaScope = formatFinraScopeLabel(meta.finraIaScope);
 
 	const tags: FinraCrdHeaderTag[] = [];
-	if (hasCrd) {
-		tags.push({
-			kind: 'crd',
-			label: `CRD #${crdDigits}`,
-			className: 'p-crd-tag p-crd-tag--sky',
-		});
-	}
+	// FIRM / INDIVIDUAL entity chips omitted — type badge above the name already says Person/Firm.
+	tags.push({
+		kind: 'crd',
+		label: `CRD ${opts.crd}`,
+		className: 'p-crd-tag p-crd-tag--sky',
+	});
 
-	// FINRA: ACTIVE|INACTIVE|TERMINATED|… — never invent ACTIVE without meta/employment signal.
-	// NOT IN SCOPE = no BrokerCheck BD registration (common on SEC IA-only CRDs like MSIM 110353).
-	const firmStatusRaw =
-		opts.profileType === 'firm'
-			? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus || firmStatusFromSummary)
-			: bcScope;
-	const firmStatusChip = firmStatusRaw && firmStatusRaw !== 'NOT IN SCOPE' ? firmStatusRaw : '';
+	// Target chrome (U.S. Bancorp Advisors / Timothy Register): FINRA: ACTIVE|INACTIVE|
+	// TERMINATED|BARRED + SEC: … Never invent ACTIVE. Bare FINRA presence only for CRD
+	// stubs with no BC scope and no IA scope yet (IA-only firms show SEC: … alone).
+	const firmStatusChip = opts.profileType === 'firm' ? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus) : bcScope;
 	if (firmStatusChip) {
 		const inactive = scopeLooksInactive(firmStatusChip);
 		tags.push({
@@ -1547,7 +1248,7 @@ function buildFinraCrdHeaderTags(opts: {
 		});
 	}
 
-	// SEC IA scope chip when AdviserInfo registration is known.
+	// SEC chip only for real IA scopes (ACTIVE / INACTIVE / EXPANDED) — omit NOT IN SCOPE.
 	if (iaScope && iaScope !== 'NOT IN SCOPE') {
 		const inactive = scopeLooksInactive(iaScope);
 		tags.push({
@@ -1556,73 +1257,19 @@ function buildFinraCrdHeaderTags(opts: {
 			inactive,
 			className: inactive ? 'p-crd-tag p-crd-tag--rose' : 'p-crd-tag p-crd-tag--emerald',
 		});
-	} else if (iaSecNumber) {
-		tags.push({
-			kind: 'role',
-			label: `SEC IA ${iaSecNumber}`,
-			title: 'SEC Investment Adviser file number on file',
-			className: 'p-crd-tag p-crd-tag--emerald',
-		});
-	} else if (effectiveBdSec) {
-		// Broker-dealer SEC file (common on dual-registered FINRA/SEC firm merges).
-		tags.push({
-			kind: 'role',
-			label: `SEC BD ${effectiveBdSec}`,
-			title: 'SEC Broker-Dealer file number on file',
-			className: 'p-crd-tag p-crd-tag--emerald',
-		});
-	} else if (meta.hasSecData === true) {
+	} else if (meta.iaSecNumber != null && String(meta.iaSecNumber).trim()) {
+		// Require an IA SEC file number — hasSecData alone is too noisy (BD firms often
+		// set regulator=SEC without an AdviserInfo registration).
 		tags.push({
 			kind: 'role',
 			label: 'SEC',
-			title: 'SEC data on file — scope / file number not synced yet',
+			title: 'SEC IA data on file — AdviserInfo scope not synced yet',
 			className: 'p-crd-tag p-crd-tag--emerald',
 		});
 	}
 
-	// When both IA + BD files are present and the middle chip was IA-only, still surface BD file as a fact.
-	if (iaSecNumber && effectiveBdSec && !(iaScope && iaScope !== 'NOT IN SCOPE')) {
-		tags.push({
-			kind: 'fact',
-			label: 'SEC BD',
-			value: effectiveBdSec,
-			title: 'SEC Broker-Dealer file number on file',
-			className: 'p-crd-tag p-crd-tag--fact',
-		});
-	}
-
-	// BD / IA role chips — show when that registration family is evidenced.
-	// Do not treat BrokerCheck NOT IN SCOPE as BD (IA-only advisers still carry a firm CRD).
-	const bcScopeIsBd = Boolean(bcScope && bcScope !== 'NOT IN SCOPE');
-	const hasBd =
-		Boolean(firmStatusChip) ||
-		Boolean(effectiveBdSec) ||
-		bcScopeIsBd ||
-		(opts.profileType === 'firm' && meta.hasFinraData === true && (Boolean(effectiveBdSec) || bcScopeIsBd));
-	const hasIa =
-		Boolean(iaScope && iaScope !== 'NOT IN SCOPE') ||
-		Boolean(iaSecNumber) ||
-		currentEmp?.iaOnly === true ||
-		String(meta.iaDisclosureFlag || '').toUpperCase() === 'Y';
-	if (hasBd) {
-		tags.push({
-			kind: 'role',
-			label: 'BD',
-			title: 'Broker-Dealer registration / FINRA BrokerCheck family',
-			className: 'p-crd-tag p-crd-tag--sky',
-		});
-	}
-	if (hasIa) {
-		tags.push({
-			kind: 'role',
-			label: 'IA',
-			title: 'Investment Adviser registration / SEC AdviserInfo family',
-			className: 'p-crd-tag p-crd-tag--emerald',
-		});
-	}
-
-	// Last resort presence chip when CRD exists but no scope/file/role evidence yet.
-	if (hasCrd && !firmStatusChip && !iaScope && !iaSecNumber && !effectiveBdSec && meta.hasSecData !== true) {
+	// CRD-only stub (no BC/status chip, no IA scope/presence): emerald FINRA presence.
+	if (!firmStatusChip && !(iaScope && iaScope !== 'NOT IN SCOPE') && !(meta.iaSecNumber != null && String(meta.iaSecNumber).trim())) {
 		tags.push({
 			kind: 'role',
 			label: 'FINRA',
@@ -1634,35 +1281,11 @@ function buildFinraCrdHeaderTags(opts: {
 	if (opts.profileType === 'firm') {
 		const facts: Array<{ label: string; value: string }> = [
 			{ label: 'District', value: String(meta.finraDistrict || '').trim() },
-			{ label: 'Type', value: String(meta.finraFirmType || summaryFacts?.firmType || '').trim() },
-			{ label: 'State', value: String(meta.finraFormedState || summaryFacts?.formedState || '').trim() },
+			{ label: 'Type', value: String(meta.finraFirmType || '').trim() },
+			{ label: 'State', value: String(meta.finraFormedState || '').trim() },
 			{ label: 'Size', value: String(meta.finraFirmSize || '').trim() },
 		].filter((f) => f.value !== '');
 		for (const fact of facts) {
-			tags.push({
-				kind: 'fact',
-				label: fact.label,
-				value: fact.value,
-				className: 'p-crd-tag p-crd-tag--fact',
-			});
-		}
-	}
-
-	if (opts.profileType === 'person' && currentEmp) {
-		const branch = String(currentEmp.location || '').trim();
-		const firmCrd = String(currentEmp.firmCrd || '').trim();
-		const role = String(currentEmp.role || '').trim();
-		const personFacts: Array<{ label: string; value: string }> = [];
-		if (role) personFacts.push({ label: 'Role', value: role });
-		if (firmCrd && firmCrd !== crdDigits) personFacts.push({ label: 'Firm CRD', value: firmCrd });
-		if (empFirmSecNumber) {
-			personFacts.push({
-				label: currentEmp.iaOnly ? 'Firm SEC IA' : 'Firm SEC BD',
-				value: empFirmSecNumber,
-			});
-		}
-		if (branch) personFacts.push({ label: 'Branch', value: branch });
-		for (const fact of personFacts) {
 			tags.push({
 				kind: 'fact',
 				label: fact.label,
@@ -1868,10 +1491,7 @@ function compareOwnershipPeers(
 
 /** FY-style business-group buckets parsed from owned_by role labels (Emerson, Palantir, similar). */
 const OWNERSHIP_SEGMENT_ORDER = [
-	'U.S. Government',
-	'Intermediate Holding Companies & Trust',
-	'Core Operating & Enterprise Platforms',
-	'Acquired / Consolidated Broker-Dealers & Legacy Units',
+	'U.S. Government & Intermediate Holdings',
 	'Software & Systems',
 	'Intelligent Devices',
 	'Safety & Productivity',
@@ -1887,29 +1507,8 @@ function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | nul
 	if (ownershipPeerIsFormer(peer)) return 'Former / Divested';
 	const role = String(peer.role || '');
 	if (/\bjoint\s*ventures?\b|\bJV\b/i.test(role)) return 'Joint Ventures';
-	// Government / cleared work only — do NOT bucket ordinary corporate holding companies here.
-	if (/U\.?S\.?\s*Government|Defense\s*&\s*Intelligence|Cleared support|federal (agency|contractor)/i.test(role)) {
-		return 'U.S. Government';
-	}
-	if (
-		/Intermediate Holdings?|holding (company|entity|co\.?)|trust (company|bank)|intermediate holding/i.test(role)
-	) {
-		return 'Intermediate Holding Companies & Trust';
-	}
-	// Acquired / legacy M&A cohorts before Core — many acquired BD roles also contain "broker-dealer".
-	if (
-		/Acquired|Atria network|NPH network|platform_target|absorbed|legacy|Private Client Group|wealth management business acquired|consolidat/i.test(
-			role,
-		)
-	) {
-		return 'Acquired / Consolidated Broker-Dealers & Legacy Units';
-	}
-	if (
-		/Flagship|dual-registered|broker-dealer|\bRIA\b|enterprise channels|UHNW|insurance agency|HR and payroll|portfolio rebalancing|OCC Charter|national trust/i.test(
-			role,
-		)
-	) {
-		return 'Core Operating & Enterprise Platforms';
+	if (/U\.?S\.?\s*Government|Intermediate Holdings?|Defense\s*&\s*Intelligence|Cleared support|holding (company|entity|co\.?)/i.test(role)) {
+		return 'U.S. Government & Intermediate Holdings';
 	}
 	if (/Software\s*&\s*Systems/i.test(role)) return 'Software & Systems';
 	if (/Intelligent\s*Devices/i.test(role)) return 'Intelligent Devices';
@@ -2675,97 +2274,9 @@ function summaryDatePartHasMonth(part: string): boolean {
 	return hasNamedMonth || /\b(?:0?[1-9]|1[0-2])[-/](?:\d{1,2}[-/])?\d{2,4}\b/.test(s) || /\b(?:1[6-9]|20)\d{2}[-/](?:0?[1-9]|1[0-2])\b/.test(s);
 }
 
-const SUMMARY_MONTH_NAME_RE =
-	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
-
-/**
- * Historical / archaeological period labels used on corpus hubs
- * (e.g. "14th–17th c.", "1st–6th c. CE", "c. 9600–8000 BCE").
- */
-function looksLikeSummaryPeriodLabel(raw: string | null | undefined): boolean {
-	const s = String(raw || '')
-		.replace(/\*\*/g, '')
-		.trim();
-	if (!s) return false;
-	// Ordinal century ranges / single centuries: 14th–17th c. · 1st–6th c. CE · 12th c.
-	if (
-		/^\d{1,2}(?:st|nd|rd|th)(?:\s*[–—-]\s*\d{1,2}(?:st|nd|rd|th))?\s+c(?:entur(?:y|ies))?\.?(?:\s*(?:CE|AD|BCE|BC))?$/i.test(
-			s,
-		)
-	) {
-		return true;
-	}
-	// Circa / absolute BCE–CE year spans: c. 1500–500 BCE · 3100–1600 BCE · c. 9600 BCE
-	if (/^(?:c\.?\s*)?\d{3,5}(?:\s*[–—-]\s*\d{3,5})?\s*(?:BCE|BC|CE|AD)$/i.test(s)) return true;
-	return false;
-}
-
-/**
- * Month-span expedition periods (e.g. "Late February – March 1947", "January – February 1947").
- */
-function looksLikeSummaryMonthSpanLabel(raw: string | null | undefined): boolean {
-	const s = String(raw || '')
-		.replace(/\*\*/g, '')
-		.trim();
-	if (!s) return false;
-	const month = SUMMARY_MONTH_NAME_RE;
-	// Late February – March 1947 · January – February 1947
-	if (
-		new RegExp(
-			`^(?:(?:Late|Early|Mid)\\s+)?${month}\\s*[–—-]\\s*(?:(?:Late|Early|Mid)\\s+)?${month}\\s+((?:1[6-9]|20)\\d{2})$`,
-			'i',
-		).test(s)
-	) {
-		return true;
-	}
-	// Late December 1946 (qualifier + month + year)
-	if (new RegExp(`^(?:Late|Early|Mid)\\s+${month}\\s+((?:1[6-9]|20)\\d{2})$`, 'i').test(s)) return true;
-	return false;
-}
-
-/** Sort key for century / BCE period headers (newer first alongside calendar years). */
-function summaryPeriodLabelSortKey(raw: string): number {
-	const s = String(raw || '')
-		.replace(/\*\*/g, '')
-		.trim();
-	const century = s.match(
-		/^(\d{1,2})(?:st|nd|rd|th)(?:\s*[–—-]\s*(\d{1,2})(?:st|nd|rd|th))?\s+c(?:entur(?:y|ies))?\.?(?:\s*(CE|AD|BCE|BC))?$/i,
-	);
-	if (century) {
-		const endCentury = Number(century[2] || century[1]);
-		const era = String(century[3] || 'CE').toUpperCase();
-		const yearApprox = endCentury * 100;
-		return /BCE|BC/.test(era) ? -yearApprox * 10_000 : yearApprox * 10_000;
-	}
-	const bceSpan = s.match(/^(?:c\.?\s*)?(\d{3,5})(?:\s*[–—-]\s*(\d{3,5}))?\s*(BCE|BC|CE|AD)$/i);
-	if (bceSpan) {
-		const endYear = Number(bceSpan[2] || bceSpan[1]);
-		const era = String(bceSpan[3] || '').toUpperCase();
-		return /BCE|BC/.test(era) ? -endYear * 10_000 : endYear * 10_000;
-	}
-	return 0;
-}
-
 function formatSummaryDateLabel(label: string): string {
 	const raw = String(label || '').trim();
 	if (!raw) return '';
-	if (looksLikeSummaryPeriodLabel(raw)) {
-		// Keep period orthography; uppercase for rail chips like other summary dates.
-		return raw
-			.replace(/\s*[–—-]\s*/g, ' – ')
-			.replace(/\s+/g, ' ')
-			.trim()
-			.toUpperCase()
-			.replace(/\bC\.\s+/g, 'C. ')
-			.replace(/\b(\d{1,2})(ST|ND|RD|TH)\b/g, (_, n, suf) => `${n}${String(suf).toLowerCase()}`);
-	}
-	if (looksLikeSummaryMonthSpanLabel(raw)) {
-		return raw
-			.replace(/\s*[–—-]\s*/g, ' – ')
-			.replace(/\s+/g, ' ')
-			.trim()
-			.toUpperCase();
-	}
 	let formatted = '';
 	// En/em dash ranges (preferred in curated summaries).
 	const enRange = raw.match(/^(.+?)\s*[–—]\s*(.+)$/);
@@ -2967,15 +2478,6 @@ const HIGHLIGHT_STOP_TERMS = new Set([
 	'ventures',
 	'technologies',
 	'technology',
-	// Generic dam/facility purpose phrases — must not auto-link to Acts / statutes
-	'water supply',
-	'flood control',
-	'recreation',
-	'irrigation',
-	'hydroelectric',
-	'navigation',
-	'fish and wildlife',
-	'fire protection',
 ]);
 
 const INFOBOX_BLEED_ALIAS_RE =
@@ -3409,23 +2911,12 @@ function buildProfileHighlightMatcher(
 		for (const [queryText, hit] of Object.entries(resolvedOverviewProfiles)) {
 			if (!hit?.id || hit.id === detail.profile.id) continue;
 			const pType = hit.slug?.includes(':') ? hit.slug.split(':')[0] : 'firm';
-			// Skip weak resolutions using name + profile URL/slug path context
-			// (e.g. "Water Supply" ↛ /profiles/historic_event/water-supply-act-of-1958).
-			if (isWeakHistoricResolutionClient(queryText, hit)) {
-				continue;
-			}
-			const identity = articleIdentityNormClient(hit.name, hit.slug);
-			const qNorm = String(queryText || '')
-				.toLowerCase()
-				.replace(/[^a-z0-9]+/g, ' ')
-				.trim();
 			// Only attach queryText as an alias when it isn't a multi-entity sentence/clause swallowing another entity
 			const isSafeAlias =
 				Boolean(queryText) &&
 				queryText.toLowerCase() !== hit.name.toLowerCase() &&
 				!/\b(?:opinion|ruling|decision|by\s+(?:justice|judge|chief|president|senator|rep\.?|gov\.?)|versus|vs\.?)\b/i.test(queryText) &&
-				queryText.length <= Math.max(hit.name.length + 12, 24) &&
-				!isGenericHistoricTitleQueryClient(qNorm, identity);
+				queryText.length <= Math.max(hit.name.length + 12, 24);
 			const extraAliases = isSafeAlias ? [queryText] : [];
 			registerPeer(hit.id, hit.slug, hit.name, pType, extraAliases);
 			if (peerTerms.size >= 520) break;
@@ -3769,10 +3260,7 @@ function SummaryMarkdown({
 	const highlightMatcher = useContext(ProfileHighlightContext);
 	// Do not auto-bold year/date tokens inside summary prose — timeline rail date
 	// chips already carry the date styling via summaryTimelineDateLabel.
-	const normalizedText = normalizeGoogleMapsLinkLabel(String(text || ''));
-	const rawHtml = normalizeGoogleMapsLinkLabel(
-		styleResearchDriveCitationsInHtml(summaryMarkdownToHtml(normalizedText, { inline })),
-	);
+	const rawHtml = styleResearchDriveCitationsInHtml(summaryMarkdownToHtml(String(text || ''), { inline }));
 	const html =
 		disableAutoLinks ? rawHtml
 		: highlightMatches ? highlightProfileMatchesInHtml(rawHtml, highlightMatcher)
@@ -4260,8 +3748,6 @@ function stripTrailingDateParenLabel(raw: string): { date: string; parenTitle: s
 function looksLikeSummaryDateLabel(raw: string | null | undefined): boolean {
 	const s = stripTrailingDateParenLabel(String(raw || '')).date;
 	if (!s || /^undated$/i.test(s)) return false;
-	if (looksLikeSummaryPeriodLabel(s)) return true;
-	if (looksLikeSummaryMonthSpanLabel(s)) return true;
 	if (parseSummaryDateBounds(s)?.isRange) return true;
 	if (/^(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?$/.test(s)) return true;
 	if (/^(?:Early|Mid|Late)(?:-|\s+)(?:1[6-9]|20)\d{2}$/i.test(s)) return true;
@@ -4651,8 +4137,6 @@ function summaryYearSortKey(yearLabel: string): number {
 	if (yyyyMm) return Number(yyyyMm[1]) * 10_000 + Number(yyyyMm[2]) * 100;
 	const mmYyyy = raw.match(/\b(\d{2})-((?:1[6-9]|20)\d{2})\b/);
 	if (mmYyyy) return Number(mmYyyy[2]) * 10_000 + Number(mmYyyy[1]) * 100;
-	// Century / circa-BCE period headers (14th–17th c., c. 9600–8000 BCE).
-	if (looksLikeSummaryPeriodLabel(raw)) return summaryPeriodLabelSortKey(raw);
 	// BCE / BC → negative sort key so modern years stay above ancient ones.
 	const bce = raw.match(/^(\d{3,4})\s*(?:BCE|BC)\b/i);
 	if (bce) return -Number(bce[1]) * 10_000;
@@ -4747,15 +4231,6 @@ function summaryTimelineDateLabelInYear(date: string | null | undefined, yearBuc
 function summaryTimelineYearBucket(date: string | null | undefined): string {
 	const raw = String(date || '').trim();
 	if (!raw || raw === 'Undated') return 'Undated';
-	// Keep century / circa-BCE period labels intact as section headers.
-	if (looksLikeSummaryPeriodLabel(raw)) {
-		return formatSummaryDateLabel(raw) || raw;
-	}
-	// Month-span periods bucket on the year endpoint (rail keeps the month span label).
-	if (looksLikeSummaryMonthSpanLabel(raw)) {
-		const y = raw.match(/\b((?:1[6-9]|20)\d{2})\s*$/);
-		if (y) return y[1];
-	}
 	const bce = raw.match(/^(\d{3,4})\s*(?:BCE|BC)\b/i);
 	if (bce) return `${bce[1]} BCE`;
 	// Post-1990 / After 2001 / Pre-1980s / Before 1990 → bucket on the year endpoint.
@@ -4781,107 +4256,6 @@ function summaryTimelineYearBucket(date: string | null | undefined): string {
 
 type OverviewEventLink = { id: string; slug: string; name: string };
 
-const CLIENT_ARTICLE_PATH_STOP = new Set([
-	'a', 'an', 'and', 'at', 'by', 'de', 'el', 'for', 'from', 'in', 'la', 'le', 'of', 'on', 'or', 'the', 'to', 'with',
-]);
-const CLIENT_HISTORIC_TITLE_MARKERS_RE =
-	/\b(?:act|treaty|agreement|accord|convention|order|law|bill|amendment|proclamation|resolution|directive|compact|war|battle|massacre|revolution|constitution|charter|decree|ordinance|statute|code|executive\s+order|eo)\b/;
-
-/** Mirror of timeline.articlePathTitleFromSlug — profile route tail as path title. */
-function articlePathTitleFromSlugClient(slug: string): string {
-	const s = String(slug || '').trim();
-	if (!s) return '';
-	const rest = s.includes(':') ? s.slice(s.indexOf(':') + 1) : s;
-	return rest.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
-function distinctivePathTokensClient(norm: string): string[] {
-	return norm
-		.split(/\s+/)
-		.filter(Boolean)
-		.filter((t) => t.length > 1 && !CLIENT_ARTICLE_PATH_STOP.has(t));
-}
-
-/** Name + slug-path identity for overview auto-link (URL structure of /profiles/type/slug). */
-function articleIdentityNormClient(name: string, slug?: string | null): string {
-	const tokens = new Set<string>();
-	for (const raw of [name, articlePathTitleFromSlugClient(String(slug || ''))]) {
-		const n = String(raw || '')
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, ' ')
-			.trim();
-		for (const t of n.split(/\s+/).filter(Boolean)) tokens.add(t);
-	}
-	return [...tokens].join(' ');
-}
-
-/** Client-side mirror of timeline.isGenericHistoricTitleQuery (keep isomorphic / no Node imports). */
-function isGenericHistoricTitleQueryClient(queryNorm: string, fullNorm?: string): boolean {
-	const q = String(queryNorm || '')
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, ' ')
-		.trim();
-	if (!q) return true;
-	const full = String(fullNorm || '')
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, ' ')
-		.trim();
-	if (full && q === full) return false;
-	if (CLIENT_HISTORIC_TITLE_MARKERS_RE.test(q) || /\b(?:1[6-9]\d{2}|20\d{2})\b/.test(q)) {
-		return false;
-	}
-	if (full && full.startsWith(q)) {
-		const rest = full.slice(q.length).trim();
-		if (rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest)) return false;
-	}
-	if (full) {
-		const qSet = new Set(distinctivePathTokensClient(q));
-		const missing = distinctivePathTokensClient(full).filter((t) => !qSet.has(t));
-		if (missing.length === 0) return false;
-		if (missing.length === 1 && /^(?:1[6-9]\d{2}|20\d{2})$/.test(missing[0])) return false;
-	}
-	const words = q.split(/\s+/).filter(Boolean);
-	if (words.length <= 2) return true;
-	if (full) {
-		const qSet = new Set(distinctivePathTokensClient(q));
-		const missing = distinctivePathTokensClient(full).filter((t) => !qSet.has(t));
-		if (
-			missing.some((t) => CLIENT_HISTORIC_TITLE_MARKERS_RE.test(t) || t.length >= 5) &&
-			missing.length >= 1 &&
-			qSet.size <= Math.max(2, distinctivePathTokensClient(full).length - 1)
-		) {
-			if (!full.startsWith(q)) return true;
-			const rest = full.slice(q.length).trim();
-			if (!(rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest))) return true;
-		}
-	}
-	if (full && full.startsWith(q)) {
-		const rest = full.slice(q.length).trim();
-		if (rest.length <= 12 && /^(?:of\s+)?\d{4}\b/.test(rest)) return false;
-		return true;
-	}
-	return words.length < 3;
-}
-
-function isWeakHistoricResolutionClient(queryText: string, hit: { name?: string; slug?: string } | null | undefined): boolean {
-	if (!hit?.name) return false;
-	const qNorm = String(queryText || '')
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, ' ')
-		.trim();
-	const hitNorm = String(hit.name || '')
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, ' ')
-		.trim();
-	const identity = articleIdentityNormClient(hit.name, hit.slug);
-	const pType = hit.slug?.includes(':') ? hit.slug.split(':')[0] : '';
-	if (pType && pType !== 'historic_event' && pType !== 'firm' && pType !== 'org') return false;
-	return (
-		isGenericHistoricTitleQueryClient(qNorm, hitNorm) ||
-		isGenericHistoricTitleQueryClient(qNorm, identity)
-	);
-}
-
 function resolveOverviewEventLink(text: string, links: Record<string, OverviewEventLink> | null | undefined): OverviewEventLink | null {
 	if (!links || !text) return null;
 	const direct = links[text];
@@ -4899,43 +4273,11 @@ function resolveOverviewEventLink(text: string, links: Record<string, OverviewEv
 			.replace(/[^a-z0-9]+/g, ' ')
 			.trim();
 		if (!q || q.length < 8) continue;
-		const hitNorm = String(hit.name || '')
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, ' ')
-			.trim();
-		const identity = articleIdentityNormClient(hit.name, hit.slug);
-		const thinQuery = q.length <= claim.length ? q : claim;
-		const isHistoricish =
-			String(hit.slug || '').startsWith('historic_event:') ||
-			String(hit.slug || '').startsWith('firm:') ||
-			String(hit.slug || '').startsWith('org:');
-		if (claim === q) {
-			if (isHistoricish && isWeakHistoricResolutionClient(query, hit) && claim !== hitNorm) continue;
-			return hit;
-		}
-		if (claim.startsWith(q) || q.startsWith(claim)) {
-			if (
-				isHistoricish &&
-				(isGenericHistoricTitleQueryClient(thinQuery, hitNorm || undefined) ||
-					isGenericHistoricTitleQueryClient(thinQuery, identity))
-			) {
-				continue;
-			}
-			return hit;
-		}
+		if (claim === q || claim.startsWith(q) || q.startsWith(claim)) return hit;
 		let i = 0;
 		const lim = Math.min(claim.length, q.length);
 		while (i < lim && claim[i] === q[i]) i += 1;
-		if (i >= 36) {
-			if (
-				isHistoricish &&
-				(isGenericHistoricTitleQueryClient(thinQuery, hitNorm || undefined) ||
-					isGenericHistoricTitleQueryClient(thinQuery, identity))
-			) {
-				continue;
-			}
-			return hit;
-		}
+		if (i >= 36) return hit;
 		const eoA = claim.match(/\beo\s*(\d{4,5})\b/);
 		const eoB = q.match(/\beo\s*(\d{4,5})\b/);
 		if (eoA && eoB && eoA[1] === eoB[1]) return hit;
@@ -5616,17 +4958,25 @@ function ProfileSummaryText({
 							{block.rows.map((cells, ri) => (
 								<tr key={ri}>
 									{cells.map((cell, ci) => {
-										const isValueCell = ci >= 1;
-										const labelCell = String(cells[0] || '');
-										const showMap =
-											isValueCell &&
-											isLocationMapLabel(labelCell) &&
-											!textAlreadyHasInlineMapLink(cell) &&
-											Boolean(mapsTargetFromRichLocationText(cell));
+										const coords = ci >= 1 ? parseCoordinatePairText(cell) : null;
 										return (
 											<td key={ci} className={ci === 0 ? 'overview-summary-panel__td-key' : 'overview-summary-panel__td-val'}>
-												{showMap ?
-													renderLocationMapsLinkedText({ text: cell, inlineMarkdown: true })
+												{coords ?
+													(() => {
+														const mapsOpts = { lat: coords.lat, lon: coords.lon };
+														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+														if (!mapsUrl) return cell;
+														return (
+															<GoogleMapsLink
+																opts={mapsOpts}
+																href={mapsUrl}
+																title={`Open ${coords.lat}, ${coords.lon} in Google Maps`}
+																className='overview-summary-panel__maps-link'>
+																<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
+																<span className='overview-summary-panel__maps-pill'>Google Maps ↗</span>
+															</GoogleMapsLink>
+														);
+													})()
 												:	<SummaryMarkdown text={cell} inline disableAutoLinks={isKeyValueTable && ci === 0} />}
 											</td>
 										);
@@ -5663,10 +5013,6 @@ function ProfileSummaryText({
 									}))
 							:	null;
 						const hasSegmentLink = Boolean(segments?.some((s) => s.hit));
-						const showMap =
-							isLocationMapLabel(row.label) &&
-							!textAlreadyHasInlineMapLink(String(row.value || '')) &&
-							Boolean(mapsTargetFromRichLocationText(String(row.value || '')));
 						return (
 							<SummarySectionCard key={`r-${idx}-${ri}`} label={row.label}>
 								{hasSegmentLink && segments && onOpenProfile ?
@@ -5688,8 +5034,6 @@ function ProfileSummaryText({
 											</span>
 										))}
 									</div>
-								: showMap ?
-									renderLocationMapsLinkedText({ text: String(row.value || ''), inlineMarkdown: true })
 								:	<SummaryMarkdown text={row.value} inline />}
 							</SummarySectionCard>
 						);
@@ -5942,11 +5286,6 @@ export default function ProfilesClient({
 	const [loadingList, setLoadingList] = useState(false);
 	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>(() => (typeof window !== 'undefined' ? readViewHistory() : []));
 	const viewHistoryRef = useRef<ViewHistoryEntry[]>(typeof window !== 'undefined' ? readViewHistory() : []);
-	const [profileBookmarked, setProfileBookmarked] = useState(false);
-	const [bookmarkBusy, setBookmarkBusy] = useState(false);
-	const [bookmarkCount, setBookmarkCount] = useState(0);
-	/** Mobile (<1024px): left list drawer. Default closed so the profile body can use the full page. */
-	const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
 	// Filters
 	/** Committed list search term (applied only via Search button / Enter). */
@@ -5954,7 +5293,8 @@ export default function ProfilesClient({
 	/** Draft text in the header search box — does not hit the API until submitted. */
 	const [queryDraft, setQueryDraft] = useState('');
 	const [typeFilter, setTypeFilter] = useState<string>('all');
-	const [historicSort, setHistoricSort] = useState<'default' | 'newest'>('default');
+	/** Events / narratives list: newest dated first by default. */
+	const [historicSort, setHistoricSort] = useState<'default' | 'newest'>('newest');
 	const [countryCode, setCountryCode] = useState<string>('');
 	const [countryQuery, setCountryQuery] = useState('');
 	const [countryMenuOpen, setCountryMenuOpen] = useState(false);
@@ -5980,6 +5320,14 @@ export default function ProfilesClient({
 	const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'alignments'>('overview');
 	const [pendingCategorySync, setPendingCategorySync] = useState(Boolean(initialProfileSlug));
 	const skipNextPushRef = useRef(Boolean(initialProfileSlug));
+	/** Home control: after next list load, select the top (most recently updated) row. */
+	const preferSelectTopRef = useRef(false);
+	/** Bumped on every Home click so loadList re-runs even when filters are already "all". */
+	const [homeNonce, setHomeNonce] = useState(0);
+	/** Session history index for back/forward enablement (fallback when Navigation API is absent). */
+	const histIdxRef = useRef(0);
+	const histMaxRef = useRef(0);
+	const [histNav, setHistNav] = useState({ back: false, forward: false });
 	const urlInitializedRef = useRef(false);
 	const selectedRowRef = useRef<HTMLButtonElement | null>(null);
 	const detailTopRef = useRef<HTMLDivElement | null>(null);
@@ -6236,6 +5584,19 @@ export default function ProfilesClient({
 	const [ocrDocTextById, setOcrDocTextById] = useState<Record<string, string>>({});
 	const [loadingOcrDocId, setLoadingOcrDocId] = useState<string | null>(null);
 
+	const refreshHistNav = useCallback(() => {
+		if (typeof window === 'undefined') return;
+		const nav = (window as Window & { navigation?: { canGoBack?: boolean; canGoForward?: boolean } }).navigation;
+		if (nav && typeof nav.canGoBack === 'boolean' && typeof nav.canGoForward === 'boolean') {
+			setHistNav({ back: Boolean(nav.canGoBack), forward: Boolean(nav.canGoForward) });
+			return;
+		}
+		setHistNav({
+			back: histIdxRef.current > 0,
+			forward: histIdxRef.current < histMaxRef.current,
+		});
+	}, []);
+
 	const syncUrl = useCallback((next: { profile?: string | null; view?: 'profile' | 'alignments' }, mode: 'push' | 'replace' = 'push') => {
 		if (typeof window === 'undefined') return;
 		const nextHref =
@@ -6244,9 +5605,22 @@ export default function ProfilesClient({
 			: '/profiles';
 		const curHref = `${window.location.pathname}${window.location.search}`;
 		if (nextHref === curHref) return;
-		if (mode === 'replace') window.history.replaceState(null, '', nextHref);
-		else window.history.pushState(null, '', nextHref);
-	}, []);
+		const prevState =
+			window.history.state && typeof window.history.state === 'object' ?
+				(window.history.state as Record<string, unknown>)
+			:	{};
+		const curIdx =
+			typeof prevState.artHist === 'number' ? prevState.artHist : histIdxRef.current;
+		if (mode === 'replace') {
+			window.history.replaceState({ ...prevState, artHist: curIdx }, '', nextHref);
+		} else {
+			const nextIdx = curIdx + 1;
+			window.history.pushState({ ...prevState, artHist: nextIdx }, '', nextHref);
+			histIdxRef.current = nextIdx;
+			histMaxRef.current = nextIdx;
+		}
+		refreshHistNav();
+	}, [refreshHistNav]);
 
 	// Initialize from path (/profiles/<type>/<slug> or /profiles/alignments) & support browser Back/Forward
 	useEffect(() => {
@@ -6254,6 +5628,14 @@ export default function ProfilesClient({
 		const applyFromLocation = () => {
 			const parsed = parseProfilesPathname(window.location.pathname);
 			skipNextPushRef.current = true;
+			const st =
+				window.history.state && typeof window.history.state === 'object' ?
+					(window.history.state as Record<string, unknown>)
+				:	{};
+			if (typeof st.artHist === 'number') {
+				histIdxRef.current = st.artHist;
+			}
+			refreshHistNav();
 			if (parsed.view === 'alignments') {
 				setMainView('alignments');
 			} else {
@@ -6261,17 +5643,38 @@ export default function ProfilesClient({
 				if (parsed.profileSlug) {
 					setPendingCategorySync(true);
 					setSelectedId(parsed.profileSlug);
+				} else {
+					setSelectedId(null);
 				}
 			}
 		};
 		if (!urlInitializedRef.current) {
 			urlInitializedRef.current = true;
+			const st0 =
+				window.history.state && typeof window.history.state === 'object' ?
+					(window.history.state as Record<string, unknown>)
+				:	{};
+			if (typeof st0.artHist !== 'number') {
+				window.history.replaceState({ ...st0, artHist: 0 }, '', window.location.href);
+				histIdxRef.current = 0;
+				histMaxRef.current = 0;
+			} else {
+				histIdxRef.current = st0.artHist;
+				histMaxRef.current = Math.max(histMaxRef.current, st0.artHist);
+			}
 			applyFromLocation();
+			refreshHistNav();
 		}
 		const onPop = () => applyFromLocation();
 		window.addEventListener('popstate', onPop);
-		return () => window.removeEventListener('popstate', onPop);
-	}, []);
+		const nav = (window as Window & { navigation?: EventTarget }).navigation;
+		const onNavChange = () => refreshHistNav();
+		nav?.addEventListener?.('currententrychange', onNavChange);
+		return () => {
+			window.removeEventListener('popstate', onPop);
+			nav?.removeEventListener?.('currententrychange', onNavChange);
+		};
+	}, [refreshHistNav]);
 
 	const loadList = useCallback(
 		async (opts?: { resetOffset?: boolean }) => {
@@ -6281,44 +5684,9 @@ export default function ProfilesClient({
 			setLoadingList(true);
 			setError(null);
 			try {
-				const shouldResetOffset =
-					Boolean(opts?.resetOffset) &&
-					typeFilter !== HISTORY_FILTER &&
-					typeFilter !== BOOKMARKS_FILTER &&
-					typeFilter !== 'historic_event';
+				const shouldResetOffset = Boolean(opts?.resetOffset) && typeFilter !== HISTORY_FILTER && typeFilter !== 'historic_event';
 				const effectiveOffset = shouldResetOffset ? 0 : offset;
 				if (shouldResetOffset && offset !== 0) setOffset(0);
-				if (typeFilter === BOOKMARKS_FILTER) {
-					const params = new URLSearchParams();
-					if (query.trim()) params.set('q', query.trim());
-					params.set('limit', '60');
-					params.set('offset', String(effectiveOffset));
-					const res = await fetch(`/api/profiles/bookmarks?${params.toString()}`, {
-						cache: 'no-store',
-						signal: controller.signal,
-					});
-					const data = await res.json();
-					if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
-					setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
-					const total = Number(data.total || 0);
-					setTotalProfiles(total);
-					setBookmarkCount(total);
-					if (!statsLoadedRef.current) {
-						try {
-							const statsRes = await fetch('/api/profiles?statsOnly=1', {
-								cache: 'no-store',
-								signal: controller.signal,
-							});
-							const statsData = await statsRes.json();
-							if (statsRes.ok && statsData?.ok && statsData.stats) {
-								setStats(statsData.stats as ProfileStats);
-							}
-						} catch {
-							/* non-fatal */
-						}
-					}
-					return;
-				}
 				if (typeFilter === HISTORY_FILTER) {
 					const q = query.trim().toLowerCase();
 					let entries = viewHistoryRef.current;
@@ -6394,9 +5762,27 @@ export default function ProfilesClient({
 				setTotalProfiles(Number(data.total || 0));
 				if (data.stats) setStats(data.stats as ProfileStats);
 				const pathProfile = typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
-				if (!selectedIdRef.current && !pathProfile && Array.isArray(data.profiles) && data.profiles.length > 0) {
+				const list = Array.isArray(data.profiles) ? data.profiles : [];
+				if (preferSelectTopRef.current && list.length > 0) {
+					preferSelectTopRef.current = false;
+					const topId = String(list[0].slug || list[0].id);
+					// Home must land on the newest row even when already viewing another All Profiles card.
+					if (selectedIdRef.current === topId) {
+						skipNextPushRef.current = true;
+						setSelectedId(null);
+						queueMicrotask(() => {
+							skipNextPushRef.current = false;
+							setSelectedId(topId);
+						});
+					} else {
+						skipNextPushRef.current = false;
+						setSelectedId(topId);
+					}
+				} else if (!selectedIdRef.current && !pathProfile && list.length > 0) {
 					skipNextPushRef.current = true;
-					setSelectedId(String(data.profiles[0].slug || data.profiles[0].id));
+					setSelectedId(String(list[0].slug || list[0].id));
+				} else if (preferSelectTopRef.current) {
+					preferSelectTopRef.current = false;
 				}
 			} catch (e: unknown) {
 				if (e instanceof Error && e.name === 'AbortError') return;
@@ -6405,8 +5791,21 @@ export default function ProfilesClient({
 				if (listAbortRef.current === controller) setLoadingList(false);
 			}
 		},
-		[query, typeFilter, historicSort, countryCode, offset],
+		[query, typeFilter, historicSort, countryCode, offset, homeNonce],
 	);
+
+	const goHome = useCallback(() => {
+		preferSelectTopRef.current = true;
+		setError(null);
+		setQuery('');
+		setQueryDraft('');
+		setCountryCode('');
+		setTypeFilter('all');
+		setOffset(0);
+		setMainView('profile');
+		// Always bump so loadList runs when already on All Profiles with a non-top selection.
+		setHomeNonce((n) => n + 1);
+	}, []);
 
 	const loadDetail = useCallback(
 		async (id: string) => {
@@ -6420,21 +5819,6 @@ export default function ProfilesClient({
 					signal: controller.signal,
 				});
 				const data = await res.json();
-				if (res.ok && data?.ok && data?.profile?.id) {
-					try {
-						const bmRes = await fetch(`/api/profiles/${encodeURIComponent(String(data.profile.id))}/bookmark`, {
-							cache: 'no-store',
-							signal: controller.signal,
-						});
-						const bmData = await bmRes.json();
-						if (bmRes.ok && bmData?.ok) setProfileBookmarked(Boolean(bmData.bookmarked));
-						else setProfileBookmarked(false);
-					} catch {
-						if (!(controller.signal.aborted)) setProfileBookmarked(false);
-					}
-				} else {
-					setProfileBookmarked(false);
-				}
 				if (!res.ok || !data?.ok) {
 					// Soft-journalism / removed cards 404 — leave the dead URL.
 					if (res.status === 404) {
@@ -6826,7 +6210,7 @@ export default function ProfilesClient({
 		x: number;
 		y: number;
 		text: string;
-		mode: 'menu' | 'create' | 'connect' | 'profile';
+		mode: 'menu' | 'create' | 'connect';
 	} | null>(null);
 	const [selCreateName, setSelCreateName] = useState('');
 	const [selCreateType, setSelCreateType] = useState<ProfileType>('firm');
@@ -6911,6 +6295,9 @@ export default function ProfilesClient({
 		}
 		const rawSel = typeof window !== 'undefined' ? window.getSelection()?.toString() || '' : '';
 		const cleaned = cleanSelectedPhrase(rawSel);
+		if (cleaned.length < 2 || cleaned.length > 160) {
+			return;
+		}
 		e.preventDefault();
 		const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
 		const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -6918,21 +6305,13 @@ export default function ProfilesClient({
 		const y = Math.max(12, Math.min(e.clientY, vh - 320));
 		setSelActionError(null);
 		setSelCreateConflict(null);
-
-		// Selected phrase → create/connect menu. Otherwise → profile Edit / Merge / Research.
-		if (cleaned.length >= 2 && cleaned.length <= 160) {
-			setSelCreateName(cleaned);
-			setSelCreateType(guessProfileTypeFromSelection(cleaned));
-			setSelCreateLinkCurrent(true);
-			setSelCreateAutoResearch(true);
-			setSelConnectQuery(cleaned);
-			setSelConnectLinkCurrent(true);
-			setSelectionMenu({ x, y, text: cleaned, mode: 'menu' });
-			return;
-		}
-
-		if (!detail?.profile) return;
-		setSelectionMenu({ x, y, text: detail.profile.name, mode: 'profile' });
+		setSelCreateName(cleaned);
+		setSelCreateType(guessProfileTypeFromSelection(cleaned));
+		setSelCreateLinkCurrent(true);
+		setSelCreateAutoResearch(true);
+		setSelConnectQuery(cleaned);
+		setSelConnectLinkCurrent(true);
+		setSelectionMenu({ x, y, text: cleaned, mode: 'menu' });
 	}
 
 	// Dismiss floating right-click selection menu on Escape or outside click
@@ -9150,40 +8529,6 @@ export default function ProfilesClient({
 		}
 	}
 
-	async function handleToggleBookmark() {
-		if (!detail?.profile?.id || bookmarkBusy) return;
-		const key = detail.profile.id;
-		const prev = profileBookmarked;
-		setBookmarkBusy(true);
-		setProfileBookmarked(!prev);
-		setBookmarkCount((c) => Math.max(0, c + (prev ? -1 : 1)));
-		try {
-			const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/bookmark`, {
-				method: 'POST',
-				cache: 'no-store',
-			});
-			const data = await res.json();
-			if (!res.ok || !data?.ok) throw new Error(data?.error || 'Bookmark failed');
-			setProfileBookmarked(Boolean(data.bookmarked));
-			try {
-				const countRes = await fetch('/api/profiles/bookmarks?countOnly=1', { cache: 'no-store' });
-				const countData = await countRes.json();
-				if (countRes.ok && countData?.ok) setBookmarkCount(Number(countData.total || 0));
-			} catch {
-				/* non-fatal */
-			}
-			if (typeFilter === BOOKMARKS_FILTER) {
-				void loadList();
-			}
-		} catch (e: unknown) {
-			setProfileBookmarked(prev);
-			setBookmarkCount((c) => Math.max(0, c + (prev ? 1 : -1)));
-			setError(e instanceof Error ? e.message : String(e));
-		} finally {
-			setBookmarkBusy(false);
-		}
-	}
-
 	async function handleEnrichProfile() {
 		if (!selectedId) return;
 		setEnriching(true);
@@ -9201,7 +8546,6 @@ export default function ProfilesClient({
 					includeFreeOrgEnrich: true,
 					includeFullFlow: true,
 					includeLegalDocs: true,
-					// Enrichment never generates images (chat generate_image only).
 				}),
 			});
 			const data = await res.json();
@@ -9277,22 +8621,6 @@ export default function ProfilesClient({
 		return () => clearTimeout(timer);
 	}, [detail?.profile?.id, profiles, mainView]);
 
-	useEffect(() => {
-		let cancelled = false;
-		(async () => {
-			try {
-				const res = await fetch('/api/profiles/bookmarks?countOnly=1', { cache: 'no-store' });
-				const data = await res.json();
-				if (!cancelled && res.ok && data?.ok) setBookmarkCount(Number(data.total || 0));
-			} catch {
-				/* non-fatal */
-			}
-		})();
-		return () => {
-			cancelled = true;
-		};
-	}, []);
-
 	const jumpToProfile = useCallback(
 		(
 			id: string,
@@ -9314,7 +8642,6 @@ export default function ProfilesClient({
 			setMainView('profile');
 			setProfileTab(opts?.tab || 'overview');
 			setTimelineFocusTitle(opts?.focusTimelineTitle?.trim() || null);
-			setMobileNavOpen(false);
 			const destLabel = String(opts?.label || '').trim();
 			const fromTitle = String(opts?.focusTimelineTitle || '').trim();
 			if (destLabel || fromTitle) {
@@ -9333,21 +8660,7 @@ export default function ProfilesClient({
 		if (!selectedId) return;
 		const panel = detailScrollRef.current;
 		if (panel) panel.scrollTop = 0;
-		// Mobile uses document scroll instead of an internal detail pane scroller.
-		if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches) {
-			window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-		}
 	}, [selectedId]);
-
-	// Prevent background page scroll while the mobile list drawer is open.
-	useEffect(() => {
-		if (!mobileNavOpen) return;
-		const prev = document.body.style.overflow;
-		document.body.style.overflow = 'hidden';
-		return () => {
-			document.body.style.overflow = prev;
-		};
-	}, [mobileNavOpen]);
 
 	// After a timeline-entry jump, scroll the matching destination entry into view.
 	useEffect(() => {
@@ -9362,58 +8675,59 @@ export default function ProfilesClient({
 	}, [timelineFocusTitle, profileTab, loadingTimeline, timeline]);
 
 	return (
-		<div className={`profiles-ui p-shell ${CURRENT_ACTOR_PANEL_BG}${mobileNavOpen ? ' p-shell--nav-open' : ''}`.trim()}>
+		<div className={`profiles-ui p-shell ${CURRENT_ACTOR_PANEL_BG}`}>
 			<main className={`p-main ${CURRENT_ACTOR_PANEL_BG}`}>
-				{/* Mobile-first: sticky Profiles control at the top of the page */}
-				<div className='p-mobile-nav-bar'>
-					<button
-						type='button'
-						className={`p-nav-toggle ${mobileNavOpen ? 'p-nav-toggle--open' : ''}`.trim()}
-						aria-label={mobileNavOpen ? 'Close profile list' : 'Show profile list'}
-						aria-expanded={mobileNavOpen}
-						aria-controls='profiles-sidebar'
-						title={mobileNavOpen ? 'Close profile list' : 'Show the left-hand profile list'}
-						onClick={() => setMobileNavOpen((v) => !v)}>
-						<svg
-							className='icon-sm'
-							viewBox='0 0 24 24'
-							fill='none'
-							stroke='currentColor'
-							strokeWidth='2'
-							strokeLinecap='round'
-							strokeLinejoin='round'
-							aria-hidden='true'>
-							{mobileNavOpen ?
-								<>
-									<path d='M18 6 6 18' />
-									<path d='m6 6 12 12' />
-								</>
-							:	<>
-									<path d='M4 6h16' />
-									<path d='M4 12h16' />
-									<path d='M4 18h16' />
-								</>
-							}
-						</svg>
-						<span className='p-nav-toggle__label'>{mobileNavOpen ? 'Close list' : 'Show profiles'}</span>
-					</button>
-					<span className='p-mobile-nav-bar__hint'>Left-hand list</span>
-				</div>
 				{/* Top Header — action row only */}
 				<header className='p-header'>
 					<div className='p-header__row'>
 						<button
 							type='button'
-							title='Refresh list, stats, and open profile (Ctrl+click: hard reload browser)'
+							title={histNav.back ? 'Back in history' : 'No previous page'}
+							aria-label='Back'
+							disabled={!histNav.back}
+							onClick={() => {
+								if (typeof window !== 'undefined' && histNav.back) window.history.back();
+							}}
+							className={`${TOP_CHROME_ICON_BTN} top-chrome-icon-btn--history`}>
+							<svg
+								className='icon-sm'
+								viewBox='0 0 24 24'
+								fill='none'
+								stroke='currentColor'
+								strokeWidth='2'
+								strokeLinecap='round'
+								strokeLinejoin='round'
+								aria-hidden='true'>
+								<path d='M15 18l-6-6 6-6' />
+							</svg>
+						</button>
+						<button
+							type='button'
+							title={histNav.forward ? 'Forward in history' : 'No next page'}
+							aria-label='Forward'
+							disabled={!histNav.forward}
+							onClick={() => {
+								if (typeof window !== 'undefined' && histNav.forward) window.history.forward();
+							}}
+							className={`${TOP_CHROME_ICON_BTN} top-chrome-icon-btn--history`}>
+							<svg
+								className='icon-sm'
+								viewBox='0 0 24 24'
+								fill='none'
+								stroke='currentColor'
+								strokeWidth='2'
+								strokeLinecap='round'
+								strokeLinejoin='round'
+								aria-hidden='true'>
+								<path d='M9 18l6-6-6-6' />
+							</svg>
+						</button>
+						<button
+							type='button'
+							title='Refresh list, stats, and open profile'
 							aria-label='Refresh'
-							aria-busy={loadingList || loadingDetail}
-							onClick={(e) => {
-								if (e.ctrlKey || e.metaKey) {
-									// Hard refresh: full browser reload, bypassing in-app soft refresh.
-									window.location.reload();
-									return;
-								}
-								if (loadingList || loadingDetail) return;
+							disabled={loadingList || loadingDetail}
+							onClick={() => {
 								void (async () => {
 									try {
 										const statsRes = await fetch('/api/profiles?statsOnly=1', { cache: 'no-store' });
@@ -9449,6 +8763,28 @@ export default function ProfilesClient({
 								aria-hidden='true'>
 								<path d='M21 12a9 9 0 1 1-2.1-5.7' />
 								<path d='M21 3v6h-6' />
+							</svg>
+						</button>
+						<button
+							type='button'
+							title='All Profiles — most recently updated first'
+							aria-label='Home'
+							onClick={() => {
+								goHome();
+							}}
+							className={TOP_CHROME_ICON_BTN}>
+							<svg
+								className='icon-sm'
+								viewBox='0 0 24 24'
+								fill='none'
+								stroke='currentColor'
+								strokeWidth='2'
+								strokeLinecap='round'
+								strokeLinejoin='round'
+								aria-hidden='true'>
+								<path d='M3 10.5 12 3l9 7.5' />
+								<path d='M5 9.5V21h14V9.5' />
+								<path d='M9 21v-7h6v7' />
 							</svg>
 						</button>
 						<button
@@ -9669,26 +9005,6 @@ export default function ProfilesClient({
 										<button
 											type='button'
 											role='menuitem'
-											title='Saved profile bookmarks (stored in the local profiles database — survives clearing this site’s browser cache)'
-											onClick={() => {
-												setPendingCategorySync(false);
-												setTypeFilter(BOOKMARKS_FILTER);
-												setOffset(0);
-												setMainView('profile');
-												syncUrl({
-													view: 'profile',
-													profile: detail?.profile.slug || selectedId || null,
-												});
-												setShowChromeMenu(false);
-											}}
-											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${
-												typeFilter === BOOKMARKS_FILTER && mainView === 'profile' ? 'p-chrome-btn--active' : ''
-											}`.trim()}>
-											Bookmarks ({bookmarkCount.toLocaleString()})
-										</button>
-										<button
-											type='button'
-											role='menuitem'
 											disabled={syncing}
 											onClick={() => {
 												setShowChromeMenu(false);
@@ -9845,7 +9161,7 @@ export default function ProfilesClient({
 										<option value='government'>Government (Domestic / Foreign / Intl)</option>
 									</optgroup>
 									<optgroup label='Events &amp; Timelines'>
-										<option value='historic_event'>Event / Topic</option>
+										<option value='historic_event'>Historic Event / Topic</option>
 										<option value='region'>Region (corridor / basin / tectonic zone)</option>
 										<option value='structure'>Structure (bridge / dam / building / built work)</option>
 									</optgroup>
@@ -10233,18 +9549,9 @@ export default function ProfilesClient({
 							</div>
 						}
 					</section>
-				:	<>
-					<div className={`p-split${mobileNavOpen ? ' p-split--nav-open' : ''}`.trim()}>
-						{mobileNavOpen ?
-							<button
-								type='button'
-								className='p-nav-backdrop'
-								aria-label='Close profile list'
-								onClick={() => setMobileNavOpen(false)}
-							/>
-						:	null}
-						{/* Left menu: desktop pinned; mobile drawer (toggle, default closed) */}
-						<aside id='profiles-sidebar' className={`p-sidebar ${CURRENT_ACTOR_PANEL_BG}`}>
+				:	<div className='p-split'>
+						{/* Left menu: pinned in the viewport shell; list scrolls inside */}
+						<aside className={`p-sidebar ${CURRENT_ACTOR_PANEL_BG}`}>
 							<div className={`p-sidebar__bar ${LEFT_PANEL_TOP_CONTROLS}`}>
 								{loadingList ?
 									<span className='p-sidebar__loading'>Loading…</span>
@@ -10252,8 +9559,8 @@ export default function ProfilesClient({
 								<div className='p-sidebar__controls'>
 									{typeFilter === 'historic_event' || typeFilter === 'narratives' ?
 										<select
-											aria-label='Sort events'
-											title='Sort events by default (recently updated/created) or latest dated event first'
+											aria-label='Sort historic events'
+											title='Sort historic events by default (recently updated/created) or latest dated event first'
 											value={historicSort}
 											onChange={(e) => {
 												const next = e.target.value === 'newest' ? 'newest' : 'default';
@@ -10290,7 +9597,6 @@ export default function ProfilesClient({
 										(detail.profile.id === selectedId || detail.profile.slug === selectedId) &&
 										(typeFilter === 'all' ||
 											typeFilter === HISTORY_FILTER ||
-											typeFilter === BOOKMARKS_FILTER ||
 											typeFilter === detail.profile.profileType ||
 											(typeFilter === 'actors' && detail.profile.profileType !== 'historic_event') ||
 											(typeFilter === 'narratives' && detail.profile.profileType === 'historic_event'));
@@ -10378,7 +9684,6 @@ export default function ProfilesClient({
 													setSelectedId(p.slug || p.id);
 													setLastEnrichReport(null);
 													setTimelineFocusTitle(null);
-													setMobileNavOpen(false);
 												}}
 												className={`p-sidebar__row ${rowTone}`}>
 												{typeFilter === 'all' || typeFilter === 'actors' || typeFilter === HISTORY_FILTER ?
@@ -10386,9 +9691,26 @@ export default function ProfilesClient({
 														<div className='p-sidebar__badge-row'>
 															<span className={`p-badge ${badgeTone}`}>{typeLabel}</span>
 														</div>
-														<div className='p-sidebar__name p-sidebar__name--mt'>{p.name}</div>
+														{/* Inline title+flag so wrapping names keep the flag on the last title line (not a flex wrap orphan). */}
+														<div className='p-sidebar__name p-sidebar__name--mt'>
+															{p.name}
+															{p.countryCodes && p.countryCodes.length > 0 ?
+																<>
+																	{' '}
+																	<CountryFlags codes={p.countryCodes} size='sm' />
+																</>
+															:	null}
+														</div>
 													</>
-												:	<div className='p-sidebar__name'>{p.name}</div>
+												:	<div className='p-sidebar__name'>
+														{p.name}
+														{p.countryCodes && p.countryCodes.length > 0 ?
+															<>
+																{' '}
+																<CountryFlags codes={p.countryCodes} size='sm' />
+															</>
+														:	null}
+													</div>
 												}
 												{(() => {
 													const hasAlts = Boolean(p.alternateNames && p.alternateNames.length > 0);
@@ -10401,16 +9723,13 @@ export default function ProfilesClient({
 														:	null;
 													const hasCrd = Boolean(rowCrd);
 													const loc = p.primaryLocation ? p.primaryLocation : null;
-													// Education: sidebar second line is flag + other names only (no city/state).
-													const showLocText = Boolean(loc) && p.profileType !== 'education';
-													const hasFlags = Boolean(p.countryCodes && p.countryCodes.length > 0);
 													const hasEventDate = p.profileType === 'historic_event' && Boolean(p.startDate || p.endDate);
-													if (!hasCrd && !hasEventDate && !showLocText && !hasAlts && !hasFlags) return null;
+													if (!hasCrd && !hasEventDate && !loc && !hasAlts) return null;
 													const bits: Array<{ key: string; node: ReactNode }> = [];
 													if (hasCrd) {
 														bits.push({
 															key: 'crd',
-															node: <span className='p-sidebar__crd'>{`CRD #${rowCrd}`}</span>,
+															node: <span className='p-sidebar__crd'>CRD {rowCrd}</span>,
 														});
 													}
 													if (hasEventDate) {
@@ -10423,19 +9742,10 @@ export default function ProfilesClient({
 															),
 														});
 													}
-													if (hasFlags || showLocText) {
+													if (loc) {
 														bits.push({
 															key: 'loc',
-															node: (
-																<span className='p-sidebar__loc p-sidebar__loc--with-flag'>
-																	{hasFlags ?
-																		<>
-																			<CountryFlags codes={p.countryCodes} size='sm' />{' '}
-																		</>
-																	:	null}
-																	{showLocText ? loc : null}
-																</span>
-															),
+															node: <span className='p-sidebar__loc'>{loc}</span>,
 														});
 													}
 													if (hasAlts) {
@@ -10479,23 +9789,7 @@ export default function ProfilesClient({
 									<div ref={detailTopRef} onContextMenu={handleDetailContextMenu}>
 										{/* Profile Header */}
 										<div className='p-detail-head'>
-											<button
-												type='button'
-												disabled={bookmarkBusy || !detail?.profile?.id}
-												onClick={() => void handleToggleBookmark()}
-												aria-pressed={profileBookmarked}
-												aria-label={profileBookmarked ? 'Remove bookmark' : 'Bookmark this profile'}
-												title={
-													profileBookmarked ?
-														'Remove bookmark (saved in the local profiles database)'
-													:	'Bookmark this profile (saved in the local profiles database — survives clearing this site’s browser cache)'
-												}
-												className={`p-btn p-detail-head__bookmark-btn${
-													profileBookmarked ? ' p-detail-head__bookmark-btn--on' : ''
-												}`}>
-												<BookmarkIcon filled={profileBookmarked} />
-											</button>
-											<div className='p-detail-head__main'>
+											<div>
 												<div className='p-detail-head__meta-row'>
 													{(() => {
 														const activeType = profileEditing ? typeDraft : detail.profile.profileType;
@@ -10635,17 +9929,12 @@ export default function ProfilesClient({
 													}
 
 													const headerCrd = resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers);
-													const headerHasSecFile = firmOrPersonHasSecFileEvidence(meta, detail.identifiers);
 													const crdHeaderTags =
-														(detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') &&
-														(headerCrd || headerHasSecFile) ?
+														headerCrd && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
 															buildFinraCrdHeaderTags({
 																profileType: detail.profile.profileType,
 																crd: headerCrd,
 																metadata: meta,
-																employment: detail.employmentHistory,
-																identifiers: detail.identifiers,
-																summary: detail.profile.summary,
 															})
 														:	[];
 													const historicSourceTags =
@@ -10663,11 +9952,11 @@ export default function ProfilesClient({
 																<div className='p-detail-head__crd-row'>
 																	{crdHeaderTags.map((tag, idx) =>
 																		tag.kind === 'fact' ?
-																			<span key={`${tag.label}-${idx}`} className={tag.className} title={tag.title}>
-																				<span className='p-detail-head__crd-label'>{tag.label}</span>{' '}
+																			<span key={`${tag.label}-${idx}`} className={tag.className}>
+																				<span className='p-detail-head__crd-label'>{tag.label}</span>
 																				<span>{tag.value}</span>
 																			</span>
-																		:	<span key={`${tag.kind}-${tag.label}-${idx}`} className={tag.className} title={tag.title}>
+																		:	<span key={`${tag.kind}-${tag.label}-${idx}`} className={tag.className} title={'title' in tag ? tag.title : undefined}>
 																				{tag.label}
 																			</span>,
 																	)}
@@ -10682,10 +9971,12 @@ export default function ProfilesClient({
 																			className='p-detail-head__name-input'
 																			autoFocus
 																		/>
+																		<CountryFlags codes={countryFlagCodesDraft} size='md' />
 																	</span>
 																:	<span className='p-detail-head__title-view'>
 																		<span className='p-detail-head__title-name'>
 																			<span>{detail.profile.name}</span>
+																			<CountryFlags codes={detail.profile.countryCodes} size='md' />
 																		</span>
 																		{activeOrgs.length > 0 ?
 																			<span className='p-detail-head__org-sub'>
@@ -10749,7 +10040,7 @@ export default function ProfilesClient({
 																				</option>
 																			))}
 																	</select>
-																	<span className='p-detail-head__flags-hint'>Automatic flags use addresses (including plain City, Country text) and strong country evidence; up to 8 flags.</span>
+																	<span className='p-detail-head__flags-hint'>Automatic flags use established addresses (geo / state / country) and strong country evidence; up to 8 flags.</span>
 																</div>
 															:	null}
 															{historicSourceTags.length > 0 ?
@@ -10818,7 +10109,6 @@ export default function ProfilesClient({
 														};
 														return (
 															<div className='p-detail-head__loc-row'>
-																<CountryFlags codes={countryFlagCodesDraft} size='md' />
 																<span aria-hidden className='p-field__label'>
 																	📍
 																</span>
@@ -10866,9 +10156,7 @@ export default function ProfilesClient({
 												:	(() => {
 														const primary = detail.profile.primaryLocation;
 														const primaryCoords = getProfilePrimaryCoords(detail);
-														const flagCodes = detail.profile.countryCodes;
-														const hasFlags = Boolean(flagCodes && flagCodes.length > 0);
-														if (!primary && !primaryCoords && !hasFlags) return null;
+														if (!primary && !primaryCoords) return null;
 														const match =
 															primary ? detail.locations.find((l) => l.raw === primary) || detail.locations.find((l) => primary.includes(l.raw) || l.raw.includes(primary)) : null;
 														const isConfirmedResidence = match?.role === 'residence' && Boolean(match.confirmed);
@@ -10882,9 +10170,6 @@ export default function ProfilesClient({
 														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
 														return (
 															<div className='p-detail-head__loc-row'>
-																{hasFlags ?
-																	<CountryFlags codes={flagCodes} size='md' />
-																:	null}
 																{primary ?
 																	<span className='p-detail-head__loc-text'>
 																		📍 <strong>{primary}</strong>
@@ -10901,8 +10186,8 @@ export default function ProfilesClient({
 																	<span className='p-badge p-badge--upper p-crd-tag--fact'>{match.role.replace(/_/g, ' ')}</span>
 																:	null}
 																{mapsUrl ?
-																	<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Map' className='p-detail-head__gmaps-btn'>
-																		<span>🗺️ Map</span>
+																	<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open in Google Maps' className='p-detail-head__gmaps-btn'>
+																		<span>🗺️ Google Maps</span>
 																		{primaryCoords ?
 																			<span className='p-detail-head__gmaps-coords'>
 																				({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
@@ -10915,38 +10200,6 @@ export default function ProfilesClient({
 														);
 													})()
 												}
-											</div>
-											{profileEditing ?
-												<div className='p-detail-head__actions'>
-													<button
-														type='button'
-														disabled={savingCore || deletingProfile || !nameDraft.trim()}
-														onClick={() => void handleApplyProfileEdit()}
-														className='p-btn p-detail-head__btn p-btn--emerald'>
-														{savingCore ? 'Applying…' : 'Apply'}
-													</button>
-													<button
-														type='button'
-														disabled={savingCore || deletingProfile}
-														onClick={cancelProfileEdit}
-														className='p-btn p-detail-head__btn'>
-														Cancel
-													</button>
-													<button
-														type='button'
-														disabled={savingCore || deletingProfile}
-														onClick={() => {
-															setDeleteConfirmOpen((open) => !open);
-															setDeleteConfirmName('');
-															setError(null);
-														}}
-														className='p-btn p-detail-head__btn p-btn--rose'
-														title='Permanently delete this profile and its linked rows'>
-														Delete…
-													</button>
-												</div>
-											:	null}
-											<div className='p-detail-head__body'>
 												{(() => {
 													const ar = (
 														detail.profile.metadata as
@@ -11039,6 +10292,68 @@ export default function ProfilesClient({
 														:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
 													</div>
 												}
+											</div>
+											<div className='p-detail-head__actions'>
+												{profileEditing ?
+													<>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile || !nameDraft.trim()}
+															onClick={() => void handleApplyProfileEdit()}
+															className='p-btn p-detail-head__btn p-btn--emerald'>
+															{savingCore ? 'Applying…' : 'Apply'}
+														</button>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={cancelProfileEdit}
+															className='p-btn p-detail-head__btn'>
+															Cancel
+														</button>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={() => {
+																setDeleteConfirmOpen((open) => !open);
+																setDeleteConfirmName('');
+																setError(null);
+															}}
+															className='p-btn p-detail-head__btn p-btn--rose'
+															title='Permanently delete this profile and its linked rows'>
+															Delete…
+														</button>
+													</>
+												:	<>
+														<button
+															type='button'
+															disabled={savingCore || deletingProfile}
+															onClick={beginProfileEdit}
+															className='p-btn p-detail-head__btn'
+															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
+															{savingCore ? 'Applying…' : 'Edit'}
+														</button>
+														<button
+															type='button'
+															onClick={() => {
+																setMergePanelOpen((open) => !open);
+																setMergeConflictWarning(null);
+																setMergeForce(false);
+																setError(null);
+															}}
+															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
+															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
+															Merge…
+														</button>
+													</>
+												}
+												<button
+													type='button'
+													disabled={enriching || profileEditing}
+													onClick={() => void handleEnrichProfile()}
+													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+													className='p-btn p-detail-head__btn p-btn--accent'>
+													{enriching ? 'Researching…' : 'Research & Fill Details'}
+												</button>
 											</div>
 											{!profileEditing && mergePanelOpen ?
 												<div className='p-merge-panel'>
@@ -12080,8 +11395,8 @@ export default function ProfilesClient({
 																							if (!mapsUrl) return null;
 																							const hasCoords = isValidCoordinatePair(loc.lat, loc.lon);
 																							return (
-																								<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Map' className='p-detail-head__gmaps-btn'>
-																									<span>Map</span>
+																								<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open in Google Maps' className='p-detail-head__gmaps-btn'>
+																									<span>Google Maps</span>
 																									{hasCoords ?
 																										<span className='p-detail-head__gmaps-coords'>
 																											({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
@@ -12470,7 +11785,7 @@ export default function ProfilesClient({
 														<div className='p-overview-stack'>
 															{historicEventAndRegionLinks.length > 0 ?
 																<div className='p-section-card'>
-																	<h3 className='p-section-card__title'>Events &amp; Regions ({historicEventAndRegionLinks.length})</h3>
+																	<h3 className='p-section-card__title'>Historic Events &amp; Regions ({historicEventAndRegionLinks.length})</h3>
 																	<div className='p-event-list'>
 																		{historicEventAndRegionLinks.map((l) => {
 																			const isOut = l.fromProfileId === detail.profile.id;
@@ -13140,7 +12455,7 @@ export default function ProfilesClient({
 												: timeline ?
 													<>
 														{timeline.entries.length === 0 ?
-															<p className='p-muted-note'>No timeline entries yet. Add one below or link dated events to this profile.</p>
+															<p className='p-muted-note'>No timeline entries yet. Add one below or link dated historic events to this profile.</p>
 														:	(() => {
 																const sourceDate = detail?.profile?.startDate || null;
 																const profileName = String(detail?.profile?.name || '').trim();
@@ -13707,85 +13022,30 @@ export default function ProfilesClient({
 							}
 						</section>
 					</div>
-					</>
 				}
 			</main>
 
-			{/* Floating right-click menu: profile actions, or selected-text create/connect */}
+			{/* Floating Right-Click Selection Menu: Create new page or Connect phrase to existing profile's Other names */}
 			{selectionMenu ?
 				<div
 					ref={selectionMenuRef}
 					role='menu'
-					aria-label={selectionMenu.mode === 'profile' ? 'Profile actions' : 'Selected text profile actions'}
+					aria-label='Selected text profile actions'
 					style={{ left: `${selectionMenu.x}px`, top: `${selectionMenu.y}px` }}
 					className='p-sel-menu'>
 					<div className='p-sel-menu__head'>
 						<div className='p-sel-menu__head-text'>
-							<div className='p-sel-menu__kicker'>{selectionMenu.mode === 'profile' ? 'Profile' : 'Selected text'}</div>
+							<div className='p-sel-menu__kicker'>Selected text</div>
 							<div className='p-sel-menu__quote' title={selectionMenu.text}>
 								“{selectionMenu.text}”
 							</div>
 						</div>
-						<button type='button' onClick={() => setSelectionMenu(null)} className='p-btn p-btn--ghost' aria-label='Close menu'>
+						<button type='button' onClick={() => setSelectionMenu(null)} className='p-btn p-btn--ghost' aria-label='Close selection menu'>
 							✕
 						</button>
 					</div>
 
-					{selectionMenu.mode === 'profile' ?
-						<div className='p-sel-menu__list'>
-							<button
-								type='button'
-								disabled={savingCore || deletingProfile || profileEditing}
-								onClick={() => {
-									setSelectionMenu(null);
-									beginProfileEdit();
-								}}
-								className='p-sel-menu__item'
-								title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
-								<span>Edit…</span>
-								<span className='p-sel-menu__item-hint'>Details</span>
-							</button>
-							<button
-								type='button'
-								disabled={profileEditing}
-								onClick={() => {
-									setSelectionMenu(null);
-									setMergePanelOpen((open) => !open);
-									setMergeConflictWarning(null);
-									setMergeForce(false);
-									setError(null);
-								}}
-								className='p-sel-menu__item p-sel-menu__item--accent'
-								title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
-								<span>Merge…</span>
-								<span className='p-sel-menu__item-hint'>{mergePanelOpen ? 'Close panel' : 'Combine'}</span>
-							</button>
-							<button
-								type='button'
-								disabled={enriching || profileEditing || !selectedId}
-								onClick={() => {
-									setSelectionMenu(null);
-									void handleEnrichProfile();
-								}}
-								className='p-sel-menu__item p-sel-menu__item--sky'
-								title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery.'>
-								<span>{enriching ? 'Researching…' : 'Research & Fill Details'}</span>
-								<span className='p-sel-menu__item-hint'>Enrich</span>
-							</button>
-							<div className='p-sel-menu__divider' />
-							<button
-								type='button'
-								disabled={bookmarkBusy || !detail?.profile?.id}
-								onClick={() => {
-									setSelectionMenu(null);
-									void handleToggleBookmark();
-								}}
-								className='p-sel-menu__item p-sel-menu__item--copy'
-								aria-pressed={profileBookmarked}>
-								<span>{profileBookmarked ? 'Remove bookmark' : 'Bookmark'}</span>
-							</button>
-						</div>
-					: selectionMenu.mode === 'menu' ?
+					{selectionMenu.mode === 'menu' ?
 						<div className='p-sel-menu__list'>
 							<button
 								type='button'
