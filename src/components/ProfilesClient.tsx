@@ -312,6 +312,65 @@ function getProfilePrimaryCoords(detail: ProfileDetail): { lat: number; lon: num
 	return null;
 }
 
+type LandMapLayer = { url: string; label: string; color?: string };
+
+/** Same-origin `/geo/**` layers from Stage 1–3 land geometry metadata. */
+function getProfileLandMapLayers(detail: ProfileDetail): LandMapLayer[] {
+	const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
+	const layers: LandMapLayer[] = [];
+	const lg = meta.landGeometry as Record<string, unknown> | undefined;
+	if (lg && typeof lg.publicPath === 'string' && lg.publicPath.startsWith('/geo/')) {
+		const type = String(lg.type || lg.geometryKind || '');
+		let label = 'Outline';
+		let color = '#0d9488';
+		if (/otsa|tribal_statistical|oklahoma_tribal/i.test(type)) {
+			const name = String(lg.otsaDisplayName || lg.otsaName || 'OTSA').trim();
+			label = /otsa/i.test(name) ? name : `${name} OTSA`;
+			color = '#0d9488';
+		} else if (/county/i.test(type)) {
+			label = 'County context';
+			color = '#7c3aed';
+		}
+		layers.push({ url: lg.publicPath, label, color });
+	}
+	const lar = meta.landLarTracts as Record<string, unknown> | undefined;
+	if (lar && typeof lar.publicPath === 'string' && lar.publicPath.startsWith('/geo/')) {
+		const count = lar.featureCount != null ? String(lar.featureCount) : '?';
+		layers.push({
+			url: lar.publicPath,
+			label: `BIA trust tracts (${count})`,
+			color: '#b45309',
+		});
+	}
+	const ps = meta.landParcelSample as Record<string, unknown> | undefined;
+	if (ps && typeof ps.publicPath === 'string' && ps.publicPath.startsWith('/geo/')) {
+		const count = ps.count != null ? String(ps.count) : '?';
+		layers.push({ url: ps.publicPath, label: `CAD parcels (${count})`, color: '#ea580c' });
+	}
+	return layers;
+}
+
+function buildLandMapUrl(opts: {
+	title: string;
+	lat?: number | null;
+	lon?: number | null;
+	layers: LandMapLayer[];
+}): string | null {
+	if (!opts.layers.length) return null;
+	const sp = new URLSearchParams();
+	sp.set('title', opts.title);
+	if (opts.lat != null && opts.lon != null && Number.isFinite(opts.lat) && Number.isFinite(opts.lon)) {
+		sp.set('lat', String(opts.lat));
+		sp.set('lon', String(opts.lon));
+	}
+	for (const layer of opts.layers) {
+		sp.append('layer', layer.url);
+		sp.append('layerName', layer.label);
+		if (layer.color) sp.append('layerColor', layer.color);
+	}
+	return `/land-map?${sp.toString()}`;
+}
+
 /** Person/firm with an endDate = deceased / defunct; keep legacy card colors. */
 function profileHasEnded(p: Pick<Profile, 'endDate'>): boolean {
 	return Boolean(p.endDate && String(p.endDate).trim());
@@ -10421,13 +10480,40 @@ export default function ProfilesClient({
 																{activeRows.length > 1 ?
 																	<span className='p-detail-head__loc-more'>(+{activeRows.length - 1} more below)</span>
 																:	null}
+																{(() => {
+																	const landLayers = getProfileLandMapLayers(detail);
+																	const landUrl = buildLandMapUrl({
+																		title: detail.profile.name,
+																		lat: getProfilePrimaryCoords(detail)?.lat,
+																		lon: getProfilePrimaryCoords(detail)?.lon,
+																		layers: landLayers,
+																	});
+																	if (!landUrl) return null;
+																	return (
+																		<button
+																			type='button'
+																			className='p-detail-head__gmaps-btn'
+																			title='Open land outline / parcel sample map'
+																			onClick={() => openAppPopup(landUrl, 'land-map-popup', { width: 1100, height: 800, scrollbars: true })}>
+																			<span>🗺️ Land outline</span>
+																			<span aria-hidden>↗</span>
+																		</button>
+																	);
+																})()}
 															</div>
 														);
 													})()
 												:	(() => {
 														const primary = detail.profile.primaryLocation;
 														const primaryCoords = getProfilePrimaryCoords(detail);
-														if (!primary && !primaryCoords) return null;
+														const landLayers = getProfileLandMapLayers(detail);
+														const landUrl = buildLandMapUrl({
+															title: detail.profile.name,
+															lat: primaryCoords?.lat,
+															lon: primaryCoords?.lon,
+															layers: landLayers,
+														});
+														if (!primary && !primaryCoords && !landUrl) return null;
 														const match =
 															primary ? detail.locations.find((l) => l.raw === primary) || detail.locations.find((l) => primary.includes(l.raw) || l.raw.includes(primary)) : null;
 														const isConfirmedResidence = match?.role === 'residence' && Boolean(match.confirmed);
@@ -10466,6 +10552,16 @@ export default function ProfilesClient({
 																		:	null}
 																		<span aria-hidden>↗</span>
 																	</GoogleMapsLink>
+																:	null}
+																{landUrl ?
+																	<button
+																		type='button'
+																		className='p-detail-head__gmaps-btn'
+																		title='Open land outline / parcel sample map'
+																		onClick={() => openAppPopup(landUrl, 'land-map-popup', { width: 1100, height: 800, scrollbars: true })}>
+																		<span>🗺️ Land outline</span>
+																		<span aria-hidden>↗</span>
+																	</button>
 																:	null}
 															</div>
 														);

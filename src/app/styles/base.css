@@ -535,3 +535,83 @@
 	flex: 1;
 	border: 0;
 }
+
+/* ── Land outline map (Leaflet + /geo GeoJSON) ── */
+.land-map {
+	display: flex;
+	height: 100dvh;
+	flex-direction: column;
+	overflow: hidden;
+	background-color: var(--app-bg);
+	color: var(--app-fg);
+}
+
+.land-map__header {
+	display: flex;
+	flex-shrink: 0;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem 0.75rem;
+	border-bottom: 1px solid var(--app-border);
+	padding: 0.5rem 0.75rem;
+	font-size: var(--text-sm);
+}
+
+.land-map__title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 700;
+}
+
+.land-map__meta,
+.land-map__links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem;
+	align-items: center;
+}
+
+.land-map__chip {
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--app-border);
+	background: color-mix(in srgb, var(--app-bg) 80%, #0d9488 20%);
+	padding: 0.15rem 0.45rem;
+	font-size: 0.85em;
+	font-weight: 600;
+}
+
+.land-map__chip--err {
+	border-color: color-mix(in srgb, #be123c 50%, var(--app-border));
+	background: color-mix(in srgb, var(--app-bg) 75%, #be123c 25%);
+}
+
+.land-map__open-link {
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--tone-sky-border);
+	background-color: var(--tone-sky-bg);
+	padding: 0.2rem 0.45rem;
+	font-weight: 600;
+	color: var(--tone-sky-fg);
+	text-decoration: none;
+}
+
+.land-map__open-link:hover {
+	background-color: rgba(14, 165, 233, 0.25);
+}
+
+.land-map__canvas {
+	min-height: 0;
+	width: 100%;
+	flex: 1;
+	z-index: 0;
+}
+
+.land-map__footer {
+	flex-shrink: 0;
+	border-top: 1px solid var(--app-border);
+	padding: 0.35rem 0.75rem;
+	font-size: 0.8em;
+	opacity: 0.75;
+}

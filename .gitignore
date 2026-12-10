@@ -30,6 +30,13 @@ notes.txt
 .data/
 .data/secrets/
 
+# Served land-geometry / CAD / OTSA / BIA GeoJSON mirrors (regenerate locally; keep out of git)
+public/geo/
+
+# Local Grok memory mirror (topics / archive / sqlite) — keep on disk, out of git
+grok-memory-*/
+grok-memory-ai-research-tool/
+
 # debug
 npm-debug.log*
 yarn-debug.log*
@@ -54,11 +61,3 @@ data/.local_user_id
 # Local / ops scripts (keep on disk, out of git)
 scripts/*
 *.mjs
-
-# Local Redis dump, source checkout, and runtime files
-/redis-db/
-
-# Local Grok agent memory mirror (topics, dream archives, sqlite) — not app source
-/grok-memory-ai-research-tool/
-.data-local/
-.data-on-2tb-orange
