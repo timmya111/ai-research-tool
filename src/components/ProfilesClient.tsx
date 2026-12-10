@@ -347,6 +347,21 @@ function getProfileLandMapLayers(detail: ProfileDetail): LandMapLayer[] {
 		const count = ps.count != null ? String(ps.count) : '?';
 		layers.push({ url: ps.publicPath, label: `CAD parcels (${count})`, color: '#ea580c' });
 	}
+	const outlines = meta.landOutlines as Record<string, unknown> | undefined;
+	const defaultMapLayers = outlines?.defaultMapLayers;
+	if (Array.isArray(defaultMapLayers)) {
+		for (const entry of defaultMapLayers) {
+			if (!entry || typeof entry !== 'object') continue;
+			const e = entry as Record<string, unknown>;
+			const url = typeof e.publicPath === 'string' ? e.publicPath : '';
+			if (!url.startsWith('/geo/')) continue;
+			layers.push({
+				url,
+				label: typeof e.label === 'string' && e.label.trim() ? e.label : String(e.category || 'outline'),
+				color: typeof e.color === 'string' && e.color.trim() ? e.color : '#059669',
+			});
+		}
+	}
 	return layers;
 }
 
