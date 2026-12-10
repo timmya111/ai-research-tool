@@ -61,6 +61,33 @@ export async function GET(request: Request, context: Ctx) {
 	if (!detail) {
 		return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 	}
+	const url = new URL(request.url);
+	const format = String(url.searchParams.get('format') || '').trim().toLowerCase();
+	const accept = String(request.headers.get('accept') || '').toLowerCase();
+	const wantMd =
+		format === 'md' ||
+		format === 'markdown' ||
+		format === 'txt' ||
+		accept.includes('text/markdown') ||
+		accept.includes('text/plain');
+	if (wantMd) {
+		const { formatProfileDetailMarkdown } = await import(
+			'@/lib/research/profiles/formatProfileMarkdown'
+		);
+		const body = formatProfileDetailMarkdown(detail);
+		const contentType =
+			format === 'txt' || accept.includes('text/plain')
+				? 'text/plain; charset=utf-8'
+				: 'text/markdown; charset=utf-8';
+		return new NextResponse(body, {
+			status: 200,
+			headers: {
+				'Content-Type': contentType,
+				'Cache-Control': 'no-store',
+				'X-Robots-Tag': 'noindex',
+			},
+		});
+	}
 	return NextResponse.json({ ok: true, ...detail }, { headers: { 'Cache-Control': 'no-store' } });
 }
 

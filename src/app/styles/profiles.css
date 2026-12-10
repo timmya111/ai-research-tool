@@ -104,12 +104,13 @@
 
 .summary-md__code {
 	border-radius: var(--radius-sm);
-	border: 1px solid rgba(125, 211, 252, 0.55);
+	border: 1px solid rgba(125, 212, 252, 0.242);
 	background-color: rgba(2, 6, 23, 0.8);
 	padding: 0.0625rem 0.35rem;
 	font-family: inherit;
 	font-size: inherit;
 	color: #f0f9ff;
+	display: inline-block;
 }
 
 .summary-md__pre {
@@ -985,7 +986,7 @@
 .p-tree-box__current {
 	min-width: 0;
 	overflow-wrap: break-word;
-	color: #f0f9ff;
+	color: #efd212;
 }
 
 .p-tree-box__current--inactive {
