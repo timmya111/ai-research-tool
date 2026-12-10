@@ -774,12 +774,20 @@ const PUBLIC_IDENTIFIER_SCHEMES = new Set([
 	'parent_sec_cik',
 	'ticker',
 	'irs_ein',
+	'us_ssn',
+	'us_itin',
+	'national_tin',
+	'national_id',
+	'isni',
+	'viaf',
+	'npi',
 	'tx_sos_file',
 	'tx_taxpayer',
 	'ok_sos_file',
 	'cusip',
 	'ror',
 	'orcid',
+	'wikidata',
 	'usgs_event',
 	'spc_om',
 	'us_passport',
@@ -792,12 +800,20 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	parent_sec_cik: 'Parent CIK',
 	ticker: 'Ticker',
 	irs_ein: 'EIN',
+	us_ssn: 'SSN',
+	us_itin: 'ITIN',
+	national_tin: 'National TIN',
+	national_id: 'National ID',
+	isni: 'ISNI',
+	viaf: 'VIAF',
+	npi: 'NPI',
 	tx_sos_file: 'TX SOS File',
 	tx_taxpayer: 'TX Taxpayer',
 	ok_sos_file: 'OK SOS File',
 	cusip: 'CUSIP',
 	ror: 'ROR',
 	orcid: 'ORCID',
+	wikidata: 'Wikidata',
 	usgs_event: 'USGS',
 	spc_om: 'SPC',
 	okcr_instrument: 'OKCR',
@@ -8810,6 +8826,12 @@ export default function ProfilesClient({
 							className={TOP_CHROME_BTN}>
 							Dashboard
 						</a>
+						<a
+							href='/notifications'
+							title='Watch stacks and crossing alerts'
+							className={TOP_CHROME_BTN}>
+							Notifications
+						</a>
 						<form
 							className='p-search-form'
 							onSubmit={(e) => {
@@ -9851,7 +9873,7 @@ export default function ProfilesClient({
 													type='button'
 													disabled={enriching || profileEditing}
 													onClick={() => void handleEnrichProfile()}
-													title='Run full enrichment flow: local offline Wikipedia & start/end dates, BrokerCheck, county deeds, CFPB/court OCR, internet/PDF/data-layer crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+													title='Run full enrichment flow: Redis CRDs first (local FINRA/SEC), then Wikipedia/Kiwix, county deeds/knowledge, free-org, timeline; live BrokerCheck/AdviserInfo are validation-only. Custom summary is kept. Also CFPB/court OCR, internet/PDF crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
 													className='p-btn p-detail-head__btn p-btn--accent'>
 													{enriching ? 'Researching…' : 'Research & Fill Details'}
 												</button>
@@ -10959,6 +10981,13 @@ export default function ProfilesClient({
 														'sec_cik',
 														'parent_sec_cik',
 														'irs_ein',
+														'us_ssn',
+														'us_itin',
+														'national_tin',
+														'national_id',
+														'isni',
+														'viaf',
+														'npi',
 														'tx_sos_file',
 														'tx_taxpayer',
 														'ok_sos_file',

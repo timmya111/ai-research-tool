@@ -48,6 +48,26 @@ export type IdentifierScheme =
 	/** Listing key is symbol + country + market. NYSE:BA is not LSE:BA. */
 	| 'ticker'
 	| 'irs_ein'
+	/** US individual Social Security Number (person only; sensitive). */
+	| 'us_ssn'
+	/** US Individual Taxpayer Identification Number (person only). */
+	| 'us_itin'
+	/**
+	 * Person or firm national tax ID outside US EIN/SSN/ITIN.
+	 * Prefer `cc:value` (ISO 3166-1 alpha-2), e.g. `es:12345678Z`, `br:CPF…`.
+	 */
+	| 'national_tin'
+	/**
+	 * National civil / population ID (person). Prefer `cc:value`,
+	 * e.g. `in:aadhaar…`, `mx:CURP…`, `gb:NINO…`, `ca:SIN…`.
+	 */
+	| 'national_id'
+	/** International Standard Name Identifier (persons / creators). */
+	| 'isni'
+	/** Virtual International Authority File person cluster. */
+	| 'viaf'
+	/** US National Provider Identifier (healthcare practitioners / orgs). */
+	| 'npi'
 	| 'tx_sos_file'
 	| 'tx_taxpayer'
 	| 'ok_sos_file'
@@ -198,8 +218,6 @@ export type EnrichSourceOutcome = {
 		| 'legal_docs_ocr'
 		| 'internet_crawl'
 		| 'entity_discovery'
-		| 'hydrate_dates'
-		| 'z_image_hero'
 		| 'bryan_ucc';
 	status: 'merged' | 'name_only_note' | 'skipped' | 'not_found' | 'error';
 	candidateTitle?: string;
@@ -582,7 +600,7 @@ export type ProfileStats = {
 	path: string;
 };
 
-export const PROFILES_SCHEMA_VERSION = '7';
+export const PROFILES_SCHEMA_VERSION = '6';
 
 /** Medium-confidence timeline append proposals (ingest / enrich). */
 export type TimelineMilestoneCandidateStatus = 'proposed' | 'accepted' | 'dismissed';

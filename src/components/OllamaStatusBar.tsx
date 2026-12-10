@@ -82,6 +82,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
 		let inFlight: AbortController | null = null;
+		let pollGeneration = 0;
 
 		const schedule = (ms: number) => {
 			if (cancelled) return;
@@ -99,10 +100,16 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				return;
 			}
 			let nextMs = 5000;
-			inFlight?.abort();
+			// Do not abort an in-flight poll — overlapping aborts dropped good updates
+			// when /api/ps stalled mid-inference and left the strip frozen on Idle.
+			if (inFlight) {
+				schedule(1500);
+				return;
+			}
 			const ac = new AbortController();
 			inFlight = ac;
-			const timeout = window.setTimeout(() => ac.abort(), 12000);
+			const generation = ++pollGeneration;
+			const timeout = window.setTimeout(() => ac.abort(), 20000);
 			try {
 				const res = await fetch(`/api/ollama/activity?t=${Date.now()}`, {
 					cache: 'no-store',
@@ -111,18 +118,19 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				});
 				if (res.ok) {
 					const data = (await res.json()) as OllamaActivitySnapshot;
-					if (!cancelled) {
+					if (!cancelled && generation === pollGeneration) {
 						setSnap(data);
 						// Faster while models sit in VRAM or work is running so the strip moves.
 						nextMs =
 							data.activeWork ? 1500
-							: data.loadedModels.length > 0 ? 3000
+							: data.loadedModels.length > 0 ? 2500
 							: 5000;
 					}
 				} else {
 					nextMs = 8000;
 				}
 			} catch {
+				// Keep last good snap; only back off the cadence.
 				nextMs = 8000;
 			} finally {
 				window.clearTimeout(timeout);
@@ -206,7 +214,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				.join(' · ')
 		:	'no model in VRAM';
 		const extra = snap.loadedModels.length > 1 ? ` +${snap.loadedModels.length - 1}` : '';
-		const readyText = clean([modelBit + extra, hostVram, 'Idle'].filter(Boolean).join(' · '));
+		// "Resident" when weights sit in VRAM; "Idle" only when the runner is empty.
+		const stateBit = primary ? 'Resident' : 'Idle';
+		const readyText = clean([modelBit + extra, hostVram, stateBit].filter(Boolean).join(' · '));
 		return (
 			<Shell tone='emerald' className={className}>
 				<span className='ollama-status-bar__dot ollama-status-bar__dot--emerald' />

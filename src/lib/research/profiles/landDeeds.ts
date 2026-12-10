@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import { normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { updateProfileFields } from '@/lib/research/profiles/store';
 
@@ -71,23 +72,18 @@ function truncateLegal(legal: string, max = 12_000): string {
 	return `${t.slice(0, max).replace(/\s+\S*$/, '')}…`;
 }
 
-function nameTokens(name: string): string[] {
-	return String(name || '')
-		.toUpperCase()
-		.replace(/[^A-Z0-9\s]/g, ' ')
-		.split(/\s+/)
-		.filter((t) => t.length >= 3 && !/^(THE|AND|INC|LLC|NA|BANK|CORP|COMPANY|INCORPORATED)$/.test(t));
-}
-
+/**
+ * Strict entity-name match: normalized equality on a party segment
+ * (same rules as associateDeeds — no token-containment / fuzzy absorb).
+ */
 function partyMentionsSubject(party: string, subjectName: string): boolean {
-	const p = String(party || '').toUpperCase();
-	const tokens = nameTokens(subjectName);
-	if (tokens.length === 0) return false;
-	// Require a distinctive multi-token hit (e.g. WELLS + FARGO) or full normalized contains.
-	const distinctive = tokens.filter((t) => t.length >= 4);
-	const need = distinctive.slice(0, 2);
-	if (need.length >= 2) return need.every((t) => p.includes(t));
-	return distinctive.some((t) => p.includes(t));
+	const subject = normalizeText(subjectName);
+	if (!subject || subject.length < 3) return false;
+	for (const part of String(party || '').split(/[;/|]/)) {
+		const norm = normalizeText(part);
+		if (norm && norm === subject) return true;
+	}
+	return false;
 }
 
 export function parseOkcrFilingRaw(

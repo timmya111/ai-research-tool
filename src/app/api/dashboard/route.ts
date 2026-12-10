@@ -1,11 +1,16 @@
 import os from 'node:os';
 import { NextResponse } from 'next/server';
 import {
-	ARCHITECTURE_ASCII,
 	CONFIG_KNOBS,
+	FLOW_NODES,
 	PIPELINE_STEPS,
 	SURFACE_LINKS,
 } from '@/lib/research/dashboardArchitecture';
+import {
+	applyKnobOverridesToProcessEnv,
+	isEditableKnobEnv,
+	readKnobOverrides,
+} from '@/lib/research/dashboardKnobOverrides';
 import { rejectUnlessLocalResearch } from '@/lib/research/guard';
 import { getKnowledgeDb } from '@/lib/research/knowledge/db';
 import { knowledgeCounts } from '@/lib/research/knowledge/documents';
@@ -155,12 +160,31 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 		case 'RESEARCH_CHAT_HISTORY_MAX_CHARS':
 			return {
 				configured: envRaw('RESEARCH_CHAT_HISTORY_MAX_CHARS'),
-				effective: envRaw('RESEARCH_CHAT_HISTORY_MAX_CHARS') || '~28000',
+				effective: envRaw('RESEARCH_CHAT_HISTORY_MAX_CHARS') || '28000',
 			};
 		case 'RESEARCH_CHAT_HISTORY_RECENT_TURNS':
 			return {
 				configured: envRaw('RESEARCH_CHAT_HISTORY_RECENT_TURNS'),
-				effective: envRaw('RESEARCH_CHAT_HISTORY_RECENT_TURNS') || '~10',
+				effective: envRaw('RESEARCH_CHAT_HISTORY_RECENT_TURNS') || '10',
+			};
+		case 'RESEARCH_FACTCHECK':
+			return {
+				configured: envRaw('RESEARCH_FACTCHECK'),
+				effective: envRaw('RESEARCH_FACTCHECK') || '1',
+			};
+		case 'FINRA_REDIS': {
+			const disabled = envRaw('FINRA_REDIS_DISABLED') === '1';
+			const flag = envRaw('FINRA_REDIS') || envRaw('FINRA_REDIS_ENABLED');
+			const on = !disabled && (flag == null || flag === '1' || flag.toLowerCase() === 'true');
+			return {
+				configured: flag,
+				effective: on ? '1' : '0',
+			};
+		}
+		case 'FINRA_REDIS_URL':
+			return {
+				configured: envRaw('FINRA_REDIS_URL') || envRaw('REDIS_URL'),
+				effective: envRaw('FINRA_REDIS_URL') || envRaw('REDIS_URL') || 'redis://127.0.0.1:6379',
 			};
 		case 'RESEARCH_DATA_DIR':
 			return {
@@ -185,17 +209,6 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 				configured: envRaw('COMFYUI_ORIGIN'),
 				effective: envRaw('COMFYUI_ORIGIN') || 'http://127.0.0.1:8188',
 			};
-		case 'FINRA_REDIS / FINRA_REDIS_URL': {
-			const disabled = envRaw('FINRA_REDIS_DISABLED') === '1';
-			const flag = envRaw('FINRA_REDIS') || envRaw('FINRA_REDIS_ENABLED');
-			const url = envRaw('FINRA_REDIS_URL') || envRaw('REDIS_URL') || 'redis://127.0.0.1:6379';
-			const on = !disabled && (flag == null || flag === '1' || flag.toLowerCase() === 'true');
-			return {
-				configured: flag || envRaw('FINRA_REDIS_URL') || envRaw('REDIS_URL'),
-				// Live ping is merged in GET after probeRedis().
-				effective: on ? `configured on · ${url}` : 'off',
-			};
-		}
 		case 'NEXT_PUBLIC_FINRA_APP_ORIGIN':
 			return {
 				configured: envRaw('NEXT_PUBLIC_FINRA_APP_ORIGIN'),
@@ -340,6 +353,9 @@ export async function GET(request: Request) {
 	const blocked = rejectUnlessLocalResearch(request);
 	if (blocked) return blocked;
 
+	// Apply durable Architecture UI overrides before reading env-backed knobs/models.
+	applyKnobOverridesToProcessEnv();
+
 	const baseUrl = getOllamaBaseUrl();
 	const [tags, activity] = await Promise.all([ollamaTags(baseUrl), getOllamaActivitySnapshot()]);
 
@@ -414,31 +430,32 @@ export async function GET(request: Request) {
 
 	const knobs = CONFIG_KNOBS.map((k) => {
 		const resolved = resolveKnobValue(k.env);
-		if (k.env === 'FINRA_REDIS / FINRA_REDIS_URL') {
-			if (!redis.enabled) {
-				return { ...k, ...resolved, effective: 'off' };
-			}
-			return {
-				...k,
-				...resolved,
-				effective: redis.ok
-					? `up · ${redis.url} · ${redis.ms}ms`
-					: `configured · down · ${redis.url}${redis.error ? ` · ${redis.error}` : ''}`,
-			};
+		if (k.env === 'FINRA_REDIS' && !redis.enabled) {
+			return { ...k, ...resolved, effective: '0' };
 		}
 		return { ...k, ...resolved };
 	});
 
 	const toolNames = RESEARCH_TOOL_DEFINITIONS.map((d) => d.function.name);
 
+	const knobOverrides = readKnobOverrides();
+
 	return NextResponse.json(
 		{
 			ok: true,
 			checkedAt: new Date().toISOString(),
-			architectureAscii: ARCHITECTURE_ASCII,
+			flowNodes: FLOW_NODES,
 			pipelineSteps: PIPELINE_STEPS,
 			surfaces: SURFACE_LINKS,
-			knobs,
+			knobs: knobs.map((k) => ({
+				...k,
+				editable: isEditableKnobEnv(k.env),
+				override: knobOverrides.overrides[k.env] ?? null,
+			})),
+			knobOverrides: {
+				updatedAt: knobOverrides.updatedAt,
+				overrides: knobOverrides.overrides,
+			},
 			models: {
 				defaultResearch: DEFAULT_RESEARCH_MODEL,
 				preferredChat: PREFERRED_CHAT_MODELS,
@@ -477,7 +494,7 @@ export async function GET(request: Request) {
 				},
 			},
 			pwa: {
-				swVersionHint: 'art-sw-v14',
+				swVersionHint: 'art-sw-v15',
 				dataApiCache: 'off',
 				shellCache: 'on (network-first navigations / _next)',
 			},

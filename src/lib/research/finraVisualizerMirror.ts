@@ -604,9 +604,11 @@ export async function ingestIndividualFromVisualizer(
 		const nextCorpora = prevCorpora.includes(CORPUS) ? prevCorpora : [...prevCorpora, CORPUS];
 
 		const curFirmNames = emps.filter((e) => e.isCurrent).map((e) => e.firmName).filter(Boolean);
+		// Never wipe custom summary content — only seed a short stub when empty/tiny.
+		const existingSummary = String(curRow?.summary || '').trim();
 		const summaryText =
-			curRow?.summary && curRow.summary.trim().length >= 30
-				? curRow.summary
+			existingSummary.length >= 40
+				? existingSummary
 				: [
 						`FINRA/SEC registered individual (CRD# ${clean})`,
 						bi.bcScope ? `BrokerCheck: ${String(bi.bcScope)}` : '',
@@ -1172,14 +1174,15 @@ export function ingestFirmDetailPayloadIntoDb(
 		if (bi.bcScope) summaryParts.push(`BrokerCheck: ${String(bi.bcScope)}`);
 		if (bi.iaScope) summaryParts.push(`IA: ${String(bi.iaScope)}`);
 		if (approvedDate) summaryParts.push(`Approved ${approvedDate}`);
+		// Never wipe custom summary content — only seed a stub when empty/tiny.
+		const existingFirmSummary = String(curRow?.summary || '').trim();
+		const firmSummaryText =
+			existingFirmSummary.length >= 40 ? existingFirmSummary : summaryParts.join(' · ');
 
 		updateProfileFields(
 			profileId,
 			{
-				summary:
-					curRow?.summary && curRow.summary.trim().length > summaryParts.join(' · ').length + 25
-						? curRow.summary
-						: summaryParts.join(' · '),
+				summary: firmSummaryText,
 				startDate: curRow?.start_date || approvedDate || undefined,
 				metadata: {
 					...prevMeta,

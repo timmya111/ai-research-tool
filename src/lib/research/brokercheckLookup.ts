@@ -238,7 +238,15 @@ export async function lookupBrokercheckIndividual(args: {
 	}
 
 	const bcUrl = `https://api.brokercheck.finra.org/search/individual/${crd}`;
-	const bc = await fetchJson(bcUrl);
+	const iaUrl = `https://api.adviserinfo.sec.gov/search/individual/${crd}`;
+	const wantIa = args.includeAdviserInfo !== false;
+
+	// BrokerCheck + AdviserInfo must be checked together for a person CRD.
+	const [bc, ia] = await Promise.all([
+		fetchJson(bcUrl),
+		wantIa ? fetchJson(iaUrl) : Promise.resolve(null),
+	]);
+
 	if (!bc.ok) {
 		return {
 			ok: false,
@@ -257,11 +265,18 @@ export async function lookupBrokercheckIndividual(args: {
 	const detail = extractHitSource(bc.payload);
 	if (!detail) {
 		// Same digits may be a Firm CRD (BrokerCheck firm summary), not a person.
-		const firmUrl = `https://api.brokercheck.finra.org/search/firm/${crd}`;
-		const firm = await fetchJson(firmUrl);
-		const firmDetail = firm.ok ? extractHitSource(firm.payload) : null;
-		if (firmDetail) {
-			const firmBasic = asRecord(firmDetail.basicInformation) || firmDetail;
+		// Probe firm BC + AdviserInfo together as well.
+		const firmBcUrl = `https://api.brokercheck.finra.org/search/firm/${crd}`;
+		const firmIaUrl = `https://api.adviserinfo.sec.gov/search/firm/${crd}`;
+		const [firmBc, firmIa] = await Promise.all([
+			fetchJson(firmBcUrl),
+			fetchJson(firmIaUrl),
+		]);
+		const firmDetail = firmBc.ok ? extractHitSource(firmBc.payload) : null;
+		const firmIaDetail = firmIa.ok ? extractHitSource(firmIa.payload) : null;
+		if (firmDetail || firmIaDetail) {
+			const firmBasic =
+				asRecord((firmDetail || firmIaDetail)!.basicInformation) || firmDetail || firmIaDetail!;
 			const firmName =
 				pickString(firmBasic.firmName, firmBasic.iaFirmName, firmBasic.name) || `Firm ${crd}`;
 			return {
@@ -274,8 +289,9 @@ export async function lookupBrokercheckIndividual(args: {
 					firmName,
 					firmBcScope: pickString(firmBasic.bcScope) || undefined,
 					firmIaScope: pickString(firmBasic.iaScope) || undefined,
-					url: firmUrl,
+					url: firmBcUrl,
 					brokercheckFirmUrl: `https://brokercheck.finra.org/firm/summary/${crd}`,
+					adviserInfoFirmUrl: `https://adviserinfo.sec.gov/firm/summary/${crd}`,
 					dashboardPath: `/dashboard/firm/${crd}`,
 					hint: 'Use search_finra_sidecar with entity=firm, or lookup_firm_connections with firmCrd.',
 				},
@@ -298,14 +314,11 @@ export async function lookupBrokercheckIndividual(args: {
 		ok: true,
 		crd,
 		crdKind: 'individual',
-		note: 'Full employment history from BrokerCheck individual detail API (person CRD only — not firm CRDs). search_finra_sidecar only has current employers (often empty when Inactive). Node-graph checkbox is not required.',
+		note: 'Full employment history from BrokerCheck + AdviserInfo individual detail APIs (fetched together; person CRD only — not firm CRDs). search_finra_sidecar only has current employers (often empty when Inactive). Node-graph checkbox is not required.',
 		profile,
 	};
 
-	const wantIa = args.includeAdviserInfo !== false;
-	if (wantIa) {
-		const iaUrl = `https://api.adviserinfo.sec.gov/search/individual/${crd}`;
-		const ia = await fetchJson(iaUrl);
+	if (wantIa && ia) {
 		if (ia.ok) {
 			const iaDetail = extractHitSource(ia.payload);
 			if (iaDetail) {

@@ -108,6 +108,35 @@ function isSafeDeedPartyKey(norm: string): boolean {
 	return true;
 }
 
+function isSqliteBusyError(err: unknown): boolean {
+	const e = err as { code?: string; errstr?: string; message?: string };
+	return (
+		e?.code === 'ERR_SQLITE_ERROR' &&
+		(/database is locked/i.test(String(e.errstr || e.message || '')) ||
+			/SQLITE_BUSY/i.test(String(e.message || '')))
+	);
+}
+
+/** Retry writes when next-server holds a short write lock. */
+function withSqliteBusyRetry<T>(fn: () => T, attempts = 8): T {
+	let last: unknown;
+	for (let i = 0; i < attempts; i++) {
+		try {
+			return fn();
+		} catch (err) {
+			last = err;
+			if (!isSqliteBusyError(err) || i === attempts - 1) throw err;
+			const ms = Math.min(30_000, 250 * 2 ** i);
+			try {
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+	throw last;
+}
+
 function parseDeedRecordedIso(raw: unknown): string | null {
 	const s = String(raw || '').trim();
 	if (!s || /^unknown$/i.test(s)) return null;
@@ -270,7 +299,7 @@ export function associateDeedsToProfiles(
 	const pdb = getProfilesDb();
 	const nameIndex = buildNameIndex(pdb);
 
-	const limit = Math.max(1, Math.min(opts.limit || 5000, 50_000));
+	const limit = Math.max(1, Math.min(opts.limit || 5000, 500_000));
 	const params: Array<string | number> = [];
 	let sql = `
     SELECT d.id, d.title, d.url, d.raw_text, d.updated_at, p.name AS project_name
@@ -352,38 +381,42 @@ export function associateDeedsToProfiles(
 			matchedParties.push({ profileId, role: party.role, name: party.name });
 			if (opts.dryRun) continue;
 
-			upsertTimelineEntry(
-				{
-					profileId,
-					entryKind: 'observation',
-					title: `${doc.project_name}: ${instrument} (${party.role})`,
-					summary: `${party.role}: ${party.name}. Exact name match on county deed / land record.`,
-					eventDate: recordedIso || (recordedRaw ? recordedRaw.slice(0, 10) : null),
-					angle: 'land_records',
-					sourceCorpus: 'knowledge-sqlite',
-					dedupeHint: `deed:${doc.id}:${party.role}:${norm}`,
-				},
-				pdb,
+			withSqliteBusyRetry(() =>
+				upsertTimelineEntry(
+					{
+						profileId,
+						entryKind: 'observation',
+						title: `${doc.project_name}: ${instrument} (${party.role})`,
+						summary: `${party.role}: ${party.name}. Exact name match on county deed / land record.`,
+						eventDate: recordedIso || (recordedRaw ? recordedRaw.slice(0, 10) : null),
+						angle: 'land_records',
+						sourceCorpus: 'knowledge-sqlite',
+						dedupeHint: `deed:${doc.id}:${party.role}:${norm}`,
+					},
+					pdb,
+				),
 			);
 			report.timelineWrites += 1;
 		}
 
 		if (!opts.dryRun && matchedParties.length >= 2) {
-			report.linkWrites += linkMatchedDeedParties(
-				matchedParties,
-				{
-					county,
-					docType,
-					instrument,
-					recordedIso,
-					book,
-					pages,
-					legal,
-					grantors,
-					grantees,
-					docKey: `deed:${doc.id}`,
-				},
-				pdb,
+			report.linkWrites += withSqliteBusyRetry(() =>
+				linkMatchedDeedParties(
+					matchedParties,
+					{
+						county,
+						docType,
+						instrument,
+						recordedIso,
+						book,
+						pages,
+						legal,
+						grantors,
+						grantees,
+						docKey: `deed:${doc.id}`,
+					},
+					pdb,
+				),
 			);
 		}
 	}
@@ -401,10 +434,17 @@ export type AssociateTylerJsonlOptions = {
 	deedsDir: string;
 	/** County label for timeline titles (e.g. "Rockwall County", "Dallas County"). */
 	countyLabel: string;
+	/** USPS state for geo_key / geo_label (default "TX"). Use "OK" for Oklahoma mirrors. */
+	stateCode?: string;
 	/** Optional source_corpus override (default "tyler-deeds-jsonl"; use "publicsearch-deeds-jsonl" for Kofile PublicSearch). */
 	sourceCorpus?: string;
 	/** Optional human-readable source label in summary (default "Tyler index"). */
 	sourceLabel?: string;
+	/**
+	 * Incremental hydrate: only scan day files whose YYYY-MM-DD name is >= this date,
+	 * and year folders >= that year. Use after catch-up downloads so full mirrors are not re-read.
+	 */
+	minFileDate?: string;
 	/** Max JSONL rows to scan (default all). */
 	limit?: number;
 	dryRun?: boolean;
@@ -427,13 +467,95 @@ function parseTylerRecordedDate(raw: unknown): string | null {
 
 function asNameList(v: unknown): string[] {
 	if (Array.isArray(v)) return v.map((x) => String(x || '').trim()).filter(Boolean);
-	if (typeof v === 'string' && v.trim()) return [v.trim()];
+	if (typeof v === 'string' && v.trim()) {
+		const s = v.trim();
+		// Garfield API stores party *counts* in grantors/grantees as digit strings — skip those.
+		if (/^\d+$/.test(s)) return [];
+		return [s];
+	}
 	return [];
 }
 
+function normalizeStateCode(raw: unknown): string {
+	const s = String(raw || 'TX')
+		.trim()
+		.toUpperCase();
+	if (s === 'OKLAHOMA' || s === 'OK') return 'OK';
+	if (s === 'TEXAS' || s === 'TX' || !s) return 'TX';
+	return s.length === 2 ? s : 'TX';
+}
+
+/** Normalize PublicSearch / Tyler / Garfield-OK JSONL rows into common deed fields. */
+function normalizeJsonlDeedRecord(rec: Record<string, unknown>): {
+	docId: string;
+	instrument: string;
+	docType: string;
+	recorded: string | null;
+	grantorNames: string[];
+	granteeNames: string[];
+	legalText: string;
+	bookVolumePage?: string;
+} {
+	const year = rec.year != null ? String(rec.year) : '';
+	const reception =
+		rec.reception_number != null && String(rec.reception_number).trim()
+			? String(rec.reception_number).trim()
+			: '';
+	const docNumber = String(rec.docNumber || '').trim();
+	const instrument =
+		docNumber ||
+		(year && reception ? `${year}-${reception}` : '') ||
+		String(rec.id || '').trim();
+	const docId = String(rec.id || instrument || '');
+	const docType = String(rec.docType || rec.instrument_type || 'Instrument').trim() || 'Instrument';
+	let recorded = parseTylerRecordedDate(rec.recordedDate);
+	if (!recorded && year && /^\d{4}$/.test(year)) recorded = `${year}-01-01`;
+	const grantorNames = [
+		...asNameList(rec.grantor),
+		...asNameList(rec.grantors),
+		...asNameList(rec.seller),
+	];
+	const granteeNames = [
+		...asNameList(rec.grantee),
+		...asNameList(rec.grantees),
+		...asNameList(rec.buyer),
+	];
+	// Dedupe while preserving order
+	const uniq = (xs: string[]) => {
+		const out: string[] = [];
+		const seen = new Set<string>();
+		for (const x of xs) {
+			const k = x.toLowerCase();
+			if (seen.has(k)) continue;
+			seen.add(k);
+			out.push(x);
+		}
+		return out;
+	};
+	const legalText =
+		asNameList(rec.legal).join('; ') ||
+		asNameList(rec.legalDescription).join('; ') ||
+		asNameList(rec.legals).join('; ') ||
+		'';
+	const book =
+		String(rec.bookVolumePage || '').trim() ||
+		[rec.book, rec.page].filter((x) => x != null && String(x).trim()).join('/') ||
+		undefined;
+	return {
+		docId,
+		instrument,
+		docType,
+		recorded,
+		grantorNames: uniq(grantorNames),
+		granteeNames: uniq(granteeNames),
+		legalText,
+		bookVolumePage: book || undefined,
+	};
+}
+
 /**
- * Associate Tyler self-service index JSONL (grantor/grantee arrays) to profiles
- * with the same strict exact-name rules as knowledge deed docs.
+ * Associate Tyler self-service / PublicSearch / Garfield-OK JSONL (grantor/grantee)
+ * to profiles with the same strict exact-name rules as knowledge deed docs.
  */
 export function associateTylerJsonlToProfiles(
 	opts: AssociateTylerJsonlOptions,
@@ -453,13 +575,23 @@ export function associateTylerJsonlToProfiles(
 	const pdb = getProfilesDb();
 	const nameIndex = buildNameIndex(pdb);
 	const county = String(opts.countyLabel || 'Tyler County').trim() || 'Tyler County';
+	const state = normalizeStateCode(opts.stateCode);
+	const stateSlug = state.toLowerCase();
 	const sourceCorpus = String(opts.sourceCorpus || 'tyler-deeds-jsonl').trim() || 'tyler-deeds-jsonl';
 	const sourceLabel = String(opts.sourceLabel || 'Tyler index').trim() || 'Tyler index';
-	const dedupePrefix = sourceCorpus.startsWith('publicsearch') ? 'publicsearch' : 'tyler';
+	const dedupePrefix = sourceCorpus.startsWith('publicsearch')
+		? 'publicsearch'
+		: sourceCorpus.startsWith('gcclerk') || sourceCorpus.startsWith('garfield')
+			? 'garfield'
+			: 'tyler';
 	const countySlug = county.replace(/\s+County$/i, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
-	const geoKey = countySlug ? `us:tx:county:${countySlug}` : null;
-	const geoLabel = `${county}, TX`;
+	const geoKey = countySlug ? `us:${stateSlug}:county:${countySlug}` : null;
+	const geoLabel = `${county}, ${state}`;
 	const limit = opts.limit && opts.limit > 0 ? opts.limit : Number.POSITIVE_INFINITY;
+	const minFileDate = String(opts.minFileDate || '')
+		.trim()
+		.slice(0, 10);
+	const minYear = minFileDate && /^\d{4}-\d{2}-\d{2}$/.test(minFileDate) ? minFileDate.slice(0, 4) : '';
 
 	const years = fs
 		.readdirSync(root, { withFileTypes: true })
@@ -468,12 +600,16 @@ export function associateTylerJsonlToProfiles(
 		.sort();
 
 	outer: for (const year of years) {
+		if (minYear && year < minYear) continue;
 		const yearDir = `${root}/${year}`;
 		const files = fs
 			.readdirSync(yearDir)
 			.filter((n) => n.endsWith('.jsonl'))
 			.sort();
 		for (const file of files) {
+			// Day files: 2024-03-22.jsonl — skip older than minFileDate.
+			const dayInName = file.match(/^(\d{4}-\d{2}-\d{2})/);
+			if (minFileDate && dayInName && dayInName[1]! < minFileDate) continue;
 			const full = `${yearDir}/${file}`;
 			const text = fs.readFileSync(full, 'utf8');
 			for (const line of text.split('\n')) {
@@ -486,12 +622,9 @@ export function associateTylerJsonlToProfiles(
 					continue;
 				}
 				report.documentsScanned += 1;
-				const docId = String(rec.id || rec.docNumber || `${file}:${report.documentsScanned}`);
-				const instrument = String(rec.docNumber || docId);
-				const docType = String(rec.docType || 'Instrument');
-				const recorded = parseTylerRecordedDate(rec.recordedDate);
-				const grantorNames = asNameList(rec.grantor);
-				const granteeNames = asNameList(rec.grantee);
+				const normRec = normalizeJsonlDeedRecord(rec);
+				const { docId, instrument, docType, recorded, grantorNames, granteeNames, legalText } =
+					normRec;
 				const parties: Array<{ role: string; name: string }> = [];
 				for (const name of grantorNames) parties.push({ role: 'Grantor', name });
 				for (const name of granteeNames) parties.push({ role: 'Grantee', name });
@@ -499,8 +632,6 @@ export function associateTylerJsonlToProfiles(
 
 				const matchedParties: MatchedDeedParty[] = [];
 
-				const legalText =
-					asNameList(rec.legal).join('; ') || asNameList(rec.legalDescription).join('; ') || '';
 				const grantorSummary = grantorNames.join('; ');
 				const granteeSummary = granteeNames.join('; ');
 				const detailSuffix =
@@ -526,39 +657,43 @@ export function associateTylerJsonlToProfiles(
 					report.matches += 1;
 					matchedParties.push({ profileId: hits[0]!, role: party.role, name: party.name });
 					if (opts.dryRun) continue;
-					upsertTimelineEntry(
-						{
-							profileId: hits[0]!,
-							entryKind: 'filing',
-							title: `${county}: ${docType} ${instrument} (${party.role})`,
-							summary: `${party.role}: ${party.name}. Exact name match on ${county} ${sourceLabel}.${detailSuffix}`.slice(0, 900),
-							eventDate: recorded,
-							angle: 'land_records',
-							geoKey,
-							geoLabel,
-							sourceCorpus,
-							dedupeHint: `${dedupePrefix}:${county}:${docId}:${party.role}:${norm}`,
-						},
-						pdb,
+					withSqliteBusyRetry(() =>
+						upsertTimelineEntry(
+							{
+								profileId: hits[0]!,
+								entryKind: 'filing',
+								title: `${county}: ${docType} ${instrument} (${party.role})`,
+								summary: `${party.role}: ${party.name}. Exact name match on ${county} ${sourceLabel}.${detailSuffix}`.slice(0, 900),
+								eventDate: recorded,
+								angle: 'land_records',
+								geoKey,
+								geoLabel,
+								sourceCorpus,
+								dedupeHint: `${dedupePrefix}:${county}:${docId}:${party.role}:${norm}`,
+							},
+							pdb,
+						),
 					);
 					report.timelineWrites += 1;
 				}
 
 				if (!opts.dryRun && matchedParties.length >= 2) {
-					report.linkWrites += linkMatchedDeedParties(
-						matchedParties,
-						{
-							county,
-							docType,
-							instrument,
-							recordedIso: recorded,
-							book: String(rec.bookVolumePage || '').trim() || undefined,
-							legal: legalText || undefined,
-							grantors: grantorSummary,
-							grantees: granteeSummary,
-							docKey: `${dedupePrefix}:${county}:${docId}`,
-						},
-						pdb,
+					report.linkWrites += withSqliteBusyRetry(() =>
+						linkMatchedDeedParties(
+							matchedParties,
+							{
+								county,
+								docType,
+								instrument,
+								recordedIso: recorded,
+								book: normRec.bookVolumePage,
+								legal: legalText || undefined,
+								grantors: grantorSummary,
+								grantees: granteeSummary,
+								docKey: `${dedupePrefix}:${county}:${docId}`,
+							},
+							pdb,
+						),
 					);
 				}
 			}

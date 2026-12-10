@@ -112,8 +112,19 @@ function normalizeIdentityIdentifier(scheme: string, value: string): string {
 		const digits = raw.replace(/\D/g, '');
 		return digits ? digits.padStart(10, '0') : '';
 	}
-	if (scheme === 'irs_ein') return raw.replace(/\D/g, '');
-	if (scheme === 'finra_crd') return raw.replace(/\D/g, '');
+	if (
+		scheme === 'irs_ein' ||
+		scheme === 'finra_crd' ||
+		scheme === 'us_ssn' ||
+		scheme === 'us_itin' ||
+		scheme === 'npi'
+	) {
+		return raw.replace(/\D/g, '');
+	}
+	if (scheme === 'isni') return raw.replace(/[\s-]/g, '').toLowerCase();
+	if (scheme === 'national_tin' || scheme === 'national_id' || scheme === 'viaf') {
+		return raw.toLowerCase().replace(/\s+/g, '');
+	}
 	return raw.toLowerCase().replace(/\s+/g, '');
 }
 

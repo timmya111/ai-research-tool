@@ -21,8 +21,11 @@ type Knob = {
 	summary: string;
 	affects: string;
 	ollamaSensitive?: boolean;
+	control?: 'toggle' | 'number' | 'text';
 	configured: string | null;
 	effective: string;
+	editable?: boolean;
+	override?: string | null;
 };
 
 type PipelineStep = {
@@ -34,13 +37,46 @@ type PipelineStep = {
 	perfNote?: string;
 };
 
+type FlowIdSubject = 'firm' | 'person' | 'location' | 'instrument';
+
+type FlowIdRow = {
+	id: string;
+	fullName: string;
+	issuer: string;
+	scope: string;
+	subjects?: FlowIdSubject[];
+	profileScheme?: string;
+};
+
+const SUBJECT_LABEL: Record<FlowIdSubject, string> = {
+	firm: 'firm',
+	person: 'person',
+	location: 'location',
+	instrument: 'instrument',
+};
+
+type FlowNode = {
+	id: string;
+	lane: 'chat' | 'profiles' | 'data' | 'infra';
+	title: string;
+	detail: string;
+	codePath?: string;
+	perfNote?: string;
+	tools?: string[];
+	knobs?: string[];
+	liveKey?: string;
+	idRows?: FlowIdRow[];
+	children?: FlowNode[];
+};
+
 type DashboardPayload = {
 	ok: boolean;
 	checkedAt: string;
-	architectureAscii: string;
+	flowNodes: FlowNode[];
 	pipelineSteps: PipelineStep[];
 	surfaces: Array<{ href: string; label: string; note: string }>;
 	knobs: Knob[];
+	knobOverrides?: { updatedAt: string; overrides: Record<string, string> };
 	models: {
 		defaultResearch: string;
 		preferredChat: string[];
@@ -189,12 +225,269 @@ function fmtNum(n: unknown): string {
 	return v.toLocaleString();
 }
 
+function liveStatusFor(
+	data: DashboardPayload,
+	liveKey?: string,
+): boolean | null {
+	if (!liveKey) return null;
+	if (liveKey === 'ollama') return data.live.ollama.ok;
+	if (liveKey === 'sidecars.kiwix') return data.live.sidecars.kiwix.ok;
+	if (liveKey === 'sidecars.searxng') return data.live.sidecars.searxng.ok;
+	if (liveKey === 'sidecars.comfyui') return data.live.sidecars.comfyui?.ok ?? false;
+	if (liveKey === 'sidecars.redis') {
+		if (data.live.sidecars.redis?.enabled === false) return null;
+		return data.live.sidecars.redis?.ok ?? false;
+	}
+	if (liveKey === 'sidecars.nbi') return data.live.sidecars.nbi?.ok ?? false;
+	return null;
+}
+
+function FlowNodeCard({
+	node,
+	depth,
+	data,
+	expanded,
+	onToggle,
+	drafts,
+	setDraft,
+	savingEnv,
+	onSaveKnob,
+	onClearKnob,
+}: {
+	node: FlowNode;
+	depth: number;
+	data: DashboardPayload;
+	expanded: Set<string>;
+	onToggle: (id: string) => void;
+	drafts: Record<string, string>;
+	setDraft: (env: string, value: string) => void;
+	savingEnv: string | null;
+	onSaveKnob: (env: string, explicit?: string) => void;
+	onClearKnob: (env: string) => void;
+}) {
+	const open = expanded.has(node.id);
+	const status = liveStatusFor(data, node.liveKey);
+	const nodeKnobs = (node.knobs || [])
+		.map((env) => data.knobs.find((k) => k.env === env))
+		.filter(Boolean) as Knob[];
+	const editableKnobs = nodeKnobs.filter((k) => k.editable);
+	const idCount = node.idRows?.length ?? 0;
+
+	return (
+		<li className={`dashboard-flow-node depth-${Math.min(depth, 4)} ${INNER_SURFACE}`}>
+			<button
+				type='button'
+				className='dashboard-flow-node__toggle'
+				aria-expanded={open}
+				onClick={() => onToggle(node.id)}
+			>
+				<span className='dashboard-flow-node__chevron' aria-hidden>
+					{open ? '▾' : '▸'}
+				</span>
+				{node.liveKey ? <StatusDot ok={status} /> : null}
+				<span className={`dashboard-lane-badge ${LANE_TONE[node.lane]}`}>{LANE_LABEL[node.lane]}</span>
+				<span className='dashboard-flow-node__title'>{node.title}</span>
+				{idCount || editableKnobs.length ? (
+					<span className='dashboard-flow-node__badges'>
+						{idCount ? <span className='dashboard-flow-node__knob-count'>{idCount} IDs</span> : null}
+						{editableKnobs.length ? (
+							<span className='dashboard-flow-node__knob-count'>{editableKnobs.length} knobs</span>
+						) : null}
+					</span>
+				) : null}
+			</button>
+			{open ? (
+				<div className='dashboard-flow-node__body'>
+					<p className='dashboard-flow-node__detail'>{node.detail}</p>
+					{node.codePath ? <p className='dashboard-flow-node__path'>{node.codePath}</p> : null}
+					{node.perfNote ? <p className='dashboard-flow-node__perf'>{node.perfNote}</p> : null}
+					{node.idRows?.length ? (
+						<div className='dashboard-flow-idtable-wrap'>
+							<table className='dashboard-flow-idtable'>
+								<thead>
+									<tr>
+										<th scope='col'>ID</th>
+										<th scope='col'>Applies to</th>
+										<th scope='col'>Full name</th>
+										<th scope='col'>Issuer</th>
+										<th scope='col'>Scope & use</th>
+										<th scope='col'>Profile scheme</th>
+									</tr>
+								</thead>
+								<tbody>
+									{node.idRows.map((row) => (
+										<tr key={`${node.id}:${row.id}`}>
+											<td>
+												<code className='dashboard-code-sm'>{row.id}</code>
+											</td>
+											<td>
+												{(row.subjects?.length
+													? row.subjects
+													: (['firm'] as FlowIdSubject[])
+												).map((s) => (
+													<span key={s} className={`dashboard-flow-subject dashboard-flow-subject--${s}`}>
+														{SUBJECT_LABEL[s]}
+													</span>
+												))}
+											</td>
+											<td>{row.fullName}</td>
+											<td>{row.issuer}</td>
+											<td>{row.scope}</td>
+											<td>
+												{row.profileScheme ? (
+													<code className='dashboard-code-sm'>{row.profileScheme}</code>
+												) : (
+													<span className='dashboard-card__line--muted'>—</span>
+												)}
+											</td>
+										</tr>
+									))}
+								</tbody>
+							</table>
+						</div>
+					) : null}
+					{node.tools?.length ? (
+						<p className='dashboard-flow-node__tools'>
+							<span className='dashboard-model-label'>Tools</span>
+							{node.tools.join(' · ')}
+						</p>
+					) : null}
+					{editableKnobs.length ? (
+						<div className='dashboard-flow-knobs'>
+							<div className='dashboard-model-label'>Adjust</div>
+							{editableKnobs.map((k) => {
+								const isToggle = k.control === 'toggle';
+								const isNumber = k.control === 'number';
+								const base =
+									drafts[k.env] ??
+									k.override ??
+									(isToggle
+										? k.effective === '1' || k.effective === 'true' || k.effective === 'on'
+											? '1'
+											: '0'
+										: k.effective);
+								const draft = isNumber
+									? String(base).replace(/[^\d.-]/g, '') || String(k.defaultValue).replace(/[^\d.-]/g, '')
+									: base;
+								const on = draft === '1' || draft === 'true' || draft === 'on' || draft === 'yes';
+								return (
+									<div key={k.env} className='dashboard-flow-knob'>
+										<div className='dashboard-flow-knob__meta'>
+											<code className='dashboard-code-sm'>{k.env}</code>
+											{k.ollamaSensitive ? (
+												<span className='dashboard-table__ollama-tag'>Ollama</span>
+											) : null}
+											{k.override != null ? (
+												<span className='dashboard-flow-knob__override'>override</span>
+											) : null}
+											<div className='dashboard-flow-knob__summary'>{k.summary}</div>
+										</div>
+										<div className='dashboard-flow-knob__controls'>
+											{isToggle ? (
+												<button
+													type='button'
+													className={`dashboard-flow-knob__toggle ${on ? PRIMARY_BTN : CONTROL_BTN}`}
+													disabled={savingEnv === k.env}
+													onClick={() => {
+														const next = on ? '0' : '1';
+														setDraft(k.env, next);
+														void onSaveKnob(k.env, next);
+													}}
+												>
+													{on ? 'On' : 'Off'}
+												</button>
+											) : (
+												<>
+													<input
+														className='dashboard-flow-knob__input'
+														type={isNumber ? 'number' : 'text'}
+														value={draft}
+														disabled={savingEnv === k.env}
+														onChange={(e) => setDraft(k.env, e.target.value)}
+														onKeyDown={(e) => {
+															if (e.key === 'Enter') {
+																e.preventDefault();
+																void onSaveKnob(k.env);
+															}
+														}}
+													/>
+													<button
+														type='button'
+														className={CONTROL_BTN}
+														disabled={savingEnv === k.env}
+														onClick={() => void onSaveKnob(k.env)}
+													>
+														{savingEnv === k.env ? '…' : 'Save'}
+													</button>
+												</>
+											)}
+											{k.override != null ? (
+												<button
+													type='button'
+													className={CONTROL_BTN}
+													disabled={savingEnv === k.env}
+													onClick={() => void onClearKnob(k.env)}
+													title='Clear runtime override (falls back to process env / default)'
+												>
+													Reset
+												</button>
+											) : null}
+										</div>
+									</div>
+								);
+							})}
+						</div>
+					) : nodeKnobs.length ? (
+						<p className='dashboard-flow-node__tools dashboard-card__line--muted'>
+							Related knobs are read-only here ({nodeKnobs.map((k) => k.env).join(', ')}).
+						</p>
+					) : null}
+					{node.children?.length ? (
+						<ul className='dashboard-flow-children'>
+							{node.children.map((child) => (
+								<FlowNodeCard
+									key={child.id}
+									node={child}
+									depth={depth + 1}
+									data={data}
+									expanded={expanded}
+									onToggle={onToggle}
+									drafts={drafts}
+									setDraft={setDraft}
+									savingEnv={savingEnv}
+									onSaveKnob={onSaveKnob}
+									onClearKnob={onClearKnob}
+								/>
+							))}
+						</ul>
+					) : null}
+				</div>
+			) : null}
+		</li>
+	);
+}
+
 export default function ArchitectureDashboard() {
 	const [data, setData] = useState<DashboardPayload | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [laneFilter, setLaneFilter] = useState<'all' | PipelineStep['lane']>('all');
 	const [showTools, setShowTools] = useState(false);
+	const [expanded, setExpanded] = useState<Set<string>>(
+		() =>
+			new Set([
+				'gate',
+				'surface-chat',
+				'entity-ids',
+				'ids-person',
+				'ids-securities',
+				'surface-profiles',
+				'sidecars',
+			]),
+	);
+	const [drafts, setDrafts] = useState<Record<string, string>>({});
+	const [savingEnv, setSavingEnv] = useState<string | null>(null);
+	const [knobMsg, setKnobMsg] = useState<string | null>(null);
 
 	const load = useCallback(async (opts?: { showSpinner?: boolean }) => {
 		if (opts?.showSpinner) setLoading(true);
@@ -221,6 +514,70 @@ export default function ArchitectureDashboard() {
 		}, 8000);
 		return () => window.clearInterval(id);
 	}, [load]);
+
+	const setDraft = useCallback((env: string, value: string) => {
+		setDrafts((prev) => ({ ...prev, [env]: value }));
+	}, []);
+
+	const patchKnob = useCallback(
+		async (env: string, value: string | null) => {
+			setSavingEnv(env);
+			setKnobMsg(null);
+			try {
+				const res = await fetch('/api/dashboard/knobs', {
+					method: 'PATCH',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ overrides: { [env]: value } }),
+				});
+				const json = (await res.json()) as { ok?: boolean; error?: string };
+				if (!res.ok || !json.ok) {
+					setKnobMsg(json.error || `HTTP ${res.status}`);
+					return;
+				}
+				if (value == null) {
+					setDrafts((prev) => {
+						const next = { ...prev };
+						delete next[env];
+						return next;
+					});
+				} else {
+					setDraft(env, value);
+				}
+				await load();
+				setKnobMsg(value == null ? `Cleared ${env}` : `Saved ${env}`);
+			} catch (err: unknown) {
+				setKnobMsg(err instanceof Error ? err.message : String(err));
+			} finally {
+				setSavingEnv(null);
+			}
+		},
+		[load, setDraft],
+	);
+
+	const onSaveKnob = useCallback(
+		async (env: string, explicit?: string) => {
+			const value = explicit ?? drafts[env];
+			if (value == null) return;
+			await patchKnob(env, value);
+		},
+		[drafts, patchKnob],
+	);
+
+	const onClearKnob = useCallback(
+		async (env: string) => {
+			await patchKnob(env, null);
+		},
+		[patchKnob],
+	);
+
+	const onToggleNode = useCallback((id: string) => {
+		setExpanded((prev) => {
+			const next = new Set(prev);
+			if (next.has(id)) next.delete(id);
+			else next.add(id);
+			return next;
+		});
+	}, []);
 
 	const steps =
 		data?.pipelineSteps.filter((s) => laneFilter === 'all' || s.lane === laneFilter) || [];
@@ -292,6 +649,13 @@ export default function ArchitectureDashboard() {
 									</Link>
 								),
 							)}
+						<Link
+							href='/notifications'
+							className={TOP_CHROME_BTN}
+							title='Watch stacks and crossing alerts'
+						>
+							Notifications
+						</Link>
 					</div>
 				</header>
 
@@ -581,13 +945,56 @@ export default function ArchitectureDashboard() {
 							</div>
 						</section>
 
-						{/* Architecture (2/3) + Active work (1/3). Active work sticks while Architecture scrolls. */}
+						{/* Flow hierarchy (2/3) + Active work (1/3). */}
 						<section className='dashboard-arch-grid'>
 							<div className={`dashboard-section dashboard-arch-main ${PANEL_OUTLINE}`}>
-								<h2 className='dashboard-section__title--mb'>Architecture</h2>
-								<pre className='architecture-ascii'>
-									{data.architectureAscii}
-								</pre>
+								<div className='dashboard-section__header'>
+									<h2 className='dashboard-section__title'>Architecture flow</h2>
+									<button
+										type='button'
+										className={`dashboard-tools-btn ${CONTROL_BTN}`}
+										onClick={() => {
+											if (!data.flowNodes?.length) return;
+											const all = new Set<string>();
+											const walk = (nodes: FlowNode[]) => {
+												for (const n of nodes) {
+													all.add(n.id);
+													if (n.children) walk(n.children);
+												}
+											};
+											walk(data.flowNodes);
+											setExpanded((prev) => (prev.size >= all.size ? new Set(['gate']) : all));
+										}}
+									>
+										{expanded.size > 4 ? 'Collapse' : 'Expand all'}
+									</button>
+								</div>
+								<p className='dashboard-section__desc'>
+									Global entity reach: registry IDs are the strongest indicators (firm, person, location,
+									instrument)—not firms only, and not one universal registry. Layers: securities,
+									corporate, tax, banking, procurement. Securities enrich keys on <strong>CRD#</strong>{' '}
+									via Redis; live BrokerCheck + AdviserInfo validate that CRD# only. Expand a node for ID
+									tables, tools, and runtime knobs (saved under{' '}
+									<code>.data/dashboard-knob-overrides.json</code>).
+								</p>
+								{knobMsg ? <p className={`dashboard-idle-notice ${NOTICE_STRIP}`}>{knobMsg}</p> : null}
+								<ul className='dashboard-flow-list'>
+									{(data.flowNodes || []).map((node) => (
+										<FlowNodeCard
+											key={node.id}
+											node={node}
+											depth={0}
+											data={data}
+											expanded={expanded}
+											onToggle={onToggleNode}
+											drafts={drafts}
+											setDraft={setDraft}
+											savingEnv={savingEnv}
+											onSaveKnob={onSaveKnob}
+											onClearKnob={onClearKnob}
+										/>
+									))}
+								</ul>
 							</div>
 							<div className={`dashboard-section dashboard-arch-side ${PANEL_OUTLINE}`}>
 								<h2 className='dashboard-section__title--mb'>Active work (Ollama activity)</h2>
@@ -718,9 +1125,9 @@ export default function ArchitectureDashboard() {
 						<section className={`dashboard-section dashboard-section--full ${PANEL_OUTLINE}`}>
 							<h2 className='dashboard-section__title--tight'>Configuration knobs</h2>
 							<p className='dashboard-section__desc'>
-								Effective values from the running server process. Orange badge = changes Ollama
-								load / VRAM behavior. Set in shell env before <code>next dev</code> / process
-								manager — this page is read-only.
+								Effective values from the running process (shell env + Architecture overrides).
+								Orange badge = Ollama / VRAM sensitive. Prefer tweaking from flow nodes above;
+								overrides persist in <code>.data/dashboard-knob-overrides.json</code>.
 							</p>
 							<div className='dashboard-table-wrap'>
 								<table className='dashboard-table'>

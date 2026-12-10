@@ -1,6 +1,7 @@
 import { after, NextResponse } from 'next/server';
 import { runResearchAgent } from '@/lib/research/agent';
 import { isCanvasSnapshot, type CanvasSnapshot } from '@/lib/research/canvasSnapshot';
+import { applyKnobOverridesToProcessEnv } from '@/lib/research/dashboardKnobOverrides';
 import { rejectUnlessLocalResearch } from '@/lib/research/guard';
 import { ingestChatPair, ingestFetchFromToolTrace } from '@/lib/research/knowledge/ingest';
 import { ensureDefaultProject } from '@/lib/research/knowledge/projects';
@@ -21,6 +22,7 @@ function truthyFlag(value: unknown): boolean {
 export async function POST(request: Request) {
 	const blocked = rejectUnlessLocalResearch(request);
 	if (blocked) return blocked;
+	applyKnobOverridesToProcessEnv();
 
 	let body: Record<string, unknown> | null = null;
 	try {

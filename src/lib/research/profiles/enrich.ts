@@ -1641,10 +1641,13 @@ async function enrichFromBrokercheck(ctx: ProfileIdentityContext): Promise<Enric
 		if (bc.disclosureCount != null) summaryParts.push(`Disclosures: ${String(bc.disclosureCount)}`);
 		if (allEmployments.length) summaryParts.push(`Recorded firm registrations: ${allEmployments.length}`);
 
+		// Preserve any custom summary; only seed a stub when empty/tiny.
 		const nextSummary =
-			detail && detail.profile.summary.trim().length < 40 && summaryParts.length
-				? `${bcName} (FINRA CRD# ${crdIdent.value}). ${summaryParts.join(' · ')}.`
-				: detail?.profile.summary;
+			detail && detail.profile.summary.trim().length >= 40
+				? detail.profile.summary
+				: summaryParts.length
+					? `${bcName} (FINRA CRD# ${crdIdent.value}). ${summaryParts.join(' · ')}.`
+					: detail?.profile.summary;
 
 		if (detail && nextSummary && nextSummary !== detail.profile.summary) {
 			fieldsUpdated.push('summary');
@@ -2700,9 +2703,12 @@ async function enrichFromFreeOrgSources(
 }
 
 /**
- * Research and enrich a single captured entity profile across local offline Wikipedia,
- * FINRA BrokerCheck (if CRD present), local knowledge.sqlite (county deeds / Research Drive),
- * and Bryan County UCC filings — strictly enforcing identity validation before merging any field.
+ * Research and enrich a single captured entity profile.
+ * Order: Redis CRDs (local FINRA/SEC, first when CRD present) → Wikipedia/Kiwix →
+ * knowledge/deeds → free-org → timeline writes (during each merge).
+ * Live BrokerCheck/AdviserInfo APIs are for cron + profile-select validation only.
+ * Custom summary text is preserved; new FINRA details merge into metadata/links/timeline.
+ * Identity validation is required before any field merge.
  */
 export async function enrichProfile(
 	idOrSlug: string,
@@ -2723,7 +2729,7 @@ export async function enrichProfile(
 		},
 		async () => {
 	// Nested writers (FINRA visualizer updateProfileFields, free-org, wiki) inherit runId via auditContext.
-	// Step 1: FINRA Visualizer (read-only local-first 24h cache) + BrokerCheck FIRST if profile has a FINRA CRD
+	// Step 1 (FIRST): Redis CRDs — local finra:/sec: individual|firm keys (not live BC/AI APIs)
 	if (opts.includeBrokercheck !== false) {
 		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'finra-visualizer' });
 		const ctx1 = buildProfileIdentityContext(detail);
@@ -2748,9 +2754,10 @@ export async function enrichProfile(
 						timelineEntries: 0,
 						notes: 0,
 					},
-					note: `Synced ${vis.currentCount} current & ${vis.previousCount} previous employments from read-only FINRA visualizer (${vis.fromCache ? 'local 24h cache' : 'live refresh'}).`,
+					note: `Synced ${vis.currentCount} current & ${vis.previousCount} previous employments from local Redis CRDs (${vis.fromCache ? 'local 24h cache' : 'redis refresh'}). Custom summary preserved when present.`,
 				});
 			} else {
+				// Fallback only when Redis miss: live BC+AI validation path (same as profile-select check).
 				outcomes.push(await enrichFromBrokercheck(ctx1));
 			}
 		} else if (ctx1.profileType === 'firm' && crdIdent) {
@@ -2758,7 +2765,7 @@ export async function enrichProfile(
 		}
 	}
 
-	// Reload context after BrokerCheck in case new employment/locations were validated & added
+	// Reload context after Redis CRD enrich in case new employment/locations were validated & added
 	const detailAfterBc = getProfileDetail(detail.profile.id) || detail;
 	const ctxAfterBc = buildProfileIdentityContext(detailAfterBc);
 
@@ -2768,26 +2775,26 @@ export async function enrichProfile(
 		outcomes.push(await enrichFromLocalWikipedia(ctxAfterBc, kiwixBaseUrl));
 	}
 
-	// Reload context after Wikipedia in case new validated locations/employers/military bases were added
 	const detailAfterWiki = getProfileDetail(detail.profile.id) || detailAfterBc;
 	const ctxAfterWiki = buildProfileIdentityContext(detailAfterWiki);
-
-	// Step 2b: Free Wikidata / Nominatim / ProPublica for org street HQ + founding date
-	if (opts.includeFreeOrgEnrich !== false) {
-		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'free-org' });
-		outcomes.push(await enrichFromFreeOrgSources(ctxAfterWiki));
-	}
-
-	const detailAfterFree = getProfileDetail(detail.profile.id) || detailAfterWiki;
-	const ctxAfterFree = buildProfileIdentityContext(detailAfterFree);
 
 	// Step 3: Local knowledge.sqlite (County Deeds + Research Drive)
 	if (opts.includeKnowledge !== false) {
 		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'knowledge-sqlite' });
-		outcomes.push(enrichFromKnowledgeSqlite(ctxAfterFree));
+		outcomes.push(enrichFromKnowledgeSqlite(ctxAfterWiki));
+	}
+
+	const detailAfterKnowledge = getProfileDetail(detail.profile.id) || detailAfterWiki;
+	const ctxAfterKnowledge = buildProfileIdentityContext(detailAfterKnowledge);
+
+	// Step 4: Free Wikidata / Nominatim / ProPublica for org street HQ + founding date
+	if (opts.includeFreeOrgEnrich !== false) {
+		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'free-org' });
+		outcomes.push(await enrichFromFreeOrgSources(ctxAfterKnowledge));
 	}
 
 	// bryan_ucc removed from enrichment flow per user request.
+	// Timeline entries are written during each validated merge above (step 5).
 
 	const totalsAdded = emptyCounts();
 	const fieldsSet = new Set<string>();

@@ -71,6 +71,13 @@ export default function manifest(): MetadataRoute.Manifest {
 				url: '/dashboard',
 				icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
 			},
+			{
+				name: 'Notifications',
+				short_name: 'Alerts',
+				description: 'Watch stacks and crossing alerts',
+				url: '/notifications',
+				icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
+			},
 		],
 	};
 }

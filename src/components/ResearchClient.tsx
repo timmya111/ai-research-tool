@@ -22,7 +22,6 @@ import {
 	type ComposerAttachHandle,
 } from '@/components/ComposerAttach';
 import AsciiOptionsPanel from '@/components/AsciiOptionsPanel';
-import OllamaStatusBar from '@/components/OllamaStatusBar';
 import ChatProcessStatus, {
 	ChatConvoStatusPill,
 	formatElapsedMs,
@@ -30,6 +29,7 @@ import ChatProcessStatus, {
 	type ChatProcessState,
 	type ChatProcessStep,
 } from '@/components/ChatProcessStatus';
+import OllamaStatusBar from '@/components/OllamaStatusBar';
 import SlashCommandMenu from '@/components/SlashCommandMenu';
 import type { CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { parseCanvasSnapshotJson } from '@/lib/research/canvasSnapshot';
@@ -1673,7 +1673,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					</button>
 				</div>
 			</header>
-			<div className="chat-status-wrap">
+
+			<div className="chat-ollama-status px-3 pt-2">
 				<OllamaStatusBar />
 			</div>
 

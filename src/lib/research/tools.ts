@@ -3,8 +3,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createBryanFilingChart, createLogo } from '@/lib/research/charts';
-import { generateImageWithComfy } from '@/lib/research/comfyImage';
-import { findRelatedImages } from '@/lib/research/relatedImages';
 import { inspectCanvasSnapshot, type CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { lookupBrokercheckIndividual } from '@/lib/research/brokercheckLookup';
 import { lookupFirmConnections } from '@/lib/research/firmConnectionsLookup';
@@ -74,9 +72,7 @@ export type ResearchToolName =
 	| 'web_search'
 	| 'search_knowledge'
 	| 'chart_filings'
-	| 'make_logo'
-	| 'generate_image'
-	| 'find_related_images';
+	| 'make_logo';
 
 export type ResearchToolContext = {
 	canvasSnapshot?: CanvasSnapshot | null;
@@ -472,7 +468,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					identifiers: {
 						type: 'array',
 						description:
-							'Registry IDs / URLs. scheme must be one of: irs_ein, url, sec_cik, parent_sec_cik, ticker, finra_crd, cusip, wikidata, source_id, … (no phone scheme — put phone in summary/metadata)',
+							'Registry IDs / URLs. Person-strong: finra_crd, sec_cik, us_ssn, us_itin, national_tin, national_id, orcid, isni, viaf, npi, us_passport, driver_license, wikidata. Firm also: irs_ein, ticker, cusip, … (no phone scheme — put phone in summary/metadata)',
 						items: {
 							type: 'object',
 							properties: {
@@ -577,59 +573,6 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					},
 				},
 				required: ['text'],
-			},
-		},
-	},
-	{
-		type: 'function' as const,
-		function: {
-			name: 'generate_image',
-			description:
-				'Generate a new illustration from a text prompt via the local ComfyUI sidecar (RTX 5060 Ti). Use when the user asks to create/draw/illustrate an image from words. Returns imageUrl to embed as markdown ![title](url). Requires ComfyUI on :8188 with a checkpoint installed.',
-			parameters: {
-				type: 'object',
-				properties: {
-					prompt: {
-						type: 'string',
-						description: 'Detailed text-to-image prompt grounded in the paragraph or topic',
-					},
-					negativePrompt: {
-						type: 'string',
-						description: 'Optional negative prompt (default avoids blur/watermark artifacts)',
-					},
-					width: { type: 'number', description: 'Width px (default 768, max 1280)' },
-					height: { type: 'number', description: 'Height px (default 768, max 1280)' },
-					steps: { type: 'number', description: 'Sampler steps (default 20)' },
-					seed: { type: 'number', description: 'Optional RNG seed for reproducibility' },
-					checkpoint: {
-						type: 'string',
-						description: 'Optional ComfyUI checkpoint filename; otherwise auto-picks installed weights',
-					},
-				},
-				required: ['prompt'],
-			},
-		},
-	},
-	{
-		type: 'function' as const,
-		function: {
-			name: 'find_related_images',
-			description:
-				'Find existing contextually relevant images for a topic or the same paragraph (Wikipedia lead image, Wikimedia Commons, SearXNG image search). Use when the user wants real photos/diagrams next to prose — not AI generation. Returns imageUrl values to embed as markdown beside the matching paragraph.',
-			parameters: {
-				type: 'object',
-				properties: {
-					query: {
-						type: 'string',
-						description: 'Topic or paragraph keywords to illustrate',
-					},
-					pageTitle: {
-						type: 'string',
-						description: 'Optional Wikipedia article title for the lead/page image',
-					},
-					limit: { type: 'number', description: 'Max images (default 6, max 12)' },
-				},
-				required: ['query'],
 			},
 		},
 	},
@@ -1736,38 +1679,6 @@ async function runMakeLogo(args: Record<string, unknown>): Promise<{ ok: boolean
 	}
 }
 
-async function runGenerateImage(args: Record<string, unknown>): Promise<{ ok: boolean; result: unknown }> {
-	try {
-		const image = await generateImageWithComfy({
-			prompt: String(args.prompt || ''),
-			negativePrompt: args.negativePrompt != null ? String(args.negativePrompt) : undefined,
-			width: args.width as number | undefined,
-			height: args.height as number | undefined,
-			steps: args.steps as number | undefined,
-			seed: args.seed as number | undefined,
-			checkpoint: args.checkpoint != null ? String(args.checkpoint) : undefined,
-		});
-		return { ok: true, result: image };
-	} catch (error: unknown) {
-		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, result: { ok: false, error: message } };
-	}
-}
-
-async function runFindRelatedImages(args: Record<string, unknown>): Promise<{ ok: boolean; result: unknown }> {
-	try {
-		const found = await findRelatedImages({
-			query: args.query != null ? String(args.query) : undefined,
-			pageTitle: args.pageTitle != null ? String(args.pageTitle) : undefined,
-			limit: args.limit as number | undefined,
-		});
-		return { ok: found.ok, result: found };
-	} catch (error: unknown) {
-		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, result: { ok: false, error: message } };
-	}
-}
-
 export type ResearchToolDefinition = (typeof RESEARCH_TOOL_DEFINITIONS)[number];
 
 const CORE_TOOLS = new Set<ResearchToolName>([
@@ -1819,29 +1730,6 @@ export function selectResearchToolsForQuestion(
 	}
 	if (/\b(logo|wordmark|svg\s+mark|brand\s+mark)\b/.test(q)) {
 		selected.add('make_logo');
-	}
-	if (
-		/\b(generate\s+image|text[- ]to[- ]image|txt2img|draw\s+(me\s+)?(an?\s+)?(image|picture|illustration|diagram|map)|illustrate|comfyui|flux\b|z[- ]?image|stable\s+diffusion|create\s+(an?\s+)?(image|picture|illustration)|ai\s+image|render\s+(an?\s+)?(image|scene)|visualize)\b/.test(
-			q,
-		)
-	) {
-		selected.add('generate_image');
-	}
-	if (
-		/\b(related\s+images?|find\s+images?|grab\s+images?|photo(s)?\s+of|picture(s)?\s+of|illustrat(e|ion)|show\s+(me\s+)?(a\s+)?(photo|image|picture)|contextual\s+image|same\s+paragraph|beside\s+the\s+paragraph|embed\s+(an?\s+)?image)\b/.test(
-			q,
-		)
-	) {
-		selected.add('find_related_images');
-		selected.add('generate_image');
-	}
-	// Profile / dossier questions often benefit from a generated figure when photos are scarce.
-	if (
-		/\b(profile|dossier|hero\s+image|cover\s+image|header\s+image|structure|dam\b|facility|campus|headquarters)\b/.test(q) &&
-		/\b(image|picture|illustration|visual|figure|diagram)\b/.test(q)
-	) {
-		selected.add('generate_image');
-		selected.add('find_related_images');
 	}
 	if (/\b(covid|coronavirus|pandemic|vaccine|pfizer|moderna|remdesivir|fauci|omicron|delta|warp\s+speed|cares\s+act|cdc\b|dod\b|war\.gov|northcom)\b/.test(q)) {
 		selected.add('search_cdc_covid_timeline');
@@ -1930,14 +1818,6 @@ export async function runResearchTool(
 
 	if (tool === 'make_logo') {
 		return runMakeLogo(args);
-	}
-
-	if (tool === 'generate_image') {
-		return runGenerateImage(args);
-	}
-
-	if (tool === 'find_related_images') {
-		return runFindRelatedImages(args);
 	}
 
 	if (tool === 'inspect_canvas_graph') {

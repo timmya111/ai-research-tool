@@ -1764,8 +1764,11 @@ export function addIdentifier(
 	const db = dbOverride ?? getProfilesDb();
 	const clean = String(input.value || '').trim();
 	if (!clean) return;
-	const norm = clean.toLowerCase().replace(/\s+/g, '');
 	const schemeLower = String(input.scheme || '').toLowerCase();
+	const digitSchemes = new Set(['finra_crd', 'sec_cik', 'irs_ein', 'us_ssn', 'us_itin', 'npi']);
+	const norm = digitSchemes.has(schemeLower)
+		? clean.replace(/\D/g, '') || clean.toLowerCase().replace(/\s+/g, '')
+		: clean.toLowerCase().replace(/\s+/g, '');
 
 	// Same-kind FINRA/SEC CRD already on another profile → merge content into that holder.
 	// skipDuplicateCheck + later addIdentifier was minting Pershing-style twins.
@@ -4360,6 +4363,13 @@ export const MAJOR_IDENTITY_SCHEMES = [
 	'sec_cik',
 	'ticker',
 	'irs_ein',
+	'us_ssn',
+	'us_itin',
+	'national_tin',
+	'national_id',
+	'isni',
+	'viaf',
+	'npi',
 	'cusip',
 	'orcid',
 	'wikidata',
@@ -4374,7 +4384,7 @@ function countOfficialNameIds(profileId: string, db: DatabaseSync): number {
 		.prepare(
 			`SELECT COUNT(*) AS n FROM profile_identifiers
        WHERE profile_id = ?
-         AND lower(scheme) IN ('finra_crd','sec_cik','ticker','irs_ein','cusip','orcid','ror')`,
+         AND lower(scheme) IN ('finra_crd','sec_cik','ticker','irs_ein','us_ssn','us_itin','national_tin','national_id','isni','viaf','npi','cusip','orcid','ror','wikidata','us_passport','driver_license')`,
 		)
 		.get(profileId) as { n?: number } | undefined;
 	return Number(row?.n || 0);
@@ -4394,7 +4404,7 @@ export function getMajorIdentityMap(
        FROM profile_identifiers i
        JOIN profiles p ON p.id = i.profile_id
        WHERE i.profile_id = ?
-         AND lower(i.scheme) IN ('finra_crd','sec_cik','ticker','irs_ein','cusip','orcid','wikidata','us_passport','driver_license')`,
+         AND lower(i.scheme) IN ('finra_crd','sec_cik','ticker','irs_ein','us_ssn','us_itin','national_tin','national_id','isni','viaf','npi','cusip','orcid','wikidata','us_passport','driver_license')`,
 		)
 		.all(profileId) as Array<{ scheme?: string; value?: string; exchange?: string | null }>;
 	for (const r of rows) {

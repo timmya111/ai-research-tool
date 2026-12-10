@@ -211,19 +211,234 @@
 	}
 }
 
-.architecture-ascii {
+.dashboard-flow-list,
+.dashboard-flow-children {
+	list-style: none;
 	margin: 0;
-	max-width: 100%;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+
+.dashboard-flow-children {
+	margin-top: 0.5rem;
+	padding-left: 0.75rem;
+	border-left: 1px solid var(--app-border);
+}
+
+.dashboard-flow-node {
+	border-radius: var(--radius-md);
+	padding: 0.4rem 0.55rem;
+}
+
+.dashboard-flow-node.depth-1 {
+	background: color-mix(in srgb, var(--app-bg-deep) 70%, transparent);
+}
+
+.dashboard-flow-node__toggle {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.4rem 0.55rem;
+	width: 100%;
+	text-align: left;
+	background: transparent;
+	border: 0;
+	color: inherit;
+	cursor: pointer;
+	padding: 0.15rem 0;
+	font: inherit;
+}
+
+.dashboard-flow-node__chevron {
+	width: 1rem;
+	color: var(--app-fg-muted);
+	font-size: 0.75rem;
+}
+
+.dashboard-flow-node__title {
+	font-weight: 600;
+	font-size: 0.92rem;
+	color: var(--app-fg);
+}
+
+.dashboard-flow-node__badges {
+	margin-left: auto;
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.35rem;
+}
+
+.dashboard-flow-node__knob-count {
+	font-size: 0.72rem;
+	color: var(--app-fg-muted);
+}
+
+.dashboard-flow-idtable-wrap {
+	margin-top: 0.55rem;
 	overflow-x: auto;
-	white-space: pre;
+	border: 1px solid var(--app-border);
+	border-radius: var(--radius-md);
+	background: var(--app-bg-deep);
+}
+
+.dashboard-flow-idtable {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.75rem;
+	line-height: 1.35;
+}
+
+.dashboard-flow-idtable th,
+.dashboard-flow-idtable td {
+	padding: 0.4rem 0.55rem;
+	text-align: left;
+	vertical-align: top;
+	border-bottom: 1px solid var(--app-border);
+}
+
+.dashboard-flow-idtable th {
+	font-weight: 600;
+	color: var(--app-fg-muted);
+	white-space: nowrap;
+	background: color-mix(in srgb, var(--app-bg) 55%, transparent);
+}
+
+.dashboard-flow-idtable tbody tr:last-child td {
+	border-bottom: 0;
+}
+
+.dashboard-flow-idtable td:nth-child(5) {
+	min-width: 14rem;
+}
+
+.dashboard-flow-subject {
+	display: inline-block;
+	margin: 0 0.2rem 0.15rem 0;
+	padding: 0.05rem 0.35rem;
+	border-radius: 999px;
+	font-size: 0.68rem;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	border: 1px solid var(--app-border);
+	color: var(--app-fg-soft);
+	background: color-mix(in srgb, var(--app-bg) 40%, transparent);
+}
+
+.dashboard-flow-subject--firm {
+	border-color: color-mix(in srgb, #3b82f6 55%, var(--app-border));
+	color: #93c5fd;
+}
+
+.dashboard-flow-subject--person {
+	border-color: color-mix(in srgb, #a855f7 55%, var(--app-border));
+	color: #d8b4fe;
+}
+
+.dashboard-flow-subject--location {
+	border-color: color-mix(in srgb, #22c55e 55%, var(--app-border));
+	color: #86efac;
+}
+
+.dashboard-flow-subject--instrument {
+	border-color: color-mix(in srgb, #f97316 55%, var(--app-border));
+	color: #fdba74;
+}
+
+.dashboard-flow-node__body {
+	margin-top: 0.35rem;
+	padding-left: 1.15rem;
+}
+
+.dashboard-flow-node__detail,
+.dashboard-flow-node__tools {
+	margin: 0.2rem 0 0;
+	font-size: 0.82rem;
+	line-height: 1.35;
+	color: var(--app-fg-soft);
+}
+
+.dashboard-flow-node__path {
+	margin: 0.2rem 0 0;
+	font-family: var(--font-mono);
+	font-size: 0.72rem;
+	color: var(--app-fg-muted);
+}
+
+.dashboard-flow-node__perf {
+	margin: 0.25rem 0 0;
+	font-size: 0.78rem;
+	color: #f97316;
+}
+
+.dashboard-flow-knobs {
+	margin-top: 0.55rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+}
+
+.dashboard-flow-knob {
+	display: grid;
+	gap: 0.35rem;
+	padding: 0.45rem 0.5rem;
+	border-radius: var(--radius-md);
+	border: 1px solid var(--app-border);
+	background: var(--app-bg-deep);
+}
+
+@media (min-width: 720px) {
+	.dashboard-flow-knob {
+		grid-template-columns: minmax(0, 1.4fr) minmax(12rem, 1fr);
+		align-items: center;
+	}
+}
+
+.dashboard-flow-knob__meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.35rem;
+}
+
+.dashboard-flow-knob__summary {
+	width: 100%;
+	font-size: 0.78rem;
+	color: var(--app-fg-muted);
+}
+
+.dashboard-flow-knob__override {
+	font-size: 0.68rem;
+	padding: 0.05rem 0.35rem;
+	border-radius: 999px;
+	background: color-mix(in srgb, #3b82f6 28%, transparent);
+	color: var(--app-fg);
+}
+
+.dashboard-flow-knob__controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.35rem;
+}
+
+.dashboard-flow-knob__input {
+	min-width: 0;
+	flex: 1 1 8rem;
+	height: 2rem;
 	border-radius: var(--radius-md);
 	border: 1px solid var(--app-border-strong);
-	background-color: var(--app-bg-deep);
-	padding: 0.625rem;
+	background: var(--app-bg);
+	color: var(--app-fg);
+	padding: 0 0.5rem;
 	font-family: var(--font-mono);
-	font-size: var(--text-dashboard-ascii);
-	line-height: var(--leading-snug);
-	color: var(--app-fg-soft);
+	font-size: 0.78rem;
+}
+
+.dashboard-flow-knob__toggle {
+	min-width: 3.25rem;
 }
 
 .dashboard-idle-notice {

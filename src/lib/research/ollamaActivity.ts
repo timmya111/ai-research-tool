@@ -1,12 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-	finishOllamaActivity,
+	finishOllamaActivity as finishOllamaActivityStore,
 	listOllamaInAppTasks,
-	startOllamaActivity,
-	updateOllamaActivity,
+	startOllamaActivity as startOllamaActivityStore,
+	updateOllamaActivity as updateOllamaActivityStore,
 } from '@/lib/research/ollamaActivityStore';
 import type {
 	OllamaActivitySnapshot,
@@ -16,7 +17,7 @@ import type {
 	OllamaLoadedModel,
 } from '@/lib/research/ollamaActivityTypes';
 
-export { finishOllamaActivity, listOllamaInAppTasks, startOllamaActivity, updateOllamaActivity };
+export { listOllamaInAppTasks };
 export type {
 	OllamaActivitySnapshot,
 	OllamaActivityTask,
@@ -24,6 +25,48 @@ export type {
 	OllamaGpuInfo,
 	OllamaLoadedModel,
 };
+
+export function startOllamaActivity(
+	input: Parameters<typeof startOllamaActivityStore>[0],
+): string {
+	const id = startOllamaActivityStore(input);
+	invalidateActivitySnapshotCache();
+	return id;
+}
+
+export function updateOllamaActivity(
+	id: string,
+	patch: Parameters<typeof updateOllamaActivityStore>[1],
+): void {
+	updateOllamaActivityStore(id, patch);
+	invalidateActivitySnapshotCache();
+}
+
+export function finishOllamaActivity(id: string): void {
+	finishOllamaActivityStore(id);
+	invalidateActivitySnapshotCache();
+}
+
+const execFileAsync = promisify(execFile);
+
+/** Short TTL so concurrent status-bar polls share GPU/ps work (avoids nvidia-smi pile-ups). */
+const SNAPSHOT_TTL_MS = 800;
+let snapshotCache: { at: number; value: OllamaActivitySnapshot } | null = null;
+let snapshotInFlight: Promise<OllamaActivitySnapshot> | null = null;
+/** Expensive host probes only — in-app tasks/workers are always read fresh. */
+let hostProbeCache: {
+	at: number;
+	ps: { reachable: boolean; models: OllamaLoadedModel[] };
+	gpus: OllamaGpuInfo[];
+} | null = null;
+let hostProbeInFlight: Promise<{
+	ps: { reachable: boolean; models: OllamaLoadedModel[] };
+	gpus: OllamaGpuInfo[];
+}> | null = null;
+
+function invalidateActivitySnapshotCache(): void {
+	snapshotCache = null;
+}
 
 function getActivityOllamaBaseUrl(): string {
 	return String(process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
@@ -74,45 +117,50 @@ function readProcNvidiaGpus(): Array<{ name: string; uuid: string | null; busId:
 	return out;
 }
 
-function readNvidiaSmiGpus(): Array<{
+type SmiGpuRow = {
 	uuid: string | null;
 	name: string;
 	totalMib: number | null;
 	usedMib: number | null;
 	queryOk: boolean;
-}> {
+};
+
+function parseNvidiaSmiCsv(raw: string): SmiGpuRow[] {
+	return raw
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.map((line) => {
+			const parts = line.split(',').map((p) => p.trim());
+			const uuid = parts[0] && parts[0].startsWith('GPU-') ? parts[0] : null;
+			const name = parts[1] || 'NVIDIA GPU';
+			const totalMib = Number(parts[2]);
+			const usedMib = Number(parts[3]);
+			return {
+				uuid,
+				name,
+				totalMib: Number.isFinite(totalMib) ? totalMib : null,
+				usedMib: Number.isFinite(usedMib) ? usedMib : null,
+				queryOk: true,
+			};
+		});
+}
+
+async function readNvidiaSmiGpusAsync(): Promise<SmiGpuRow[]> {
 	try {
-		const raw = execFileSync(
+		const { stdout } = await execFileAsync(
 			'nvidia-smi',
 			['--query-gpu=uuid,name,memory.total,memory.used', '--format=csv,noheader,nounits'],
-			{ encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'pipe'] },
+			{ encoding: 'utf8', timeout: 1500, maxBuffer: 256 * 1024 },
 		);
-		return raw
-			.split('\n')
-			.map((line) => line.trim())
-			.filter(Boolean)
-			.map((line) => {
-				const parts = line.split(',').map((p) => p.trim());
-				const uuid = parts[0] && parts[0].startsWith('GPU-') ? parts[0] : null;
-				const name = parts[1] || 'NVIDIA GPU';
-				const totalMib = Number(parts[2]);
-				const usedMib = Number(parts[3]);
-				return {
-					uuid,
-					name,
-					totalMib: Number.isFinite(totalMib) ? totalMib : null,
-					usedMib: Number.isFinite(usedMib) ? usedMib : null,
-					queryOk: true,
-				};
-			});
+		return parseNvidiaSmiCsv(stdout);
 	} catch {
+		// Prefer /proc catalog merge over a second blocking nvidia-smi attempt.
 		return [];
 	}
 }
 
-/** Merge nvidia-smi + /proc so cards in a driver-error state still count toward total VRAM. */
-export function listHostNvidiaGpus(): OllamaGpuInfo[] {
-	const fromSmi = readNvidiaSmiGpus();
+function mergeGpuInventory(fromSmi: SmiGpuRow[]): OllamaGpuInfo[] {
 	const fromProc = readProcNvidiaGpus();
 	const byUuid = new Map<string, OllamaGpuInfo>();
 	const byBus = new Map<string, OllamaGpuInfo>();
@@ -163,6 +211,25 @@ export function listHostNvidiaGpus(): OllamaGpuInfo[] {
 	}
 	out.sort((a, b) => (a.busId || a.name).localeCompare(b.busId || b.name));
 	return out;
+}
+
+/** Merge nvidia-smi + /proc so cards in a driver-error state still count toward total VRAM. */
+export function listHostNvidiaGpus(): OllamaGpuInfo[] {
+	try {
+		const raw = execFileSync(
+			'nvidia-smi',
+			['--query-gpu=uuid,name,memory.total,memory.used', '--format=csv,noheader,nounits'],
+			{ encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'pipe'] },
+		);
+		return mergeGpuInventory(parseNvidiaSmiCsv(raw));
+	} catch {
+		return mergeGpuInventory([]);
+	}
+}
+
+async function listHostNvidiaGpusAsync(): Promise<OllamaGpuInfo[]> {
+	const fromSmi = await readNvidiaSmiGpusAsync();
+	return mergeGpuInventory(fromSmi);
 }
 
 function isPidAlive(pid: number | null | undefined): boolean {
@@ -328,9 +395,10 @@ function listBackgroundWorkers(): OllamaBackgroundWorkerStatus[] {
 
 async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; models: OllamaLoadedModel[] }> {
 	try {
-		// Longer timeout while Ollama is mid-inference — /api/ps can stall briefly under load.
+		// Keep this short so the status strip stays under the client abort budget even
+		// when Ollama is mid-inference and /api/ps briefly stalls.
 		const res = await fetch(`${baseUrl}/api/ps`, {
-			signal: AbortSignal.timeout(8000),
+			signal: AbortSignal.timeout(2500),
 			cache: 'no-store',
 		});
 		if (!res.ok) return { reachable: false, models: [] };
@@ -362,12 +430,48 @@ async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; mod
 	}
 }
 
-export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapshot> {
+async function getHostProbes(baseUrl: string): Promise<{
+	ps: { reachable: boolean; models: OllamaLoadedModel[] };
+	gpus: OllamaGpuInfo[];
+}> {
+	const now = Date.now();
+	if (hostProbeCache && now - hostProbeCache.at < SNAPSHOT_TTL_MS) {
+		return { ps: hostProbeCache.ps, gpus: hostProbeCache.gpus };
+	}
+	if (hostProbeInFlight) return hostProbeInFlight;
+
+	const stale = hostProbeCache;
+	hostProbeInFlight = Promise.all([fetchOllamaPs(baseUrl), listHostNvidiaGpusAsync()])
+		.then(([ps, gpus]) => {
+			// Mid-inference /api/ps often stalls or briefly returns models:[].
+			// Keep the last non-empty loaded-model list so the strip does not flicker
+			// back to "no model in VRAM" while Ollama is actually busy.
+			if (!ps.reachable && stale?.ps?.reachable) {
+				ps = stale.ps;
+			} else if (ps.reachable && ps.models.length === 0 && (stale?.ps?.models?.length || 0) > 0) {
+				ps = { ...ps, models: stale!.ps.models };
+			}
+			if (gpus.length === 0 && stale?.gpus?.length) {
+				gpus = stale.gpus;
+			}
+			hostProbeCache = { at: Date.now(), ps, gpus };
+			return { ps, gpus };
+		})
+		.finally(() => {
+			hostProbeInFlight = null;
+		});
+
+	return hostProbeInFlight;
+}
+
+async function buildOllamaActivitySnapshot(): Promise<OllamaActivitySnapshot> {
 	const baseUrl = getActivityOllamaBaseUrl();
-	const ps = await fetchOllamaPs(baseUrl);
+	// Parallelize Ollama /api/ps with GPU inventory — sequential waits previously let
+	// mid-inference /api/ps stalls push the whole route past the status bar's abort.
+	// Host probes are TTL-cached; tasks/workers are always fresh so Active flips immediately.
+	const { ps, gpus } = await getHostProbes(baseUrl);
 	const inAppTasks = listOllamaInAppTasks();
 	const workers = listBackgroundWorkers();
-	const gpus = listHostNvidiaGpus();
 
 	const activeWork = inAppTasks.length > 0 || workers.some((w) => w.alive);
 	const totalKnown = gpus.map((g) => g.totalVramGb).filter((n): n is number => n != null);
@@ -385,4 +489,64 @@ export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapsho
 		usedVramGb: usedKnown.length > 0 ? Number(usedKnown.reduce((a, b) => a + b, 0).toFixed(1)) : null,
 		checkedAt: new Date().toISOString(),
 	};
+}
+
+export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapshot> {
+	// Always rebuild the task/worker slice so Active flips on the next poll.
+	// Expensive nvidia-smi + /api/ps work is shared via getHostProbes TTL.
+	if (!snapshotInFlight) {
+		snapshotInFlight = buildOllamaActivitySnapshot()
+			.then((value) => {
+				snapshotCache = { at: Date.now(), value };
+				return value;
+			})
+			.finally(() => {
+				snapshotInFlight = null;
+			});
+	}
+	const value = await snapshotInFlight;
+	const inAppTasks = listOllamaInAppTasks();
+	const workers = listBackgroundWorkers();
+	const activeWork = inAppTasks.length > 0 || workers.some((w) => w.alive);
+	if (
+		activeWork === value.activeWork &&
+		inAppTasks.length === value.inAppTasks.length &&
+		workers.filter((w) => w.alive).length === value.workers.filter((w) => w.alive).length
+	) {
+		return value;
+	}
+	return {
+		...value,
+		inAppTasks,
+		workers,
+		activeWork,
+		checkedAt: new Date().toISOString(),
+	};
+}
+
+/** Wrap a server-side Ollama call so the status strip shows Active work. */
+export async function withOllamaActivity<T>(
+	input: {
+		kind: OllamaActivityTask['kind'];
+		title: string;
+		step: string;
+		model?: string | null;
+		targetSlug?: string | null;
+	},
+	fn: (activityId: string) => Promise<T>,
+): Promise<T> {
+	const id = startOllamaActivity({
+		kind: input.kind,
+		title: input.title,
+		step: input.step,
+		model: input.model ?? null,
+		targetSlug: input.targetSlug ?? null,
+	});
+	invalidateActivitySnapshotCache();
+	try {
+		return await fn(id);
+	} finally {
+		finishOllamaActivity(id);
+		invalidateActivitySnapshotCache();
+	}
 }

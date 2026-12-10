@@ -291,15 +291,27 @@ export async function POST(request: Request, context: Ctx) {
 			}
 		}
 
-		// Image generation is intentionally NOT part of enrichment.
-		// Dossier Z-Image / ComfyUI heroes stay chat-only via generate_image.
-		// Body flags includeGenerateImage / forceGenerateImage are ignored.
-
 		report.fieldsUpdated = [...fieldsSet];
 		report.durationMs = Date.now() - t0;
 
 		touchProfilesForUserAction([profileId]);
 		const detail = getProfileDetail(profileId);
+		try {
+			const { evaluateNotificationEventSafe } = await import(
+				'@/lib/research/notifications/evaluate'
+			);
+			evaluateNotificationEventSafe({
+				type: 'profile_enriched',
+				profileId,
+				profileSlug: detail?.profile.slug,
+				profileName: detail?.profile.name,
+				profileType: detail?.profile.profileType,
+				text: detail?.profile.summary || undefined,
+				tags: ['enrich', 'profile_enriched', report.profileType].filter(Boolean) as string[],
+			});
+		} catch {
+			/* notifications are best-effort */
+		}
 		return NextResponse.json(
 			{ ok: true, report, autoResearch, detail },
 			{ headers: { 'Cache-Control': 'no-store' } },

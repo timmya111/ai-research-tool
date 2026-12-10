@@ -2,7 +2,7 @@
  * Data/API GET cache is off (shouldCacheDataGet → false).
  * Ollama / chat / enrich POSTs are never cached (network-only).
  */
-const VERSION = 'art-sw-v14';
+const VERSION = 'art-sw-v15';
 const SHELL_CACHE = `${VERSION}-shell`;
 const DATA_CACHE = `${VERSION}-data`;
 
@@ -21,6 +21,7 @@ const PRECACHE_URLS = [
 function isNetworkOnly(url) {
 	const { pathname, search } = url;
 	if (pathname.startsWith('/api/chat')) return true;
+	if (pathname.startsWith('/api/ollama')) return true;
 	if (pathname.includes('/enrich')) return true;
 	if (pathname.includes('/finra-sync')) return true;
 	if (pathname.includes('/merge')) return true;

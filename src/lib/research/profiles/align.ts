@@ -789,6 +789,14 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 				(sameName &&
 					(scheme === 'sec_cik' ||
 						scheme === 'irs_ein' ||
+						scheme === 'us_ssn' ||
+						scheme === 'us_itin' ||
+						scheme === 'national_tin' ||
+						scheme === 'national_id' ||
+						scheme === 'isni' ||
+						scheme === 'viaf' ||
+						scheme === 'npi' ||
+						scheme === 'orcid' ||
 						scheme === 'wikidata' ||
 						scheme === 'ticker'));
 			if (
@@ -805,11 +813,19 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 				}
 			}
 
-			// A copied EIN, CIK, ticker, or Wikidata on two different organizations
-			// is not a merge. Dismiss it instead of leaving a 0.96 review card.
+			// A copied major ID on two different names is not a merge.
+			// Dismiss it instead of leaving a 0.96 review card.
 			if (
 				!sameName &&
 				(scheme === 'irs_ein' ||
+					scheme === 'us_ssn' ||
+					scheme === 'us_itin' ||
+					scheme === 'national_tin' ||
+					scheme === 'national_id' ||
+					scheme === 'isni' ||
+					scheme === 'viaf' ||
+					scheme === 'npi' ||
+					scheme === 'orcid' ||
 					scheme === 'sec_cik' ||
 					scheme === 'ticker' ||
 					scheme === 'wikidata' ||
