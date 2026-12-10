@@ -10,6 +10,8 @@
     "build": "next build",
     "start": "bash scripts/ensure-kiwix-serve.sh && next start -p 3333",
     "wikipedia:ensure": "bash scripts/ensure-kiwix-serve.sh",
+    "new-user:setup": "node scripts/new-user-setup.mjs",
+    "new-user:smoke": "node scripts/new-user-smoke.mjs",
     "lint": "eslint",
     "knowledge:smoke": "node scripts/knowledge-smoke.mjs",
     "bryan:monitor": "node scripts/bryan-realtime-monitor.mjs",
@@ -103,7 +105,7 @@
     "news:rss:format": "node scripts/news-rss-format-card.mjs",
     "mu:ocr": "python3 scripts/mindunveiled-ocr.py --priority-first",
     "mu:ocr:once": "python3 scripts/mindunveiled-ocr.py --once --priority-first",
-    "wikipedia:serve": "bash /home/lenny/.grok/long-running-background-tasks/run_kiwix_serve.sh",
+    "wikipedia:serve": "bash scripts/wikipedia-zim-serve.sh",
     "research-drive:ocr": ".venv-monitors/bin/python scripts/research-drive-ocr.py",
     "research-drive:ocr:once": ".venv-monitors/bin/python scripts/research-drive-ocr.py --limit 5",
     "research-drive:ingest": "node scripts/research-drive-ingest-knowledge.mjs",
@@ -212,7 +214,11 @@
     "news:hn": "node scripts/news-hn-ingest.mjs",
     "news:hn:dry": "NEWS_HN_DRY_RUN=1 node scripts/news-hn-ingest.mjs",
     "geo:site": "node scripts/geo-site-significance.mjs",
-    "geo:rank-footprints": "node scripts/rank-building-magnetic-footprints.mjs"
+    "geo:rank-footprints": "node scripts/rank-building-magnetic-footprints.mjs",
+    "wikipedia:download": "bash scripts/wikipedia-zim-download.sh",
+    "wikipedia:download:mini": "bash scripts/wikipedia-zim-download.sh mini",
+    "wikipedia:download:nopic": "bash scripts/wikipedia-zim-download.sh nopic",
+    "wikipedia:download:maxi": "bash scripts/wikipedia-zim-download.sh maxi"
   },
   "dependencies": {
     "ioredis": "^6.1.0",

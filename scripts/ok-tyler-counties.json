@@ -1,0 +1,14 @@
+[
+  {
+    "label": "Wagoner County",
+    "host": "wcerecording.com:8443",
+    "searchId": "DOCSEARCH25S5",
+    "out": "wagoner-deeds"
+  },
+  {
+    "label": "Cleveland County",
+    "host": "clerk.clevelandcountyok.com",
+    "searchId": "DOCSEARCH25S5",
+    "out": "cleveland-deeds"
+  }
+]

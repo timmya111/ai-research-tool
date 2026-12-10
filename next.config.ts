@@ -12,13 +12,7 @@ const nextConfig: NextConfig = {
 	allowedDevOrigins: [
 		'127.0.0.1',
 		'localhost',
-		// Ethernet + Wi‑Fi on this host (DHCP can change; override with RESEARCH_ALLOWED_DEV_ORIGINS)
-		'192.168.1.128',
-		'192.168.1.136',
-		'192.168.1.146',
-		'192.168.1.216',
-		// LAN HTTPS (Caddy + mkcert) — see scripts/setup-lan-https.sh
-		'creater.local',
+		// Add LAN hostnames/IPs via RESEARCH_ALLOWED_DEV_ORIGINS (comma-separated)
 		...extraDevOrigins,
 	],
 	compress: true,

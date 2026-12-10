@@ -30,6 +30,36 @@ Under the hood: Ollama chat, a local SQLite knowledge store (RAG), Profiles SQLi
 
 ---
 
+---
+
+## Fresh clone (empty `.data/`)
+
+Heavy corpora (profiles SQLite, knowledge embeddings, Wikipedia ZIM, deed dumps, `public/geo/`) are **gitignored**. A new clone still builds and runs:
+
+```bash
+pnpm install
+pnpm new-user:setup                # .data dirs, news-feed seeds, .env.local from example
+pnpm build                         # optional CI check
+pnpm dev                           # http://localhost:3333 — soft-starts kiwix only if a ZIM exists
+pnpm new-user:smoke                # probes /profiles + /api/data/plumbing on :3333
+```
+
+| Layer | Out of the box |
+| --- | --- |
+| App shell | `/profiles`, `/chat`, `/dashboard`, `/notifications`, **`/data`** |
+| Profiles / knowledge DBs | Auto-created empty under `.data/` on first use |
+| Ollama | Optional — status bar shows Offline until installed |
+| Wikipedia | **Prompted on `/data`** — pick mini (~13GB, recommended) / nopic / maxi; download does **not** start until you click Start |
+| RSS catalogs | Seeded from `config/news-feeds/` → copied into `.data/news-feeds/` on first use |
+| Land `/geo` packs | Optional; land-map stays empty until you run download scripts |
+
+Open **`/data`** for API / RSS / search plumbing, feed toggles, sidecar origins, and the Wikipedia picker. Dismiss the banner if you want to skip Wikipedia for now.
+
+```bash
+pnpm wikipedia:download            # mini by default (or :mini / :nopic / :maxi)
+pnpm wikipedia:ensure              # Docker kiwix-serve on :8765 after the ZIM lands
+```
+
 ## Quick start (chat only)
 
 ```bash
@@ -42,6 +72,7 @@ pnpm dev                           # http://localhost:3333
 
 - **Chat** (`/`) — ask questions or paste news/filings and request profile upserts  
 - **Profiles** (`/profiles`) — browse Overview + Timeline cards (screenshots above)
+- **Data** (`/data`) — first-run checklist, Wikipedia download, API/RSS/search config
 
 Smoke the knowledge store: `pnpm knowledge:smoke`.
 
@@ -336,7 +367,7 @@ See `.env.example` for the full list. Common ones:
 | `RESEARCH_FETCH_HOSTS` | Extra `fetch_url` hosts |
 | `RESEARCH_OPEN_FETCH` | `1` = any public HTTPS host (default on); private IPs still blocked |
 | `NEXT_PUBLIC_FINRA_APP_ORIGIN` | FINRA visualizer origin (dashboard links + HTTP fallback) |
-| `FINRA_REDIS_URL` | Local FINRA Redis (default `redis://127.0.0.1:6379` from `/home/lenny/Dev/db`) |
+| `FINRA_REDIS_URL` | Local FINRA Redis (default `redis://127.0.0.1:6379` when Redis is running locally) |
 | `FINRA_REDIS` | Set `0` to disable Redis reads (force visualizer HTTP) |
 | `FINRA_REDIS_VALIDATE` | Set `1` to compare Redis firm detail vs live BrokerCheck/AdviserInfo |
 | `FINRA_CRD_SCAN_PROBE_LIVE` | Gap-scan live probe for new/gap CRDs only (`1` default; `0` = Redis inventory report only) |
@@ -384,7 +415,7 @@ See `.env.example` for the full list. Common ones:
 | **Author** | TBD |
 | **Date** | 2026-11-16 |
 | **Status** | Draft (rev 4 — durable projects + resolved open questions) |
-| **Workspace** | `/home/lenny/Dev/webDev/ai-research-tool` |
+| **Workspace** | clone path (this repo) |
 | **Related** | Agent (`src/lib/research/agent.ts`), tools (`tools.ts`), chat UI (`ResearchClient.tsx`) |
 | **Requires** | Node.js `>=22.13` (uses `node:sqlite`; verified on v26.2.0) |
 

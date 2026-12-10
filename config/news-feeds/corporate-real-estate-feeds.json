@@ -1,0 +1,86 @@
+{
+  "id": "corporate-real-estate",
+  "title": "Corporate / commercial real estate — free news feeds",
+  "updatedAt": "2026-11-24",
+  "notes": "Documentation catalog of free CRE news RSS. Not yet wired into pnpm news:rss (construction-infra path). Prefer free full feeds over freemium APIs. Soft-journalism / how-to CRE explainers should follow the same skip preferences as construction-infra when ingested later.",
+  "defaultMatchFocusTopics": false,
+  "focusTopics": [
+    "commercial real estate",
+    "CRE deals",
+    "office industrial retail multifamily",
+    "REIT",
+    "capital markets",
+    "leases sales acquisitions"
+  ],
+  "feeds": [
+    {
+      "id": "commercial-observer",
+      "name": "Commercial Observer",
+      "bucket": "cre_news",
+      "region": "us",
+      "site": "https://commercialobserver.com",
+      "rss": "https://commercialobserver.com/feed/",
+      "enabled": true,
+      "free": true,
+      "verifiedHttp": 200,
+      "note": "Primary free CRE trade RSS."
+    },
+    {
+      "id": "bisnow-all",
+      "name": "Bisnow",
+      "bucket": "cre_news",
+      "region": "us",
+      "site": "https://www.bisnow.com",
+      "rss": "https://www.bisnow.com/rss/all",
+      "enabled": true,
+      "free": true,
+      "verifiedHttp": 200,
+      "note": "National CRE; check site for editorial/market variants."
+    },
+    {
+      "id": "cnbc-real-estate",
+      "name": "CNBC Real Estate",
+      "bucket": "cre_news",
+      "region": "us",
+      "site": "https://www.cnbc.com",
+      "rss": "https://www.cnbc.com/id/10000115/device/rss/rss.html",
+      "enabled": true,
+      "free": true,
+      "verifiedHttp": 200,
+      "note": "Broader real estate; filter toward commercial/corporate when ingesting."
+    },
+    {
+      "id": "realtor-com-news",
+      "name": "Realtor.com News",
+      "bucket": "cre_context",
+      "region": "us",
+      "site": "https://www.realtor.com/news",
+      "rss": "https://www.realtor.com/news/feed/",
+      "enabled": true,
+      "free": true,
+      "verifiedHttp": 200,
+      "note": "Mostly residential; free housing-market context only."
+    },
+    {
+      "id": "the-real-deal-miami",
+      "name": "The Real Deal — Miami",
+      "bucket": "cre_news",
+      "region": "us-miami",
+      "site": "https://therealdeal.com/miami",
+      "rss": "https://therealdeal.com/miami/feed/",
+      "enabled": false,
+      "free": true,
+      "verifiedHttp": 403,
+      "note": "Example city feed; curl saw 403 — enable after confirming reader access; add other TRD city feeds as needed."
+    }
+  ],
+  "freeDataCompanion": {
+    "overview": ".data/corporate-real-estate/OVERVIEW.md",
+    "fred": "https://fred.stlouisfed.org",
+    "zillowResearch": "https://www.zillow.com/research/data",
+    "redfinDataCenter": "https://www.redfin.com/news/data-center/",
+    "dealRevue": "https://dealrevue.com",
+    "loopnet": "https://www.loopnet.com",
+    "crexi": "https://www.crexi.com"
+  }
+}

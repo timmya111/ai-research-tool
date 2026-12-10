@@ -45,6 +45,7 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
 
 # vercel
 .vercel
@@ -56,8 +57,15 @@ next-env.d.ts
 
 # Bryan monitor Python venv
 .venv-monitors/
+.venv-data/
+.venv/
 data/.local_user_id
 
-# Local / ops scripts (keep on disk, out of git)
-scripts/*
+# Local / ops Node scripts stay on disk, out of git (import/backfill/repair dumps).
+# Exception: the two new-user baseline scripts below.
 *.mjs
+!scripts/new-user-setup.mjs
+!scripts/new-user-smoke.mjs
+scripts/__pycache__/
+scripts/**/__pycache__/
+*.pyc

@@ -1,0 +1,526 @@
+#!/usr/bin/env node
+/**
+ * Mint lake / reservoir `region` profiles from USACE NID dam records.
+ *
+ * For each NID dam whose Dam Name / Other Names / Former Names includes an
+ * explicit "Lake" or "Reservoir" token, upsert a lake card and link it to the
+ * dam profile with `affiliated_with` (impounded by / dam for lake).
+ *
+ * Usage:
+ *   node scripts/import-us-lakes-from-nid.mjs [--limit=N] [--dry-run]
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const ROOT = process.cwd();
+const NID_CSV_PATH = path.join(ROOT, '.data', 'nid', 'nation.csv');
+const DB_PATH = path.join(ROOT, '.data', 'profiles', 'profiles.sqlite');
+const MONITOR_PATH = path.join(ROOT, '.data', 'monitors', 'us-lakes-nid-import.json');
+const SOURCE_CORPUS = 'usace-nid-lakes-2026';
+const DAM_CORPUS = 'usace-nid-2026';
+
+const args = process.argv.slice(2);
+const DRY_RUN = args.includes('--dry-run');
+const LIMIT_ARG = args.find((a) => a.startsWith('--limit='));
+const LIMIT = LIMIT_ARG ? Math.max(1, Number(LIMIT_ARG.split('=')[1]) || 0) : 0;
+
+function normalizeText(raw) {
+	return String(raw || '')
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+}
+
+function slugify(raw, maxLen = 72) {
+	const s = normalizeText(raw).replace(/\s+/g, '-').replace(/^-+|-+$/g, '');
+	return s.slice(0, maxLen).replace(/-+$/g, '') || 'lake';
+}
+
+function parseNum(v) {
+	const cleaned = String(v || '').replace(/,/g, '').trim();
+	if (!cleaned) return null;
+	const n = Number(cleaned);
+	return Number.isFinite(n) ? n : null;
+}
+
+function titleCaseClean(raw) {
+	let s = String(raw || '')
+		.replace(/['"`]+/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return '';
+	s = s
+		.toLowerCase()
+		.replace(/\b([a-z])([a-z0-9]*)/g, (_, a, b) => `${a.toUpperCase()}${b}`)
+		.replace(/\b(Usa|Us|Usace|Usbr|Tva|Nrcs|Dod|Llc|Inc|Ltd|Ok|Tx|Ny|Ca|Fl|La|Il|Ky|Sc|Or|Nd|Sd)\b/gi, (m) =>
+			m.toUpperCase(),
+		);
+	return s;
+}
+
+function* parseCsvRows(text) {
+	let row = [];
+	let field = '';
+	let inQuotes = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (inQuotes) {
+			if (ch === '"') {
+				if (text[i + 1] === '"') {
+					field += '"';
+					i += 1;
+				} else {
+					inQuotes = false;
+				}
+			} else {
+				field += ch;
+			}
+			continue;
+		}
+		if (ch === '"') {
+			inQuotes = true;
+		} else if (ch === ',') {
+			row.push(field);
+			field = '';
+		} else if (ch === '\r') {
+			if (text[i + 1] === '\n') i += 1;
+			row.push(field);
+			yield row;
+			row = [];
+			field = '';
+		} else if (ch === '\n') {
+			row.push(field);
+			yield row;
+			row = [];
+			field = '';
+		} else {
+			field += ch;
+		}
+	}
+	if (field.length || row.length) {
+		row.push(field);
+		yield row;
+	}
+}
+
+function extractLakeNames(damName, otherNames, formerNames) {
+	const out = [];
+	const seen = new Set();
+	const push = (raw) => {
+		const cleaned = String(raw || '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.replace(/[,;]+$/g, '');
+		if (!cleaned || cleaned.length < 3) return;
+		if (!/\b(lake|reservoir)\b/i.test(cleaned)) return;
+		// Skip pure dam labels that only mention lake as adjective without being the waterbody
+		if (/\bdam\b/i.test(cleaned) && !/\b(lake|reservoir)\b.*\bdam\b|\bdam\b.*\b(lake|reservoir)\b/i.test(cleaned)) {
+			// "Freshwater Lake Dam" → also keep "Freshwater Lake"
+			const stripped = cleaned.replace(/\s+dam\b/i, '').trim();
+			if (/\b(lake|reservoir)\b/i.test(stripped) && stripped.length >= 3) {
+				const key = normalizeText(stripped);
+				if (!seen.has(key)) {
+					seen.add(key);
+					out.push(titleCaseClean(stripped));
+				}
+			}
+		}
+		const key = normalizeText(cleaned);
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push(titleCaseClean(cleaned));
+	};
+
+	for (const part of String(otherNames || '').split(/[;|/]+/)) push(part);
+	for (const part of String(formerNames || '').split(/[;|/]+/)) push(part);
+	push(damName);
+	return out;
+}
+
+function buildLakeSummary(lakeName, dam) {
+	const loc = [dam.county ? `${dam.county} County` : '', dam.stateAbbrev || dam.state]
+		.filter(Boolean)
+		.join(', ');
+	const sizeBits = [
+		dam.surfaceAreaAcres != null && dam.surfaceAreaAcres > 0
+			? `${Math.round(dam.surfaceAreaAcres).toLocaleString('en-US')} acres surface`
+			: null,
+		dam.nidStorageAcreFt != null && dam.nidStorageAcreFt > 0
+			? `${Math.round(dam.nidStorageAcreFt).toLocaleString('en-US')} acre-ft NID storage`
+			: null,
+	]
+		.filter(Boolean)
+		.join('; ');
+	const lead = `**${lakeName}** is the reservoir / lake impounded by **${dam.displayName}** (NID ID \`${dam.nidId}\`)${loc ? ` in ${loc}` : ''}${dam.river ? ` on ${dam.river}` : ''}${sizeBits ? ` (${sizeBits})` : ''}.`;
+	const specs = [
+		['Associated Dam', dam.displayName],
+		['NID ID', `\`${dam.nidId}\``],
+		['State', dam.state || '—'],
+		['County', dam.county || '—'],
+		['River / Stream', dam.river || '—'],
+		['Surface Area', dam.surfaceAreaAcres != null ? `${dam.surfaceAreaAcres.toLocaleString('en-US')} acres` : '—'],
+		['NID Storage', dam.nidStorageAcreFt != null ? `${dam.nidStorageAcreFt.toLocaleString('en-US')} acre-ft` : '—'],
+		['Primary Purpose', dam.primaryPurpose || '—'],
+		['Year Completed', dam.yearCompleted || '—'],
+	];
+	const table = ['### Lake / Reservoir Specifications', '', '| Field | Value |', '| --- | --- |']
+		.concat(specs.map(([k, v]) => `| ${k} | ${v} |`))
+		.join('\n');
+	const sources = [
+		'## Sources',
+		'',
+		`- [USACE National Inventory of Dams — ${dam.nidId}](https://nid.sec.usace.army.mil/#/dams/system/${encodeURIComponent(dam.nidId)}/summary)`,
+	].join('\n');
+	return `${lead}\n\n${table}\n\n${sources}\n`;
+}
+
+function main() {
+	if (!fs.existsSync(NID_CSV_PATH)) {
+		console.error('Missing NID CSV at', NID_CSV_PATH);
+		process.exit(1);
+	}
+	const text = fs.readFileSync(NID_CSV_PATH, 'utf8');
+	const rows = parseCsvRows(text);
+	let header = null;
+	const candidates = [];
+
+	for (const row of rows) {
+		if (!header) {
+			if (row[0] === 'Dam Name' || (row[0] || '').includes('Dam Name')) {
+				header = row;
+			}
+			continue;
+		}
+		const get = (name) => {
+			const idx = header.indexOf(name);
+			return idx >= 0 ? String(row[idx] ?? '').trim() : '';
+		};
+		const nidId = get('NID ID');
+		if (!nidId) continue;
+		const damName = get('Dam Name');
+		const lakeNames = extractLakeNames(damName, get('Other Names'), get('Former Names'));
+		if (!lakeNames.length) continue;
+
+		const state = get('State');
+		const stateAbbrev =
+			{
+				Alabama: 'AL',
+				Alaska: 'AK',
+				Arizona: 'AZ',
+				Arkansas: 'AR',
+				California: 'CA',
+				Colorado: 'CO',
+				Connecticut: 'CT',
+				Delaware: 'DE',
+				Florida: 'FL',
+				Georgia: 'GA',
+				Hawaii: 'HI',
+				Idaho: 'ID',
+				Illinois: 'IL',
+				Indiana: 'IN',
+				Iowa: 'IA',
+				Kansas: 'KS',
+				Kentucky: 'KY',
+				Louisiana: 'LA',
+				Maine: 'ME',
+				Maryland: 'MD',
+				Massachusetts: 'MA',
+				Michigan: 'MI',
+				Minnesota: 'MN',
+				Mississippi: 'MS',
+				Missouri: 'MO',
+				Montana: 'MT',
+				Nebraska: 'NE',
+				Nevada: 'NV',
+				'New Hampshire': 'NH',
+				'New Jersey': 'NJ',
+				'New Mexico': 'NM',
+				'New York': 'NY',
+				'North Carolina': 'NC',
+				'North Dakota': 'ND',
+				Ohio: 'OH',
+				Oklahoma: 'OK',
+				Oregon: 'OR',
+				Pennsylvania: 'PA',
+				'Rhode Island': 'RI',
+				'South Carolina': 'SC',
+				'South Dakota': 'SD',
+				Tennessee: 'TN',
+				Texas: 'TX',
+				Utah: 'UT',
+				Vermont: 'VT',
+				Virginia: 'VA',
+				Washington: 'WA',
+				'West Virginia': 'WV',
+				Wisconsin: 'WI',
+				Wyoming: 'WY',
+				'District of Columbia': 'DC',
+			}[state] || '';
+
+		candidates.push({
+			nidId,
+			displayName: titleCaseClean(damName) || damName,
+			lakeNames,
+			state,
+			stateAbbrev,
+			county: get('County'),
+			river: get('River or Stream Name'),
+			lat: parseNum(get('Latitude')),
+			lon: parseNum(get('Longitude')),
+			surfaceAreaAcres: parseNum(get('Surface Area (Acres)')),
+			nidStorageAcreFt: parseNum(get('NID Storage (Acre-Ft)')),
+			primaryPurpose: get('Primary Purpose'),
+			yearCompleted: (() => {
+				const y = get('Year Completed');
+				const m = String(y || '').match(/\b(1[6-9]\d{2}|20[0-2]\d)\b/);
+				return m ? m[1] : null;
+			})(),
+		});
+		if (LIMIT > 0 && candidates.length >= LIMIT) break;
+	}
+
+	console.log(`Lake/reservoir candidates from NID: ${candidates.length.toLocaleString()}`);
+	if (DRY_RUN) {
+		console.log('Dry-run samples:', candidates.slice(0, 5));
+		return;
+	}
+
+	const db = new DatabaseSync(DB_PATH);
+	db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 30000;');
+
+	const damByNid = new Map();
+	for (const r of db
+		.prepare(
+			`SELECT pi.value AS nid, p.id, p.slug, p.name
+       FROM profile_identifiers pi
+       JOIN profiles p ON p.id = pi.profile_id
+       WHERE pi.scheme = 'source_id' AND pi.value LIKE 'NID:%'`,
+		)
+		.all()) {
+		damByNid.set(String(r.nid).slice(4).toUpperCase(), r);
+	}
+
+	const existingLakeBySource = new Map();
+	for (const r of db
+		.prepare(
+			`SELECT pi.value AS sid, p.id, p.slug
+       FROM profile_identifiers pi
+       JOIN profiles p ON p.id = pi.profile_id
+       WHERE pi.scheme = 'source_id' AND pi.value LIKE 'NID-LAKE:%'`,
+		)
+		.all()) {
+		existingLakeBySource.set(String(r.sid), r);
+	}
+
+	const usedSlugs = new Set(
+		db.prepare(`SELECT slug FROM profiles WHERE profile_type = 'region'`).all().map((r) => String(r.slug)),
+	);
+
+	const insertProfile = db.prepare(`
+		INSERT INTO profiles (id, slug, profile_type, name, normalized_name, status, summary, start_date, end_date, metadata_json, created_at, updated_at)
+		VALUES (?, ?, 'region', ?, ?, 'active', ?, ?, NULL, ?, ?, ?)
+	`);
+	const updateMeta = db.prepare(`UPDATE profiles SET summary = ?, metadata_json = ?, updated_at = ? WHERE id = ?`);
+	const insertIdent = db.prepare(`
+		INSERT OR IGNORE INTO profile_identifiers (id, profile_id, scheme, value, normalized_value, source_corpus)
+		VALUES (?, ?, 'source_id', ?, ?, ?)
+	`);
+	const insertLoc = db.prepare(`
+		INSERT OR IGNORE INTO profile_locations (id, profile_id, raw, city, county, state, country, geo_key, lat, lon, role, source_corpus, confirmed)
+		VALUES (?, ?, ?, NULL, ?, ?, 'United States', ?, ?, ?, 'primary', ?, 1)
+	`);
+	const insertLink = db.prepare(`
+		INSERT OR IGNORE INTO profile_links (
+			id, dedupe_key, from_profile_id, to_profile_id, relation_type, role_label,
+			start_date, end_date, status, confidence, angle, source_corpus, source_record_id,
+			evidence_note, created_at, updated_at
+		) VALUES (?, ?, ?, ?, 'affiliated_with', ?, NULL, NULL, 'observed', 0.9, 'infrastructure', ?, NULL, ?, ?, ?)
+	`);
+	const insertAlias = db.prepare(`
+		INSERT OR IGNORE INTO profile_aliases (id, profile_id, alias, normalized_alias, alias_kind, confidence, source_corpus)
+		VALUES (?, ?, ?, ?, 'other_name', 0.95, ?)
+	`);
+
+	const now = new Date().toISOString();
+	let created = 0;
+	let matched = 0;
+	let linked = 0;
+	let skippedNoDam = 0;
+
+	const BATCH = 200;
+	for (let i = 0; i < candidates.length; i += BATCH) {
+		const chunk = candidates.slice(i, i + BATCH);
+		db.exec('BEGIN IMMEDIATE');
+		try {
+			for (const dam of chunk) {
+				const damRow = damByNid.get(dam.nidId.toUpperCase());
+				if (!damRow) {
+					skippedNoDam += 1;
+					continue;
+				}
+				const primaryLake = dam.lakeNames[0];
+				const sourceId = `NID-LAKE:${dam.nidId.toUpperCase()}`;
+				let lakeId = existingLakeBySource.get(sourceId)?.id || null;
+
+				const locLabel = [dam.county ? `${dam.county} County` : '', dam.stateAbbrev || dam.state]
+					.filter(Boolean)
+					.join(', ');
+				const displayTitle =
+					locLabel && !primaryLake.includes(dam.stateAbbrev || '__')
+						? `${primaryLake} (${locLabel})`
+						: primaryLake;
+				const summary = buildLakeSummary(primaryLake, dam);
+				const meta = {
+					regionCategory: 'lake',
+					lakeKind: /\breservoir\b/i.test(primaryLake) ? 'reservoir' : 'lake',
+					nidId: dam.nidId,
+					associatedDamNidId: dam.nidId,
+					associatedDamSlug: damRow.slug,
+					associatedDamName: damRow.name,
+					state: dam.state || null,
+					stateAbbrev: dam.stateAbbrev || null,
+					county: dam.county || null,
+					river: dam.river || null,
+					lat: dam.lat,
+					lon: dam.lon,
+					surfaceAreaAcres: dam.surfaceAreaAcres,
+					nidStorageAcreFt: dam.nidStorageAcreFt,
+					primaryPurpose: dam.primaryPurpose || null,
+					yearCompleted: dam.yearCompleted || null,
+					nidUrl: `https://nid.sec.usace.army.mil/#/dams/system/${encodeURIComponent(dam.nidId)}/summary`,
+					overviewStyle: 'lead_plus_timeline_rail',
+					formatMode: 'dated_expressive',
+					corpora: [SOURCE_CORPUS, DAM_CORPUS],
+				};
+
+				if (lakeId) {
+					matched += 1;
+					const prev = db.prepare(`SELECT metadata_json FROM profiles WHERE id = ?`).get(lakeId);
+					let cur = {};
+					try {
+						cur = JSON.parse(String(prev?.metadata_json || '{}'));
+					} catch {
+						cur = {};
+					}
+					const corpora = Array.isArray(cur.corpora) ? cur.corpora.map(String) : [];
+					if (!corpora.includes(SOURCE_CORPUS)) corpora.push(SOURCE_CORPUS);
+					updateMeta.run(summary, JSON.stringify({ ...cur, ...meta, corpora }), now, lakeId);
+				} else {
+					let slug = `region:${slugify(primaryLake, 64)}`;
+					if (usedSlugs.has(slug)) {
+						slug = `region:${slugify(primaryLake, 50)}-${slugify(dam.nidId, 16)}`;
+					}
+					if (usedSlugs.has(slug)) {
+						slug = `region:${slugify(primaryLake, 44)}-${slugify(dam.nidId, 16)}-${crypto.randomBytes(2).toString('hex')}`;
+					}
+					usedSlugs.add(slug);
+					lakeId = crypto.randomUUID();
+					insertProfile.run(
+						lakeId,
+						slug,
+						displayTitle,
+						normalizeText(displayTitle),
+						summary,
+						dam.yearCompleted || null,
+						JSON.stringify(meta),
+						now,
+						now,
+					);
+					existingLakeBySource.set(sourceId, { id: lakeId, slug });
+					created += 1;
+				}
+
+				insertIdent.run(
+					crypto.randomUUID(),
+					lakeId,
+					sourceId,
+					sourceId.toLowerCase().replace(/\s+/g, ''),
+					SOURCE_CORPUS,
+				);
+				if (dam.lat != null && dam.lon != null) {
+					const geoKey = normalizeText(`${dam.county || ''} ${dam.stateAbbrev || dam.state || ''} us`);
+					insertLoc.run(
+						crypto.randomUUID(),
+						lakeId,
+						locLabel || `${dam.state || 'US'}`,
+						dam.county || null,
+						dam.state || null,
+						geoKey || null,
+						dam.lat,
+						dam.lon,
+						SOURCE_CORPUS,
+					);
+				}
+				for (const alt of dam.lakeNames.slice(1, 4)) {
+					insertAlias.run(
+						crypto.randomUUID(),
+						lakeId,
+						alt,
+						normalizeText(alt),
+						SOURCE_CORPUS,
+					);
+				}
+
+				const dedupeLakeToDam = crypto
+					.createHash('md5')
+					.update(`${lakeId}|${damRow.id}|affiliated_with|impounded-by`)
+					.digest('hex');
+				const dedupeDamToLake = crypto
+					.createHash('md5')
+					.update(`${damRow.id}|${lakeId}|affiliated_with|impounds`)
+					.digest('hex');
+				const info1 = insertLink.run(
+					crypto.randomUUID(),
+					dedupeLakeToDam,
+					lakeId,
+					damRow.id,
+					'Impounded by dam',
+					SOURCE_CORPUS,
+					`Lake/reservoir card for NID ${dam.nidId}`,
+					now,
+					now,
+				);
+				const info2 = insertLink.run(
+					crypto.randomUUID(),
+					dedupeDamToLake,
+					damRow.id,
+					lakeId,
+					'Impounds lake / reservoir',
+					SOURCE_CORPUS,
+					`NID ${dam.nidId} associated waterbody`,
+					now,
+					now,
+				);
+				if (Number(info1.changes || 0) > 0 || Number(info2.changes || 0) > 0) linked += 1;
+			}
+			db.exec('COMMIT');
+		} catch (error) {
+			db.exec('ROLLBACK');
+			throw error;
+		}
+		if ((i / BATCH) % 10 === 0) {
+			console.log(
+				`… ${Math.min(i + BATCH, candidates.length).toLocaleString()}/${candidates.length.toLocaleString()} created=${created} matched=${matched} linked=${linked}`,
+			);
+		}
+	}
+
+	const report = {
+		ok: true,
+		finishedAt: new Date().toISOString(),
+		candidates: candidates.length,
+		created,
+		matchedExisting: matched,
+		linked,
+		skippedNoDam,
+	};
+	fs.mkdirSync(path.dirname(MONITOR_PATH), { recursive: true });
+	fs.writeFileSync(MONITOR_PATH, JSON.stringify(report, null, 2));
+	console.log(JSON.stringify(report, null, 2));
+}
+
+main();

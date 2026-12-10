@@ -1,0 +1,204 @@
+{
+  "id": "tx-ok-crime",
+  "title": "Texas & Oklahoma city/county crime & public-safety news",
+  "updatedAt": "2026-11-25",
+  "notes": "Local narrative news + pointers to police/sheriff/open-data sources for TX/OK. Soft how-to/opinion crime explainers should follow soft-journalism skips. defaultMatchFocusTopics=false; feeds use includeKeywords for crime/public-safety.",
+  "defaultMatchFocusTopics": false,
+  "focusTopics": [
+    "crime",
+    "police",
+    "sheriff",
+    "arrest",
+    "homicide",
+    "shooting",
+    "jail",
+    "booking",
+    "indictment",
+    "trafficking",
+    "fentanyl",
+    "CBP",
+    "ICE",
+    "HSI"
+  ],
+  "feeds": [
+    {
+      "id": "khou-local",
+      "name": "KHOU Houston — Local",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://www.khou.com",
+      "rss": "https://www.khou.com/feeds/syndication/rss/news/local",
+      "enabled": true,
+      "verifiedHttp": 200,
+      "includeKeywords": ["police", "sheriff", "crime", "arrest", "homicide", "shooting", "jail", "murder", "robbery", "assault", "indicted", "charged", "DPS", "Harris County", "Houston PD"],
+      "note": "Houston local TV; keyword-filtered toward crime/public safety."
+    },
+    {
+      "id": "abc13-houston",
+      "name": "ABC13 Houston",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://abc13.com",
+      "rss": "https://abc13.com/feed/",
+      "enabled": true,
+      "verifiedHttp": 200,
+      "includeKeywords": ["police", "sheriff", "crime", "arrest", "homicide", "shooting", "jail", "murder", "robbery", "assault", "charged", "Harris County"],
+      "note": "Houston ABC; keyword-filtered."
+    },
+    {
+      "id": "kxan-austin",
+      "name": "KXAN Austin",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://www.kxan.com",
+      "rss": "https://www.kxan.com/feed/",
+      "enabled": true,
+      "verifiedHttp": 200,
+      "includeKeywords": ["police", "sheriff", "crime", "arrest", "homicide", "shooting", "jail", "APD", "Travis County", "charged", "indicted"],
+      "note": "Austin NBC affiliate."
+    },
+    {
+      "id": "kvue-news",
+      "name": "KVUE Austin — News",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://www.kvue.com",
+      "rss": "https://www.kvue.com/feeds/syndication/rss/news",
+      "enabled": true,
+      "verifiedHttp": 200,
+      "includeKeywords": ["police", "sheriff", "crime", "arrest", "homicide", "shooting", "jail", "APD", "Travis County", "charged"],
+      "note": "Austin ABC affiliate."
+    },
+    {
+      "id": "kfor-okc",
+      "name": "KFOR Oklahoma City",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://kfor.com",
+      "rss": "https://kfor.com/feed/",
+      "enabled": true,
+      "verifiedHttp": 200,
+      "includeKeywords": ["police", "sheriff", "crime", "arrest", "homicide", "shooting", "jail", "OKC", "OSBI", "charged", "indicted"],
+      "note": "OKC NBC; has working RSS."
+    },
+    {
+      "id": "san-angelo-live",
+      "name": "San Angelo LIVE!",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://sanangelolive.com",
+      "rss": "https://sanangelolive.com/rss.xml",
+      "enabled": true,
+      "verifiedHttp": 200,
+      "includeKeywords": ["police", "sheriff", "crime", "arrest", "jail", "booking", "charged", "Tom Green"],
+      "note": "West Texas independent; often covers jail bookings."
+    },
+    {
+      "id": "norman-transcript",
+      "name": "Norman Transcript — News",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://www.normantranscript.com",
+      "rss": "https://www.normantranscript.com/search/?f=rss&t=article&c=news&l=50&s=start_time&sd=desc",
+      "enabled": true,
+      "verifiedHttp": 200,
+      "includeKeywords": ["police", "sheriff", "crime", "arrest", "jail", "booking", "charged", "indicted", "homicide", "shooting", "Cleveland County", "Norman Police"],
+      "note": "Norman / Cleveland County OK paper RSS search feed. Avoid bare 'OU' (substring false positives)."
+    },
+    {
+      "id": "fox4-dfw",
+      "name": "FOX 4 Dallas-Fort Worth",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://www.fox4news.com",
+      "rss": null,
+      "enabled": false,
+      "verifiedHttp": 404,
+      "note": "Strong crime/public-safety coverage; public RSS paths 404 from this host — use site crime tag / email alerts until a working feed URL is found."
+    },
+    {
+      "id": "news9-okc",
+      "name": "News 9 Oklahoma City",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://www.news9.com",
+      "rss": null,
+      "enabled": false,
+      "verifiedHttp": 404,
+      "note": "OKC CBS; RSS paths probed 404 — bookmark crime section."
+    },
+    {
+      "id": "newson6-tulsa",
+      "name": "News On 6 Tulsa",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://www.newson6.com",
+      "rss": null,
+      "enabled": false,
+      "verifiedHttp": 404,
+      "note": "Tulsa; RSS paths probed 404 — bookmark crime/public safety."
+    },
+    {
+      "id": "kswo-crime-watch",
+      "name": "KSWO Crime Watch (Lawton)",
+      "bucket": "tx_ok_crime",
+      "region": "ok_tx",
+      "site": "https://www.kswo.com/news/crime-watch/",
+      "rss": null,
+      "enabled": false,
+      "verifiedHttp": 404,
+      "note": "Southwest OK Crime Watch section; no working RSS found."
+    }
+  ],
+  "openData": [
+    {
+      "name": "Texas Open Data Portal",
+      "url": "https://data.texas.gov",
+      "kind": "portal"
+    },
+    {
+      "name": "Texas DPS Crime in Texas",
+      "url": "https://www.dps.texas.gov/section/crime-records/crime-texas",
+      "kind": "ucr_nibrs_stats"
+    },
+    {
+      "name": "Austin Crime Reports (open data)",
+      "url": "https://data.austintexas.gov",
+      "kind": "incident_dataset",
+      "note": "Crime Reports + APD CrimeViewer map"
+    },
+    {
+      "name": "Dallas Open Data",
+      "url": "https://www.dallasopendata.com",
+      "kind": "portal"
+    },
+    {
+      "name": "Fort Worth Open Data + crime map",
+      "url": "https://data.fortworthtexas.gov",
+      "kind": "portal"
+    },
+    {
+      "name": "Houston monthly crime data",
+      "url": "https://www.houstontx.gov",
+      "kind": "city_stats",
+      "note": "Monthly crime by street/beat on city site"
+    },
+    {
+      "name": "Crime Open Database (CODE)",
+      "url": "https://code.datasciencedojo.com",
+      "kind": "aggregator",
+      "note": "Includes several large TX cities (Austin, Fort Worth, Houston) — verify current host if URL drifts"
+    },
+    {
+      "name": "OSBI (Oklahoma)",
+      "url": "https://osbi.ok.gov",
+      "kind": "state_bureau"
+    }
+  ],
+  "primarySources": [
+    "City PD / county sheriff press releases, blotters, most-wanted",
+    "County jail booking lists (common in TX)",
+    "County / district clerk online case search",
+    "Texas Public Information Act requests (DPS guidance)"
+  ]
+}

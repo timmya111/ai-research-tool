@@ -7,6 +7,7 @@ import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerVie
 
 import AppFontPicker from '@/components/AppFontPicker';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
+import WikipediaFirstRunBanner from '@/components/WikipediaFirstRunBanner';
 import { applyProfileDetailFont, loadProfileDetailFontId } from '@/lib/research/appFonts';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
@@ -8906,6 +8907,12 @@ export default function ProfilesClient({
 							className={TOP_CHROME_BTN}>
 							Notifications
 						</a>
+						<a
+							href='/data'
+							title='API / RSS / Wikipedia / search plumbing and first-run config'
+							className={TOP_CHROME_BTN}>
+							Data
+						</a>
 						<form
 							className='p-search-form'
 							onSubmit={(e) => {
@@ -9127,6 +9134,8 @@ export default function ProfilesClient({
 				<div className='p-status-wrap'>
 					<OllamaStatusBar />
 				</div>
+
+				<WikipediaFirstRunBanner />
 
 				{banner ?
 					<div className='p-banner'>

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
+import WikipediaFirstRunBanner from '@/components/WikipediaFirstRunBanner';
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
 import {
 	CONTROL_BTN,
@@ -656,6 +657,7 @@ export default function ArchitectureDashboard() {
 						>
 							Notifications
 						</Link>
+						{/* /data also comes from SURFACE_LINKS; keep Notifications explicit */}
 					</div>
 				</header>
 
@@ -663,6 +665,8 @@ export default function ArchitectureDashboard() {
 				<div className='dashboard-status-wrap'>
 					<OllamaStatusBar />
 				</div>
+
+				<WikipediaFirstRunBanner />
 
 				<div className='dashboard-ui'>
 				{error ? (

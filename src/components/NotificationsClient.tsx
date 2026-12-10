@@ -349,6 +349,9 @@ export default function NotificationsClient() {
 					<Link href='/dashboard' className={TOP_CHROME_BTN}>
 						Dashboard
 					</Link>
+					<Link href='/data' className={TOP_CHROME_BTN} title='API / RSS / Wikipedia / search plumbing'>
+						Data
+					</Link>
 					<span className='notifications-header__title'>Notifications</span>
 					{unread > 0 ? (
 						<span className='notifications-badge' aria-label={`${unread} unread`}>

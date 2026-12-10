@@ -1,0 +1,6 @@
+[
+  { "label": "Bell County", "host": "bell.tx.publicsearch.us", "out": "bell-deeds" },
+  { "label": "Johnson County", "host": "johnson.tx.publicsearch.us", "out": "johnson-deeds" },
+  { "label": "Midland County", "host": "midland.tx.publicsearch.us", "out": "midland-deeds" },
+  { "label": "Potter County", "host": "potter.tx.publicsearch.us", "out": "potter-deeds" }
+]

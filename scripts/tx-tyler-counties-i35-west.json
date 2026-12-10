@@ -1,0 +1,6 @@
+[
+  { "label": "Webb County", "host": "webbcountytx-web.tylerhost.net", "searchId": "DOCSEARCH144S1", "out": "webb-deeds" },
+  { "label": "Ector County", "host": "ectorcountytx-web.tylerhost.net", "searchId": "DOCSEARCH144S1", "out": "ector-deeds" },
+  { "label": "Taylor County", "host": "taylorcountytx-web.tylerhost.net", "searchId": "DOCSEARCH144S1", "out": "taylor-deeds" },
+  { "label": "Hays County", "host": "erss.co.hays.tx.us", "searchId": "DOCSEARCH149S1", "out": "hays-deeds" }
+]
