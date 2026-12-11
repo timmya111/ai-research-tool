@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
 	canonicalizeTickerIdentifier,
 	resolveTickerListing,
+	tickerIdentifierIsFullyQualified,
 	tickerIdentifierIsQualified,
 	tickerListingKey,
 } from '@/lib/research/profiles/tickerListing';
@@ -17,6 +18,7 @@ import {
 	relationPriority,
 } from '@/lib/research/profiles/edgeWeights';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
+import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import {
 	detectFirmActiveFinraScope,
 	detectFirmActiveTicker,
@@ -434,9 +436,12 @@ function buildCanonicalOrgKeys(names: string[]): { exactKeys: Set<string>; roots
 	const roots = new Set<string>();
 	const addKey = (k: string, minLen = 2) => {
 		const n = normalizeText(k);
-		if (n.length >= minLen && !GENERIC_ORG_DEDUPE_WORDS.has(n)) {
-			exactKeys.add(n);
-		}
+		if (n.length < minLen || GENERIC_ORG_DEDUPE_WORDS.has(n)) return;
+		// Bare 1–5 letter tokens (MAA, OWL, …) are ticker/acronym shaped — never use
+		// them as org dedupe keys. Qualify market tickers as US:NYSE:MAA (alias_kind
+		// ticker) or match via full legal name / major IDs instead.
+		if (/^[a-z]{1,5}$/.test(n)) return;
+		exactKeys.add(n);
 	};
 	const expandVariants = (raw: string) => {
 		const n = normalizeText(raw);
@@ -1169,11 +1174,19 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 				String(
 					(typeof prevMeta.finraCrd === 'string' && prevMeta.finraCrd.trim()) || '',
 				) === metaCrd);
-		const displayName = existingAlreadyHasIncomingCrd
+		// Curated display titles (e.g. Title Case vs FINRA ALL-CAPS) win over upsert renames.
+		const nameIsLocked =
+			prevMeta.nameLocked === true ||
+			prevMeta.displayNameCurated === true ||
+			prevMeta.nameLocked === 'true' ||
+			prevMeta.displayNameCurated === 'true';
+		const displayName = nameIsLocked
 			? String(existing.name || cleanName)
-			: cleanName.length >= String(existing.name || '').length
-				? cleanName
-				: String(existing.name);
+			: existingAlreadyHasIncomingCrd
+				? String(existing.name || cleanName)
+				: cleanName.length >= String(existing.name || '').length
+					? cleanName
+					: String(existing.name);
 		const displayNormalized = normalizeText(displayName);
 		if (input.profileType === 'historic_event') {
 			mergedMeta.datePrecision = datePrecisionFromStartDate(nextStart);
@@ -1752,20 +1765,48 @@ export function addAlias(
 	);
 }
 
+export type AddIdentifierResult = {
+	ok: boolean;
+	/** False when the value was empty or the row was skipped as a no-op. */
+	skipped?: boolean;
+	scheme?: IdentifierScheme;
+	remappedFrom?: string;
+	error?: string;
+};
+
 export function addIdentifier(
 	input: {
 		profileId: string;
-		scheme: IdentifierScheme;
+		scheme: IdentifierScheme | string;
 		value: string;
 		sourceCorpus?: string | null;
 	},
 	dbOverride?: DatabaseSync,
-): void {
+): AddIdentifierResult {
 	const db = dbOverride ?? getProfilesDb();
 	const clean = String(input.value || '').trim();
-	if (!clean) return;
-	const schemeLower = String(input.scheme || '').toLowerCase();
-	const digitSchemes = new Set(['finra_crd', 'sec_cik', 'irs_ein', 'us_ssn', 'us_itin', 'npi']);
+	if (!clean) return { ok: false, skipped: true, error: 'Identifier value is empty' };
+
+	const profileRow = db
+		.prepare(`SELECT id, slug, profile_type, metadata_json FROM profiles WHERE id = ?`)
+		.get(input.profileId) as
+		| { id: string; slug: string; profile_type: string; metadata_json: string }
+		| undefined;
+	if (!profileRow) {
+		return { ok: false, skipped: true, error: 'Profile not found' };
+	}
+
+	const resolved = resolveIdentifierSchemeForProfileType(profileRow.profile_type, String(input.scheme || ''));
+	if (!resolved.ok) {
+		return {
+			ok: false,
+			error: resolved.error,
+			scheme: resolved.scheme as IdentifierScheme | undefined,
+		};
+	}
+	const scheme = resolved.scheme;
+	const schemeLower = scheme;
+	const digitSchemes = new Set(['finra_crd', 'sec_cik', 'parent_sec_cik', 'irs_ein', 'us_ssn', 'us_itin', 'npi']);
 	const norm = digitSchemes.has(schemeLower)
 		? clean.replace(/\D/g, '') || clean.toLowerCase().replace(/\s+/g, '')
 		: clean.toLowerCase().replace(/\s+/g, '');
@@ -1773,12 +1814,8 @@ export function addIdentifier(
 	// Same-kind FINRA/SEC CRD already on another profile → merge content into that holder.
 	// skipDuplicateCheck + later addIdentifier was minting Pershing-style twins.
 	if (schemeLower === 'finra_crd' && /^\d{1,10}$/.test(clean)) {
-		const row = db
-			.prepare(`SELECT id, slug, profile_type, metadata_json FROM profiles WHERE id = ?`)
-			.get(input.profileId) as
-			| { id: string; slug: string; profile_type: string; metadata_json: string }
-			| undefined;
-		if (!row) return;
+		const row = profileRow;
+		if (!row) return { ok: false, skipped: true, error: 'Profile not found' };
 		const holder = findSameKindFinraCrdHolder(
 			clean,
 			row.profile_type,
@@ -1795,7 +1832,9 @@ export function addIdentifier(
 					const survivorStill = db.prepare('SELECT id FROM profiles WHERE id = ?').get(survivorId) as
 						| { id?: string }
 						| undefined;
-					if (!survivorStill?.id) return;
+					if (!survivorStill?.id) {
+						return { ok: false, skipped: true, error: 'CRD merge survivor missing', scheme };
+					}
 					db.prepare(
 						`INSERT OR IGNORE INTO profile_identifiers(
                id, profile_id, scheme, value, normalized_value, source_corpus
@@ -1842,7 +1881,11 @@ export function addIdentifier(
 				} finally {
 					finraCrdMergeInFlight.delete(mergeKey);
 				}
-				return;
+				return {
+					ok: true,
+					scheme,
+					...(resolved.remappedFrom ? { remappedFrom: resolved.remappedFrom } : {}),
+				};
 			}
 			// Re-entrant from mergeProfiles identifier transfer — fall through to INSERT.
 		}
@@ -1852,17 +1895,12 @@ export function addIdentifier(
 	let tickerNorm = norm;
 	if (schemeLower === 'ticker') {
 		let exchangeHint: string | null = null;
-		const metaRow = db
-			.prepare(`SELECT metadata_json FROM profiles WHERE id = ?`)
-			.get(input.profileId) as { metadata_json?: string } | undefined;
-		if (metaRow?.metadata_json) {
-			try {
-				const meta = JSON.parse(String(metaRow.metadata_json || '{}')) as Record<string, unknown>;
-				const ex = meta.exchange ?? meta.listingExchange;
-				if (typeof ex === 'string' && ex.trim()) exchangeHint = ex.trim();
-			} catch {
-				/* ignore */
-			}
+		try {
+			const meta = JSON.parse(String(profileRow.metadata_json || '{}')) as Record<string, unknown>;
+			const ex = meta.exchange ?? meta.listingExchange;
+			if (typeof ex === 'string' && ex.trim()) exchangeHint = ex.trim();
+		} catch {
+			/* ignore */
 		}
 		tickerValue = canonicalizeTickerIdentifier(clean, exchangeHint) || clean;
 		tickerNorm = tickerValue.toLowerCase().replace(/\s+/g, '');
@@ -1874,22 +1912,31 @@ export function addIdentifier(
            WHERE profile_id = ? AND lower(scheme) = 'ticker'`,
 				)
 				.all(input.profileId) as Array<{ id: string; value: string }>;
-			for (const row of existing) {
-				const existingKey = tickerListingKey(resolveTickerListing(row.value, exchangeHint));
+			for (const existingRow of existing) {
+				const existingKey = tickerListingKey(resolveTickerListing(existingRow.value, exchangeHint));
 				if (!existingKey || existingKey !== incomingKey) continue;
-				const existingQualified = tickerIdentifierIsQualified(row.value);
+				const existingFull = tickerIdentifierIsFullyQualified(existingRow.value);
+				const incomingFull = tickerIdentifierIsFullyQualified(tickerValue);
+				const existingQualified = tickerIdentifierIsQualified(existingRow.value);
 				const incomingQualified = tickerIdentifierIsQualified(tickerValue);
+				if (existingFull && !incomingFull) {
+					// Bare / market:sym when US:NYSE:ARE already present — skip.
+					return { ok: true, skipped: true, scheme };
+				}
+				if (!existingFull && incomingFull) {
+					// Upgrade bare or market:sym → country:market:symbol.
+					db.prepare(`DELETE FROM profile_identifiers WHERE id = ?`).run(existingRow.id);
+					continue;
+				}
 				if (existingQualified && !incomingQualified) {
-					// Bare ARE when US:NYSE:ARE / NYSE:ARE already present — skip.
-					return;
+					return { ok: true, skipped: true, scheme };
 				}
 				if (!existingQualified && incomingQualified) {
-					// Upgrade bare symbol to MARKET:SYMBOL (or COUNTRY:MARKET:SYMBOL).
-					db.prepare(`DELETE FROM profile_identifiers WHERE id = ?`).run(row.id);
+					db.prepare(`DELETE FROM profile_identifiers WHERE id = ?`).run(existingRow.id);
 					continue;
 				}
 				// Same listing already stored in an equally qualified form.
-				return;
+				return { ok: true, skipped: true, scheme };
 			}
 		}
 	}
@@ -1902,7 +1949,7 @@ export function addIdentifier(
 	).run(
 		id,
 		input.profileId,
-		input.scheme,
+		scheme,
 		schemeLower === 'ticker' ? tickerValue : clean,
 		schemeLower === 'ticker' ? tickerNorm : norm,
 		input.sourceCorpus || null,
@@ -1911,47 +1958,41 @@ export function addIdentifier(
 	// FINRA CRD belongs only on person (individual) or firm (org) profiles.
 	// Always promote metadata.finraCrd so list/header chips and dedupe stay in sync.
 	if (schemeLower === 'finra_crd') {
-		const row = db
-			.prepare(`SELECT id, slug, profile_type, metadata_json FROM profiles WHERE id = ?`)
-			.get(input.profileId) as
-			| { id: string; slug: string; profile_type: string; metadata_json: string }
-			| undefined;
-		if (row) {
-			let meta: Record<string, unknown> = {};
-			try {
-				meta = JSON.parse(String(row.metadata_json || '{}') || '{}') as Record<string, unknown>;
-			} catch {
-				meta = {};
-			}
-			meta.hasFinra = true;
-			meta.hasFinraData = true;
-			if (/^\d{1,10}$/.test(clean)) meta.finraCrd = clean;
-			if (row.profile_type !== 'person' && row.profile_type !== 'firm') {
-				const oldSlug = String(row.slug || '');
-				meta.reclassifiedFrom = row.profile_type;
-				meta.reclassifyReason = 'Has FINRA CRD — must be firm or person';
-				updateProfileFields(
-					row.id,
+		const row = profileRow;
+		let meta: Record<string, unknown> = {};
+		try {
+			meta = JSON.parse(String(row.metadata_json || '{}') || '{}') as Record<string, unknown>;
+		} catch {
+			meta = {};
+		}
+		meta.hasFinra = true;
+		meta.hasFinraData = true;
+		if (/^\d{1,10}$/.test(clean)) meta.finraCrd = clean;
+		if (row.profile_type !== 'person' && row.profile_type !== 'firm') {
+			const oldSlug = String(row.slug || '');
+			meta.reclassifiedFrom = row.profile_type;
+			meta.reclassifyReason = 'Has FINRA CRD — must be firm or person';
+			updateProfileFields(
+				row.id,
+				{
+					profileType: 'firm',
+					metadata: meta,
+				},
+				db,
+			);
+			if (oldSlug) {
+				addAlias(
 					{
-						profileType: 'firm',
-						metadata: meta,
+						profileId: row.id,
+						alias: oldSlug,
+						aliasKind: 'slug',
+						sourceCorpus: input.sourceCorpus || 'manual',
 					},
 					db,
 				);
-				if (oldSlug) {
-					addAlias(
-						{
-							profileId: row.id,
-							alias: oldSlug,
-							aliasKind: 'slug',
-							sourceCorpus: input.sourceCorpus || 'manual',
-						},
-						db,
-					);
-				}
-			} else {
-				updateProfileFields(row.id, { metadata: meta }, db);
 			}
+		} else {
+			updateProfileFields(row.id, { metadata: meta }, db);
 		}
 	}
 
@@ -1962,6 +2003,12 @@ export function addIdentifier(
 			/* ownership linking is best-effort */
 		}
 	}
+
+	return {
+		ok: true,
+		scheme,
+		...(resolved.remappedFrom ? { remappedFrom: resolved.remappedFrom } : {}),
+	};
 }
 
 export function deleteAlias(
@@ -4008,6 +4055,8 @@ function buildOwnershipGroup(
 	db: DatabaseSync,
 ): FirmOwnershipGroup {
 	const OWNERSHIP_NEST_DEPTH = 4;
+	/** Cap off-path siblings only after climbing past the immediate parent (mega-groups like JPM). */
+	const OWNERSHIP_SIBLING_CAP = 8;
 
 	const toSubNode = (
 		id: string,
@@ -4031,29 +4080,80 @@ function buildOwnershipGroup(
 				`SELECT fp.id AS id, fp.name AS name,
               pl.role_label AS role_label,
               pl.start_date AS link_start_date,
-              pl.end_date AS link_end_date
+              pl.end_date AS link_end_date,
+              pl.confidence AS confidence
        FROM profile_links pl
        JOIN profiles fp ON fp.id = pl.from_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
-       ORDER BY fp.name ASC`,
+       ORDER BY
+         CASE WHEN pl.end_date IS NULL OR pl.end_date = '' THEN 0 ELSE 1 END,
+         pl.confidence DESC,
+         fp.name ASC`,
 			)
 			.all(parentId) as Array<Record<string, unknown>>;
 
+	const loadCurrentParents = (fromId: string) =>
+		db
+			.prepare(
+				`SELECT tp.id AS id, tp.name AS name, tp.start_date AS start_date, tp.end_date AS end_date,
+              pl.role_label AS role_label, pl.end_date AS link_end_date, pl.confidence AS confidence
+       FROM profile_links pl
+       JOIN profiles tp ON tp.id = pl.to_profile_id
+       WHERE pl.relation_type = 'owned_by' AND pl.from_profile_id = ?
+       ORDER BY
+         CASE WHEN pl.end_date IS NULL OR pl.end_date = '' THEN 0 ELSE 1 END,
+         pl.confidence DESC,
+         tp.name ASC`,
+			)
+			.all(fromId) as Array<Record<string, unknown>>;
+
+	const siblingPriority = (r: Record<string, unknown>): number => {
+		const role = String(r.role_label || '');
+		const name = String(r.name || '');
+		const ended = r.link_end_date != null && String(r.link_end_date) !== '';
+		const blob = `${role} ${name}`;
+		if (
+			/intermediate holding|core operating|broker-dealer|securities holdings|national bank|asset.?management|resolution/i.test(
+				blob,
+			)
+		) {
+			return ended ? 1 : 0;
+		}
+		return ended ? 3 : 2;
+	};
+
 	/**
 	 * Ownership / Group years are the **owned_by link** span (when the parent held the unit),
-	 * not the child profile's founding year. Showing peer start_date made ASCO look like
-	 * Emerson-owned since 1888 and NI since 1976.
+	 * not the child profile's founding year.
 	 */
-	const nestChildren = (parentId: string, depth: number, seen: Set<string>): FirmOwnershipGroupNode[] => {
+	const nestChildren = (
+		parentId: string,
+		depth: number,
+		seen: Set<string>,
+		pathIds: Set<string> | null,
+		capOffPath: boolean,
+	): FirmOwnershipGroupNode[] => {
 		if (depth <= 0) return [];
+		const raw = loadDirectChildren(parentId);
+		let selected = raw;
+		if (pathIds && capOffPath) {
+			const onPath = raw.filter((r) => pathIds.has(String(r.id)));
+			const offPath = raw
+				.filter((r) => !pathIds.has(String(r.id)))
+				.sort((a, b) => siblingPriority(a) - siblingPriority(b) || String(a.name).localeCompare(String(b.name)))
+				.slice(0, OWNERSHIP_SIBLING_CAP);
+			const merged = new Map<string, Record<string, unknown>>();
+			for (const r of [...onPath, ...offPath]) merged.set(String(r.id), r);
+			selected = [...merged.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+		}
 		const out: FirmOwnershipGroupNode[] = [];
-		for (const r of loadDirectChildren(parentId)) {
+		for (const r of selected) {
 			const id = String(r.id);
 			if (seen.has(id)) continue;
 			seen.add(id);
 			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
 			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
-			const kids = nestChildren(id, depth - 1, seen);
+			const kids = nestChildren(id, depth - 1, seen, pathIds, capOffPath);
 			out.push(
 				toSubNode(
 					id,
@@ -4080,244 +4180,100 @@ function buildOwnershipGroup(
 		subsidiaries: [],
 	});
 
-	const loadParents = (childId: string) =>
-		db
-			.prepare(
-				`SELECT tp.id AS id, tp.name AS name, tp.start_date AS start_date, tp.end_date AS end_date,
-              pl.role_label AS role_label,
-              pl.start_date AS link_start_date,
-              pl.end_date AS link_end_date,
-              pl.confidence AS confidence
-       FROM profile_links pl
-       JOIN profiles tp ON tp.id = pl.to_profile_id
-       WHERE pl.relation_type = 'owned_by' AND pl.from_profile_id = ?
-       ORDER BY CASE WHEN pl.end_date IS NULL OR trim(pl.end_date) = '' THEN 0 ELSE 1 END,
-                pl.confidence DESC,
-                tp.name ASC`,
-			)
-			.all(childId) as Array<Record<string, unknown>>;
-
-	const parentRows = loadParents(profile.id);
-
 	const childRows = loadDirectChildren(profile.id);
 
-	if (!parentRows.length && !childRows.length) return soloShell();
-
-	if (parentRows.length) {
-		// Climb current (non-ended) owned_by parents to the ultimate parent so cards like
-		// CreditTrade root under Intercontinental Exchange via Creditex. Prefer current
-		// parents over historical Schedule A exits. When the ultimate parent is a large
-		// conglomerate and we climbed past the immediate parent, focus the current branch
-		// only (keeps Deutsche Bank sibling sets when viewing Pyramid directly).
-		const OWNERSHIP_SIBLING_CAP = 6;
-		const climb: Array<Record<string, unknown>> = [];
-		const climbSeen = new Set<string>([profile.id]);
-		let cursor = profile.id;
-		for (let i = 0; i < 6; i++) {
-			const parents = i === 0 ? parentRows : loadParents(cursor);
-			const currentParents = parents.filter(
-				(p) => p.link_end_date == null || String(p.link_end_date).trim() === "",
-			);
-			const pick = (currentParents.length ? currentParents : parents)[0];
-			if (!pick) break;
+	// Climb owned_by parents to the ultimate root (prefer current / non-ended links).
+	const ancestorPath: Array<{
+		id: string;
+		name: string;
+		startDate: string | null;
+		endDate: string | null;
+		roleLabel: string | null;
+	}> = [];
+	{
+		let cur = profile.id;
+		const climbSeen = new Set<string>([cur]);
+		for (let i = 0; i < 12; i++) {
+			const parents = loadCurrentParents(cur);
+			if (!parents.length) break;
+			const pick = parents[0]!;
 			const pid = String(pick.id);
 			if (climbSeen.has(pid)) break;
 			climbSeen.add(pid);
-			climb.push(pick);
-			cursor = pid;
+			ancestorPath.unshift({
+				id: pid,
+				name: String(pick.name),
+				startDate: pick.start_date != null ? String(pick.start_date) : null,
+				endDate: pick.end_date != null ? String(pick.end_date) : null,
+				roleLabel: pick.role_label != null ? String(pick.role_label) : null,
+			});
+			cur = pid;
 		}
-		const ultimate = climb[climb.length - 1]!;
-		const rootId = String(ultimate.id);
-		const root: FirmOwnershipGroupNode = {
-			id: rootId,
-			name: String(ultimate.name),
-			role: null,
-			startDate: ultimate.start_date != null ? String(ultimate.start_date) : null,
-			endDate: ultimate.end_date != null ? String(ultimate.end_date) : null,
-		};
-
-		// Path from ultimate → … → immediate parent (excludes current profile).
-		const pathFromRoot = [...climb].reverse();
-		const climbedPastImmediate = pathFromRoot.length > 1;
-		const parentChildren = loadDirectChildren(rootId);
-		// Always render the intermediate chain when we climbed past the immediate parent
-		// (e.g. BATI → MARKET AXESS INC. → MarketAxess Corporation). Sibling-cap only
-		// controls whether non-path siblings of the first hop are shown inside buildFocused.
-		const focusBranch = climbedPastImmediate;
-
-		const seen = new Set<string>([rootId]);
-		const byId = new Map<string, FirmOwnershipGroupNode>();
-
-		const attachNode = (
-			r: Record<string, unknown>,
-			nestDepth: number,
-		): FirmOwnershipGroupNode => {
-			const id = String(r.id);
-			seen.add(id);
-			const linkStart =
-				r.link_start_date != null ? String(r.link_start_date)
-				: r.start_date != null ? String(r.start_date)
-				: null;
-			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
-			return toSubNode(
-				id,
-				String(r.name),
-				r.role_label != null ? String(r.role_label) : null,
-				linkStart,
-				linkEnd,
-				nestChildren(id, nestDepth, seen),
-			);
-		};
-
-		if (focusBranch) {
-			const buildFocused = (pathIdx: number): FirmOwnershipGroupNode => {
-				const nodeMeta =
-					pathIdx < pathFromRoot.length
-						? pathFromRoot[pathIdx]!
-						: {
-								id: profile.id,
-								name: profile.name,
-								role_label: parentRows[0]?.role_label ?? null,
-								link_start_date: null,
-								link_end_date: null,
-							};
-				const id = String(nodeMeta.id);
-				// Role/dates under the path parent come from this node's owned_by → parent edge.
-				let role = nodeMeta.role_label != null ? String(nodeMeta.role_label) : null;
-				let linkStart =
-					nodeMeta.link_start_date != null ? String(nodeMeta.link_start_date) : null;
-				let linkEnd =
-					nodeMeta.link_end_date != null ? String(nodeMeta.link_end_date) : null;
-				if (pathIdx >= 1 && pathIdx < pathFromRoot.length) {
-					const parentId = String(pathFromRoot[pathIdx - 1]!.id);
-					const edge = loadParents(id).find((p) => String(p.id) === parentId);
-					if (edge) {
-						role = edge.role_label != null ? String(edge.role_label) : role;
-						linkStart =
-							edge.link_start_date != null ? String(edge.link_start_date) : null;
-						linkEnd =
-							edge.link_end_date != null ? String(edge.link_end_date) : null;
-					}
-					// Prefer profile lifespan when the card is ended/archived (e.g. MARKET AXESS INC.
-					// 2000–2002) or when the role already carries an acquisition date (Creditex 1999–).
-					const prof = db
-						.prepare(
-							`SELECT start_date AS start_date, end_date AS end_date, status AS status FROM profiles WHERE id = ?`,
-						)
-						.get(id) as { start_date?: unknown; end_date?: unknown; status?: unknown } | undefined;
-					if (prof?.end_date != null && String(prof.end_date).trim()) {
-						if (prof.start_date != null && String(prof.start_date).trim()) {
-							linkStart = String(prof.start_date);
-						}
-						linkEnd = String(prof.end_date);
-					} else if (role && /\bacquired\b/i.test(role)) {
-						if (prof?.start_date != null && String(prof.start_date).trim()) {
-							linkStart = String(prof.start_date);
-						}
-					}
-				}
-				seen.add(id);
-				const isCurrent = id === profile.id;
-				const isLastIntermediate = pathIdx === pathFromRoot.length - 1;
-				let children: FirmOwnershipGroupNode[] = [];
-				if (isCurrent) {
-					children = nestChildren(id, OWNERSHIP_NEST_DEPTH - 1, seen);
-				} else if (isLastIntermediate) {
-					const sibs = loadDirectChildren(id);
-					const focusSibs =
-						sibs.length > OWNERSHIP_SIBLING_CAP
-							? sibs.filter((r) => String(r.id) === profile.id)
-							: sibs;
-					for (const s of focusSibs) {
-						const sid = String(s.id);
-						if (seen.has(sid) && sid !== profile.id) continue;
-						seen.add(sid);
-						children.push(
-							toSubNode(
-								sid,
-								String(s.name),
-								s.role_label != null ? String(s.role_label) : null,
-								s.link_start_date != null ? String(s.link_start_date) : null,
-								s.link_end_date != null ? String(s.link_end_date) : null,
-								nestChildren(sid, OWNERSHIP_NEST_DEPTH - 2, seen),
-							),
-						);
-					}
-					if (!children.some((c) => c.id === profile.id)) {
-						children.push(
-							toSubNode(
-								profile.id,
-								profile.name,
-								parentRows[0]?.role_label != null
-									? String(parentRows[0].role_label)
-									: null,
-								null,
-								null,
-								nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 2, seen),
-							),
-						);
-					}
-				} else {
-					children = [buildFocused(pathIdx + 1)];
-				}
-				return toSubNode(
-					id,
-					String(nodeMeta.name),
-					role,
-					linkStart,
-					linkEnd,
-					children,
-				);
-			};
-
-			const top = buildFocused(1); // index 0 is root itself
-			return { currentProfileId: profile.id, root, subsidiaries: [top] };
-		}
-
-		// Immediate parent is the root (or small hub): show siblings + self.
-		const immediate = pathFromRoot[pathFromRoot.length - 1]!;
-		const parentId = String(immediate.id);
-		const parentLink = immediate;
-		for (const r of loadDirectChildren(parentId)) {
-			const id = String(r.id);
-			if (seen.has(id)) continue;
-			byId.set(id, attachNode(r, OWNERSHIP_NEST_DEPTH - 1));
-		}
-		if (!byId.has(profile.id)) {
-			byId.set(
-				profile.id,
-				toSubNode(
-					profile.id,
-					profile.name,
-					parentLink.role_label != null ? String(parentLink.role_label) : null,
-					null,
-					null,
-					nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen),
-				),
-			);
-		} else {
-			const cur = byId.get(profile.id)!;
-			if (!cur.children?.length) {
-				byId.set(profile.id, {
-					...cur,
-					children: nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen),
-				});
-			}
-		}
-		return { currentProfileId: profile.id, root, subsidiaries: [...byId.values()] };
 	}
 
+	if (!ancestorPath.length && !childRows.length) return soloShell();
 
-	// Current profile is the ownership root — nest descendants for mega-group trees (e.g. JPM).
+	if (!ancestorPath.length) {
+		// Current profile is the ownership root — nest descendants for mega-group trees (e.g. JPM).
+		const root: FirmOwnershipGroupNode = {
+			id: profile.id,
+			name: profile.name,
+			role: null,
+			startDate: profile.startDate,
+			endDate: profile.endDate,
+		};
+		const seen = new Set<string>([profile.id]);
+		const subsidiaries = nestChildren(profile.id, OWNERSHIP_NEST_DEPTH, seen, null, false);
+		return { currentProfileId: profile.id, root, subsidiaries };
+	}
+
+	const ultimate = ancestorPath[0]!;
+	const pathIds = new Set<string>([...ancestorPath.map((a) => a.id), profile.id]);
+	// Cap off-path siblings only when we climbed past the immediate parent (Co. ← Holdings ← Bank).
+	const climbedPastImmediate = ancestorPath.length >= 2;
+
 	const root: FirmOwnershipGroupNode = {
-		id: profile.id,
-		name: profile.name,
+		id: ultimate.id,
+		name: ultimate.name,
 		role: null,
-		startDate: profile.startDate,
-		endDate: profile.endDate,
+		startDate: ultimate.startDate,
+		endDate: ultimate.endDate,
 	};
-	const seen = new Set<string>([profile.id]);
-	const subsidiaries = nestChildren(profile.id, OWNERSHIP_NEST_DEPTH, seen);
+	const seen = new Set<string>([ultimate.id]);
+	const subsidiaries = nestChildren(
+		ultimate.id,
+		OWNERSHIP_NEST_DEPTH,
+		seen,
+		pathIds,
+		climbedPastImmediate,
+	);
+
+	// Ensure the focused profile is present on the path even if sibling-capped away.
+	const ensureOnPath = (nodes: FirmOwnershipGroupNode[], targetId: string): boolean => {
+		for (const n of nodes) {
+			if (n.id === targetId) return true;
+			if (n.children && ensureOnPath(n.children, targetId)) return true;
+		}
+		return false;
+	};
+	if (!ensureOnPath(subsidiaries, profile.id)) {
+		// Attach a minimal path chain under root when focus was dropped.
+		let chain: FirmOwnershipGroupNode = toSubNode(
+			profile.id,
+			profile.name,
+			ancestorPath[ancestorPath.length - 1]?.roleLabel ?? null,
+			profile.startDate,
+			profile.endDate,
+			nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen, pathIds, climbedPastImmediate),
+		);
+		for (let i = ancestorPath.length - 1; i >= 1; i--) {
+			const a = ancestorPath[i]!;
+			chain = toSubNode(a.id, a.name, a.roleLabel, a.startDate, a.endDate, [chain]);
+		}
+		subsidiaries.push(chain);
+		subsidiaries.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
 	return { currentProfileId: profile.id, root, subsidiaries };
 }
 

@@ -384,49 +384,26 @@ export async function PATCH(request: Request, context: Ctx) {
 		}
 		if (body.addIdentifier && typeof body.addIdentifier === 'object') {
 			const ident = body.addIdentifier as Record<string, unknown>;
-			const scheme = String(ident.scheme || '').trim() as IdentifierScheme;
+			const scheme = String(ident.scheme || '').trim();
 			const value = String(ident.value || '').trim();
-			const allowed: IdentifierScheme[] = [
-				'finra_crd',
-				'sec_cik',
-				'parent_sec_cik',
-				'ticker',
-				'irs_ein',
-				'us_ssn',
-				'us_itin',
-				'national_tin',
-				'national_id',
-				'isni',
-				'viaf',
-				'npi',
-				'tx_sos_file',
-				'tx_taxpayer',
-				'ok_sos_file',
-				'cusip',
-				'ror',
-				'orcid',
-				'wikidata',
-				'usgs_event',
-				'spc_om',
-				'dossier_slug',
-				'okcr_instrument',
-				'source_id',
-				'url',
-				'us_passport',
-				'driver_license',
-			];
-			if (!value || !allowed.includes(scheme)) {
+			if (!value || !scheme) {
 				return NextResponse.json(
 					{ ok: false, error: 'addIdentifier requires a valid scheme and value' },
 					{ status: 400 },
 				);
 			}
-			addIdentifier({
+			const added = addIdentifier({
 				profileId: updated.id,
 				scheme,
 				value,
 				sourceCorpus: 'manual',
 			});
+			if (!added.ok && !added.skipped) {
+				return NextResponse.json(
+					{ ok: false, error: added.error || 'Identifier not allowed on this profile type' },
+					{ status: 400 },
+				);
+			}
 		}
 		if (body.deleteIdentifier != null) {
 			const identId =

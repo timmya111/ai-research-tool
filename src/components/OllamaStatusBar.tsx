@@ -77,12 +77,23 @@ function Shell({
 export default function OllamaStatusBar({ className = '' }: { className?: string }) {
 	const [snap, setSnap] = useState<OllamaActivitySnapshot | null>(null);
 	const [chunkIdx, setChunkIdx] = useState(0);
+	/** Wall-clock of last successful apply — Idle strip ticks so freezes are obvious. */
+	const [appliedAt, setAppliedAt] = useState<number | null>(null);
+	const [nowTick, setNowTick] = useState(() => Date.now());
 
 	useEffect(() => {
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
 		let inFlight: AbortController | null = null;
-		let pollGeneration = 0;
+		/** Monotonic id of the latest poll we care about; completions of older polls are ignored. */
+		let latestPollId = 0;
+
+		const cadenceMs = (data: OllamaActivitySnapshot | null): number => {
+			if (!data) return 2500;
+			if (data.activeWork) return 1200;
+			if (data.loadedModels.length > 0) return 2000;
+			return 2500;
+		};
 
 		const schedule = (ms: number) => {
 			if (cancelled) return;
@@ -93,45 +104,47 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		};
 
 		const poll = async () => {
+			if (cancelled) return;
 			// Tab hidden: skip the network call but keep the cadence so we resume
 			// without waiting for a visibility event that some PWAs never fire.
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
 				schedule(8000);
 				return;
 			}
-			let nextMs = 5000;
-			// Do not abort an in-flight poll — overlapping aborts dropped good updates
-			// when /api/ps stalled mid-inference and left the strip frozen on Idle.
+
+			// A stuck mid-inference fetch used to block the loop via inFlight+reschedule,
+			// leaving the strip frozen on Idle while /api/ollama/activity already moved on.
+			// Abort the previous probe and start a fresh one instead of skipping.
 			if (inFlight) {
-				schedule(1500);
-				return;
+				inFlight.abort();
+				inFlight = null;
 			}
+
+			const pollId = ++latestPollId;
 			const ac = new AbortController();
 			inFlight = ac;
-			const generation = ++pollGeneration;
-			const timeout = window.setTimeout(() => ac.abort(), 20000);
+			const timeout = window.setTimeout(() => ac.abort(), 8000);
+			let nextMs = 2500;
 			try {
 				const res = await fetch(`/api/ollama/activity?t=${Date.now()}`, {
 					cache: 'no-store',
 					signal: ac.signal,
 					headers: { Accept: 'application/json' },
 				});
+				if (cancelled || pollId !== latestPollId) return;
 				if (res.ok) {
 					const data = (await res.json()) as OllamaActivitySnapshot;
-					if (!cancelled && generation === pollGeneration) {
-						setSnap(data);
-						// Faster while models sit in VRAM or work is running so the strip moves.
-						nextMs =
-							data.activeWork ? 1500
-							: data.loadedModels.length > 0 ? 2500
-							: 5000;
-					}
+					if (cancelled || pollId !== latestPollId) return;
+					setSnap(data);
+					setAppliedAt(Date.now());
+					nextMs = cadenceMs(data);
 				} else {
-					nextMs = 8000;
+					nextMs = 6000;
 				}
 			} catch {
-				// Keep last good snap; only back off the cadence.
-				nextMs = 8000;
+				// Keep last good snap; only back off the cadence (ignore abort of superseded polls).
+				if (!cancelled && pollId === latestPollId) nextMs = 6000;
+				else return;
 			} finally {
 				window.clearTimeout(timeout);
 				if (inFlight === ac) inFlight = null;
@@ -154,6 +167,11 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 			inFlight?.abort();
 			document.removeEventListener('visibilitychange', onVisibilityChange);
 		};
+	}, []);
+
+	useEffect(() => {
+		const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+		return () => window.clearInterval(id);
 	}, []);
 
 	const chunks = useMemo(() => (snap ? buildChunks(snap) : []), [snap]);
@@ -215,8 +233,14 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		:	'no model in VRAM';
 		const extra = snap.loadedModels.length > 1 ? ` +${snap.loadedModels.length - 1}` : '';
 		// "Resident" when weights sit in VRAM; "Idle" only when the runner is empty.
+		// Do not pair Idle/Resident with "live" — that word reads as runner activity.
+		// Age only appears when the poll is stale (freeze detector).
 		const stateBit = primary ? 'Resident' : 'Idle';
-		const readyText = clean([modelBit + extra, hostVram, stateBit].filter(Boolean).join(' · '));
+		const ageSec =
+			appliedAt != null ? Math.max(0, Math.floor((nowTick - appliedAt) / 1000)) : null;
+		// Poll interval is ~2.5s — only surface age when clearly stale (freeze).
+		const ageBit = ageSec != null && ageSec >= 8 ? `${ageSec}s` : null;
+		const readyText = clean([modelBit + extra, hostVram, stateBit, ageBit].filter(Boolean).join(' · '));
 		return (
 			<Shell tone='emerald' className={className}>
 				<span className='ollama-status-bar__dot ollama-status-bar__dot--emerald' />

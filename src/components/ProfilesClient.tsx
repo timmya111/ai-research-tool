@@ -35,7 +35,7 @@ import {
 } from '@/lib/research/profiles/timelineRangeNest';
 import { formatFamilyPeerRoleLabel, invertFamilyRoleForOutbound, type PersonGender } from '@/lib/research/profiles/personGender';
 import { pickCanonicalMergeTarget as pickCanonicalMergeTargetShared } from '@/lib/research/profiles/alignmentMergeTarget';
-import { buildGeminiAlignmentsSharePrompt } from '@/lib/research/profiles/geminiTriageSchema';
+import { editableIdentifierSchemesForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import type {
 	AliasKind,
 	AlignmentCandidate,
@@ -579,6 +579,7 @@ const LEFT_PANEL_TOP_CONTROLS = 'p-left-controls';
 const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'structure', 'person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
 const HISTORY_FILTER = 'history';
+const BOOKMARKS_FILTER = 'bookmarks';
 const HISTORY_STORAGE_KEY = 'profiles.viewHistory.v1';
 const HISTORY_LIMIT = 10_000;
 
@@ -1642,7 +1643,7 @@ function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | nul
 	if (/YieldCo|Public Infrastructure Affiliate|clean energy infrastructure LP/i.test(role)) {
 		return 'YieldCo & Public Infrastructure';
 	}
-	if (/State-Owned|Public Estate Developer|Welsh Ministers-owned|community.?social-enterprise project SPV|utility-scale public estate|Czech (State|Ministry)|Ministry of Finance|state enterprise|PRISKO|majority state-owned|~69\.8%|controlling shareholder.*Ministry|ÖBAG|OBAG|statutory majority|Republic of Austria|provincial (utility|state)|Bundesländer|Landesholding|NÖ Holding|NO Holding|Wiener Stadtwerke|Province of (Lower Austria|Upper Austria|Tyrol|Styria)|City of Vienna|Grand Duchy|Luxembourg (State|Public Block|Municipal)|SNCI|Spuerkeess|BCEE|POST Luxembourg|inter-municipal|China Southern Power Grid|Federal Republic of Germany|Baden-Württemberg|NECKARPRI|OEW|KfW|Stadtwerke|municipal utility|Zweckverband|Free and Hanseatic City|99\.12%|state-aid nationali|French State|Agence des participations|\\bAPE\\b|Caisse des Dépôts|Caisse des Depots|\\bCDC\\b|Bpifrance|CNP Assurances|\\bCEA\\b|renationali|Florange|100% State|state-owned nuclear|Électricité de France|Electricite de France|SEPI|Spanish State|Sociedad Estatal de Participaciones|Redeia|Red Eléctrica|Red Electrica|Enagás statutory|5% (private|ownership)|golden.?share|statutory (anchor|ceiling)|20% state|Parpública|Parpublica|Portuguese State|China Three Gorges|State Grid|Sonangol|\\bOQ\\b|Mazoon|25% voting|state concession|Redes Energéticas|Energias de Portugal|HCAP|Hellenic Republic|Hellenic Corporation of Assets|HRADF|ADMIE|IPTO|DESFA|\\bPPC\\b|Public Power Corporation|Growthfund|35\\.30%|31\\.18%|Romanian (State|Ministry)|Ministry of Energy|General Secretariat|\\bSGG\\b|GEO 109|Fondul Proprietatea|70\.01%|80\.06%|82\.49%|58\.51%|58\.69%|49\.79%|ANRMPSG|\\bANRM\\b|State of Georgia|Ministry of Economy and Sustainable Development|\\bMoESD\\b|\\bGOGC\\b|\\bGSE\\b|\\bGGTC\\b|\\bESCO\\b|Engurhesi|Georgian (State|Oil and Gas)|100% State|Republic of Bulgaria|Bulgarian Ministry of Energy|\\bBEH\\b|Bulgarian Energy Holding|Kozloduy|Bulgartransgaz|\\bNEK\\b|100% State|Holding Maritsa Iztok|Royal Government of Bhutan|\\bRGoB\\b|\\bDHI\\b|Druk Holding|\\bDGPC\\b|\\bBPC\\b|Ministry of Finance|100% State|sovereign (holding|commercial)|Kingdom of Bhutan|Kingdom of Norway|Norwegian (State|Ministry)|Ministry of Trade, Industry and Fisheries|Ministry of Energy|Petoro|SDFI|Statsforetak|\bSF\b|Statkraft|Statnett|Gassco|Folketrygdfondet|Hjemfallsrett|Sodir|Norwegian Offshore Directorate|100% State|67\.0%|municipal (utility|power)|City of Oslo|Regional Health Authority|\bRHF\b|Crown Corporation|Provincial Crown|Government of (Quebec|Ontario|British Columbia|Manitoba|Alberta|Saskatchewan)|Hydro-Québec|Hydro-Quebec|BC Hydro|Ontario Power Generation|\bOPG\b|Trans Mountain|\bCDEV\b|Canada Development Investment|Canada Energy Regulator|\bCER\b|100% Provincial|47\.1%|Maple-8|CPP Investments|\bCDPQ\b|\bOMERS\b|\bOTPP\b|\bHOOPP\b|\bPSP\b|\bAIMCo\b|\bBCI\b|Pemex|Petróleos Mexicanos|Petroleos Mexicanos|\bCFE\b|Comisión Federal de Electricidad|Comision Federal de Electricidad|LitioMx|Litio para México|Empresas Públicas del Estado|Empresa Pública del Estado|\bSENER\b|National Energy Commission|\bCNE\b|\bSECIHTI\b|\bCONAHCYT\b|\bIMSS\b|\bISSSTE\b|IMSS-Bienestar|Mexican Federal Government|Ministry of Energy|Secretaría de Energía|100% State|constitutional (hydrocarbon|state)|Public State Enterprise|Falkland Islands Government|\bFIG\b|British Overseas Territory|UK Crown|British Forces South Atlantic|\bBFSAI\b|Department of Mineral Resources|Stewart B\. McKinney|National Wildlife Refuge|U\.S\. Fish and Wildlife|United States Fish and Wildlife|U\.S\. Coast Guard|United States Coast Guard|U\.S\. Army Corps|Army Corps of Engineers|\bUSACE\b|\bUSFWS\b|\bUSCG\b/i.test(role)) {
+	if (/State-Owned|Public Estate Developer|Welsh Ministers-owned|community.?social-enterprise project SPV|utility-scale public estate|Czech (State|Ministry)|Ministry of Finance|state enterprise|PRISKO|majority state-owned|~69\.8%|controlling shareholder.*Ministry|ÖBAG|OBAG|statutory majority|Republic of Austria|provincial (utility|state)|Bundesländer|Landesholding|NÖ Holding|NO Holding|Wiener Stadtwerke|Province of (Lower Austria|Upper Austria|Tyrol|Styria)|City of Vienna|Grand Duchy|Luxembourg (State|Public Block|Municipal)|SNCI|Spuerkeess|BCEE|POST Luxembourg|inter-municipal|China Southern Power Grid|Federal Republic of Germany|Baden-Württemberg|NECKARPRI|OEW|KfW|Stadtwerke|municipal utility|Zweckverband|Free and Hanseatic City|99\.12%|state-aid nationali|French State|Agence des participations|\\bAPE\\b|Caisse des Dépôts|Caisse des Depots|\\bCDC\\b|Bpifrance|CNP Assurances|\\bCEA\\b|renationali|Florange|100% State|state-owned nuclear|Électricité de France|Electricite de France|SEPI|Spanish State|Sociedad Estatal de Participaciones|Redeia|Red Eléctrica|Red Electrica|Enagás statutory|5% (private|ownership)|golden.?share|statutory (anchor|ceiling)|20% state|Parpública|Parpublica|Portuguese State|China Three Gorges|State Grid|Sonangol|\\bOQ\\b|Mazoon|25% voting|state concession|Redes Energéticas|Energias de Portugal|HCAP|Hellenic Republic|Hellenic Corporation of Assets|HRADF|ADMIE|IPTO|DESFA|\\bPPC\\b|Public Power Corporation|Growthfund|35\\.30%|31\\.18%|Romanian (State|Ministry)|Ministry of Energy|General Secretariat|\\bSGG\\b|GEO 109|Fondul Proprietatea|70\.01%|80\.06%|82\.49%|58\.51%|58\.69%|49\.79%|ANRMPSG|\\bANRM\\b|State of Georgia|Ministry of Economy and Sustainable Development|\\bMoESD\\b|\\bGOGC\\b|\\bGSE\\b|\\bGGTC\\b|\\bESCO\\b|Engurhesi|Georgian (State|Oil and Gas)|100% State|Republic of Bulgaria|Bulgarian Ministry of Energy|\\bBEH\\b|Bulgarian Energy Holding|Kozloduy|Bulgartransgaz|\\bNEK\\b|100% State|Holding Maritsa Iztok|Royal Government of Bhutan|\\bRGoB\\b|\\bDHI\\b|Druk Holding|\\bDGPC\\b|\\bBPC\\b|Ministry of Finance|100% State|sovereign (holding|commercial)|Kingdom of Bhutan|Kingdom of Norway|Norwegian (State|Ministry)|Ministry of Trade, Industry and Fisheries|Ministry of Energy|Petoro|SDFI|Statsforetak|\bSF\b|Statkraft|Statnett|Gassco|Folketrygdfondet|Hjemfallsrett|Sodir|Norwegian Offshore Directorate|100% State|67\.0%|municipal (utility|power)|City of Oslo|Regional Health Authority|\bRHF\b|Crown Corporation|Provincial Crown|Government of (Quebec|Ontario|British Columbia|Manitoba|Alberta|Saskatchewan)|Hydro-Québec|Hydro-Quebec|BC Hydro|Ontario Power Generation|\bOPG\b|Trans Mountain|\bCDEV\b|Canada Development Investment|Canada Energy Regulator|\bCER\b|100% Provincial|47\.1%|Maple-8|CPP Investments|\bCDPQ\b|\bOMERS\b|\bOTPP\b|\bHOOPP\b|\bPSP\b|\bAIMCo\b|\bBCI\b|Pemex|Petróleos Mexicanos|Petroleos Mexicanos|\bCFE\b|Comisión Federal de Electricidad|Comision Federal de Electricidad|LitioMx|Litio para México|Empresas Públicas del Estado|Empresa Pública del Estado|\bSENER\b|National Energy Commission|\bCNE\b|\bSECIHTI\b|\bCONAHCYT\b|\bIMSS\b|\bISSSTE\b|IMSS-Bienestar|Mexican Federal Government|Ministry of Energy|Secretaría de Energía|100% State|constitutional (hydrocarbon|state)|Public State Enterprise|Falkland Islands Government|\bFIG\b|British Overseas Territory|UK Crown|British Forces South Atlantic|\bBFSAI\b|Department of Mineral Resources|Stewart B\. McKinney|National Wildlife Refuge|U\.S\. Fish and Wildlife|United States Fish and Wildlife|U\.S\. Coast Guard|United States Coast Guard|U\.S\. Army Corps|Army Corps of Engineers|\bUSACE\b|\bUSFWS\b|\bUSCG\b|Oklahoma Board of Career|Oklahoma Department of Career|\bODCTE\b|CareerTech|technology center district|public technology center|Board of Education|ad valorem|local district voters|Perkins|Oklahoma State Department of Education|\bOSDE\b|Oklahoma Board of Nursing|Construction Industries Board|Board of Cosmetology/i.test(role)) {
 		return 'State-Owned & Public Estate Developers';
 	}
 	if (/Major Acquired|\bAcquired Corporate Shell\b|\b[Aa]cq\.?\b|\bacquired\b|\bmerged\b|M&A shell|Bolt-Ons?/i.test(role)) {
@@ -5583,6 +5584,7 @@ export default function ProfilesClient({
 	const [loadingList, setLoadingList] = useState(false);
 	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>(() => (typeof window !== 'undefined' ? readViewHistory() : []));
 	const viewHistoryRef = useRef<ViewHistoryEntry[]>(typeof window !== 'undefined' ? readViewHistory() : []);
+	const [bookmarkCount, setBookmarkCount] = useState(0);
 
 	// Filters
 	/** Committed list search term (applied only via Search button / Enter). */
@@ -5650,7 +5652,10 @@ export default function ProfilesClient({
 	const [alignOffset, setAlignOffset] = useState(0);
 	const [loadingGlobalAlign, setLoadingGlobalAlign] = useState(false);
 	const [bulkAlignBusy, setBulkAlignBusy] = useState(false);
-	const [geminiPromptCopied, setGeminiPromptCopied] = useState(false);
+	const [alignJsonCopied, setAlignJsonCopied] = useState(false);
+	const [alignJsonBusy, setAlignJsonBusy] = useState(false);
+	/** Expand every source-evidence toggle on the current alignments page. */
+	const [alignEvidenceOpenAll, setAlignEvidenceOpenAll] = useState(false);
 	const ALIGN_PAGE_SIZE = 80;
 
 	// Sync, Enrich & Create states
@@ -5985,9 +5990,44 @@ export default function ProfilesClient({
 			setLoadingList(true);
 			setError(null);
 			try {
-				const shouldResetOffset = Boolean(opts?.resetOffset) && typeFilter !== HISTORY_FILTER && typeFilter !== 'historic_event';
+				const shouldResetOffset =
+					Boolean(opts?.resetOffset) &&
+					typeFilter !== HISTORY_FILTER &&
+					typeFilter !== BOOKMARKS_FILTER &&
+					typeFilter !== 'historic_event';
 				const effectiveOffset = shouldResetOffset ? 0 : offset;
 				if (shouldResetOffset && offset !== 0) setOffset(0);
+				if (typeFilter === BOOKMARKS_FILTER) {
+					const params = new URLSearchParams();
+					if (query.trim()) params.set('q', query.trim());
+					params.set('limit', '60');
+					params.set('offset', String(effectiveOffset));
+					const res = await fetch(`/api/profiles/bookmarks?${params.toString()}`, {
+						cache: 'no-store',
+						signal: controller.signal,
+					});
+					const data = await res.json().catch(() => ({}));
+					if (!res.ok || !data?.ok) throw new Error(data?.error || `Bookmarks failed (${res.status})`);
+					setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
+					const total = Number(data.total || 0);
+					setTotalProfiles(total);
+					setBookmarkCount(total);
+					if (!statsLoadedRef.current) {
+						try {
+							const statsRes = await fetch('/api/profiles?statsOnly=1', {
+								cache: 'no-store',
+								signal: controller.signal,
+							});
+							const statsData = await statsRes.json();
+							if (statsRes.ok && statsData?.ok && statsData.stats) {
+								setStats(statsData.stats as ProfileStats);
+							}
+						} catch {
+							/* non-fatal */
+						}
+					}
+					return;
+				}
 				if (typeFilter === HISTORY_FILTER) {
 					const q = query.trim().toLowerCase();
 					let entries = viewHistoryRef.current;
@@ -6445,6 +6485,10 @@ export default function ProfilesClient({
 				setBookmarkFlashed((cur) => (cur ? false : cur));
 			}, 1200);
 		});
+		const previous = detailBookmarked;
+		const optimistic = !previous;
+		setDetailBookmarked(optimistic);
+		setBookmarkCount((c) => Math.max(0, c + (optimistic ? 1 : -1)));
 		setBookmarkBusy(true);
 		try {
 			const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/bookmark`, { method: 'POST' });
@@ -6452,8 +6496,24 @@ export default function ProfilesClient({
 			if (!res.ok || !data?.ok) {
 				throw new Error(data?.error || `Bookmark failed (${res.status})`);
 			}
-			setDetailBookmarked(Boolean(data.bookmarked));
+			const next = Boolean(data.bookmarked);
+			setDetailBookmarked(next);
+			if (next !== optimistic) {
+				setBookmarkCount((c) => Math.max(0, c + (next ? 1 : -1) - (optimistic ? 1 : -1)));
+			}
+			if (typeFilter === BOOKMARKS_FILTER) {
+				void loadList();
+			} else {
+				void fetch('/api/profiles/bookmarks?countOnly=1', { cache: 'no-store' })
+					.then((r) => r.json())
+					.then((d) => {
+						if (d?.ok && typeof d.total === 'number') setBookmarkCount(d.total);
+					})
+					.catch(() => undefined);
+			}
 		} catch (e: unknown) {
+			setDetailBookmarked(previous);
+			setBookmarkCount((c) => Math.max(0, c + (previous ? 1 : -1) - (optimistic ? 1 : -1)));
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setBookmarkBusy(false);
@@ -6914,6 +6974,10 @@ export default function ProfilesClient({
 			setLoadingGlobalAlign(false);
 		}
 	}, [alignKindFilter, alignStatusFilter, alignScoreSort, alignOffset]);
+	useEffect(() => {
+		setAlignEvidenceOpenAll(false);
+	}, [alignKindFilter, alignStatusFilter, alignScoreSort, alignOffset]);
+
 
 	// Client-only hydrate: do not clobber a persist merge that already ran in this tick.
 	useEffect(() => {
@@ -6976,6 +7040,25 @@ export default function ProfilesClient({
 		}, 60);
 		return () => clearTimeout(timer);
 	}, [viewHistory, typeFilter, loadList]);
+
+	// Bookmark count for the gear menu (and keep Bookmarks list in sync after toggles via handleToggleBookmark).
+	useEffect(() => {
+		let cancelled = false;
+		void (async () => {
+			try {
+				const res = await fetch('/api/profiles/bookmarks?countOnly=1', { cache: 'no-store' });
+				const data = await res.json().catch(() => ({}));
+				if (!cancelled && res.ok && data?.ok && typeof data.total === 'number') {
+					setBookmarkCount(data.total);
+				}
+			} catch {
+				/* non-fatal */
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, []);
 
 	// Persist viewed profiles into History (newest first, max HISTORY_LIMIT).
 	useEffect(() => {
@@ -9407,6 +9490,26 @@ export default function ProfilesClient({
 										<button
 											type='button'
 											role='menuitem'
+											title='Profiles you bookmarked (stored on this server)'
+											onClick={() => {
+												setPendingCategorySync(false);
+												setTypeFilter(BOOKMARKS_FILTER);
+												setOffset(0);
+												setMainView('profile');
+												syncUrl({
+													view: 'profile',
+													profile: detail?.profile.slug || selectedId || null,
+												});
+												setShowChromeMenu(false);
+											}}
+											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${
+												typeFilter === BOOKMARKS_FILTER && mainView === 'profile' ? 'p-chrome-btn--active' : ''
+											}`.trim()}>
+											Bookmarks ({bookmarkCount.toLocaleString()})
+										</button>
+										<button
+											type='button'
+											role='menuitem'
 											disabled={syncing}
 											onClick={() => {
 												setShowChromeMenu(false);
@@ -9748,35 +9851,102 @@ export default function ProfilesClient({
 								</button>
 								<button
 									type='button'
+									disabled={alignJsonBusy || loadingGlobalAlign}
 									title={
-										geminiPromptCopied ? 'Copied Gemini review prompt' : (
-											'Copy Gemini review prompt (API URLs + alignment-triage.v1 schema) for cloud Gemini; paste its JSON into AI Chat'
+										alignJsonCopied ? 'Copied / downloaded full alignment JSON' : (
+											'Export every alignment issue (all pages) as JSON with profile peeks, merge insights, and full OCR text'
 										)
 									}
-									aria-label={geminiPromptCopied ? 'Copied Gemini prompt' : 'Copy Gemini alignment review prompt'}
+									aria-label={alignJsonCopied ? 'Copied alignment JSON' : 'Copy all alignment JSON'}
 									onClick={() => {
-										const prompt = buildGeminiAlignmentsSharePrompt({
-											baseUrl: typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3333',
-											status: alignStatusFilter || 'proposed',
-											limit: 100,
-										});
-										void navigator.clipboard
-											?.writeText(prompt)
-											.then(() => {
-												setGeminiPromptCopied(true);
-												setBanner('Copied Gemini review prompt (API + schema). Paste into Gemini, then paste its JSON into AI Chat (/apply-gemini-alignments).');
+										void (async () => {
+											setAlignJsonBusy(true);
+											try {
+												const params = new URLSearchParams();
+												if (alignKindFilter) params.set('kind', alignKindFilter);
+												if (alignStatusFilter) params.set('status', alignStatusFilter);
+												params.set('sort', alignScoreSort);
+												setBanner('Building full alignment JSON (OCR + peeks)…');
+												const res = await fetch(
+													`/api/profiles/alignments/export?${params.toString()}`,
+													{ cache: 'no-store' },
+												);
+												const data = await res.json();
+												if (!res.ok || !data?.ok) {
+													throw new Error(data?.error || `Export failed (${res.status})`);
+												}
+												const count = Number(data.returned || data.total || 0);
+												const payload = JSON.stringify(data, null, 2);
+												const filename = `alignments-export-${alignStatusFilter || 'all'}-${count}.json`;
+
+												const copyTextRobust = async (text: string): Promise<boolean> => {
+													if (
+														typeof navigator !== 'undefined' &&
+														window.isSecureContext &&
+														navigator.clipboard?.writeText
+													) {
+														try {
+															await navigator.clipboard.writeText(text);
+															return true;
+														} catch {
+															/* fall through */
+														}
+													}
+													try {
+														const ta = document.createElement('textarea');
+														ta.value = text;
+														ta.setAttribute('readonly', '');
+														ta.style.position = 'fixed';
+														ta.style.left = '-9999px';
+														document.body.appendChild(ta);
+														ta.focus();
+														ta.select();
+														const ok = document.execCommand('copy');
+														document.body.removeChild(ta);
+														return ok;
+													} catch {
+														return false;
+													}
+												};
+
+												const downloadText = (name: string, text: string) => {
+													const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+													const url = URL.createObjectURL(blob);
+													const a = document.createElement('a');
+													a.href = url;
+													a.download = name;
+													a.rel = 'noopener';
+													document.body.appendChild(a);
+													a.click();
+													document.body.removeChild(a);
+													URL.revokeObjectURL(url);
+												};
+
+												// Large OCR dumps often exceed clipboard limits — prefer copy, always keep a file fallback.
+												const copied = payload.length <= 1_500_000 ? await copyTextRobust(payload) : false;
+												if (!copied) {
+													downloadText(filename, payload);
+													setAlignJsonCopied(true);
+													setBanner(
+														`Downloaded ${filename} with ${count.toLocaleString()} alignment issue${count === 1 ? '' : 's'} (full OCR). Clipboard skipped or failed.`,
+													);
+												} else {
+													setAlignJsonCopied(true);
+													setBanner(
+														`Copied JSON for ${count.toLocaleString()} alignment issue${count === 1 ? '' : 's'} (profiles + full OCR).`,
+													);
+												}
 												window.setTimeout(() => {
-													setGeminiPromptCopied((cur) => {
-														if (cur) return false;
-														return cur;
-													});
-												}, 1600);
-											})
-											.catch((e: unknown) => {
-												setError(e instanceof Error ? e.message : 'Clipboard copy failed');
-											});
+													setAlignJsonCopied((cur) => (cur ? false : cur));
+												}, 2200);
+											} catch (e: unknown) {
+												setError(e instanceof Error ? e.message : 'Alignment JSON export failed');
+											} finally {
+												setAlignJsonBusy(false);
+											}
+										})();
 									}}
-									className={`p-btn ${geminiPromptCopied ? 'p-btn--emerald' : ''}`.trim()}>
+									className={`p-btn ${alignJsonCopied ? 'p-btn--emerald' : ''}`.trim()}>
 									<svg
 										className='icon-sm'
 										viewBox='0 0 24 24'
@@ -9789,7 +9959,9 @@ export default function ProfilesClient({
 										<rect x='9' y='9' width='13' height='13' rx='2' />
 										<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
 									</svg>
-									<span className='p-align-view__gemini-label'>{geminiPromptCopied ? 'Copied' : 'Gemini'}</span>
+									<span className='p-align-view__gemini-label'>
+										{alignJsonBusy ? '…' : alignJsonCopied ? 'Copied' : 'JSON'}
+									</span>
 								</button>
 							</div>
 						</div>
@@ -9802,6 +9974,18 @@ export default function ProfilesClient({
 							</span>
 							<div className='p-align-view__pager-actions'>
 								<span className='p-align-view__pager-tag'>This page:</span>
+								<button
+									type='button'
+									disabled={loadingGlobalAlign || globalAlignments.every((a) => !a.evidence?.length)}
+									onClick={() => setAlignEvidenceOpenAll((v) => !v)}
+									title={
+										alignEvidenceOpenAll
+											? 'Collapse all source-evidence toggles on this page'
+											: 'Expand all source-evidence toggles on this page'
+									}
+									className='p-btn p-btn--xs'>
+									{alignEvidenceOpenAll ? 'Close all' : 'Open all'}
+								</button>
 								<button
 									type='button'
 									disabled={bulkAlignBusy || loadingGlobalAlign || globalAlignments.length === 0}
@@ -9939,6 +10123,7 @@ export default function ProfilesClient({
 												evidence={al.evidence}
 												initialLimit={6}
 												compact
+												expandAll={alignEvidenceOpenAll}
 												alignmentKind={al.alignmentKind}
 												rationale={al.rationale}
 												leftProfileId={al.leftProfileId}
@@ -10001,6 +10186,7 @@ export default function ProfilesClient({
 										(detail.profile.id === selectedId || detail.profile.slug === selectedId) &&
 										(typeFilter === 'all' ||
 											typeFilter === HISTORY_FILTER ||
+											typeFilter === BOOKMARKS_FILTER ||
 											typeFilter === detail.profile.profileType ||
 											(typeFilter === 'actors' && detail.profile.profileType !== 'historic_event') ||
 											(typeFilter === 'narratives' && detail.profile.profileType === 'historic_event'));
@@ -10056,6 +10242,8 @@ export default function ProfilesClient({
 											<div className='p-sidebar__empty'>
 												{typeFilter === HISTORY_FILTER ?
 													<>No viewing history yet. Open any profile and it will show up here (kept in this browser, up to {HISTORY_LIMIT}).</>
+												: typeFilter === BOOKMARKS_FILTER ?
+													<>No bookmarks yet. Use the bookmark icon on a profile header to save it here.</>
 												:	<>
 														No profiles yet. Click <strong>Sync &amp; Align All Data</strong> above to populate from all local corpora.
 													</>
@@ -10090,7 +10278,10 @@ export default function ProfilesClient({
 													setTimelineFocusTitle(null);
 												}}
 												className={`p-sidebar__row ${rowTone}`}>
-												{typeFilter === 'all' || typeFilter === 'actors' || typeFilter === HISTORY_FILTER ?
+												{typeFilter === 'all' ||
+												typeFilter === 'actors' ||
+												typeFilter === HISTORY_FILTER ||
+												typeFilter === BOOKMARKS_FILTER ?
 													<>
 														<div className='p-sidebar__badge-row'>
 															<span className={`p-badge ${badgeTone}`}>{typeLabel}</span>
@@ -11436,30 +11627,9 @@ export default function ProfilesClient({
 													const hasSicMeta = (meta.sic != null && String(meta.sic).trim() !== '') || (typeof meta.sicDescription === 'string' && meta.sicDescription.trim() !== '');
 													const showCombinedSources = true;
 													const showLocations = true;
-													const editableIdentSchemes = [
-														'ticker',
-														'finra_crd',
-														'sec_cik',
-														'parent_sec_cik',
-														'irs_ein',
-														'us_ssn',
-														'us_itin',
-														'national_tin',
-														'national_id',
-														'isni',
-														'viaf',
-														'npi',
-														'tx_sos_file',
-														'tx_taxpayer',
-														'ok_sos_file',
-														'cusip',
-														'url',
-														'orcid',
-														'ror',
-														'wikidata',
-														'us_passport',
-														'driver_license',
-													] as const;
+													const editableIdentSchemes = editableIdentifierSchemesForProfileType(
+														detail.profile.profileType,
+													).filter((s) => s !== 'source_id' && s !== 'dossier_slug' && s !== 'okcr_instrument');
 													return (
 														<div className='p-meta-cards-grid'>
 															{showAliases ?

@@ -41,8 +41,11 @@ const VENUES: Record<string, Venue> = {
 	OSE: { market: 'OSL', country: 'NO' },
 	TSX: { market: 'TSX', country: 'CA' },
 	TYO: { market: 'TSE', country: 'JP' },
+	TSE: { market: 'TSE', country: 'JP' },
 	JPX: { market: 'TSE', country: 'JP' },
 	ASX: { market: 'ASX', country: 'AU' },
+	TASE: { market: 'TASE', country: 'IL' },
+	TLV: { market: 'TASE', country: 'IL' },
 	SIX: { market: 'SIX', country: 'CH' },
 	SWX: { market: 'SIX', country: 'CH' },
 	SSE: { market: 'SSE', country: 'CN' },
@@ -64,6 +67,12 @@ const VENUES: Record<string, Venue> = {
 	STO: { market: 'OMX', country: 'SE' },
 	HEL: { market: 'OMX', country: 'FI' },
 	CPH: { market: 'OMX', country: 'DK' },
+	NSE: { market: 'NSE', country: 'IN' },
+	BSE: { market: 'BSE', country: 'IN' },
+	TADAWUL: { market: 'TADAWUL', country: 'SA' },
+	SAUDI: { market: 'TADAWUL', country: 'SA' },
+	AIM: { market: 'AIM', country: 'GB' },
+	TWSE: { market: 'TWSE', country: 'TW' },
 	// Multi-country labels. A country must come from somewhere else.
 	EURONEXT: { market: 'EURONEXT', country: null },
 	OMX: { market: 'OMX', country: null },
@@ -103,6 +112,26 @@ function venueFromToken(token: string): Venue | null {
 	const key = token.toUpperCase().replace(/[^A-Z0-9]/g, '');
 	if (!key) return null;
 	return VENUES[key] || null;
+}
+
+/**
+ * Resolve an exchange hint that may be multi-word ("Euronext Paris", "Nasdaq Stockholm").
+ */
+export function venueFromExchangeHint(hint: string | null | undefined): Venue | null {
+	const raw = String(hint || '').trim().toUpperCase();
+	if (!raw) return null;
+	const direct = venueFromToken(raw);
+	if (direct?.country) return direct;
+	if (/EURONEXT\s+PARIS|\bPARIS\b/.test(raw)) return VENUES.EPA;
+	if (/EURONEXT\s+AMSTERDAM|\bAMSTERDAM\b/.test(raw)) return VENUES.AMS;
+	if (/EURONEXT\s+BRUSSELS|\bBRUSSELS\b/.test(raw)) return VENUES.EBR;
+	if (/EURONEXT\s+LISBON|\bLISBON\b/.test(raw)) return VENUES.ELI;
+	if (/NASDAQ\s+STOCKHOLM|\bSTOCKHOLM\b/.test(raw)) return VENUES.STO;
+	if (/HONG\s*KONG|\bSEHK\b|\bHKEX\b/.test(raw)) return VENUES.HKEX;
+	if (/NEW\s*YORK|\bNYSE\b/.test(raw)) return VENUES.NYSE;
+	if (/\bNASDAQ\b/.test(raw)) return VENUES.NASDAQ;
+	const first = raw.split(/[\s,/|-]+/).find(Boolean) || '';
+	return venueFromToken(first);
 }
 
 function pickVenue(parsed: Venue | null, hint: Venue | null): Venue | null {
@@ -164,7 +193,7 @@ export function resolveTickerListing(
 		return null;
 	}
 
-	const hint = venueFromToken(String(exchangeHint || ''));
+	const hint = venueFromExchangeHint(exchangeHint);
 	const venue = pickVenue(parsed, hint);
 	if (!venue?.country) return null;
 	return { symbol: raw, market: venue.market, country: venue.country };
@@ -177,7 +206,7 @@ export function tickerListingKey(listing: TickerListing | null): string {
 }
 
 /**
- * Preferred stored ticker form when the venue is known: `NYSE:ARE`.
+ * Preferred stored ticker form: `US:NYSE:JLL` (country:market:symbol).
  * Falls back to the cleaned raw symbol when country/market cannot be resolved.
  */
 export function canonicalizeTickerIdentifier(
@@ -185,16 +214,36 @@ export function canonicalizeTickerIdentifier(
 	exchangeHint?: string | null,
 ): string {
 	const listing = resolveTickerListing(symbol, exchangeHint);
-	if (listing) return `${listing.market}:${listing.symbol}`;
+	if (listing) return `${listing.country}:${listing.market}:${listing.symbol}`;
 	return String(symbol || '')
 		.trim()
 		.toUpperCase()
 		.replace(/\s+/g, '');
 }
 
-/** True when `value` already encodes exchange/country (not a bare symbol). */
+/**
+ * True when `value` is the canonical country:market:symbol form
+ * (or resolves to a full listing via market:symbol / Yahoo suffix).
+ */
 export function tickerIdentifierIsQualified(value: string): boolean {
-	return String(value || '').includes(':');
+	const listing = resolveTickerListing(value);
+	if (!listing) return false;
+	const parts = String(value || '')
+		.trim()
+		.split(':')
+		.filter(Boolean);
+	// Fully stored form, or resolvable market:symbol / SYMBOL.SUFFIX
+	return parts.length >= 3 || Boolean(listing.country && listing.market);
+}
+
+/** True when stored value is already country:market:symbol. */
+export function tickerIdentifierIsFullyQualified(value: string): boolean {
+	const parts = String(value || '')
+		.trim()
+		.split(':')
+		.filter(Boolean);
+	if (parts.length < 3) return false;
+	return resolveTickerListing(value) != null;
 }
 
 export function sameTickerListing(

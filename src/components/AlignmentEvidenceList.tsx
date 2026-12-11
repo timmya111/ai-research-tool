@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { irsEinSetsConflict } from '@/lib/research/profiles/normalize';
 import type { AlignmentEvidenceItem, AlignmentKind } from '@/lib/research/profiles/types';
 
@@ -42,9 +42,10 @@ function isFinraIngestCorpus(corpus: string | null | undefined): boolean {
 }
 
 /**
- * Normalize corpus for match-weight chips.
- * FINRA ingest tags ("FINRA Redis") never count as a shared corpus match —
- * identity is firmCRD / personCRD, not the ingest tag. Empty → "".
+ * Normalize corpus labels for provenance display (peek chips, evidence ★).
+ * Corpus tags are never an identity / match-weight signal — shared research
+ * batches (china-organ-transplant-…, china-party-state-capital-…, FINRA
+ * ingest tags, etc.) do not raise merge weight. Empty → "".
  */
 function corpusMatchKey(corpus: string | null | undefined): string {
 	const raw = String(corpus || '').trim();
@@ -320,6 +321,7 @@ function computeMatchSets(left?: ProfilePeek | null, right?: ProfilePeek | null)
 		}
 	}
 
+	// Shared corpus tags are provenance only — never an identity match key.
 	const corpusKeys = new Set<string>();
 	const leftCorp = new Set(left.corpora.map(corpusMatchKey).filter(Boolean));
 	for (const c of right.corpora) {
@@ -355,7 +357,8 @@ function computeMatchSets(left?: ProfilePeek | null, right?: ProfilePeek | null)
 		{
 			label: 'Corpora',
 			count: corpusKeys.size,
-			weight: corpusKeys.size * 1,
+			// Provenance overlap only — does not raise match weight.
+			weight: 0,
 			className: 'align-weight__badge align-weight__badge--teal',
 		},
 	];
@@ -381,6 +384,8 @@ type Props = {
 	leftName?: string | null;
 	rightName?: string | null;
 	onOpenProfile?: (idOrSlug: string) => void;
+	/** When true, reveal every source chip and open all toggles (page-level Open all). */
+	expandAll?: boolean;
 };
 
 export default function AlignmentEvidenceList({
@@ -394,6 +399,7 @@ export default function AlignmentEvidenceList({
 	leftName = null,
 	rightName = null,
 	onOpenProfile,
+	expandAll = false,
 }: Props) {
 	const items = useMemo(() => {
 		const seen = new Set<string>();
@@ -416,11 +422,16 @@ export default function AlignmentEvidenceList({
 	const [peekById, setPeekById] = useState<Record<string, ProfilePeek>>({});
 	const [peekLoading, setPeekLoading] = useState(false);
 
-	const visible = showAll ? items : items.slice(0, initialLimit);
+	const visible = showAll || expandAll ? items : items.slice(0, initialLimit);
 	const allVisibleKeys = useMemo(
 		() => visible.map((ev, idx) => evidenceKey(ev, idx)),
 		[visible],
 	);
+	const allItemKeys = useMemo(
+		() => items.map((ev, idx) => evidenceKey(ev, idx)),
+		[items],
+	);
+	const prevExpandAllRef = useRef(expandAll);
 
 	const loadDoc = useCallback(async (key: string, docId: string) => {
 		if (docsByKey[key]) return;
@@ -543,6 +554,21 @@ export default function AlignmentEvidenceList({
 			visible,
 		],
 	);
+
+	// Page-level Open all / Close all: expand every chip (and reveal beyond initialLimit).
+	useEffect(() => {
+		const wasExpanded = prevExpandAllRef.current;
+		prevExpandAllRef.current = expandAll;
+		if (expandAll) {
+			setShowAll(true);
+			setOpenKeys(new Set(allItemKeys));
+			if (allItemKeys.length > 0) ensurePeeksAndDocs(allItemKeys);
+			return;
+		}
+		if (wasExpanded && !expandAll) {
+			setOpenKeys(new Set());
+		}
+	}, [expandAll, allItemKeys, ensurePeeksAndDocs]);
 
 	/** One click opens every visible chip for side-by-side compare; click again closes all. */
 	const toggle = useCallback(
@@ -787,9 +813,7 @@ export default function AlignmentEvidenceList({
 								const label = formatSourceCorpusLabel(c);
 								const finraTag = isFinraIngestCorpus(c) || label === 'FINRA Redis' || label === 'FINRA API';
 								const k = corpusMatchKey(c) || (finraTag ? normKey(label) : '');
-								const peerHit = Boolean(
-									!finraTag && k && matches?.corpusKeys.has(k),
-								);
+								// Shared research-batch tags are provenance only — never a ✓ match chip.
 								const evidenceHit = Boolean(
 									!finraTag &&
 										k &&
@@ -797,11 +821,7 @@ export default function AlignmentEvidenceList({
 											? k === evidenceCorpusNorm
 											: evidenceCorpusKeys.has(k)),
 								);
-								const className = peerHit
-									? CHIP_MATCH
-									: evidenceHit
-										? CHIP_EVIDENCE_HIT
-										: CHIP_DIM;
+								const className = evidenceHit ? CHIP_EVIDENCE_HIT : CHIP_DIM;
 								return (
 									<span
 										key={`corpus-${k || label}-${idx}`}
@@ -809,15 +829,13 @@ export default function AlignmentEvidenceList({
 										title={
 											finraTag
 												? 'FINRA ingest tag only — match on firmCRD/personCRD, not this label'
-												: peerHit
-													? 'Shared corpus on both profiles'
-													: evidenceHit
-														? 'Evidence corpus on this profile (cross-source presence)'
-														: undefined
+												: evidenceHit
+													? 'Evidence corpus on this profile (provenance, not an identity match)'
+													: 'Research corpus tag — provenance only, not a matching ID'
 										}
 									>
 										{label}
-										{peerHit ? ' ✓' : evidenceHit ? ' ★' : ''}
+										{evidenceHit ? ' ★' : ''}
 									</span>
 								);
 							});
@@ -873,8 +891,8 @@ export default function AlignmentEvidenceList({
 					</span>
 					<span className="align-weight__sub">
 						{matches.einConflict
-							? 'IRS EINs do not match — shared IDs are not a stronger indicator · IDs×3 · name×3 · aliases×2 · locations×1 · corpora×1'
-							: 'Highlighted ✓ chips match on both sides · IDs×3 · name×3 · aliases×2 · locations×1 · corpora×1'}
+							? 'IRS EINs do not match — shared IDs are not a stronger indicator · IDs×3 · name×3 · aliases×2 · locations×1 · corpora do not score'
+							: 'Highlighted ✓ chips = shared IDs/name/aliases/locations · IDs×3 · name×3 · aliases×2 · locations×1 · corpora are provenance only'}
 					</span>
 				</div>
 				<div className="align-weight__chips">
@@ -882,9 +900,18 @@ export default function AlignmentEvidenceList({
 						<span
 							key={b.label}
 							className={b.count > 0 ? b.className : 'align-weight__badge align-weight__badge--idle'}
+							title={
+								b.label === 'Corpora'
+									? 'Shared research-batch tags are provenance only — they do not raise match weight'
+									: undefined
+							}
 						>
 							{b.label} {b.count}
-							{b.count > 0 ? ` (+${b.weight})` : ''}
+							{b.count > 0 && b.weight > 0
+								? ` (+${b.weight})`
+								: b.label === 'Corpora' && b.count > 0
+									? ' (provenance)'
+									: ''}
 						</span>
 					))}
 				</div>
@@ -936,8 +963,9 @@ export default function AlignmentEvidenceList({
 						{rightProfileId ? renderPeek(rightPeek, 'Right') : null}
 					</div>
 					<p className="align-ev__caption">
-						✓ green = match on both profiles (raises weight) · ★ orange = this evidence
-						corpus is on the profile
+						✓ green = shared ID / name / alias / location (raises weight) · ★ orange =
+						evidence corpus on the profile (provenance only) · corpus tags never count as
+						matching IDs
 					</p>
 				</div>
 			) : null}
@@ -967,10 +995,8 @@ export default function AlignmentEvidenceList({
 					const corpusOnRight = rightPeek?.corpora.some(
 						(c) => corpusMatchKey(c) === corpusNorm,
 					);
-					const corpusPeerShared = matches?.corpusKeys.has(corpusNorm);
-					const corpusHighlighted = Boolean(
-						corpusPeerShared || corpusOnLeft || corpusOnRight,
-					);
+					// Evidence corpus present on a profile peek = provenance ★, not a peer ID match.
+					const corpusHighlighted = Boolean(corpusOnLeft || corpusOnRight);
 
 					return (
 						<div
@@ -1004,13 +1030,9 @@ export default function AlignmentEvidenceList({
 										:{' '}
 										{scrubLabels(ev.label)}
 										{ev.date ? ` (${ev.date})` : ''}
-										{corpusPeerShared || corpusOnLeft || corpusOnRight ? ' ' : ''}
+										{corpusOnLeft || corpusOnRight ? ' ' : ''}
 									</span>
-									{corpusPeerShared ? (
-										<span className="align-ev__pill align-ev__pill--shared">
-											shared corpus ✓
-										</span>
-									) : corpusOnLeft || corpusOnRight ? (
+									{corpusOnLeft || corpusOnRight ? (
 										<span className="align-ev__pill align-ev__pill--profile">
 											on profile ★
 										</span>

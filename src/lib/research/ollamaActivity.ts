@@ -51,11 +51,15 @@ const execFileAsync = promisify(execFile);
 
 /** Short TTL so concurrent status-bar polls share GPU/ps work (avoids nvidia-smi pile-ups). */
 const SNAPSHOT_TTL_MS = 800;
+/** Keep last good /api/ps when the probe times out, or when /api/ps flaps empty while VRAM still matches. */
+const STALE_UNREACHABLE_KEEP_MS = 45_000;
 let snapshotCache: { at: number; value: OllamaActivitySnapshot } | null = null;
 let snapshotInFlight: Promise<OllamaActivitySnapshot> | null = null;
 /** Expensive host probes only — in-app tasks/workers are always read fresh. */
 let hostProbeCache: {
 	at: number;
+	/** Wall time of the last probe that returned a non-empty models list. */
+	modelsFreshAt: number;
 	ps: { reachable: boolean; models: OllamaLoadedModel[] };
 	gpus: OllamaGpuInfo[];
 } | null = null;
@@ -63,6 +67,34 @@ let hostProbeInFlight: Promise<{
 	ps: { reachable: boolean; models: OllamaLoadedModel[] };
 	gpus: OllamaGpuInfo[];
 }> | null = null;
+
+function filterUnexpiredModels(models: OllamaLoadedModel[], now = Date.now()): OllamaLoadedModel[] {
+	return models.filter((m) => {
+		if (!m.expiresAt) return true;
+		const exp = Date.parse(m.expiresAt);
+		// 5s grace for clock skew / unload race.
+		return !Number.isFinite(exp) || exp > now - 5000;
+	});
+}
+
+/** Drop retained models that cannot fit the live nvidia-smi used footprint. */
+function modelsConsistentWithGpuUse(
+	models: OllamaLoadedModel[],
+	gpus: OllamaGpuInfo[],
+): boolean {
+	const claimed = models
+		.map((m) => m.sizeVramGb)
+		.filter((n): n is number => typeof n === 'number' && n > 0)
+		.reduce((a, b) => a + b, 0);
+	if (claimed < 2) return true;
+	const usedKnown = gpus
+		.map((g) => g.usedVramGb)
+		.filter((n): n is number => typeof n === 'number');
+	if (usedKnown.length === 0) return true;
+	const used = usedKnown.reduce((a, b) => a + b, 0);
+	// Resident weights should show well above idle display/driver use (~0.3–0.5GB here).
+	return used >= Math.min(1.5, claimed * 0.35);
+}
 
 function invalidateActivitySnapshotCache(): void {
 	snapshotCache = null;
@@ -443,18 +475,44 @@ async function getHostProbes(baseUrl: string): Promise<{
 	const stale = hostProbeCache;
 	hostProbeInFlight = Promise.all([fetchOllamaPs(baseUrl), listHostNvidiaGpusAsync()])
 		.then(([ps, gpus]) => {
+			const probedAt = Date.now();
+			const liveReachable = ps.reachable;
+			const liveHadModels = ps.models.length > 0;
 			// Mid-inference /api/ps often stalls or briefly returns models:[].
-			// Keep the last non-empty loaded-model list so the strip does not flicker
-			// back to "no model in VRAM" while Ollama is actually busy.
-			if (!ps.reachable && stale?.ps?.reachable) {
-				ps = stale.ps;
-			} else if (ps.reachable && ps.models.length === 0 && (stale?.ps?.models?.length || 0) > 0) {
-				ps = { ...ps, models: stale!.ps.models };
+			// Keep the last non-empty list briefly so the strip does not flicker to Idle,
+			// but expire retention so unload actually flips Ready → Idle.
+			if (!liveReachable && stale?.ps?.reachable) {
+				const age = probedAt - stale.at;
+				if (age < STALE_UNREACHABLE_KEEP_MS) {
+					const gpuView = gpus.length ? gpus : stale.gpus;
+					const kept = filterUnexpiredModels(stale.ps.models, probedAt);
+					if (kept.length > 0 && modelsConsistentWithGpuUse(kept, gpuView)) {
+						ps = { ...stale.ps, models: kept };
+					}
+				}
+			} else if (liveReachable && !liveHadModels && (stale?.ps?.models?.length || 0) > 0) {
+				const age = probedAt - (stale!.modelsFreshAt || stale!.at);
+				const gpuView = gpus.length ? gpus : stale!.gpus;
+				const kept = filterUnexpiredModels(stale!.ps.models, probedAt);
+				// Only retain when nvidia-smi still looks like the weights are resident.
+				// That covers /api/ps empty flaps during load without freezing Idle→Resident
+				// forever after unload (used VRAM drops → gpuOk false → clear).
+				if (
+					kept.length > 0 &&
+					modelsConsistentWithGpuUse(kept, gpuView) &&
+					age < STALE_UNREACHABLE_KEEP_MS
+				) {
+					ps = { ...ps, models: kept };
+				}
 			}
 			if (gpus.length === 0 && stale?.gpus?.length) {
 				gpus = stale.gpus;
 			}
-			hostProbeCache = { at: Date.now(), ps, gpus };
+			// Only bump freshness when the live probe itself returned models — never when
+			// we are papering over an empty/timeout response (that froze the strip on Resident).
+			const modelsFreshAt =
+				liveReachable && liveHadModels ? probedAt : (stale?.modelsFreshAt ?? probedAt);
+			hostProbeCache = { at: probedAt, modelsFreshAt, ps, gpus };
 			return { ps, gpus };
 		})
 		.finally(() => {
