@@ -218,7 +218,9 @@
     "wikipedia:download": "bash scripts/wikipedia-zim-download.sh",
     "wikipedia:download:mini": "bash scripts/wikipedia-zim-download.sh mini",
     "wikipedia:download:nopic": "bash scripts/wikipedia-zim-download.sh nopic",
-    "wikipedia:download:maxi": "bash scripts/wikipedia-zim-download.sh maxi"
+    "wikipedia:download:maxi": "bash scripts/wikipedia-zim-download.sh maxi",
+    "profiles:fetch-occ-named-wells": "node scripts/fetch-occ-named-wells.mjs",
+    "profiles:patch-occ-live-well-names": "node scripts/patch-occ-live-well-names.mjs"
   },
   "dependencies": {
     "ioredis": "^6.1.0",

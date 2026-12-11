@@ -4080,54 +4080,209 @@ function buildOwnershipGroup(
 		subsidiaries: [],
 	});
 
-	const parentRows = db
-		.prepare(
-			`SELECT tp.id AS id, tp.name AS name, tp.start_date AS start_date, tp.end_date AS end_date,
-              pl.role_label AS role_label
+	const loadParents = (childId: string) =>
+		db
+			.prepare(
+				`SELECT tp.id AS id, tp.name AS name, tp.start_date AS start_date, tp.end_date AS end_date,
+              pl.role_label AS role_label,
+              pl.start_date AS link_start_date,
+              pl.end_date AS link_end_date,
+              pl.confidence AS confidence
        FROM profile_links pl
        JOIN profiles tp ON tp.id = pl.to_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.from_profile_id = ?
-       ORDER BY pl.confidence DESC, tp.name ASC`,
-		)
-		.all(profile.id) as Array<Record<string, unknown>>;
+       ORDER BY CASE WHEN pl.end_date IS NULL OR trim(pl.end_date) = '' THEN 0 ELSE 1 END,
+                pl.confidence DESC,
+                tp.name ASC`,
+			)
+			.all(childId) as Array<Record<string, unknown>>;
+
+	const parentRows = loadParents(profile.id);
 
 	const childRows = loadDirectChildren(profile.id);
 
 	if (!parentRows.length && !childRows.length) return soloShell();
 
 	if (parentRows.length) {
-		// Prefer the first parent; load all owned_by children of that parent (siblings + self),
-		// and nest each sibling's descendants so intermediate holdings still show their chains.
-		const parentLink = parentRows[0]!;
-		const parentId = String(parentLink.id);
+		// Climb current (non-ended) owned_by parents to the ultimate parent so cards like
+		// CreditTrade root under Intercontinental Exchange via Creditex. Prefer current
+		// parents over historical Schedule A exits. When the ultimate parent is a large
+		// conglomerate and we climbed past the immediate parent, focus the current branch
+		// only (keeps Deutsche Bank sibling sets when viewing Pyramid directly).
+		const OWNERSHIP_SIBLING_CAP = 6;
+		const climb: Array<Record<string, unknown>> = [];
+		const climbSeen = new Set<string>([profile.id]);
+		let cursor = profile.id;
+		for (let i = 0; i < 6; i++) {
+			const parents = i === 0 ? parentRows : loadParents(cursor);
+			const currentParents = parents.filter(
+				(p) => p.link_end_date == null || String(p.link_end_date).trim() === "",
+			);
+			const pick = (currentParents.length ? currentParents : parents)[0];
+			if (!pick) break;
+			const pid = String(pick.id);
+			if (climbSeen.has(pid)) break;
+			climbSeen.add(pid);
+			climb.push(pick);
+			cursor = pid;
+		}
+		const ultimate = climb[climb.length - 1]!;
+		const rootId = String(ultimate.id);
 		const root: FirmOwnershipGroupNode = {
-			id: parentId,
-			name: String(parentLink.name),
+			id: rootId,
+			name: String(ultimate.name),
 			role: null,
-			startDate: parentLink.start_date != null ? String(parentLink.start_date) : null,
-			endDate: parentLink.end_date != null ? String(parentLink.end_date) : null,
+			startDate: ultimate.start_date != null ? String(ultimate.start_date) : null,
+			endDate: ultimate.end_date != null ? String(ultimate.end_date) : null,
 		};
-		const seen = new Set<string>([parentId]);
+
+		// Path from ultimate → … → immediate parent (excludes current profile).
+		const pathFromRoot = [...climb].reverse();
+		const climbedPastImmediate = pathFromRoot.length > 1;
+		const parentChildren = loadDirectChildren(rootId);
+		// Always render the intermediate chain when we climbed past the immediate parent
+		// (e.g. BATI → MARKET AXESS INC. → MarketAxess Corporation). Sibling-cap only
+		// controls whether non-path siblings of the first hop are shown inside buildFocused.
+		const focusBranch = climbedPastImmediate;
+
+		const seen = new Set<string>([rootId]);
 		const byId = new Map<string, FirmOwnershipGroupNode>();
+
+		const attachNode = (
+			r: Record<string, unknown>,
+			nestDepth: number,
+		): FirmOwnershipGroupNode => {
+			const id = String(r.id);
+			seen.add(id);
+			const linkStart =
+				r.link_start_date != null ? String(r.link_start_date)
+				: r.start_date != null ? String(r.start_date)
+				: null;
+			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
+			return toSubNode(
+				id,
+				String(r.name),
+				r.role_label != null ? String(r.role_label) : null,
+				linkStart,
+				linkEnd,
+				nestChildren(id, nestDepth, seen),
+			);
+		};
+
+		if (focusBranch) {
+			const buildFocused = (pathIdx: number): FirmOwnershipGroupNode => {
+				const nodeMeta =
+					pathIdx < pathFromRoot.length
+						? pathFromRoot[pathIdx]!
+						: {
+								id: profile.id,
+								name: profile.name,
+								role_label: parentRows[0]?.role_label ?? null,
+								link_start_date: null,
+								link_end_date: null,
+							};
+				const id = String(nodeMeta.id);
+				// Role/dates under the path parent come from this node's owned_by → parent edge.
+				let role = nodeMeta.role_label != null ? String(nodeMeta.role_label) : null;
+				let linkStart =
+					nodeMeta.link_start_date != null ? String(nodeMeta.link_start_date) : null;
+				let linkEnd =
+					nodeMeta.link_end_date != null ? String(nodeMeta.link_end_date) : null;
+				if (pathIdx >= 1 && pathIdx < pathFromRoot.length) {
+					const parentId = String(pathFromRoot[pathIdx - 1]!.id);
+					const edge = loadParents(id).find((p) => String(p.id) === parentId);
+					if (edge) {
+						role = edge.role_label != null ? String(edge.role_label) : role;
+						linkStart =
+							edge.link_start_date != null ? String(edge.link_start_date) : null;
+						linkEnd =
+							edge.link_end_date != null ? String(edge.link_end_date) : null;
+					}
+					// Prefer profile lifespan when the card is ended/archived (e.g. MARKET AXESS INC.
+					// 2000–2002) or when the role already carries an acquisition date (Creditex 1999–).
+					const prof = db
+						.prepare(
+							`SELECT start_date AS start_date, end_date AS end_date, status AS status FROM profiles WHERE id = ?`,
+						)
+						.get(id) as { start_date?: unknown; end_date?: unknown; status?: unknown } | undefined;
+					if (prof?.end_date != null && String(prof.end_date).trim()) {
+						if (prof.start_date != null && String(prof.start_date).trim()) {
+							linkStart = String(prof.start_date);
+						}
+						linkEnd = String(prof.end_date);
+					} else if (role && /\bacquired\b/i.test(role)) {
+						if (prof?.start_date != null && String(prof.start_date).trim()) {
+							linkStart = String(prof.start_date);
+						}
+					}
+				}
+				seen.add(id);
+				const isCurrent = id === profile.id;
+				const isLastIntermediate = pathIdx === pathFromRoot.length - 1;
+				let children: FirmOwnershipGroupNode[] = [];
+				if (isCurrent) {
+					children = nestChildren(id, OWNERSHIP_NEST_DEPTH - 1, seen);
+				} else if (isLastIntermediate) {
+					const sibs = loadDirectChildren(id);
+					const focusSibs =
+						sibs.length > OWNERSHIP_SIBLING_CAP
+							? sibs.filter((r) => String(r.id) === profile.id)
+							: sibs;
+					for (const s of focusSibs) {
+						const sid = String(s.id);
+						if (seen.has(sid) && sid !== profile.id) continue;
+						seen.add(sid);
+						children.push(
+							toSubNode(
+								sid,
+								String(s.name),
+								s.role_label != null ? String(s.role_label) : null,
+								s.link_start_date != null ? String(s.link_start_date) : null,
+								s.link_end_date != null ? String(s.link_end_date) : null,
+								nestChildren(sid, OWNERSHIP_NEST_DEPTH - 2, seen),
+							),
+						);
+					}
+					if (!children.some((c) => c.id === profile.id)) {
+						children.push(
+							toSubNode(
+								profile.id,
+								profile.name,
+								parentRows[0]?.role_label != null
+									? String(parentRows[0].role_label)
+									: null,
+								null,
+								null,
+								nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 2, seen),
+							),
+						);
+					}
+				} else {
+					children = [buildFocused(pathIdx + 1)];
+				}
+				return toSubNode(
+					id,
+					String(nodeMeta.name),
+					role,
+					linkStart,
+					linkEnd,
+					children,
+				);
+			};
+
+			const top = buildFocused(1); // index 0 is root itself
+			return { currentProfileId: profile.id, root, subsidiaries: [top] };
+		}
+
+		// Immediate parent is the root (or small hub): show siblings + self.
+		const immediate = pathFromRoot[pathFromRoot.length - 1]!;
+		const parentId = String(immediate.id);
+		const parentLink = immediate;
 		for (const r of loadDirectChildren(parentId)) {
 			const id = String(r.id);
 			if (seen.has(id)) continue;
-			seen.add(id);
-			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
-			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
-			byId.set(
-				id,
-				toSubNode(
-					id,
-					String(r.name),
-					r.role_label != null ? String(r.role_label) : null,
-					linkStart,
-					linkEnd,
-					nestChildren(id, OWNERSHIP_NEST_DEPTH - 1, seen),
-				),
-			);
+			byId.set(id, attachNode(r, OWNERSHIP_NEST_DEPTH - 1));
 		}
-		// Ensure current firm is present even if the sibling query missed it.
 		if (!byId.has(profile.id)) {
 			byId.set(
 				profile.id,
@@ -4135,13 +4290,12 @@ function buildOwnershipGroup(
 					profile.id,
 					profile.name,
 					parentLink.role_label != null ? String(parentLink.role_label) : null,
-					profile.startDate,
-					profile.endDate,
+					null,
+					null,
 					nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen),
 				),
 			);
 		} else {
-			// Current may already be present — ensure its own children are nested.
 			const cur = byId.get(profile.id)!;
 			if (!cur.children?.length) {
 				byId.set(profile.id, {
@@ -4152,6 +4306,7 @@ function buildOwnershipGroup(
 		}
 		return { currentProfileId: profile.id, root, subsidiaries: [...byId.values()] };
 	}
+
 
 	// Current profile is the ownership root — nest descendants for mega-group trees (e.g. JPM).
 	const root: FirmOwnershipGroupNode = {

@@ -44,6 +44,7 @@ import type {
 	CautionTier,
 	EnrichProfileReport,
 	FirmOwnershipGroup,
+	FirmOwnershipGroupNode,
 	LocationRole,
 	Profile,
 	ProfileDetail,
@@ -1567,6 +1568,10 @@ function compareTreePeersByRecentYear(
 		if (aStart != null && bStart != null && aStart !== bStart) return bStart - aStart;
 		if (aStart != null && bStart == null) return -1;
 		if (aStart == null && bStart != null) return 1;
+		// Same calendar year: later full startDate first (ICE TMC 2018-07 before BondPoint 2018-01).
+		const aFull = String(a.startDate || '').trim();
+		const bFull = String(b.startDate || '').trim();
+		if (aFull && bFull && aFull !== bFull) return bFull.localeCompare(aFull);
 	} else {
 		if (aEnd != null && bEnd != null && aEnd !== bEnd) return bEnd - aEnd;
 		if (aStart != null && bStart != null && aStart !== bStart) return bStart - aStart;
@@ -1587,6 +1592,18 @@ function compareOwnershipPeers(
 
 /** FY-style business-group buckets parsed from owned_by role labels (Emerson, Palantir, similar). */
 const OWNERSHIP_SEGMENT_ORDER = [
+	'Corporate Venture & Low-Carbon Arms',
+	'Strategic Infrastructure & Transition Investments',
+	'Strategic Technology & Sensor Arms',
+	'Capital Sponsors & Credit Facilities',
+	'Board of Managers Governance',
+	'YieldCo & Public Infrastructure',
+	'State-Owned & Public Estate Developers',
+	'Major Acquired Corporate Shells',
+	'Publicly Listed Operating Subsidiaries',
+	'State-Regulated Utility Arms',
+	'Core Operating & Regional Holdings',
+	'Project & Country Exploration Subsidiaries',
 	'U.S. Government & Intermediate Holdings',
 	'Software & Systems',
 	'Intelligent Devices',
@@ -1600,15 +1617,59 @@ const OWNERSHIP_SEGMENT_ORDER = [
 type OwnershipSegment = (typeof OWNERSHIP_SEGMENT_ORDER)[number];
 
 function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | null }): OwnershipSegment {
-	if (ownershipPeerIsFormer(peer)) return 'Former / Divested';
+	if (ownershipPeerIsFormer(peer) || /Historical Corporate Lineage/i.test(String(peer.role || ''))) return 'Former / Divested';
 	const role = String(peer.role || '');
-	if (/\bjoint\s*ventures?\b|\bJV\b/i.test(role)) return 'Joint Ventures';
+	if (/Strategic Infrastructure|Transition Investment/i.test(role)) {
+		return 'Strategic Infrastructure & Transition Investments';
+	}
+	if (/Strategic Technology|Sensor Arm|Sensing & Monitoring|Uncrewed|\bUSV\b|Technology & Sensor/i.test(role)) {
+		return 'Strategic Technology & Sensor Arms';
+	}
+	if (/Capital Sponsors? & Credit|Class A Preferred|Line of Equity|RBL\b|Reserve-Based Lending|Private Credit Facility|first-lien reserve|Ultimate Veto/i.test(role)) {
+		return 'Capital Sponsors & Credit Facilities';
+	}
+	if (/Board of Managers|Sponsor-Appointed Managers|Management-Appointed Managers|Major Decisions|supermajority veto/i.test(role)) {
+		return 'Board of Managers Governance';
+	}
+	if (/\bjoint\s*ventures?\b|\bJV\b|50\/50/i.test(role)) return 'Joint Ventures';
+	if (
+		/Corporate Venture|Low-Carbon|\bCVC\b|Ventures|New Energies|Technology Ventures|bp ventures|bp pulse|Lightsource|EMTEC|Low Carbon (Solutions|Technologies)|TotalEnergies On|startup accelerator/i.test(
+			role,
+		)
+	) {
+		return 'Corporate Venture & Low-Carbon Arms';
+	}
+	if (/YieldCo|Public Infrastructure Affiliate|clean energy infrastructure LP/i.test(role)) {
+		return 'YieldCo & Public Infrastructure';
+	}
+	if (/State-Owned|Public Estate Developer|Welsh Ministers-owned|community.?social-enterprise project SPV|utility-scale public estate|Czech (State|Ministry)|Ministry of Finance|state enterprise|PRISKO|majority state-owned|~69\.8%|controlling shareholder.*Ministry|ÖBAG|OBAG|statutory majority|Republic of Austria|provincial (utility|state)|Bundesländer|Landesholding|NÖ Holding|NO Holding|Wiener Stadtwerke|Province of (Lower Austria|Upper Austria|Tyrol|Styria)|City of Vienna|Grand Duchy|Luxembourg (State|Public Block|Municipal)|SNCI|Spuerkeess|BCEE|POST Luxembourg|inter-municipal|China Southern Power Grid|Federal Republic of Germany|Baden-Württemberg|NECKARPRI|OEW|KfW|Stadtwerke|municipal utility|Zweckverband|Free and Hanseatic City|99\.12%|state-aid nationali|French State|Agence des participations|\\bAPE\\b|Caisse des Dépôts|Caisse des Depots|\\bCDC\\b|Bpifrance|CNP Assurances|\\bCEA\\b|renationali|Florange|100% State|state-owned nuclear|Électricité de France|Electricite de France|SEPI|Spanish State|Sociedad Estatal de Participaciones|Redeia|Red Eléctrica|Red Electrica|Enagás statutory|5% (private|ownership)|golden.?share|statutory (anchor|ceiling)|20% state|Parpública|Parpublica|Portuguese State|China Three Gorges|State Grid|Sonangol|\\bOQ\\b|Mazoon|25% voting|state concession|Redes Energéticas|Energias de Portugal|HCAP|Hellenic Republic|Hellenic Corporation of Assets|HRADF|ADMIE|IPTO|DESFA|\\bPPC\\b|Public Power Corporation|Growthfund|35\\.30%|31\\.18%|Romanian (State|Ministry)|Ministry of Energy|General Secretariat|\\bSGG\\b|GEO 109|Fondul Proprietatea|70\.01%|80\.06%|82\.49%|58\.51%|58\.69%|49\.79%|ANRMPSG|\\bANRM\\b|State of Georgia|Ministry of Economy and Sustainable Development|\\bMoESD\\b|\\bGOGC\\b|\\bGSE\\b|\\bGGTC\\b|\\bESCO\\b|Engurhesi|Georgian (State|Oil and Gas)|100% State|Republic of Bulgaria|Bulgarian Ministry of Energy|\\bBEH\\b|Bulgarian Energy Holding|Kozloduy|Bulgartransgaz|\\bNEK\\b|100% State|Holding Maritsa Iztok|Royal Government of Bhutan|\\bRGoB\\b|\\bDHI\\b|Druk Holding|\\bDGPC\\b|\\bBPC\\b|Ministry of Finance|100% State|sovereign (holding|commercial)|Kingdom of Bhutan|Kingdom of Norway|Norwegian (State|Ministry)|Ministry of Trade, Industry and Fisheries|Ministry of Energy|Petoro|SDFI|Statsforetak|\bSF\b|Statkraft|Statnett|Gassco|Folketrygdfondet|Hjemfallsrett|Sodir|Norwegian Offshore Directorate|100% State|67\.0%|municipal (utility|power)|City of Oslo|Regional Health Authority|\bRHF\b|Crown Corporation|Provincial Crown|Government of (Quebec|Ontario|British Columbia|Manitoba|Alberta|Saskatchewan)|Hydro-Québec|Hydro-Quebec|BC Hydro|Ontario Power Generation|\bOPG\b|Trans Mountain|\bCDEV\b|Canada Development Investment|Canada Energy Regulator|\bCER\b|100% Provincial|47\.1%|Maple-8|CPP Investments|\bCDPQ\b|\bOMERS\b|\bOTPP\b|\bHOOPP\b|\bPSP\b|\bAIMCo\b|\bBCI\b|Pemex|Petróleos Mexicanos|Petroleos Mexicanos|\bCFE\b|Comisión Federal de Electricidad|Comision Federal de Electricidad|LitioMx|Litio para México|Empresas Públicas del Estado|Empresa Pública del Estado|\bSENER\b|National Energy Commission|\bCNE\b|\bSECIHTI\b|\bCONAHCYT\b|\bIMSS\b|\bISSSTE\b|IMSS-Bienestar|Mexican Federal Government|Ministry of Energy|Secretaría de Energía|100% State|constitutional (hydrocarbon|state)|Public State Enterprise|Falkland Islands Government|\bFIG\b|British Overseas Territory|UK Crown|British Forces South Atlantic|\bBFSAI\b|Department of Mineral Resources|Stewart B\. McKinney|National Wildlife Refuge|U\.S\. Fish and Wildlife|United States Fish and Wildlife|U\.S\. Coast Guard|United States Coast Guard|U\.S\. Army Corps|Army Corps of Engineers|\bUSACE\b|\bUSFWS\b|\bUSCG\b/i.test(role)) {
+		return 'State-Owned & Public Estate Developers';
+	}
+	if (/Major Acquired|\bAcquired Corporate Shell\b|\b[Aa]cq\.?\b|\bacquired\b|\bmerged\b|M&A shell|Bolt-Ons?/i.test(role)) {
+		return 'Major Acquired Corporate Shells';
+	}
+	if (/Publicly Listed Operating Subsidiary|ADX:|listed (flagship|operating|industrial)|Bursa Malaysia|QSE:/i.test(role)) {
+		return 'Publicly Listed Operating Subsidiaries';
+	}
+	if (/State-Regulated Utility|rate-regulated electric|PUC-approved|rate base/i.test(role)) {
+		return 'State-Regulated Utility Arms';
+	}
+	if (
+		/Core Operating|Regional Holding|Principal (domestic|U\.?S\.)|functional operating|E&P (unit|operating)|midstream|refining arm|trading arm|debt-issuing subsidiary/i.test(
+			role,
+		)
+	) {
+		return 'Core Operating & Regional Holdings';
+	}
 	if (/U\.?S\.?\s*Government|Intermediate Holdings?|Defense\s*&\s*Intelligence|Cleared support|holding (company|entity|co\.?)/i.test(role)) {
 		return 'U.S. Government & Intermediate Holdings';
 	}
 	if (/Software\s*&\s*Systems/i.test(role)) return 'Software & Systems';
 	if (/Intelligent\s*Devices/i.test(role)) return 'Intelligent Devices';
 	if (/Safety\s*&\s*Productivity/i.test(role)) return 'Safety & Productivity';
+	if (/Project & Country|Exploration Subsidiar|claim-holding SPV|country-level exploration/i.test(role)) {
+		return 'Project & Country Exploration Subsidiaries';
+	}
 	if (/International Operating|operating subsidiary/i.test(role)) return 'International Operating Subsidiaries';
 	return 'Other units';
 }
@@ -2004,6 +2065,146 @@ function FamilyRelativesTree({
 			})}
 		</div>
 	);
+}
+
+/** Plaintext Ownership / Group tree for clipboard dossier copies. */
+function formatOwnershipGroupAscii(group: FirmOwnershipGroup): string {
+	const lines: string[] = ['Ownership / Group'];
+	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
+	lines.push(`${group.root.name}${rootYears ? ` (${rootYears})` : ''}`);
+
+	const walk = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean) => {
+		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
+		const branch = isLast ? '└── ' : '├── ';
+		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
+		const role = peer.role ? ` · ${peer.role}` : '';
+		const yearBit = years ? ` (${years})` : '';
+		lines.push(`${prefix}${peer.name}${yearBit}${role}`);
+		const kids = [...(peer.children || [])].sort(compareOwnershipPeers);
+		kids.forEach((child, i) => walk(child, [...guides, !isLast], i === kids.length - 1));
+	};
+
+	const subsidiaries = [...group.subsidiaries].sort(compareOwnershipPeers);
+	const segmentBuckets = OWNERSHIP_SEGMENT_ORDER.map((label) => ({
+		label,
+		peers: subsidiaries.filter((p) => ownershipSegmentOf(p) === label),
+	})).filter((b) => b.peers.length > 0);
+	const useSegments = segmentBuckets.length > 1;
+
+	if (useSegments) {
+		for (const bucket of segmentBuckets) {
+			lines.push(bucket.label);
+			bucket.peers.forEach((peer, i) => walk(peer, [], i === bucket.peers.length - 1));
+		}
+	} else {
+		subsidiaries.forEach((peer, i) => walk(peer, [], i === subsidiaries.length - 1));
+	}
+	return lines.join('\n');
+}
+
+/** Plaintext Family / Group tree for clipboard dossier copies. */
+function formatFamilyGroupAscii(
+	peers: FamilyRelativePeer[],
+	subject?: { id: string; name: string; startDate?: string | null; endDate?: string | null } | null,
+): string {
+	const lines: string[] = ['Family / Group'];
+	if (subject) {
+		const years = formatTreeYearSpan(subject.startDate, subject.endDate);
+		lines.push(`${subject.name}${years ? ` (${years})` : ''}`);
+	}
+	const rows = buildFamilyRelativeTreeRows(peers);
+	if (!rows) {
+		for (const peer of peers) {
+			const role = formatFamilyPeerRoleLabel(peer.role, peer.name, peer.gender) || peer.role;
+			lines.push(`- ${peer.name}${role ? ` (${role})` : ''}`);
+		}
+		return lines.join('\n');
+	}
+	for (const row of rows) {
+		if (row.kind === 'label') {
+			lines.push(`${row.prefix}${row.text}`);
+			continue;
+		}
+		const kinshipRole = formatFamilyPeerRoleLabel(row.peer.role, row.peer.name, row.peer.gender);
+		const shortRole =
+			row.gen != null ?
+				`Gen ${row.gen}${row.peer.role && row.gen <= 3 ? ` · ${parseFamilyRelativeRole(row.peer.role).branch}` : ''}`
+			:	kinshipRole;
+		const years = formatTreeYearSpan(row.peer.startDate, row.peer.endDate);
+		const bits = [row.peer.name];
+		if (years) bits.push(years);
+		if (shortRole) bits.push(`[${shortRole}]`);
+		lines.push(`${row.prefix}${bits.join('  ')}`);
+	}
+	return lines.join('\n');
+}
+
+function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): string {
+	const p = detail.profile;
+	const names = [p.name, ...(detail.aliases || []).map((a) => String(a.alias || '').trim()).filter(Boolean)];
+	const uniqueNames = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+
+	const idLines: string[] = [`profile_id: ${p.id}`, `slug: ${p.slug}`];
+	for (const ident of detail.identifiers || []) {
+		const scheme = String(ident.scheme || '').trim();
+		const value = String(ident.value || '').trim();
+		if (!scheme || !value) continue;
+		idLines.push(`${scheme}: ${value}`);
+	}
+
+	const blocks: string[] = [
+		pageUrl,
+		'',
+		'Names',
+		...uniqueNames.map((n) => `- ${n}`),
+		'',
+		'IDs',
+		...idLines.map((n) => `- ${n}`),
+	];
+
+	// Family peers (person↔person family_or_associate), same filter as the dossier card.
+	const familyPeers = (detail.links || [])
+		.map((l) => {
+			if (l.relationType !== 'family_or_associate') return null;
+			const outbound = l.fromProfileId === p.id;
+			const peerId = outbound ? l.toProfileId : l.fromProfileId;
+			const peerName = outbound ? l.toName : l.fromName;
+			const peerType = outbound ? l.toType : l.fromType;
+			if (peerType && peerType !== 'person') return null;
+			if (!peerId || !peerName) return null;
+			const peerGender: PersonGender | null =
+				l.peerGender === 'female' || l.peerGender === 'male' ? l.peerGender : null;
+			const rawRole = l.roleLabel || null;
+			const role = outbound && rawRole ? invertFamilyRoleForOutbound(rawRole, peerGender) || rawRole : rawRole;
+			const peer: FamilyRelativePeer = {
+				id: peerId,
+				name: peerName,
+				role,
+				startDate: l.peerStartDate ?? null,
+				endDate: l.peerEndDate ?? null,
+				gender: peerGender,
+			};
+			return peer;
+		})
+		.filter((x): x is FamilyRelativePeer => x !== null)
+		.filter((peer, i, arr) => arr.findIndex((x) => x.id === peer.id) === i);
+
+	const ownershipGroup = hasOwnershipRelations(detail.ownershipGroup) ? detail.ownershipGroup : null;
+	if (ownershipGroup) {
+		blocks.push('', formatOwnershipGroupAscii(ownershipGroup));
+	} else if (familyPeers.length > 0) {
+		blocks.push(
+			'',
+			formatFamilyGroupAscii(familyPeers, {
+				id: p.id,
+				name: p.name,
+				startDate: p.startDate,
+				endDate: p.endDate,
+			}),
+		);
+	}
+
+	return blocks.join('\n').trim() + '\n';
 }
 
 const PROFILE_PEER_JUMP_LINK_CLASS = 'p-peer-jump-link';
@@ -5486,6 +5687,10 @@ export default function ProfilesClient({
 	const [profileEditing, setProfileEditing] = useState(false);
 	const profileEditingRef = useRef(false);
 	profileEditingRef.current = profileEditing;
+	const [detailBookmarked, setDetailBookmarked] = useState(false);
+	const [bookmarkBusy, setBookmarkBusy] = useState(false);
+	const [bookmarkFlashed, setBookmarkFlashed] = useState(false);
+	const [profileDossierCopied, setProfileDossierCopied] = useState(false);
 	const [typeDraft, setTypeDraft] = useState<ProfileType>('firm');
 	const [savingCategory, setSavingCategory] = useState(false);
 	const [lifeStartDraft, setLifeStartDraft] = useState('');
@@ -6203,7 +6408,96 @@ export default function ProfilesClient({
 		setMergeDirection('absorb_into_current');
 		setMergeForce(false);
 		setMergeConflictWarning(null);
+		setProfileDossierCopied(false);
+		setBookmarkFlashed(false);
 	}, [detail?.profile?.id]);
+
+	useEffect(() => {
+		const key = detail?.profile?.id || detail?.profile?.slug;
+		if (!key) {
+			setDetailBookmarked(false);
+			return;
+		}
+		let cancelled = false;
+		void (async () => {
+			try {
+				const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/bookmark`, { cache: 'no-store' });
+				const data = await res.json().catch(() => ({}));
+				if (!cancelled && res.ok && data?.ok) {
+					setDetailBookmarked(Boolean(data.bookmarked));
+				}
+			} catch {
+				if (!cancelled) setDetailBookmarked(false);
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [detail?.profile?.id, detail?.profile?.slug]);
+
+	async function handleToggleBookmark() {
+		const key = detail?.profile?.id || detail?.profile?.slug;
+		if (!key || bookmarkBusy) return;
+		setBookmarkFlashed(false);
+		window.requestAnimationFrame(() => {
+			setBookmarkFlashed(true);
+			window.setTimeout(() => {
+				setBookmarkFlashed((cur) => (cur ? false : cur));
+			}, 1200);
+		});
+		setBookmarkBusy(true);
+		try {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/bookmark`, { method: 'POST' });
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok || !data?.ok) {
+				throw new Error(data?.error || `Bookmark failed (${res.status})`);
+			}
+			setDetailBookmarked(Boolean(data.bookmarked));
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setBookmarkBusy(false);
+		}
+	}
+
+	function handleCopyProfileDossier() {
+		if (!detail) return;
+		const pageUrl = typeof window !== 'undefined' ? window.location.href : `https://creater.local/profiles/${detail.profile.slug}`;
+		const text = buildProfileDossierCopyText(detail, pageUrl);
+		const markCopied = () => {
+			// Clear first so rapid re-clicks restart the highlight animation.
+			setProfileDossierCopied(false);
+			window.requestAnimationFrame(() => {
+				setProfileDossierCopied(true);
+				window.setTimeout(() => {
+					setProfileDossierCopied((cur) => (cur ? false : cur));
+				}, 1200);
+			});
+		};
+		markCopied();
+		const fallbackCopy = () => {
+			const ta = document.createElement('textarea');
+			ta.value = text;
+			ta.setAttribute('readonly', '');
+			ta.style.position = 'fixed';
+			ta.style.left = '-9999px';
+			document.body.appendChild(ta);
+			ta.select();
+			try {
+				const ok = document.execCommand('copy');
+				if (!ok) throw new Error('Clipboard copy failed');
+			} catch (e: unknown) {
+				setError(e instanceof Error ? e.message : 'Clipboard copy failed');
+			} finally {
+				document.body.removeChild(ta);
+			}
+		};
+		if (navigator.clipboard?.writeText) {
+			void navigator.clipboard.writeText(text).catch(() => fallbackCopy());
+		} else {
+			fallbackCopy();
+		}
+	}
 
 	useEffect(() => {
 		if (!mergePanelOpen) return;
@@ -9900,66 +10194,113 @@ export default function ProfilesClient({
 										{/* Profile Header */}
 										<div className='p-detail-head'>
 											<div className='p-detail-head__actions'>
-												{profileEditing ?
-													<>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile || !nameDraft.trim()}
-															onClick={() => void handleApplyProfileEdit()}
-															className='p-btn p-detail-head__btn p-btn--emerald'>
-															{savingCore ? 'Applying…' : 'Apply'}
-														</button>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={cancelProfileEdit}
-															className='p-btn p-detail-head__btn'>
-															Cancel
-														</button>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={() => {
-																setDeleteConfirmOpen((open) => !open);
-																setDeleteConfirmName('');
-																setError(null);
-															}}
-															className='p-btn p-detail-head__btn p-btn--rose'
-															title='Permanently delete this profile and its linked rows'>
-															Delete…
-														</button>
-													</>
-												:	<>
-														<button
-															type='button'
-															disabled={savingCore || deletingProfile}
-															onClick={beginProfileEdit}
-															className='p-btn p-detail-head__btn'
-															title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
-															{savingCore ? 'Applying…' : 'Edit'}
-														</button>
-														<button
-															type='button'
-															onClick={() => {
-																setMergePanelOpen((open) => !open);
-																setMergeConflictWarning(null);
-																setMergeForce(false);
-																setError(null);
-															}}
-															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
-															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
-															Merge…
-														</button>
-													</>
-												}
-												<button
-													type='button'
-													disabled={enriching || profileEditing}
-													onClick={() => void handleEnrichProfile()}
-													title='Run full enrichment flow: Redis CRDs first (local FINRA/SEC), then Wikipedia/Kiwix, county deeds/knowledge, free-org, timeline; live BrokerCheck/AdviserInfo are validation-only. Custom summary is kept. Also CFPB/court OCR, internet/PDF crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
-													className='p-btn p-detail-head__btn p-btn--accent'>
-													{enriching ? 'Researching…' : 'Research & Fill Details'}
-												</button>
+												<div className='p-detail-head__actions-left'>
+													{profileEditing ?
+														<>
+															<button
+																type='button'
+																disabled={savingCore || deletingProfile || !nameDraft.trim()}
+																onClick={() => void handleApplyProfileEdit()}
+																className='p-btn p-detail-head__btn p-btn--emerald'>
+																{savingCore ? 'Applying…' : 'Apply'}
+															</button>
+															<button
+																type='button'
+																disabled={savingCore || deletingProfile}
+																onClick={cancelProfileEdit}
+																className='p-btn p-detail-head__btn'>
+																Cancel
+															</button>
+															<button
+																type='button'
+																disabled={savingCore || deletingProfile}
+																onClick={() => {
+																	setDeleteConfirmOpen((open) => !open);
+																	setDeleteConfirmName('');
+																	setError(null);
+																}}
+																className='p-btn p-detail-head__btn p-btn--rose'
+																title='Permanently delete this profile and its linked rows'>
+																Delete…
+															</button>
+														</>
+													:	<>
+															<button
+																type='button'
+																disabled={savingCore || deletingProfile}
+																onClick={beginProfileEdit}
+																className='p-btn p-detail-head__btn'
+																title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
+																{savingCore ? 'Applying…' : 'Edit'}
+															</button>
+															<button
+																type='button'
+																onClick={() => {
+																	setMergePanelOpen((open) => !open);
+																	setMergeConflictWarning(null);
+																	setMergeForce(false);
+																	setError(null);
+																}}
+																className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
+																title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
+																Merge…
+															</button>
+														</>
+													}
+													<button
+														type='button'
+														disabled={enriching || profileEditing}
+														onClick={() => void handleEnrichProfile()}
+														title='Run full enrichment flow: Redis CRDs first (local FINRA/SEC), then Wikipedia/Kiwix, county deeds/knowledge, free-org, timeline; live BrokerCheck/AdviserInfo are validation-only. Custom summary is kept. Also CFPB/court OCR, internet/PDF crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+														className='p-btn p-detail-head__btn p-btn--accent'>
+														{enriching ? 'Researching…' : 'Research & Fill Details'}
+													</button>
+												</div>
+												<div className='p-detail-head__actions-right'>
+													<button
+														type='button'
+														onClick={handleCopyProfileDossier}
+														title={
+															profileDossierCopied ?
+																'Copied profile dossier'
+															:	'Copy URL, names, IDs, and Ownership / Group or Family / Group'
+														}
+														aria-label={profileDossierCopied ? 'Copied profile dossier' : 'Copy profile dossier'}
+														className={`p-btn p-detail-head__icon-btn ${profileDossierCopied ? 'p-detail-head__icon-btn--copied' : ''}`.trim()}>
+														<svg
+															className='icon-sm'
+															viewBox='0 0 24 24'
+															fill='none'
+															stroke='currentColor'
+															strokeWidth='2'
+															strokeLinecap='round'
+															strokeLinejoin='round'
+															aria-hidden='true'>
+															<rect x='9' y='9' width='13' height='13' rx='2' />
+															<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+														</svg>
+													</button>
+													<button
+														type='button'
+														disabled={bookmarkBusy}
+														onClick={() => void handleToggleBookmark()}
+														title={detailBookmarked ? 'Remove bookmark' : 'Bookmark this profile'}
+														aria-label={detailBookmarked ? 'Remove bookmark' : 'Bookmark profile'}
+														aria-pressed={detailBookmarked}
+														className={`p-btn p-detail-head__icon-btn ${detailBookmarked ? 'p-detail-head__icon-btn--bookmarked' : ''} ${bookmarkFlashed ? 'p-detail-head__icon-btn--flash' : ''}`.trim()}>
+														<svg
+															className='icon-sm'
+															viewBox='0 0 24 24'
+															fill={detailBookmarked ? 'currentColor' : 'none'}
+															stroke='currentColor'
+															strokeWidth='2'
+															strokeLinecap='round'
+															strokeLinejoin='round'
+															aria-hidden='true'>
+															<path d='M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' />
+														</svg>
+													</button>
+												</div>
 											</div>
 											{!profileEditing && mergePanelOpen ?
 												<div className='p-merge-panel'>

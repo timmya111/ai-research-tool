@@ -69,3 +69,12 @@ data/.local_user_id
 scripts/__pycache__/
 scripts/**/__pycache__/
 *.pyc
+src/components/ProfilesClient.tsx.bak.state-owned-2026-12-10
+src/components/ProfilesClient.tsx.bak.state-owned-bhutan-2026-12-10
+src/components/ProfilesClient.tsx.bak.state-owned-bulgaria-2026-12-10
+src/components/ProfilesClient.tsx.bak.state-owned-canada-2026-12-10
+src/components/ProfilesClient.tsx.bak.state-owned-falkland-2026-12-10
+src/components/ProfilesClient.tsx.bak.state-owned-georgia-2026-12-10
+src/components/ProfilesClient.tsx.bak.state-owned-mexico-2026-12-10
+src/components/ProfilesClient.tsx.bak.state-owned-norway-2026-12-10
+src/components/ProfilesClient.tsx.bak.state-owned-romania-2026-12-10
