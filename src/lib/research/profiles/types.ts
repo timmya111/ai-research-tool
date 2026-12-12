@@ -556,6 +556,62 @@ export type FirmOwnershipGroup = {
 	subsidiaries: FirmOwnershipGroupNode[];
 };
 
+/** Endpoint (person or firm) on a derived sole-firm bridge. */
+export type SoleFirmBridgeEndpoint = {
+	id: string;
+	slug: string;
+	name: string;
+	crd: string | null;
+};
+
+/**
+ * Derived articulation node: the only shared open registered_at / employed_by
+ * person linking two firms in the current dataset. Never persisted as owned_by.
+ */
+export type SoleFirmBridge = {
+	bridgePairKey: string;
+	bridgeNodeCount: 1;
+	person: SoleFirmBridgeEndpoint;
+	firmA: SoleFirmBridgeEndpoint;
+	firmB: SoleFirmBridgeEndpoint;
+	viaRelationTypes: Array<'registered_at' | 'employed_by'>;
+};
+
+export type SoleBridgeOpts = {
+	/** Exclude firm pairs where either firm has more open person links than this (default 80). */
+	maxFirmDegree?: number;
+	/** Require both firms to have a finra_crd identifier (default true). */
+	requireFirmCrd?: boolean;
+	/** Cap bridges returned per profile (default 25). */
+	limit?: number;
+};
+
+/** Regulatory / registration service role kinds for firm Ownership overlay. */
+export type SharedRegulatoryRoleKind = 'FINOP' | 'PFO' | 'POO' | 'CCO' | 'GP' | 'RR' | 'OTHER';
+
+/**
+ * Derived non-equity Shared Regulatory Officer under a broker-dealer.
+ * Injected into Ownership / Group as a service overlay — never as owned_by.
+ */
+export type SharedRegulatoryOfficer = {
+	person: SoleFirmBridgeEndpoint;
+	roleLabel: string | null;
+	roleKinds: SharedRegulatoryRoleKind[];
+	/** Compact display role, e.g. FINOP / PFO / POO */
+	roleSummary: string;
+	/** Open firm count where this person holds regulatory-style roles (shared hub size). */
+	sharedFirmDegree: number;
+	isEquityOwner: false;
+	ownershipPct: null;
+};
+
+export type SharedRegulatoryOfficerOpts = {
+	/** Minimum open regulatory-role firm degree to treat as a Shared Hub (default 8). */
+	minSharedFirmDegree?: number;
+	/** Cap officers returned per firm (default 12). */
+	limit?: number;
+};
+
 export type ProfileDetail = {
 	profile: Profile;
 	aliases: ProfileAlias[];
@@ -573,6 +629,16 @@ export type ProfileDetail = {
 	 * there are no owned_by links; the Overview UI hides the card for solo shells.
 	 */
 	ownershipGroup: FirmOwnershipGroup;
+	/**
+	 * Derived sole firm bridges (person corridors). Empty for non-person/non-firm.
+	 * Sibling to Ownership / Group — never merged into owned_by subsidiaries.
+	 */
+	soleFirmBridges: SoleFirmBridge[];
+	/**
+	 * Firm-only: shared FINOP/CCO/etc. hubs for Ownership / Group service overlay.
+	 * Empty when none qualify or profile is not a firm.
+	 */
+	sharedRegulatoryOfficers: SharedRegulatoryOfficer[];
 	counts: {
 		aliases: number;
 		identifiers: number;
@@ -581,6 +647,8 @@ export type ProfileDetail = {
 		timelineEntries: number;
 		alignments: number;
 		employmentHistory: number;
+		soleFirmBridges: number;
+		sharedRegulatoryOfficers: number;
 	};
 };
 

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { crdRegistrationLead, resolveCrdSourcePresence } from '@/lib/research/crdSourceClass';
 import { finraApiUrl } from '@/lib/research/finraApp';
 import {
 	fetchLiveMergedFirmDetail,
@@ -107,6 +108,43 @@ export type FinraChangeLogEntry = {
 
 function sha256(val: unknown): string {
 	return crypto.createHash('sha256').update(JSON.stringify(val)).digest('hex');
+}
+
+/**
+ * HTTP fallback when local Redis (and live BrokerCheck/IAPD) miss.
+ * Visualizer merged endpoints expose hasFinraData / hasSecData so FINRA-only
+ * and SEC-only CRDs capture consistently (Redis on techno is often sparse;
+ * live AdviserInfo/BrokerCheck frequently 403 from LAN hosts).
+ */
+async function fetchVisualizerMergedDetail(
+	kind: 'firm' | 'individual',
+	crd: string,
+): Promise<{ found: boolean; payload: Record<string, unknown> | null; sourceUrl: string } | null> {
+	const clean = String(crd || '').replace(/\D/g, '');
+	if (!clean) return null;
+	const sourceUrl = finraApiUrl(`/api/finra/merged/${kind}/${clean}`);
+	try {
+		const res = await fetch(sourceUrl, {
+			headers: { Accept: 'application/json', 'User-Agent': 'ai-research-tool/finra-visualizer-fallback' },
+			cache: 'no-store',
+			signal: AbortSignal.timeout(20000),
+		});
+		if (!res.ok) return { found: false, payload: null, sourceUrl };
+		const raw = (await res.json()) as Record<string, unknown>;
+		if (raw?.found === false) return { found: false, payload: null, sourceUrl };
+		const payload =
+			(raw.merged as Record<string, unknown> | undefined) ||
+			(raw.finraNode as Record<string, unknown> | undefined) ||
+			(raw.basicInformation ? raw : null);
+		if (!payload || typeof payload !== 'object') return { found: false, payload: null, sourceUrl };
+		if (raw.hasFinraData === true || raw.hasFinraData === false) payload.hasFinraData = raw.hasFinraData;
+		if (raw.hasSecData === true || raw.hasSecData === false) payload.hasSecData = raw.hasSecData;
+		const bi = (payload.basicInformation || {}) as Record<string, unknown>;
+		const found = Boolean(bi && (bi.firmName || bi.firstName || bi.lastName || bi.bcScope || bi.iaScope));
+		return { found, payload: found ? payload : null, sourceUrl };
+	} catch {
+		return null;
+	}
 }
 
 function parseFinraDate(raw: unknown): string | null {
@@ -353,7 +391,7 @@ export async function getCachedOrFetchVisualizerIndividual(
 		return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
 	}
 
-	// Local FINRA Redis only (finra:individual / sec:individual). No Vercel HTTP fallback.
+	// Redis first; Vercel merged individual when Redis misses (FINRA-only / SEC-only).
 	let nodePayload: Record<string, unknown> | null = null;
 	let sourceUrl = `redis:finra|sec:individual:${clean}`;
 	let foundFlag = false;
@@ -364,8 +402,16 @@ export async function getCachedOrFetchVisualizerIndividual(
 		foundFlag = fromRedis.found;
 		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
 	} else {
-		if (prior) return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
-		return { snapshot: null, fromCache: false, changed: false, previousSnapshot: null };
+		const fromViz = await fetchVisualizerMergedDetail('individual', clean);
+		if (fromViz?.found && fromViz.payload) {
+			nodePayload = fromViz.payload;
+			foundFlag = true;
+			sourceUrl = fromViz.sourceUrl;
+		} else if (prior) {
+			return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
+		} else {
+			return { snapshot: null, fromCache: false, changed: false, previousSnapshot: null };
+		}
 	}
 
 	const found =
@@ -604,13 +650,18 @@ export async function ingestIndividualFromVisualizer(
 		const nextCorpora = prevCorpora.includes(CORPUS) ? prevCorpora : [...prevCorpora, CORPUS];
 
 		const curFirmNames = emps.filter((e) => e.isCurrent).map((e) => e.firmName).filter(Boolean);
+		const sourcePresence = resolveCrdSourcePresence({
+			payload,
+			basicInformation: bi,
+			prevMeta,
+		});
 		// Never wipe custom summary content — only seed a short stub when empty/tiny.
 		const existingSummary = String(curRow?.summary || '').trim();
 		const summaryText =
 			existingSummary.length >= 40
 				? existingSummary
 				: [
-						`FINRA/SEC registered individual (CRD# ${clean})`,
+						crdRegistrationLead('person', clean, sourcePresence),
 						bi.bcScope ? `BrokerCheck: ${String(bi.bcScope)}` : '',
 						bi.iaScope ? `IA: ${String(bi.iaScope)}` : '',
 						curFirmNames.length ? `Current: ${curFirmNames.slice(0, 2).join(', ')}` : '',
@@ -641,14 +692,9 @@ export async function ingestIndividualFromVisualizer(
 					finraCrd: clean,
 					finraBcScope: bi.bcScope || prevMeta.finraBcScope || null,
 					finraIaScope: bi.iaScope || prevMeta.finraIaScope || null,
-					hasFinraData:
-						payload.hasFinraData === true || payload.hasFinraData === false
-							? payload.hasFinraData
-							: prevMeta.hasFinraData ?? Boolean(bi.bcScope),
-					hasSecData:
-						payload.hasSecData === true || payload.hasSecData === false
-							? payload.hasSecData
-							: prevMeta.hasSecData ?? Boolean(bi.iaScope),
+					hasFinraData: sourcePresence.hasFinraData,
+					hasSecData: sourcePresence.hasSecData,
+					crdSourceClass: sourcePresence.crdSourceClass,
 					finraVisualizerUrl: finraApiUrl(`/individual/${clean}`),
 					finraDaysInIndustrySince: daysSinceStr || undefined,
 					finraYearsExperience: yearsExp != null ? `${yearsExp} yrs` : undefined,
@@ -1006,17 +1052,24 @@ export async function getCachedOrFetchVisualizerFirmDetail(
 		foundFlag = fromRedis.found;
 		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
 	} else {
-		// Redis miss: optional live BrokerCheck + AdviserInfo for scope status only
-		// (not the Vercel flat-file / merged HTTP path).
+		// Redis miss: live BrokerCheck + AdviserInfo, then Vercel merged firm
+		// (covers SEC-only / FINRA-only when live APIs 403 and Redis is sparse).
 		const live = await fetchLiveMergedFirmDetail(clean);
 		if (live?.found && live.merged) {
 			node = live.merged;
 			foundFlag = true;
 			sourceUrl = live.sourceUrl;
-		} else if (prior) {
-			return { snapshot: prior, fromCache: true, changed: false };
 		} else {
-			return { snapshot: null, fromCache: false, changed: false };
+			const fromViz = await fetchVisualizerMergedDetail('firm', clean);
+			if (fromViz?.found && fromViz.payload) {
+				node = fromViz.payload;
+				foundFlag = true;
+				sourceUrl = fromViz.sourceUrl;
+			} else if (prior) {
+				return { snapshot: prior, fromCache: true, changed: false };
+			} else {
+				return { snapshot: null, fromCache: false, changed: false };
+			}
 		}
 	}
 
@@ -1161,14 +1214,26 @@ export function ingestFirmDetailPayloadIntoDb(
 		const prevCorpora = Array.isArray(prevMeta.corpora) ? prevMeta.corpora.map(String) : [];
 		const nextCorpora = prevCorpora.includes(CORPUS) ? prevCorpora : [...prevCorpora, CORPUS];
 
-		const stateList = Array.isArray(regs.stateList)
+		const stateListFromRegs = Array.isArray(regs.stateList)
 			? (regs.stateList as Array<Record<string, unknown>>).map((s) => String(s.state || '')).filter(Boolean)
 			: [];
+		// SEC/IAPD firm details often expose notice jurisdictions as registrationStatus[].secJurisdiction
+		const stateListFromSecStatus = Array.isArray(node.registrationStatus)
+			? (node.registrationStatus as Array<Record<string, unknown>>)
+					.map((s) => String(s.secJurisdiction || s.state || '').trim())
+					.filter(Boolean)
+			: [];
+		const stateList = stateListFromRegs.length ? stateListFromRegs : stateListFromSecStatus;
 		const sroList = Array.isArray(regs.sroList)
 			? (regs.sroList as Array<Record<string, unknown>>).map((s) => String(s.sro || '')).filter(Boolean)
 			: [];
 
-		const summaryParts = [`FINRA/SEC registered firm (CRD# ${clean})`];
+		const sourcePresence = resolveCrdSourcePresence({
+			payload: node,
+			basicInformation: bi,
+			prevMeta,
+		});
+		const summaryParts = [crdRegistrationLead('firm', clean, sourcePresence)];
 		if (bi.firmType) summaryParts.push(String(bi.firmType));
 		if (bi.formedState) summaryParts.push(`Formed in ${String(bi.formedState)}`);
 		if (bi.bcScope) summaryParts.push(`BrokerCheck: ${String(bi.bcScope)}`);
@@ -1192,6 +1257,8 @@ export function ingestFirmDetailPayloadIntoDb(
 					finraIaScope: bi.iaScope || prevMeta.finraIaScope || null,
 					bdSecNumber: bi.bdSECNumber || prevMeta.bdSecNumber || null,
 					iaSecNumber: bi.iaSECNumber || prevMeta.iaSecNumber || null,
+					isIAFirm: bi.isIAFirm || prevMeta.isIAFirm || undefined,
+					isBDFirm: bi.isBDFirm || bi.isBdFirm || prevMeta.isBDFirm || undefined,
 					finraFirmType: bi.firmType || undefined,
 					finraFormedState: bi.formedState || undefined,
 					finraFirmSize: bi.firmSize || undefined,
@@ -1202,15 +1269,9 @@ export function ingestFirmDetailPayloadIntoDb(
 					finraDisclosureCount: disclosures.length || undefined,
 					finraRegisteredStates: stateList.length ? stateList : undefined,
 					finraRegisteredSROs: sroList.length ? sroList : undefined,
-					hasFinraData:
-						node.hasFinraData === true ||
-						node.hasFinraData === false
-							? node.hasFinraData
-							: prevMeta.hasFinraData ?? Boolean(bi.bcScope),
-					hasSecData:
-						node.hasSecData === true || node.hasSecData === false
-							? node.hasSecData
-							: prevMeta.hasSecData ?? Boolean(bi.iaScope),
+					hasFinraData: sourcePresence.hasFinraData,
+					hasSecData: sourcePresence.hasSecData,
+					crdSourceClass: sourcePresence.crdSourceClass,
 					finraVisualizerUrl: finraApiUrl(`/firm/${clean}`),
 					finraLastSyncedAt: fetchedAt,
 				},

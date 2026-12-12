@@ -95,6 +95,41 @@ export function formatProfileDetailMarkdown(detail: ProfileDetail, opts?: { cano
 		lines.push('');
 	}
 
+	const officers = detail.sharedRegulatoryOfficers || [];
+	if (officers.length) {
+		lines.push('## Shared Regulatory & Compliance Officers (Non-equity)');
+		for (const o of officers) {
+			const crd = o.person.crd ? ` (CRD #${o.person.crd})` : '';
+			lines.push(
+				`- **[${o.roleSummary}]** ${o.person.name}${crd} · 0% Equity · Shared Hub: ${o.sharedFirmDegree} active firms in current dataset`,
+			);
+		}
+		lines.push('');
+	}
+
+	const bridges = detail.soleFirmBridges || [];
+	if (bridges.length) {
+		const isFirm = detail.profile.profileType === 'firm';
+		lines.push(isFirm ? `## Single-Node Bridges (${bridges.length})` : '## Sole Firm Bridge');
+		for (const b of bridges) {
+			const crd = b.person.crd ? ` (CRD #${b.person.crd})` : '';
+			if (isFirm) {
+				const other = b.firmA.id === detail.profile.id ? b.firmB : b.firmA;
+				const otherCrd = other.crd ? ` (CRD #${other.crd})` : '';
+				lines.push(
+					`- **[SOLE BRIDGE]** ${b.person.name}${crd} · ↔ ${other.name}${otherCrd} (1 shared node in current dataset)`,
+				);
+			} else {
+				const aCrd = b.firmA.crd ? ` (CRD #${b.firmA.crd})` : '';
+				const bCrd = b.firmB.crd ? ` (CRD #${b.firmB.crd})` : '';
+				lines.push(
+					`- **[SOLE BRIDGE]** ${b.person.name}${crd} · ${b.firmA.name}${aCrd} ↔ ${b.firmB.name}${bCrd} (1 shared node in current dataset)`,
+				);
+			}
+		}
+		lines.push('');
+	}
+
 	const tl = detail.recentTimeline || [];
 	if (tl.length) {
 		lines.push('## Recent timeline');

@@ -53,6 +53,8 @@ import type {
 	ProfileStats,
 	ProfileTimelineResult,
 	ProfileType,
+	SharedRegulatoryOfficer,
+	SoleFirmBridge,
 } from '@/lib/research/profiles/types';
 import { LOCATION_ROLES } from '@/lib/research/profiles/types';
 import { notifyJobComplete } from '@/lib/pwa/serviceWorker';
@@ -2340,11 +2342,79 @@ function FamilyRelativesTree({
 	);
 }
 
+function soleBridgeCrdBit(crd: string | null | undefined): string {
+	const v = String(crd || '').trim();
+	return v ? ` (CRD #${v})` : '';
+}
+
+/** Plaintext Single-Node Bridges / Sole Firm Bridge for clipboard dossier copies. */
+function formatSoleBridgeAscii(
+	bridges: SoleFirmBridge[],
+	focus: 'firm' | 'person',
+	focusFirmId?: string,
+): string {
+	if (!bridges.length) return '';
+	const n = bridges.length;
+	const lines: string[] = [
+		focus === 'firm' ? `Single-Node Bridges (${n} rep${n === 1 ? '' : 's'})` : 'Sole Firm Bridge',
+	];
+	if (focus === 'person') {
+		bridges.forEach((b, i) => {
+			const last = i === bridges.length - 1;
+			const branch = last ? '└── ' : '├── ';
+			lines.push(
+				`${branch}[SOLE BRIDGE] ${b.person.name}${soleBridgeCrdBit(b.person.crd)} · Sole bridge connecting ${b.firmA.name} ↔ ${b.firmB.name} (1 shared node in current dataset)`,
+			);
+			const sub = last ? '    ' : '│   ';
+			lines.push(`${sub}├── ⇄ ${b.firmA.name}${soleBridgeCrdBit(b.firmA.crd)}`);
+			lines.push(`${sub}└── ⇄ ${b.firmB.name}${soleBridgeCrdBit(b.firmB.crd)}`);
+		});
+		return lines.join('\n');
+	}
+	bridges.forEach((b, i) => {
+		const last = i === bridges.length - 1;
+		const branch = last ? '└── ' : '├── ';
+		const other =
+			focusFirmId && b.firmA.id === focusFirmId ? b.firmB
+			: focusFirmId && b.firmB.id === focusFirmId ? b.firmA
+			: b.firmB;
+		lines.push(
+			`${branch}[SOLE BRIDGE] ${b.person.name}${soleBridgeCrdBit(b.person.crd)} · Sole bridge connecting to ${other.name}${soleBridgeCrdBit(other.crd)} (1 shared node in current dataset)`,
+		);
+		const sub = last ? '    ' : '│   ';
+		lines.push(`${sub}└── ⇄ ${other.name}${soleBridgeCrdBit(other.crd)}`);
+	});
+	return lines.join('\n');
+}
+
+function sharedOfficerCrdBit(crd: string | null | undefined): string {
+	const v = String(crd || '').trim();
+	return v ? ` (CRD #${v})` : '';
+}
+
+/** Append Shared Regulatory Officers overlay to Ownership / Group ASCII. */
+function formatSharedRegulatoryOverlayAscii(officers: SharedRegulatoryOfficer[], asOnlyBranch: boolean): string {
+	if (!officers.length) return '';
+	const lines: string[] = [];
+	const overlayBranch = asOnlyBranch ? '└── ' : '├── ';
+	lines.push(`${overlayBranch}Shared Regulatory & Compliance Officers · Service overlay (Non-equity)`);
+	officers.forEach((o, i) => {
+		const last = i === officers.length - 1;
+		const branch = last ? '└── ' : '├── ';
+		const hub = `[Shared Hub: ${o.sharedFirmDegree} Active firms in current dataset]`;
+		lines.push(
+			`    ${branch}[${o.roleSummary}] ${o.person.name}${sharedOfficerCrdBit(o.person.crd)} · ${o.roleSummary} · 0% Equity ${hub}`,
+		);
+	});
+	return lines.join('\n');
+}
+
 /** Plaintext Ownership / Group tree for clipboard dossier copies. */
-function formatOwnershipGroupAscii(group: FirmOwnershipGroup): string {
+function formatOwnershipGroupAscii(group: FirmOwnershipGroup, sharedOfficers: SharedRegulatoryOfficer[] = []): string {
 	const lines: string[] = ['Ownership / Group'];
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
 	lines.push(`${group.root.name}${rootYears ? ` (${rootYears})` : ''}`);
+	const officersFollow = sharedOfficers.length > 0;
 
 	const walk = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean) => {
 		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
@@ -2365,12 +2435,23 @@ function formatOwnershipGroupAscii(group: FirmOwnershipGroup): string {
 	const useSegments = segmentBuckets.length > 1;
 
 	if (useSegments) {
-		for (const bucket of segmentBuckets) {
+		segmentBuckets.forEach((bucket, bi) => {
 			lines.push(bucket.label);
-			bucket.peers.forEach((peer, i) => walk(peer, [], i === bucket.peers.length - 1));
-		}
+			const lastBucket = bi === segmentBuckets.length - 1;
+			bucket.peers.forEach((peer, i) => {
+				const last = i === bucket.peers.length - 1 && !(officersFollow && lastBucket);
+				walk(peer, [], last);
+			});
+		});
 	} else {
-		subsidiaries.forEach((peer, i) => walk(peer, [], i === subsidiaries.length - 1));
+		subsidiaries.forEach((peer, i) => {
+			const last = i === subsidiaries.length - 1 && !officersFollow;
+			walk(peer, [], last);
+		});
+	}
+
+	if (sharedOfficers.length) {
+		lines.push(formatSharedRegulatoryOverlayAscii(sharedOfficers, true));
 	}
 	return lines.join('\n');
 }
@@ -2514,9 +2595,11 @@ function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): st
 		.filter((x): x is FamilyRelativePeer => x !== null)
 		.filter((peer, i, arr) => arr.findIndex((x) => x.id === peer.id) === i);
 
-	const ownershipGroup = hasOwnershipRelations(detail.ownershipGroup) ? detail.ownershipGroup : null;
+	const sharedOfficers = detail.sharedRegulatoryOfficers || [];
+	const ownershipGroup =
+		hasOwnershipRelations(detail.ownershipGroup) || sharedOfficers.length > 0 ? detail.ownershipGroup : null;
 	if (ownershipGroup) {
-		blocks.push('', formatOwnershipGroupAscii(ownershipGroup));
+		blocks.push('', formatOwnershipGroupAscii(ownershipGroup, sharedOfficers));
 	} else if (familyPeers.length > 0) {
 		blocks.push(
 			'',
@@ -2527,6 +2610,12 @@ function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): st
 				endDate: p.endDate,
 			}),
 		);
+	}
+
+	const bridges = detail.soleFirmBridges || [];
+	if (bridges.length > 0) {
+		const focus = p.profileType === 'firm' ? 'firm' : 'person';
+		blocks.push('', formatSoleBridgeAscii(bridges, focus, focus === 'firm' ? p.id : undefined));
 	}
 
 	return blocks.join('\n').trim() + '\n';
@@ -2547,11 +2636,14 @@ function FirmOwnershipTree({
 	group,
 	onJump,
 	currentInactive = false,
+	sharedRegulatoryOfficers = [],
 }: {
 	group: FirmOwnershipGroup;
 	onJump: (id: string) => void;
 	/** Focused profile is FINRA/SEC inactive / NotInScope / ended — yellow you-are-here (not accent orange). */
 	currentInactive?: boolean;
+	/** Non-equity FINOP/CCO hubs injected under the focused firm (never owned_by). */
+	sharedRegulatoryOfficers?: SharedRegulatoryOfficer[];
 }): ReactNode {
 	const currentRef = useRef<HTMLSpanElement | null>(null);
 	const subsidiaries = [...group.subsidiaries].sort(compareOwnershipPeers);
@@ -2560,6 +2652,7 @@ function FirmOwnershipTree({
 		peers: subsidiaries.filter((p) => ownershipSegmentOf(p) === label),
 	})).filter((b) => b.peers.length > 0);
 	const useSegments = segmentBuckets.length > 1;
+	const officers = sharedRegulatoryOfficers || [];
 
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
 	const rootIsCurrent = group.root.id === group.currentProfileId;
@@ -2574,13 +2667,56 @@ function FirmOwnershipTree({
 		return () => window.clearTimeout(timer);
 	}, [group.currentProfileId, group.root.id, rootIsCurrent]);
 
+	const renderSharedOfficers = (guides: boolean[], isLastBranch: boolean): ReactNode => {
+		if (!officers.length) return null;
+		const branch = isLastBranch ? '└── ' : '├── ';
+		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
+		const childGuides = [...guides, !isLastBranch];
+		return (
+			<div key='shared-regulatory-officers' className='p-tree-box__service-overlay'>
+				<div className='p-tree-box__row p-tree-box__row--own'>
+					<span className='p-tree-box__guide p-tree-box__guide--own'>{prefix}</span>
+					<span className='p-tree-box__node--own p-tree-box__service-label'>
+						Shared Regulatory & Compliance Officers · Service overlay (Non-equity)
+					</span>
+				</div>
+				{officers.map((o, ii) => {
+					const last = ii === officers.length - 1;
+					const ob = last ? '└── ' : '├── ';
+					const op = childGuides.map((g) => (g ? '│   ' : '    ')).join('') + ob;
+					const hub = `[Shared Hub: ${o.sharedFirmDegree} Active firms]`;
+					return (
+						<div key={o.person.id} className='p-tree-box__row p-tree-box__row--own'>
+							<span className='p-tree-box__guide p-tree-box__guide--own'>{op}</span>
+							<span className='p-tree-box__node--own'>
+								<span className='p-service-badge'>{o.roleSummary}</span>{' '}
+								<button
+									type='button'
+									onClick={() => onJump(o.person.id)}
+									className={PROFILE_PEER_JUMP_LINK_CLASS}
+									title={`${o.roleSummary} · 0% Equity · ${hub}`}>
+									{o.person.name}
+									{sharedOfficerCrdBit(o.person.crd)}
+								</button>
+								<span className='p-tree-box__own-role'> · {o.roleSummary} · 0% Equity {hub}</span>
+							</span>
+						</div>
+					);
+				})}
+			</div>
+		);
+	};
+
 	const renderNode = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean): ReactNode => {
 		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
 		const isCurrent = peer.id === group.currentProfileId;
 		const inactive = peerIsInactive(peer) || ownershipPeerIsFormer(peer) || (isCurrent && currentInactive);
 		const kids = [...(peer.children || [])].sort(compareOwnershipPeers);
-		const branch = isLast ? '└── ' : '├── ';
-		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
+		const injectOfficers = isCurrent && officers.length > 0;
+		// When this is the last equity sibling but officers follow, use ├── for the firm row.
+		const firmIsLast = isLast && !injectOfficers;
+		const firmBranch = firmIsLast ? '└── ' : '├── ';
+		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + firmBranch;
 		return (
 			<div key={peer.id}>
 				<div className={`p-tree-box__row p-tree-box__row--own ${inactive && !isCurrent ? 'p-tree-box__row--own-inactive' : ''}`.trim()}>
@@ -2612,12 +2748,22 @@ function FirmOwnershipTree({
 						:	null}
 					</span>
 				</div>
-				{kids.map((child, ii) => renderNode(child, [...guides, !isLast], ii === kids.length - 1))}
+				{kids.map((child, ii) => {
+					const childLast = ii === kids.length - 1 && !injectOfficers;
+					return renderNode(child, [...guides, !firmIsLast], childLast);
+				})}
+				{injectOfficers ? renderSharedOfficers([...guides, !firmIsLast], true) : null}
 			</div>
 		);
 	};
 
-	const renderFlat = (peers: FirmOwnershipGroupNode[]) => peers.map((peer, ii) => renderNode(peer, [], ii === peers.length - 1));
+	const showRootOfficers = rootIsCurrent && officers.length > 0;
+
+	const renderFlat = (peers: FirmOwnershipGroupNode[], officersFollow: boolean) =>
+		peers.map((peer, ii) => {
+			const lastEquity = ii === peers.length - 1 && !officersFollow;
+			return renderNode(peer, [], lastEquity);
+		});
 
 	return (
 		<div className='p-tree-box p-tree-box--ownership'>
@@ -2636,15 +2782,121 @@ function FirmOwnershipTree({
 				:	null}
 			</div>
 			{useSegments ?
-				segmentBuckets.map((bucket, bi) => (
-					<div
-						key={bucket.label}
-						className={bi === 0 ? 'p-tree-box__segment p-tree-box__segment--first' : 'p-tree-box__segment'}>
-						<div className='p-tree-box__segment-title'>{bucket.label}</div>
-						{renderFlat(bucket.peers)}
+				segmentBuckets.map((bucket, bi) => {
+					const lastBucket = bi === segmentBuckets.length - 1;
+					return (
+						<div
+							key={bucket.label}
+							className={bi === 0 ? 'p-tree-box__segment p-tree-box__segment--first' : 'p-tree-box__segment'}>
+							<div className='p-tree-box__segment-title'>{bucket.label}</div>
+							{renderFlat(bucket.peers, showRootOfficers && lastBucket)}
+						</div>
+					);
+				})
+			:	renderFlat(subsidiaries, showRootOfficers)}
+			{/* When focused firm is the ownership root, append service overlay after equity kids. */}
+			{showRootOfficers ? renderSharedOfficers([], true) : null}
+		</div>
+	);
+}
+
+/** Derived sole-firm bridges — sibling to Ownership / Group, never merged into owned_by. */
+function SoleFirmBridgesPanel({
+	bridges,
+	focus,
+	focusFirmId,
+	onJump,
+}: {
+	bridges: SoleFirmBridge[];
+	focus: 'firm' | 'person';
+	focusFirmId?: string;
+	onJump: (id: string) => void;
+}): ReactNode {
+	if (!bridges.length) return null;
+	const n = bridges.length;
+	const title =
+		focus === 'firm' ? `Single-Node Bridges (${n} rep${n === 1 ? '' : 's'})` : 'Sole Firm Bridge';
+
+	return (
+		<div className='p-tree-box p-tree-box--bridge'>
+			<div className='p-tree-box__head'>
+				<span className='p-bridge-badge'>SOLE BRIDGE</span>
+				<span className='p-tree-box__bridge-title'>{title}</span>
+			</div>
+			<p className='p-tree-box__bridge-note'>1 shared node in current dataset · not ownership</p>
+			{bridges.map((b, i) => {
+				const last = i === bridges.length - 1;
+				const branch = last ? '└── ' : '├── ';
+				const sub = last ? '    ' : '│   ';
+				if (focus === 'person') {
+					return (
+						<div key={b.bridgePairKey} className='p-tree-box__bridge-block'>
+							<div className='p-tree-box__row'>
+								<span className='p-tree-box__guide'>{branch}</span>
+								<span className='p-tree-box__bridge-line'>
+									<span className='p-bridge-badge p-bridge-badge--inline'>SOLE BRIDGE</span>
+									{' '}
+									{b.person.name}
+									{soleBridgeCrdBit(b.person.crd)}
+									{' · '}
+									<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.firmA.id)}>
+										{b.firmA.name}
+									</button>
+									{' ↔ '}
+									<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.firmB.id)}>
+										{b.firmB.name}
+									</button>
+								</span>
+							</div>
+							<div className='p-tree-box__row'>
+								<span className='p-tree-box__guide'>{sub}├── ⇄ </span>
+								<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.firmA.id)}>
+									{b.firmA.name}
+									{soleBridgeCrdBit(b.firmA.crd)}
+								</button>
+							</div>
+							<div className='p-tree-box__row'>
+								<span className='p-tree-box__guide'>{sub}└── ⇄ </span>
+								<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.firmB.id)}>
+									{b.firmB.name}
+									{soleBridgeCrdBit(b.firmB.crd)}
+								</button>
+							</div>
+						</div>
+					);
+				}
+				const other =
+					focusFirmId && b.firmA.id === focusFirmId ? b.firmB
+					: focusFirmId && b.firmB.id === focusFirmId ? b.firmA
+					: b.firmB;
+				return (
+					<div key={`${b.bridgePairKey}|${b.person.id}`} className='p-tree-box__bridge-block'>
+						<div className='p-tree-box__row'>
+							<span className='p-tree-box__guide'>{branch}</span>
+							<span className='p-tree-box__bridge-line'>
+								<span className='p-bridge-badge p-bridge-badge--inline'>SOLE BRIDGE</span>
+								{' '}
+								<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.person.id)}>
+									{b.person.name}
+									{soleBridgeCrdBit(b.person.crd)}
+								</button>
+								{' · ↔ '}
+								<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(other.id)}>
+									{other.name}
+									{soleBridgeCrdBit(other.crd)}
+								</button>
+							</span>
+						</div>
+						<div className='p-tree-box__row'>
+							<span className='p-tree-box__guide'>{sub}└── ⇄ </span>
+							<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(other.id)}>
+								{other.name}
+								{soleBridgeCrdBit(other.crd)}
+							</button>
+						</div>
 					</div>
-				))
-			:	renderFlat(subsidiaries)}
+				);
+			})}
 		</div>
 	);
 }
@@ -2732,6 +2984,8 @@ function enrichedDetailCardClass(key: string): string {
 			return 'p-detail-card--rose';
 		case 'ownershipHierarchy':
 			return 'p-detail-card--sky';
+		case 'soleFirmBridges':
+			return 'p-detail-card--bridge';
 		case 'companyType':
 		case 'industry':
 		case 'products':
@@ -11752,8 +12006,13 @@ export default function ProfilesClient({
 														})
 														.filter((x): x is FamilyRelativePeer => x !== null)
 														.filter((peer, i, arr) => arr.findIndex((p) => p.id === peer.id) === i);
-													// Ownership / Group ASCII: parent root + subsidiaries only (hide solo-root shells).
-													const ownershipGroup = hasOwnershipRelations(detail.ownershipGroup) ? detail.ownershipGroup : null;
+													// Ownership / Group: parent root + subsidiaries; also show solo shell when shared regulatory overlay exists.
+													const sharedRegulatoryOfficers = detail.sharedRegulatoryOfficers || [];
+													const ownershipGroup =
+														hasOwnershipRelations(detail.ownershipGroup) || sharedRegulatoryOfficers.length > 0 ?
+															detail.ownershipGroup
+														:	null;
+													const soleFirmBridges = detail.soleFirmBridges || [];
 													const occupationOrgPeers = detail.links
 														.map((l) => {
 															if (!OCCUPATION_LINK_RELATIONS.has(l.relationType)) return null;
@@ -11781,15 +12040,30 @@ export default function ProfilesClient({
 													);
 													// identifyingKeywords / citizenship / netWorth / familyAndRelatives stay in metadata
 													// FINRA/SEC/Wikipedia deep links live in the Sources & Identifiers card below.
-													if (!generalRows.length && !militaryRows.length && !highlightRow && !titleOccupationRow && !familyPeers.length && !ownershipGroup) {
+													if (
+														!generalRows.length &&
+														!militaryRows.length &&
+														!highlightRow &&
+														!titleOccupationRow &&
+														!familyPeers.length &&
+														!ownershipGroup &&
+														!soleFirmBridges.length
+													) {
 														return null;
 													}
 													return (
 														<div className='p-enriched-stack'>
-															{generalRows.length > 0 || highlightRow || titleOccupationRow || familyPeers.length > 0 || ownershipGroup ?
+															{generalRows.length > 0 ||
+															highlightRow ||
+															titleOccupationRow ||
+															familyPeers.length > 0 ||
+															ownershipGroup ||
+															soleFirmBridges.length ?
 																(() => {
 																	const compactRows = generalRows.filter((r) => !isFullWidthDetailCard(r.key, r.text));
 																	const wideRows = generalRows.filter((r) => isFullWidthDetailCard(r.key, r.text));
+																	const bridgeFocus =
+																		detail.profile.profileType === 'firm' ? 'firm' : 'person';
 																	return (
 																		<div className='p-enriched-grid'>
 																			{titleOccupationRow ?
@@ -11850,6 +12124,22 @@ export default function ProfilesClient({
 																						group={ownershipGroup}
 																						onJump={jumpToProfile}
 																						currentInactive={!isCurrentPersonOrFirm(detail.profile, detail.identifiers)}
+																						sharedRegulatoryOfficers={sharedRegulatoryOfficers}
+																					/>
+																				</div>
+																			:	null}
+																			{soleFirmBridges.length > 0 ?
+																				<div className={`p-enriched-card p-enriched-card--full p-enriched-card--bridge ${enrichedDetailCardClass('soleFirmBridges')}`}>
+																					<div className='p-enriched-card__label'>
+																						{bridgeFocus === 'firm' ?
+																							`Single-Node Bridges (${soleFirmBridges.length})`
+																						:	'Sole Firm Bridge'}
+																					</div>
+																					<SoleFirmBridgesPanel
+																						bridges={soleFirmBridges}
+																						focus={bridgeFocus}
+																						focusFirmId={bridgeFocus === 'firm' ? detail.profile.id : undefined}
+																						onJump={jumpToProfile}
 																					/>
 																				</div>
 																			:	null}

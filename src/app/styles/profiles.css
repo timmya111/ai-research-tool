@@ -956,6 +956,89 @@
 	border-color: rgba(14, 165, 233, 0.2);
 }
 
+/* Sole Firm Bridge / Single-Node Bridges (derived; distinct from inactive yellow) */
+.p-enriched-card--bridge,
+.p-enriched-card--bridge *,
+.p-tree-box--bridge,
+.p-tree-box--bridge * {
+	font-family: 'Proggy Vector', ui-monospace, monospace;
+	letter-spacing: 0em;
+}
+
+.p-tree-box--bridge {
+	border-color: rgba(168, 85, 247, 0.35);
+	background-color: rgba(168, 85, 247, 0.06);
+}
+
+.p-bridge-badge {
+	display: inline-flex;
+	align-items: center;
+	border-radius: 999px;
+	border: 1px solid rgba(168, 85, 247, 0.55);
+	background-color: rgba(168, 85, 247, 0.18);
+	padding: 0.05rem 0.4rem;
+	font-size: var(--text-2xs);
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	color: #e9d5ff;
+	white-space: nowrap;
+}
+
+.p-bridge-badge--inline {
+	margin-right: 0.15rem;
+	vertical-align: baseline;
+}
+
+.p-tree-box__bridge-title {
+	font-size: var(--text-xs);
+	color: rgba(233, 213, 255, 0.95);
+}
+
+.p-tree-box__bridge-note {
+	margin: 0 0 0.35rem;
+	font-size: var(--text-2xs);
+	opacity: 0.7;
+	color: rgba(216, 180, 254, 0.9);
+}
+
+.p-tree-box__bridge-block + .p-tree-box__bridge-block {
+	margin-top: 0.25rem;
+}
+
+.p-tree-box__bridge-line {
+	min-width: 0;
+	overflow-wrap: break-word;
+}
+
+.p-detail-card--bridge {
+	border-color: rgba(168, 85, 247, 0.35);
+	background-color: rgba(168, 85, 247, 0.08);
+}
+
+/* Shared Regulatory Officers (non-equity service overlay inside Ownership / Group) */
+.p-tree-box__service-overlay {
+	margin-top: 0.15rem;
+}
+
+.p-tree-box__service-label {
+	color: rgba(165, 243, 252, 0.95);
+	font-style: italic;
+}
+
+.p-service-badge {
+	display: inline-flex;
+	align-items: center;
+	border-radius: 999px;
+	border: 1px solid rgba(34, 211, 238, 0.55);
+	background-color: rgba(34, 211, 238, 0.14);
+	padding: 0.05rem 0.4rem;
+	font-size: var(--text-2xs);
+	font-weight: 600;
+	letter-spacing: 0.03em;
+	color: #a5f3fc;
+	white-space: nowrap;
+}
+
 .p-tree-box__head {
 	margin-bottom: 0.125rem;
 	display: flex;
@@ -1413,20 +1496,6 @@
 
 .overview-summary-panel__maps-link:hover {
 	color: var(--tone-sky-fg);
-}
-
-.overview-summary-panel__loc-with-map {
-	display: inline;
-}
-.overview-summary-panel__loc-text {
-	display: inline;
-}
-.overview-summary-panel__maps-link--separate {
-	display: inline-flex;
-	align-items: center;
-	margin-left: 0.35rem;
-	white-space: nowrap;
-	vertical-align: baseline;
 }
 
 .overview-summary-panel__maps-pill {

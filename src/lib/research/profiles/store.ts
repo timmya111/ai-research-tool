@@ -19,6 +19,8 @@ import {
 } from '@/lib/research/profiles/edgeWeights';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
+import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
+import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
 import {
 	detectFirmActiveFinraScope,
 	detectFirmActiveTicker,
@@ -86,6 +88,8 @@ import {
 	type FirmOwnershipGroup,
 	type FirmOwnershipGroupNode,
 	type ProfileDetail,
+	type SharedRegulatoryOfficer,
+	type SoleFirmBridge,
 	type ProfileIdentifier,
 	type ProfileLink,
 	type ProfileLocation,
@@ -4015,6 +4019,12 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		.slice(0, 2);
 
 	const ownershipGroup = buildOwnershipGroup(profile, dedupedLinks, db);
+	const soleFirmBridges: SoleFirmBridge[] =
+		profile.profileType === 'person' || profile.profileType === 'firm' ?
+			listSoleBridgesForProfile(profile.id, profile.profileType, undefined, db)
+		:	[];
+	const sharedRegulatoryOfficers: SharedRegulatoryOfficer[] =
+		profile.profileType === 'firm' ? listSharedRegulatoryOfficersForFirm(profile.id, undefined, db) : [];
 
 	return {
 		profile,
@@ -4027,6 +4037,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		employmentHistory,
 		categoryTags,
 		ownershipGroup,
+		soleFirmBridges,
+		sharedRegulatoryOfficers,
 		counts: {
 			aliases: aliases.length,
 			identifiers: identifiers.length,
@@ -4035,6 +4047,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			timelineEntries: timelineTotal,
 			alignments: alignTotal,
 			employmentHistory: employmentHistory.length,
+			soleFirmBridges: soleFirmBridges.length,
+			sharedRegulatoryOfficers: sharedRegulatoryOfficers.length,
 		},
 	};
 }
