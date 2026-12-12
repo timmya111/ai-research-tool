@@ -205,9 +205,19 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	/** Whole-GB host total (marketing-friendly: 15.9+6 → 22). */
 	const hostGb = snap.totalVramGb != null ? Math.round(snap.totalVramGb) : null;
 	const usedGb = snap.usedVramGb != null ? Number(snap.usedVramGb.toFixed(1)) : null;
+	// Sync & Align is SQLite/CPU — VRAM stays flat. Don't show a stuck used/total
+	// meter next to that work; keep used/total when a model or GPU worker is busy.
+	const gpuWork =
+		snap.loadedModels.length > 0 ||
+		snap.workers.some((w) => w.alive) ||
+		snap.inAppTasks.some((t) => t.kind !== 'profiles_sync');
 	const hostVram =
 		hostGb != null ?
-			snap.gpus.length > 1 ?
+			!gpuWork && hasWork ?
+				snap.gpus.length > 1 ?
+					`${hostGb}GB host · VRAM idle (${snap.gpus.length} GPUs)`
+				:	`${hostGb}GB host · VRAM idle`
+			: snap.gpus.length > 1 ?
 				usedGb != null ? `${usedGb}/${hostGb}GB host (${snap.gpus.length} GPUs)`
 				:	`${hostGb}GB host (${snap.gpus.length} GPUs)`
 			: usedGb != null ? `${usedGb}/${hostGb}GB host`
@@ -215,12 +225,16 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		:	null;
 	const hostVramTitle =
 		snap.gpus.length > 0 ?
-			snap.gpus
-				.map((g) => {
+			[
+				!gpuWork && hasWork ? 'Sync & Align uses CPU/SQLite — GPU VRAM does not climb' : null,
+				...snap.gpus.map((g) => {
 					const total = g.totalVramGb != null ? `${g.totalVramGb}GB` : '?';
-					const used = g.usedVramGb != null ? `${g.usedVramGb}GB used` : g.queryOk ? 'idle' : 'query failed';
+					const used =
+						g.usedVramGb != null ? `${g.usedVramGb}GB used` : g.queryOk ? 'idle' : 'query failed';
 					return `${g.name}: ${total} (${used})`;
-				})
+				}),
+			]
+				.filter(Boolean)
 				.join(' · ')
 		:	undefined;
 
@@ -234,13 +248,16 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		const extra = snap.loadedModels.length > 1 ? ` +${snap.loadedModels.length - 1}` : '';
 		// "Resident" when weights sit in VRAM; "Idle" only when the runner is empty.
 		// Do not pair Idle/Resident with "live" — that word reads as runner activity.
-		// Age only appears when the poll is stale (freeze detector).
+		// Age only appears when the poll is stale (freeze detector); hide Idle/Resident
+		// while showing Ns so the strip is not "Idle · 21s".
 		const stateBit = primary ? 'Resident' : 'Idle';
 		const ageSec =
 			appliedAt != null ? Math.max(0, Math.floor((nowTick - appliedAt) / 1000)) : null;
 		// Poll interval is ~2.5s — only surface age when clearly stale (freeze).
 		const ageBit = ageSec != null && ageSec >= 8 ? `${ageSec}s` : null;
-		const readyText = clean([modelBit + extra, hostVram, stateBit, ageBit].filter(Boolean).join(' · '));
+		const readyText = clean(
+			[modelBit + extra, hostVram, ageBit ? null : stateBit, ageBit].filter(Boolean).join(' · '),
+		);
 		return (
 			<Shell tone='emerald' className={className}>
 				<span className='ollama-status-bar__dot ollama-status-bar__dot--emerald' />

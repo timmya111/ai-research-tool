@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseTwdbDigest } from './twdbDigestParser';
-import { runAlignmentPass, type AlignmentPassReport } from '@/lib/research/profiles/align';
+import {
+	ALIGNMENT_PHASE_COUNT,
+	runAlignmentPass,
+	type AlignmentPassReport,
+} from '@/lib/research/profiles/align';
 import { withProfilesTransaction } from '@/lib/research/profiles/db';
 import {
 	classifyOrgType,
@@ -2093,10 +2097,38 @@ function backfillCountySubjectAnchor(tx: DatabaseSync): BackfillCorpusStats {
 	return { corpus: 'county-land-records-anchor', profiles: 1, links: 0, timelineEntries: 0 };
 }
 
+export type SyncProgressInfo = {
+	step: string;
+	stepNumber: number;
+	totalSteps: number;
+};
+
 export type RunBackfillOptions = {
 	runAlignment?: boolean;
 	includeKnowledgeCrossMatch?: boolean;
+	/** Optional status-strip / CLI progress hook. */
+	onProgress?: (info: SyncProgressInfo) => void | Promise<void>;
+	/**
+	 * Yield to the event loop between corpora so Next can serve `/api/ollama/activity`
+	 * while Sync & Align runs on the same Node process.
+	 */
+	cooperative?: boolean;
 };
+
+const BACKFILL_CORPUS_STEPS = 15;
+
+async function emitBackfillProgress(
+	opts: RunBackfillOptions,
+	info: SyncProgressInfo,
+): Promise<void> {
+	const result = opts.onProgress?.(info);
+	if (result && typeof (result as Promise<void>).then === 'function') {
+		await result;
+	}
+	if (opts.cooperative || opts.onProgress) {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+}
 
 /**
  * Upgrade/migrate legacy org profile types in-place (`university` → `education`,
@@ -2311,24 +2343,39 @@ function deduplicateProfiles(tx: DatabaseSync): BackfillCorpusStats {
 /**
  * Run idempotent backfill across all structured `.data/*` corpora and optionally
  * execute the cross-source alignment pass.
+ *
+ * Async so Sync & Align can yield between corpora and refresh the status strip.
  */
-export function runProfilesBackfill(opts: RunBackfillOptions = {}): BackfillReport {
+export async function runProfilesBackfill(opts: RunBackfillOptions = {}): Promise<BackfillReport> {
 	const t0 = Date.now();
 	const dataRoot = getDataRootDir();
 	const stats: BackfillCorpusStats[] = [];
+	const runAlignment = opts.runAlignment !== false;
+	const totalSteps = BACKFILL_CORPUS_STEPS + (runAlignment ? ALIGNMENT_PHASE_COUNT : 0);
+	let stepNumber = 0;
 
-	const runStep = (fn: (tx: DatabaseSync) => BackfillCorpusStats) => {
+	const runStep = async (label: string, fn: (tx: DatabaseSync) => BackfillCorpusStats) => {
+		stepNumber += 1;
+		await emitBackfillProgress(opts, {
+			step: label,
+			stepNumber,
+			totalSteps,
+		});
 		const res = withProfilesTransaction(fn);
 		stats.push(res);
 	};
 
-	runStep((tx) => reclassifyExistingOrgProfiles(tx));
-	runStep((tx) => backfillEntityDossiers(dataRoot, tx));
-	runStep((tx) => backfillFinraRosters(dataRoot, tx));
-	runStep((tx) => backfillAuthorityTimelines(dataRoot, tx));
-	runStep((tx) => backfillCovidTimeline(dataRoot, 'cdc-covid-timeline', 'civilian_health', tx));
-	runStep((tx) => backfillCovidTimeline(dataRoot, 'dod-covid-timeline', 'defense_dod', tx));
-	runStep((tx) =>
+	await runStep('Reclassify org profile types', (tx) => reclassifyExistingOrgProfiles(tx));
+	await runStep('Entity dossiers', (tx) => backfillEntityDossiers(dataRoot, tx));
+	await runStep('FINRA rosters', (tx) => backfillFinraRosters(dataRoot, tx));
+	await runStep('Authority timelines', (tx) => backfillAuthorityTimelines(dataRoot, tx));
+	await runStep('CDC COVID timeline', (tx) =>
+		backfillCovidTimeline(dataRoot, 'cdc-covid-timeline', 'civilian_health', tx),
+	);
+	await runStep('DoD COVID timeline', (tx) =>
+		backfillCovidTimeline(dataRoot, 'dod-covid-timeline', 'defense_dod', tx),
+	);
+	await runStep('Physics Congress speakers', (tx) =>
 		backfillSpeakerConference(
 			dataRoot,
 			'physics-congress',
@@ -2338,7 +2385,7 @@ export function runProfilesBackfill(opts: RunBackfillOptions = {}): BackfillRepo
 			tx,
 		),
 	);
-	runStep((tx) =>
+	await runStep('Petersburg Quantum Weeks speakers', (tx) =>
 		backfillSpeakerConference(
 			dataRoot,
 			'pqw-itmo',
@@ -2348,18 +2395,30 @@ export function runProfilesBackfill(opts: RunBackfillOptions = {}): BackfillRepo
 			tx,
 		),
 	);
-	runStep((tx) => backfillWefAmnc(dataRoot, tx));
-	runStep((tx) => backfillDomainCorpora(dataRoot, tx));
-	runStep((tx) => backfillGeophysicalEvents(dataRoot, tx));
-	runStep((tx) => backfillIwmConflictTimeline(dataRoot, tx));
-	runStep((tx) => backfillRegionalHistory(dataRoot, tx));
-	runStep((tx) => backfillCountySubjectAnchor(tx));
-	runStep((tx) => deduplicateProfiles(tx));
+	await runStep('WEF AMNC rosters', (tx) => backfillWefAmnc(dataRoot, tx));
+	await runStep('Domain corpora', (tx) => backfillDomainCorpora(dataRoot, tx));
+	await runStep('Geophysical events', (tx) => backfillGeophysicalEvents(dataRoot, tx));
+	await runStep('IWM conflict timeline', (tx) => backfillIwmConflictTimeline(dataRoot, tx));
+	await runStep('Regional history', (tx) => backfillRegionalHistory(dataRoot, tx));
+	await runStep('County subject anchors', (tx) => backfillCountySubjectAnchor(tx));
+	await runStep('Deduplicate profiles', (tx) => deduplicateProfiles(tx));
 
 	const alignment =
-		opts.runAlignment !== false
-			? runAlignmentPass({ includeKnowledgeCrossMatch: opts.includeKnowledgeCrossMatch !== false })
-			: null;
+		runAlignment ?
+			await runAlignmentPass({
+				includeKnowledgeCrossMatch: opts.includeKnowledgeCrossMatch !== false,
+				onProgress:
+					opts.onProgress ?
+						(info) =>
+							opts.onProgress!({
+								step: info.step,
+								stepNumber: BACKFILL_CORPUS_STEPS + info.stepNumber,
+								totalSteps,
+							})
+					:	undefined,
+				cooperative: opts.cooperative || Boolean(opts.onProgress),
+			})
+		:	null;
 
 	return {
 		corpora: stats,

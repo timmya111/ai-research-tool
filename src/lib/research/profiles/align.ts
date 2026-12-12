@@ -57,11 +57,44 @@ import type {
 	ProfileType,
 } from '@/lib/research/profiles/types';
 
+export type AlignmentProgressInfo = {
+	step: string;
+	stepNumber: number;
+	totalSteps: number;
+};
+
 export type RunAlignmentPassOptions = {
 	includeKnowledgeCrossMatch?: boolean;
 	geoWindowDays?: number;
 	maxCountyProfiles?: number;
+	/** Optional status-strip / CLI progress hook (phase index 1..7). */
+	onProgress?: (info: AlignmentProgressInfo) => void | Promise<void>;
+	/**
+	 * Yield to the event loop between phases (and periodically in long loops)
+	 * so Next can serve `/api/ollama/activity` during Sync & Align.
+	 */
+	cooperative?: boolean;
 };
+
+export const ALIGNMENT_PHASE_COUNT = 7;
+
+async function emitAlignmentProgress(
+	opts: RunAlignmentPassOptions,
+	step: string,
+	stepNumber: number,
+): Promise<void> {
+	const result = opts.onProgress?.({
+		step,
+		stepNumber,
+		totalSteps: ALIGNMENT_PHASE_COUNT,
+	});
+	if (result && typeof (result as Promise<void>).then === 'function') {
+		await result;
+	}
+	if (opts.cooperative || opts.onProgress) {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+}
 
 export type AlignmentPassReport = {
 	sharedIdentifier: number;
@@ -318,8 +351,12 @@ function extractDateFromFiling(title: string, text: string): string | null {
  * Scan the unified profiles store (and optionally read-only knowledge.sqlite) to
  * discover cross-source alignments, alias collisions, shared affiliations,
  * geo-temporal co-occurrences, multi-angle overlaps, and county-filing matches.
+ *
+ * Async so Sync & Align can yield between phases and refresh the status strip.
  */
-export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentPassReport {
+export async function runAlignmentPass(
+	opts: RunAlignmentPassOptions = {},
+): Promise<AlignmentPassReport> {
 	const t0 = Date.now();
 	const includeKnowledge = opts.includeKnowledgeCrossMatch !== false;
 	const geoWindowDays = Math.max(1, Math.min(90, Number(opts.geoWindowDays ?? 14)));
@@ -351,6 +388,8 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 	const actorTypeSql = EDGE_WEIGHT_PROFILE_TYPES.map((t) => `'${t}'`).join(', ');
 
 	const db = getProfilesDb();
+
+	await emitAlignmentProgress(opts, 'Shared identifiers', 1);
 
 	// 1. Shared Identifiers (exact CRD / CIK / Ticker / EIN / URL across different profiles)
 	// parent_sec_cik / url are relational or locators, not same-entity identity keys
@@ -473,6 +512,8 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 		majorIdHolderNames.set(key, list);
 	}
 
+	await emitAlignmentProgress(opts, 'Same-entity aliases', 2);
+
 	// 2. Same Entity Alias / Stripped Legal Name across distinct profiles
 	const aliasGroups = db
 		.prepare(
@@ -507,6 +548,8 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 			byNormKey.set(k, list);
 		}
 	}
+
+	await emitAlignmentProgress(opts, 'Cross-source mentions', 3);
 
 	// 3. Cross-Source Mentions (single canonical profile present in >= 2 distinct corpora)
 	const allProfiles = db
@@ -588,6 +631,8 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 		crdsById.set(pid, set);
 	}
 
+	await emitAlignmentProgress(opts, 'Shared affiliations', 4);
+
 	// 4. Shared Affiliations across DIFFERENT corpora
 	// Keep person↔person (shared board seats) and org↔org only.
 	// Skip firm↔person (MEMBER/PARENT holding ↔ rep fan-out).
@@ -624,6 +669,8 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 		)
 		.all() as Array<Record<string, unknown>>;
 
+	await emitAlignmentProgress(opts, 'Geo / colocation matches', 5);
+
 	// 5. Geo-Temporal Co-Occurrence (timeline entries sharing geo_key within geoWindowDays across different corpora)
 	const geoTimelineRows = db
 		.prepare(
@@ -637,6 +684,8 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
        ORDER BY te.geo_key, te.event_date ASC`,
 		)
 		.all() as Array<Record<string, unknown>>;
+
+	await emitAlignmentProgress(opts, 'Multi-angle overlaps', 6);
 
 	// 6. Multi-Angle Overlaps on historic_event / actor profiles
 	// Require ≥2 distinct source corpora (no single-source self-matches like authority-timelines
@@ -666,9 +715,15 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 		// pre-txn snapshots (allProfiles, geo rows, etc.) and must not FK-insert them.
 		const mergedAwayIds = new Set<string>();
 		const recordMerge = (leftId: string, rightId: string) => {
-			const result = mergeProfiles(leftId, rightId, tx);
-			if (result) mergedAwayIds.add(result.mergedId);
-			return result;
+			try {
+				const result = mergeProfiles(leftId, rightId, tx);
+				if (result) mergedAwayIds.add(result.mergedId);
+				return result;
+			} catch {
+				// Skip one bad auto-merge (e.g. FK after a prior absorb) so the
+				// rest of Sync & Align can finish and keep status progress moving.
+				return null;
+			}
 		};
 		const profileAlive = (id: string) => !mergedAwayIds.has(id);
 
@@ -1877,6 +1932,8 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 		}
 	});
 
+	await emitAlignmentProgress(opts, 'Knowledge / county filing cross-match', 7);
+
 	// 7. Read-only FTS5 cross-match against knowledge.sqlite (Bryan/Cherokee/Adair/Sequoyah/Dallas filings + Research Drive)
 	const kPath = getKnowledgeSqlitePath();
 	if (includeKnowledge && fs.existsSync(kPath)) {
@@ -1939,7 +1996,23 @@ export function runAlignmentPass(opts: RunAlignmentPassOptions = {}): AlignmentP
 				hits: EvaluatedHit[];
 			}> = [];
 
+			let knowledgeScanned = 0;
 			for (const cp of candidateProfiles) {
+				knowledgeScanned += 1;
+				if (
+					(opts.cooperative || opts.onProgress) &&
+					knowledgeScanned % 10 === 0
+				) {
+					const result = opts.onProgress?.({
+						step: `Knowledge cross-match (${knowledgeScanned}/${candidateProfiles.length})`,
+						stepNumber: 7,
+						totalSteps: ALIGNMENT_PHASE_COUNT,
+					});
+					if (result && typeof (result as Promise<void>).then === 'function') {
+						await result;
+					}
+					await new Promise<void>((resolve) => setImmediate(resolve));
+				}
 				const rawName = String(cp.name || '').trim();
 				const pType = String(cp.profile_type) as ProfileType;
 				const detail = getProfileDetail(String(cp.id));

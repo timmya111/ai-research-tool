@@ -563,13 +563,22 @@ export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapsho
 			});
 	}
 	const value = await snapshotInFlight;
+	// Always re-read tasks/workers after the shared probe. Comparing only counts
+	// missed step text / updatedAt changes while a single Sync & Align task runs.
 	const inAppTasks = listOllamaInAppTasks();
 	const workers = listBackgroundWorkers();
 	const activeWork = inAppTasks.length > 0 || workers.some((w) => w.alive);
+	const taskSig = (tasks: typeof inAppTasks) =>
+		tasks.map((t) => `${t.id}:${t.updatedAt}:${t.stepNumber}:${t.step}`).join('|');
+	const workerSig = (list: typeof workers) =>
+		list
+			.filter((w) => w.alive)
+			.map((w) => `${w.id}:${w.updatedAt}:${w.step}:${w.enrichedTotal}`)
+			.join('|');
 	if (
 		activeWork === value.activeWork &&
-		inAppTasks.length === value.inAppTasks.length &&
-		workers.filter((w) => w.alive).length === value.workers.filter((w) => w.alive).length
+		taskSig(inAppTasks) === taskSig(value.inAppTasks) &&
+		workerSig(workers) === workerSig(value.workers)
 	) {
 		return value;
 	}

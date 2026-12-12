@@ -104,13 +104,12 @@
 
 .summary-md__code {
 	border-radius: var(--radius-sm);
-	border: 1px solid rgba(125, 212, 252, 0.242);
+	border: 1px solid rgba(125, 211, 252, 0.55);
 	background-color: rgba(2, 6, 23, 0.8);
 	padding: 0.0625rem 0.35rem;
 	font-family: inherit;
 	font-size: inherit;
 	color: #f0f9ff;
-	display: inline-block;
 }
 
 .summary-md__pre {
@@ -986,11 +985,13 @@
 .p-tree-box__current {
 	min-width: 0;
 	overflow-wrap: break-word;
-	color: #efd212;
+	/* Active focused profile in Ownership / Group — app accent orange */
+	color: var(--app-accent);
 }
 
+/* Keep you-are-here visible for Former/merged current nodes (do not mute to zinc). */
 .p-tree-box__current--inactive {
-	color: #f4f4f5;
+	color: #eab308;
 }
 
 .p-tree-box__years {
@@ -3283,6 +3284,79 @@
 		box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.2);
 		transform: scale(1);
 	}
+}
+
+/* Per-profile research / link-creation status (dossier header; global Ollama strip stays). */
+.p-detail-head__research-status {
+	display: flex;
+	min-width: 0;
+	max-width: min(42rem, 100%);
+	flex: 1 1 14rem;
+	align-items: center;
+	gap: 0.4rem;
+	border-radius: var(--radius-md);
+	border: 1px solid rgba(56, 189, 248, 0.35);
+	background-color: rgba(14, 165, 233, 0.12);
+	padding: 0.3rem 0.55rem;
+	font-size: var(--text-xs);
+	line-height: 1.25;
+}
+.p-detail-head__research-status--sky {
+	border-color: rgba(56, 189, 248, 0.4);
+	background-color: rgba(14, 165, 233, 0.14);
+	color: #e0f2fe;
+}
+.p-detail-head__research-status--emerald {
+	border-color: rgba(16, 185, 129, 0.45);
+	background-color: rgba(16, 185, 129, 0.14);
+	color: #d1fae5;
+}
+.p-detail-head__research-status--rose {
+	border-color: rgba(244, 63, 94, 0.45);
+	background-color: rgba(244, 63, 94, 0.12);
+	color: #ffe4e6;
+}
+.p-detail-head__research-status-pulse {
+	flex-shrink: 0;
+	width: 0.45rem;
+	height: 0.45rem;
+	border-radius: 999px;
+	background-color: #38bdf8;
+	box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55);
+	animation: p-research-status-pulse 1.4s ease-out infinite;
+}
+.p-detail-head__research-status-dot {
+	flex-shrink: 0;
+	width: 0.45rem;
+	height: 0.45rem;
+	border-radius: 999px;
+	background-color: currentColor;
+	opacity: 0.85;
+}
+@keyframes p-research-status-pulse {
+	0% {
+		box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55);
+	}
+	70% {
+		box-shadow: 0 0 0 0.35rem rgba(56, 189, 248, 0);
+	}
+	100% {
+		box-shadow: 0 0 0 0 rgba(56, 189, 248, 0);
+	}
+}
+.p-detail-head__research-status-label {
+	flex-shrink: 0;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	text-transform: uppercase;
+	opacity: 0.8;
+	font-size: var(--text-2xs);
+}
+.p-detail-head__research-status-msg {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 /* ── Merge & Delete panels inside Profile Header ── */

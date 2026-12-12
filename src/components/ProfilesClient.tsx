@@ -7,6 +7,7 @@ import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerVie
 
 import AppFontPicker from '@/components/AppFontPicker';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
+import ProfileResearchStatusChip from '@/components/ProfileResearchStatusChip';
 import WikipediaFirstRunBanner from '@/components/WikipediaFirstRunBanner';
 import { applyProfileDetailFont, loadProfileDetailFontId } from '@/lib/research/appFonts';
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
@@ -230,26 +231,20 @@ type GoogleMapsLaunchOpts = {
 const GOOGLE_MAPS_LAUNCH_SPINNER_MS = 2800;
 
 /**
- * Open the installed Google Maps Chrome app (desktop entry app-id mnhk…) via local API.
- * Falls back to the documented Maps search URL in a browser popup if the API fails.
+ * Open same-origin `/maps-popup` in a named window (reusable across clicks).
+ * Direct google.com popups break reuse via Cross-Origin-Opener-Policy; the shell
+ * embeds OpenStreetMap and links out to full Google Maps.
+ * (Chrome-app `/api/maps/open` can return ok without a visible window, which made
+ * Map appear broken — prefer the in-app popup shell.)
  */
 async function openGoogleMapsApp(opts: GoogleMapsLaunchOpts): Promise<void> {
 	const query = buildGoogleMapsSearchQuery(opts);
-	const mapsUrl = buildGoogleMapsSearchUrl(opts);
-	if (!query || !mapsUrl) return;
-
-	try {
-		const res = await fetch('/api/maps/open', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ query, url: mapsUrl }),
-		});
-		const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-		if (res.ok && data?.ok) return;
-	} catch {
-		/* fall through */
-	}
-	openAppPopup(mapsUrl, 'google-maps-popup', { width: 1100, height: 800, scrollbars: true });
+	if (!query) return;
+	openAppPopup(`/maps-popup?q=${encodeURIComponent(query)}`, 'google-maps-popup', {
+		width: 1100,
+		height: 800,
+		scrollbars: true,
+	});
 }
 
 function GoogleMapsLink({ opts, href, title, className, children }: { opts: GoogleMapsLaunchOpts; href: string; title?: string; className?: string; children: ReactNode }) {
@@ -669,6 +664,67 @@ function historyEntryToProfile(entry: ViewHistoryEntry): Profile {
 		finraCrd: entry.finraCrd ?? null,
 	};
 }
+
+/** Filter local viewing-history entries (query / country); final order comes from recency merge. */
+function filterViewHistoryEntries(
+	entries: ViewHistoryEntry[],
+	queryRaw: string,
+	countryCodeRaw: string,
+): ViewHistoryEntry[] {
+	let next = entries;
+	const q = queryRaw.trim().toLowerCase();
+	if (q) {
+		next = next.filter(
+			(e) =>
+				e.name.toLowerCase().includes(q) ||
+				e.slug.toLowerCase().includes(q) ||
+				(e.alternateNames || []).some((a) => a.toLowerCase().includes(q)) ||
+				(e.primaryLocation || '').toLowerCase().includes(q),
+		);
+	}
+	if (countryCodeRaw) {
+		const cc = countryCodeRaw.toLowerCase();
+		next = next.filter((e) => (e.countryCodes || []).some((c) => c.toLowerCase() === cc));
+	}
+	return next;
+}
+
+/** Mix viewing history + API rows; sort by max(viewedAt, updatedAt) descending. */
+function mergeHistoryAndRecentByRecency(history: ViewHistoryEntry[], apiList: Profile[]): Profile[] {
+	const byId = new Map<string, { profile: Profile; sortAt: number }>();
+
+	for (const e of history) {
+		const viewedMs = Date.parse(e.viewedAt) || 0;
+		byId.set(e.id, { profile: historyEntryToProfile(e), sortAt: viewedMs });
+	}
+
+	for (const p of apiList) {
+		const updatedMs = Date.parse(p.updatedAt || '') || 0;
+		const existing = byId.get(p.id);
+		if (!existing) {
+			byId.set(p.id, { profile: p, sortAt: updatedMs });
+			continue;
+		}
+		byId.set(p.id, {
+			profile: {
+				...p,
+				finraCrd: p.finraCrd || existing.profile.finraCrd,
+				alternateNames:
+					p.alternateNames && p.alternateNames.length > 0 ? p.alternateNames : existing.profile.alternateNames || [],
+				primaryLocation: p.primaryLocation || existing.profile.primaryLocation,
+				countryCodes:
+					p.countryCodes && p.countryCodes.length > 0 ? p.countryCodes : existing.profile.countryCodes || [],
+			},
+			sortAt: Math.max(existing.sortAt, updatedMs),
+		});
+	}
+
+	return [...byId.values()]
+		.sort((a, b) => b.sortAt - a.sortAt || a.profile.name.localeCompare(b.profile.name))
+		.map((x) => x.profile);
+}
+
+
 
 const EMPLOYER_CATEGORY_TYPES: ProfileType[] = ['firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
@@ -1598,6 +1654,30 @@ const OWNERSHIP_SEGMENT_ORDER = [
 	'Strategic Technology & Sensor Arms',
 	'Capital Sponsors & Credit Facilities',
 	'Board of Managers Governance',
+	'Current Controlling Principals',
+	'Previous / Exited Controlling & Strategic Shareholders',
+	'Listed Operating Apex',
+	'Financial Services & Distressed Asset Subsidiaries',
+	'Hospitality & Rental Real Estate Subsidiaries',
+	'Minority Listed Financial Stakes',
+	'Joint Ventures & Associates',
+	'Wholly Owned Active Subsidiaries',
+	'Wholly Owned & Controlled Operating Platforms',
+	'Strategic Real Estate Joint Ventures & Co-Investment Platforms',
+	'Flagship Owned Properties (Selected)',
+	'Divested / Historical Landmark Assets',
+	'Active Joint Ventures & Multi-Tier Project SPVs',
+	'Sovereign Innovation & Financing Vehicles',
+	'Major Canadian Defense & Aerospace Primes',
+	'Foreign-Owned Canadian Defense Subsidiaries',
+	'UK & European Defense Partners',
+	'State-Backed Research & Sovereign AI Anchors',
+	'Enterprise IT & Software Conglomerates',
+	'Frontier AI & Commerce Platforms',
+	'Maple-8 Public Pension & Investment Managers',
+	'Insurance Float & Alt-Asset Conglomerates',
+	'Universal Public Healthcare Governance',
+	'Independent Canadian Sector Peers',
 	'YieldCo & Public Infrastructure',
 	'State-Owned & Public Estate Developers',
 	'Major Acquired Corporate Shells',
@@ -1611,6 +1691,7 @@ const OWNERSHIP_SEGMENT_ORDER = [
 	'Safety & Productivity',
 	'International Operating Subsidiaries',
 	'Other units',
+	'Sponsored Regional Rural Banks',
 	'Joint Ventures',
 	'Former / Divested',
 ] as const;
@@ -1632,6 +1713,81 @@ function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | nul
 	if (/Board of Managers|Sponsor-Appointed Managers|Management-Appointed Managers|Major Decisions|supermajority veto/i.test(role)) {
 		return 'Board of Managers Governance';
 	}
+	if (/Current Controlling Principals/i.test(role)) {
+		return 'Current Controlling Principals';
+	}
+	if (/Previous \/ Exited Controlling|Exited Controlling & Strategic Shareholders/i.test(role)) {
+		return 'Previous / Exited Controlling & Strategic Shareholders';
+	}
+	if (/Listed Operating Apex/i.test(role)) {
+		return 'Listed Operating Apex';
+	}
+	if (/Financial Services & Distressed Asset Subsidiaries/i.test(role)) {
+		return 'Financial Services & Distressed Asset Subsidiaries';
+	}
+	if (/Hospitality & Rental Real Estate Subsidiaries/i.test(role)) {
+		return 'Hospitality & Rental Real Estate Subsidiaries';
+	}
+	if (/Minority Listed Financial Stakes/i.test(role)) {
+		return 'Minority Listed Financial Stakes';
+	}
+	if (/Joint Ventures & Associates/i.test(role)) {
+		return 'Joint Ventures & Associates';
+	}
+	if (/Wholly Owned & Controlled Operating Platforms/i.test(role)) {
+		return 'Wholly Owned & Controlled Operating Platforms';
+	}
+	if (/Strategic Real Estate Joint Ventures & Co-Investment Platforms/i.test(role)) {
+		return 'Strategic Real Estate Joint Ventures & Co-Investment Platforms';
+	}
+	if (/Flagship Owned Properties \(Selected\)|Flagship Owned Properties/i.test(role)) {
+		return 'Flagship Owned Properties (Selected)';
+	}
+	if (/Divested \/ Historical Landmark Assets|Historical Landmark Assets/i.test(role)) {
+		return 'Divested / Historical Landmark Assets';
+	}
+	if (/Wholly Owned Active Subsidiaries/i.test(role)) {
+		return 'Wholly Owned Active Subsidiaries';
+	}
+	if (/Active Joint Ventures & Multi-Tier Project SPVs|Multi-Tier Project SPVs/i.test(role)) {
+		return 'Active Joint Ventures & Multi-Tier Project SPVs';
+	}
+	if (/Sovereign Innovation & Financing Vehicles/i.test(role)) {
+		return 'Sovereign Innovation & Financing Vehicles';
+	}
+	if (/Major Canadian Defense & Aerospace Primes/i.test(role)) {
+		return 'Major Canadian Defense & Aerospace Primes';
+	}
+	if (/Foreign-Owned Canadian Defense Subsidiaries/i.test(role)) {
+		return 'Foreign-Owned Canadian Defense Subsidiaries';
+	}
+	if (/UK & European Defense Partners/i.test(role)) {
+		return 'UK & European Defense Partners';
+	}
+	if (/State-Backed Research & Sovereign AI Anchors/i.test(role)) {
+		return 'State-Backed Research & Sovereign AI Anchors';
+	}
+	if (/Enterprise IT & Software Conglomerates/i.test(role)) {
+		return 'Enterprise IT & Software Conglomerates';
+	}
+	if (/Frontier AI & Commerce Platforms/i.test(role)) {
+		return 'Frontier AI & Commerce Platforms';
+	}
+	if (/Maple-8 Public Pension & Investment Managers/i.test(role)) {
+		return 'Maple-8 Public Pension & Investment Managers';
+	}
+	if (/Insurance Float & Alt-Asset Conglomerates/i.test(role)) {
+		return 'Insurance Float & Alt-Asset Conglomerates';
+	}
+	if (/Universal Public Healthcare Governance/i.test(role)) {
+		return 'Universal Public Healthcare Governance';
+	}
+	if (/Independent Canadian Sector Peers/i.test(role)) {
+		return 'Independent Canadian Sector Peers';
+	}
+	if (/Sponsored Regional Rural Banks|\bRRB\b|Grameena Bank/i.test(role)) {
+		return 'Sponsored Regional Rural Banks';
+	}
 	if (/\bjoint\s*ventures?\b|\bJV\b|50\/50/i.test(role)) return 'Joint Ventures';
 	if (
 		/Corporate Venture|Low-Carbon|\bCVC\b|Ventures|New Energies|Technology Ventures|bp ventures|bp pulse|Lightsource|EMTEC|Low Carbon (Solutions|Technologies)|TotalEnergies On|startup accelerator/i.test(
@@ -1643,7 +1799,7 @@ function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | nul
 	if (/YieldCo|Public Infrastructure Affiliate|clean energy infrastructure LP/i.test(role)) {
 		return 'YieldCo & Public Infrastructure';
 	}
-	if (/State-Owned|Public Estate Developer|Welsh Ministers-owned|community.?social-enterprise project SPV|utility-scale public estate|Czech (State|Ministry)|Ministry of Finance|state enterprise|PRISKO|majority state-owned|~69\.8%|controlling shareholder.*Ministry|ÖBAG|OBAG|statutory majority|Republic of Austria|provincial (utility|state)|Bundesländer|Landesholding|NÖ Holding|NO Holding|Wiener Stadtwerke|Province of (Lower Austria|Upper Austria|Tyrol|Styria)|City of Vienna|Grand Duchy|Luxembourg (State|Public Block|Municipal)|SNCI|Spuerkeess|BCEE|POST Luxembourg|inter-municipal|China Southern Power Grid|Federal Republic of Germany|Baden-Württemberg|NECKARPRI|OEW|KfW|Stadtwerke|municipal utility|Zweckverband|Free and Hanseatic City|99\.12%|state-aid nationali|French State|Agence des participations|\\bAPE\\b|Caisse des Dépôts|Caisse des Depots|\\bCDC\\b|Bpifrance|CNP Assurances|\\bCEA\\b|renationali|Florange|100% State|state-owned nuclear|Électricité de France|Electricite de France|SEPI|Spanish State|Sociedad Estatal de Participaciones|Redeia|Red Eléctrica|Red Electrica|Enagás statutory|5% (private|ownership)|golden.?share|statutory (anchor|ceiling)|20% state|Parpública|Parpublica|Portuguese State|China Three Gorges|State Grid|Sonangol|\\bOQ\\b|Mazoon|25% voting|state concession|Redes Energéticas|Energias de Portugal|HCAP|Hellenic Republic|Hellenic Corporation of Assets|HRADF|ADMIE|IPTO|DESFA|\\bPPC\\b|Public Power Corporation|Growthfund|35\\.30%|31\\.18%|Romanian (State|Ministry)|Ministry of Energy|General Secretariat|\\bSGG\\b|GEO 109|Fondul Proprietatea|70\.01%|80\.06%|82\.49%|58\.51%|58\.69%|49\.79%|ANRMPSG|\\bANRM\\b|State of Georgia|Ministry of Economy and Sustainable Development|\\bMoESD\\b|\\bGOGC\\b|\\bGSE\\b|\\bGGTC\\b|\\bESCO\\b|Engurhesi|Georgian (State|Oil and Gas)|100% State|Republic of Bulgaria|Bulgarian Ministry of Energy|\\bBEH\\b|Bulgarian Energy Holding|Kozloduy|Bulgartransgaz|\\bNEK\\b|100% State|Holding Maritsa Iztok|Royal Government of Bhutan|\\bRGoB\\b|\\bDHI\\b|Druk Holding|\\bDGPC\\b|\\bBPC\\b|Ministry of Finance|100% State|sovereign (holding|commercial)|Kingdom of Bhutan|Kingdom of Norway|Norwegian (State|Ministry)|Ministry of Trade, Industry and Fisheries|Ministry of Energy|Petoro|SDFI|Statsforetak|\bSF\b|Statkraft|Statnett|Gassco|Folketrygdfondet|Hjemfallsrett|Sodir|Norwegian Offshore Directorate|100% State|67\.0%|municipal (utility|power)|City of Oslo|Regional Health Authority|\bRHF\b|Crown Corporation|Provincial Crown|Government of (Quebec|Ontario|British Columbia|Manitoba|Alberta|Saskatchewan)|Hydro-Québec|Hydro-Quebec|BC Hydro|Ontario Power Generation|\bOPG\b|Trans Mountain|\bCDEV\b|Canada Development Investment|Canada Energy Regulator|\bCER\b|100% Provincial|47\.1%|Maple-8|CPP Investments|\bCDPQ\b|\bOMERS\b|\bOTPP\b|\bHOOPP\b|\bPSP\b|\bAIMCo\b|\bBCI\b|Pemex|Petróleos Mexicanos|Petroleos Mexicanos|\bCFE\b|Comisión Federal de Electricidad|Comision Federal de Electricidad|LitioMx|Litio para México|Empresas Públicas del Estado|Empresa Pública del Estado|\bSENER\b|National Energy Commission|\bCNE\b|\bSECIHTI\b|\bCONAHCYT\b|\bIMSS\b|\bISSSTE\b|IMSS-Bienestar|Mexican Federal Government|Ministry of Energy|Secretaría de Energía|100% State|constitutional (hydrocarbon|state)|Public State Enterprise|Falkland Islands Government|\bFIG\b|British Overseas Territory|UK Crown|British Forces South Atlantic|\bBFSAI\b|Department of Mineral Resources|Stewart B\. McKinney|National Wildlife Refuge|U\.S\. Fish and Wildlife|United States Fish and Wildlife|U\.S\. Coast Guard|United States Coast Guard|U\.S\. Army Corps|Army Corps of Engineers|\bUSACE\b|\bUSFWS\b|\bUSCG\b|Oklahoma Board of Career|Oklahoma Department of Career|\bODCTE\b|CareerTech|technology center district|public technology center|Board of Education|ad valorem|local district voters|Perkins|Oklahoma State Department of Education|\bOSDE\b|Oklahoma Board of Nursing|Construction Industries Board|Board of Cosmetology/i.test(role)) {
+	if (/State-Owned|Public Estate Developer|Government of India|\bGoI\b|Promoter Equity|74\.76%|Welsh Ministers-owned|community.?social-enterprise project SPV|utility-scale public estate|Czech (State|Ministry)|Ministry of Finance|state enterprise|PRISKO|majority state-owned|~69\.8%|controlling shareholder.*Ministry|ÖBAG|OBAG|statutory majority|Republic of Austria|provincial (utility|state)|Bundesländer|Landesholding|NÖ Holding|NO Holding|Wiener Stadtwerke|Province of (Lower Austria|Upper Austria|Tyrol|Styria)|City of Vienna|Grand Duchy|Luxembourg (State|Public Block|Municipal)|SNCI|Spuerkeess|BCEE|POST Luxembourg|inter-municipal|China Southern Power Grid|Federal Republic of Germany|Baden-Württemberg|NECKARPRI|OEW|KfW|Stadtwerke|municipal utility|Zweckverband|Free and Hanseatic City|99\.12%|state-aid nationali|French State|Agence des participations|\\bAPE\\b|Caisse des Dépôts|Caisse des Depots|\\bCDC\\b|Bpifrance|CNP Assurances|\\bCEA\\b|renationali|Florange|100% State|state-owned nuclear|Électricité de France|Electricite de France|SEPI|Spanish State|Sociedad Estatal de Participaciones|Redeia|Red Eléctrica|Red Electrica|Enagás statutory|5% (private|ownership)|golden.?share|statutory (anchor|ceiling)|20% state|Parpública|Parpublica|Portuguese State|China Three Gorges|State Grid|Sonangol|\\bOQ\\b|Mazoon|25% voting|state concession|Redes Energéticas|Energias de Portugal|HCAP|Hellenic Republic|Hellenic Corporation of Assets|HRADF|ADMIE|IPTO|DESFA|\\bPPC\\b|Public Power Corporation|Growthfund|35\\.30%|31\\.18%|Romanian (State|Ministry)|Ministry of Energy|General Secretariat|\\bSGG\\b|GEO 109|Fondul Proprietatea|70\.01%|80\.06%|82\.49%|58\.51%|58\.69%|49\.79%|ANRMPSG|\\bANRM\\b|State of Georgia|Ministry of Economy and Sustainable Development|\\bMoESD\\b|\\bGOGC\\b|\\bGSE\\b|\\bGGTC\\b|\\bESCO\\b|Engurhesi|Georgian (State|Oil and Gas)|100% State|Republic of Bulgaria|Bulgarian Ministry of Energy|\\bBEH\\b|Bulgarian Energy Holding|Kozloduy|Bulgartransgaz|\\bNEK\\b|100% State|Holding Maritsa Iztok|Royal Government of Bhutan|\\bRGoB\\b|\\bDHI\\b|Druk Holding|\\bDGPC\\b|\\bBPC\\b|Ministry of Finance|100% State|sovereign (holding|commercial)|Kingdom of Bhutan|Kingdom of Norway|Norwegian (State|Ministry)|Ministry of Trade, Industry and Fisheries|Ministry of Energy|Petoro|SDFI|Statsforetak|\bSF\b|Statkraft|Statnett|Gassco|Folketrygdfondet|Hjemfallsrett|Sodir|Norwegian Offshore Directorate|100% State|67\.0%|municipal (utility|power)|City of Oslo|Regional Health Authority|\bRHF\b|Crown Corporation|Provincial Crown|Government of (Quebec|Ontario|British Columbia|Manitoba|Alberta|Saskatchewan)|Hydro-Québec|Hydro-Quebec|BC Hydro|Ontario Power Generation|\bOPG\b|Trans Mountain|\bCDEV\b|Canada Development Investment|Canada Energy Regulator|\bCER\b|100% Provincial|47\.1%|Maple-8|CPP Investments|\bCDPQ\b|\bOMERS\b|\bOTPP\b|\bHOOPP\b|\bPSP\b|\bAIMCo\b|\bBCI\b|Pemex|Petróleos Mexicanos|Petroleos Mexicanos|\bCFE\b|Comisión Federal de Electricidad|Comision Federal de Electricidad|LitioMx|Litio para México|Empresas Públicas del Estado|Empresa Pública del Estado|\bSENER\b|National Energy Commission|\bCNE\b|\bSECIHTI\b|\bCONAHCYT\b|\bIMSS\b|\bISSSTE\b|IMSS-Bienestar|Mexican Federal Government|Ministry of Energy|Secretaría de Energía|100% State|constitutional (hydrocarbon|state)|Public State Enterprise|Falkland Islands Government|\bFIG\b|British Overseas Territory|UK Crown|British Forces South Atlantic|\bBFSAI\b|Department of Mineral Resources|Stewart B\. McKinney|National Wildlife Refuge|U\.S\. Fish and Wildlife|United States Fish and Wildlife|U\.S\. Coast Guard|United States Coast Guard|U\.S\. Army Corps|Army Corps of Engineers|\bUSACE\b|\bUSFWS\b|\bUSCG\b|Oklahoma Board of Career|Oklahoma Department of Career|\bODCTE\b|CareerTech|technology center district|public technology center|Board of Education|ad valorem|local district voters|Perkins|Oklahoma State Department of Education|\bOSDE\b|Oklahoma Board of Nursing|Construction Industries Board|Board of Cosmetology/i.test(role)) {
 		return 'State-Owned & Public Estate Developers';
 	}
 	if (/Major Acquired|\bAcquired Corporate Shell\b|\b[Aa]cq\.?\b|\bacquired\b|\bmerged\b|M&A shell|Bolt-Ons?/i.test(role)) {
@@ -2140,17 +2296,69 @@ function formatFamilyGroupAscii(
 	return lines.join('\n');
 }
 
+/** Drop shorter names that are just the longer name with a parenthetical acronym removed. */
+function dedupeProfileCopyNames(names: string[]): string[] {
+	const cleaned = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+	const baseOf = (n: string) =>
+		n
+			.replace(/\s*\([^)]*\)\s*$/g, '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.toLowerCase();
+	return cleaned.filter((n, i, arr) => {
+		const base = baseOf(n);
+		if (!base) return true;
+		return !arr.some((other, j) => {
+			if (i === j) return false;
+			if (baseOf(other) !== base) return false;
+			return other.length > n.length;
+		});
+	});
+}
+
+function isGenericAgencyListUrl(raw: string): boolean {
+	try {
+		const u = new URL(String(raw || '').trim());
+		const path = u.pathname.toLowerCase();
+		return (
+			u.hostname.replace(/^www\./, '') === 'en.wikipedia.org' &&
+			/list_of_federal_agencies/i.test(path)
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Plain HTTP LAN origin for dossier clipboard links (Gemini / tools that cannot use https://creater.local). */
+const DOSSIER_COPY_HTTP_ORIGIN = 'http://192.168.1.146:3333';
+
+/** Share URL for profile dossier copy — always http://192.168.1.146:3333/…, never https://creater.local. */
+function profileDossierCopyPageUrl(slug: string): string {
+	if (typeof window !== 'undefined' && window.location?.pathname) {
+		return `${DOSSIER_COPY_HTTP_ORIGIN}${window.location.pathname}`;
+	}
+	const pathSlug = slug.includes(':') ? slug.replace(':', '/') : slug;
+	return `${DOSSIER_COPY_HTTP_ORIGIN}/profiles/${pathSlug}`;
+}
+
 function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): string {
 	const p = detail.profile;
 	const names = [p.name, ...(detail.aliases || []).map((a) => String(a.alias || '').trim()).filter(Boolean)];
-	const uniqueNames = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+	const uniqueNames = dedupeProfileCopyNames(names);
 
 	const idLines: string[] = [`profile_id: ${p.id}`, `slug: ${p.slug}`];
+	const seenId = new Set(idLines.map((l) => l.toLowerCase()));
 	for (const ident of detail.identifiers || []) {
 		const scheme = String(ident.scheme || '').trim();
 		const value = String(ident.value || '').trim();
 		if (!scheme || !value) continue;
-		idLines.push(`${scheme}: ${value}`);
+		// Wikipedia "list of federal agencies" pages are corpus provenance, not the entity URL.
+		if (scheme.toLowerCase() === 'url' && isGenericAgencyListUrl(value)) continue;
+		const line = `${scheme}: ${value}`;
+		const key = line.toLowerCase();
+		if (seenId.has(key)) continue;
+		seenId.add(key);
+		idLines.push(line);
 	}
 
 	const blocks: string[] = [
@@ -2220,6 +2428,7 @@ function hasOwnershipRelations(group: FirmOwnershipGroup | null | undefined): gr
 }
 
 function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJump: (id: string) => void }): ReactNode {
+	const currentRef = useRef<HTMLSpanElement | null>(null);
 	const subsidiaries = [...group.subsidiaries].sort(compareOwnershipPeers);
 	const segmentBuckets = OWNERSHIP_SEGMENT_ORDER.map((label) => ({
 		label,
@@ -2230,6 +2439,15 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
 	const rootInactive = peerIsInactive(group.root);
 	const rootIsCurrent = group.root.id === group.currentProfileId;
+
+	// Former/merged current nodes sit near the bottom of long Chase trees — scroll after dossier reset-to-top.
+	useEffect(() => {
+		if (rootIsCurrent) return;
+		const timer = window.setTimeout(() => {
+			currentRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+		}, 160);
+		return () => window.clearTimeout(timer);
+	}, [group.currentProfileId, group.root.id, rootIsCurrent]);
 
 	const renderNode = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean): ReactNode => {
 		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
@@ -2244,7 +2462,11 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 					<span className='p-tree-box__guide p-tree-box__guide--own'>{prefix}</span>
 					<span className='p-tree-box__node--own'>
 						{isCurrent ?
-							<span className={`p-tree-box__current ${inactive ? 'p-tree-box__current--inactive' : ''}`.trim()}>{peer.name}</span>
+							<span
+								ref={currentRef}
+								className={`p-tree-box__current ${inactive ? 'p-tree-box__current--inactive' : ''}`.trim()}>
+								{peer.name}
+							</span>
 						:	<button
 								type='button'
 								onClick={() => onJump(peer.id)}
@@ -3996,6 +4218,8 @@ function sectionProseByYears(text: string): SummaryBlock[] {
 }
 
 function normalizeSummaryMarkup(text: string): string {
+	const isoDay = '(?:1[6-9]|20)\\d{2}-\\d{2}-\\d{2}';
+	const isoMonth = '(?:1[6-9]|20)\\d{2}-\\d{2}';
 	return (
 		String(text || '')
 			// Turn `* **1945** adopted…` into `* 1945: adopted…` so bold-year bullets without punctuation stay dated timeline entries.
@@ -4003,11 +4227,30 @@ function normalizeSummaryMarkup(text: string): string {
 			// Turn **1919**: / **1919–1920**: into plain year labels for sectioning.
 			.replace(new RegExp(`\\*\\*(${SUMMARY_YEAR_TOKEN})\\*\\*\\s*:`, 'g'), '$1:')
 			.replace(new RegExp(`\\*\\*(${SUMMARY_YEAR_TOKEN})\\*\\*`, 'g'), '$1')
-			// Drop orphan ** left after year unwraps; keep **phrase** markers for bolding.
-			.replace(/(^|\s)\*\*(?=\s|$)/gm, '$1')
+			// `**1950-05-10:** body` (colon inside bold) → `1950-05-10: body` so dated-bullet
+			// parsing does not leave a stray leading `**` in the timeline rail text.
+			.replace(new RegExp(`\\*\\*(${isoDay}):\\*\\*`, 'g'), '$1:')
+			.replace(new RegExp(`\\*\\*(${isoMonth}):\\*\\*`, 'g'), '$1:')
+			.replace(new RegExp(`\\*\\*(${isoDay})\\*\\*\\s*:`, 'g'), '$1:')
+			.replace(new RegExp(`\\*\\*(${isoMonth})\\*\\*\\s*:`, 'g'), '$1:')
+			.replace(new RegExp(`\\*\\*(${isoDay})\\*\\*`, 'g'), '$1')
+			.replace(new RegExp(`\\*\\*(${isoMonth})\\*\\*`, 'g'), '$1')
+			// `**Career label:** body` → `**Career label**: body` so titled bullets bold cleanly.
+			.replace(/\*\*([^*\n]{1,120}?):\*\*/g, '**$1**:')
+			// Drop orphan ** left after year/date unwraps; keep **phrase** markers for bolding.
+			.replace(/(^|[\s:])\*\*(?=\s|$)/gm, '$1')
 			.replace(/(?<=\s)\*\*(\s|$)/gm, '$1')
 			.trim()
 	);
+}
+
+/** Strip leftover bold markers that are not paired **phrase** wrappers. */
+function scrubTimelineEntryText(text: string): string {
+	return String(text || '')
+		.replace(/^\*\*\s*/, '')
+		.replace(/\s*\*\*$/, '')
+		.replace(/(^|[\s:])\*\*(?=\s|$)/g, '$1')
+		.trim();
 }
 
 function splitSourceTag(text: string): { body: string; sourceTag: string | null } {
@@ -4224,7 +4467,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 					const split = splitSourceTag(datedRange.text);
 					timelineEntries.push({
 						date: resolveSummaryTimelineDate(datedRange.dateLabel, sourceDate),
-						text: split.body,
+						text: scrubTimelineEntryText(split.body),
 						sourceTag: split.sourceTag,
 					});
 				} else if (dated) {
@@ -4238,7 +4481,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 							: peeled.parenTitle || split.body;
 					timelineEntries.push({
 						date: resolveSummaryTimelineDate(dated[1], sourceDate),
-						text,
+						text: scrubTimelineEntryText(text),
 						sourceTag: split.sourceTag,
 					});
 				} else {
@@ -4253,7 +4496,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 							: peeled.parenTitle || split.body;
 						timelineEntries.push({
 							date: resolveSummaryTimelineDate(bold, sourceDate),
-							text,
+							text: scrubTimelineEntryText(text),
 							sourceTag: split.sourceTag,
 						});
 					} else {
@@ -4261,7 +4504,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 						const claim = bold ? `${bold}${split.body ? ` — ${split.body}` : ''}` : split.body;
 						timelineEntries.push({
 							date: resolveSummaryTimelineDate(null, sourceDate),
-							text: claim,
+							text: scrubTimelineEntryText(claim),
 							sourceTag: split.sourceTag,
 						});
 					}
@@ -6028,59 +6271,59 @@ export default function ProfilesClient({
 					}
 					return;
 				}
-				if (typeFilter === HISTORY_FILTER) {
-					const q = query.trim().toLowerCase();
-					let entries = viewHistoryRef.current;
-					if (q) {
-						entries = entries
-							.filter(
-								(e) =>
-									e.name.toLowerCase().includes(q) ||
-									e.slug.toLowerCase().includes(q) ||
-									(e.alternateNames || []).some((a) => a.toLowerCase().includes(q)) ||
-									(e.primaryLocation || '').toLowerCase().includes(q),
-							)
-							.map((e) => {
-								const name = e.name.toLowerCase();
-								const slug = e.slug.toLowerCase();
-								const aliases = (e.alternateNames || []).map((a) => a.toLowerCase());
-								let rank = 8;
-								if (name === q) rank = 0;
-								else if (aliases.includes(q)) rank = 1;
-								else if (name.startsWith(q)) rank = 2;
-								else if (aliases.some((a) => a.startsWith(q))) rank = 3;
-								else if (name.includes(q)) rank = 4;
-								else if (aliases.some((a) => a.includes(q))) rank = 5;
-								else if (slug.includes(q)) rank = 6;
-								return { e, rank, len: name.length };
-							})
-							.sort((a, b) => a.rank - b.rank || a.len - b.len || a.e.name.localeCompare(b.e.name))
-							.map((x) => x.e);
-					}
-					if (countryCode) {
-						const cc = countryCode.toLowerCase();
-						entries = entries.filter((e) => (e.countryCodes || []).some((c) => c.toLowerCase() === cc));
-					}
-					const page = entries.slice(offset, offset + 60).map(historyEntryToProfile);
+				// All Profiles + History: mix viewing history with recently updated rows.
+				// Order by max(viewedAt, updatedAt) so an update can float above a view and vice versa.
+				if (typeFilter === 'all' || typeFilter === HISTORY_FILTER) {
+					const PAGE = 60;
+					const entries = filterViewHistoryEntries(viewHistoryRef.current, query, countryCode);
+					const need = offset + PAGE;
+					const apiLimit = Math.min(1000, Math.max(200, need + entries.length + 40));
+
+					const params = new URLSearchParams();
+					if (query.trim()) params.set('q', query.trim());
+					if (countryCode) params.set('country', countryCode);
+					params.set('limit', String(apiLimit));
+					params.set('offset', '0');
+					params.set('stats', statsLoadedRef.current ? '0' : '1');
+
+					const res = await fetch(`/api/profiles?${params.toString()}`, {
+						cache: 'no-store',
+						signal: controller.signal,
+					});
+					const data = await res.json();
+					if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
+					const apiList: Profile[] = Array.isArray(data.profiles) ? data.profiles : [];
+					const apiTotal = Number(data.total || 0);
+					if (data.stats) setStats(data.stats as ProfileStats);
+
+					const merged = mergeHistoryAndRecentByRecency(entries, apiList);
+					const page = merged.slice(offset, offset + PAGE);
 					setProfiles(page);
-					setTotalProfiles(entries.length);
-					// Keep global stats fresh without changing the history list source
-					if (!statsLoadedRef.current) {
-						try {
-							const statsRes = await fetch('/api/profiles?statsOnly=1', {
-								cache: 'no-store',
-								signal: controller.signal,
-							});
-							const statsData = await statsRes.json();
-							if (statsRes.ok && statsData?.ok && statsData.stats) {
-								setStats(statsData.stats as ProfileStats);
+					setTotalProfiles(Math.max(apiTotal, merged.length));
+
+					const pathProfile =
+						typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
+					if (preferSelectTopRef.current && page.length > 0) {
+						preferSelectTopRef.current = false;
+						const top = page[0];
+						if (top && !pathProfile) {
+							const topId = String(top.slug || top.id);
+							if (selectedIdRef.current === topId) {
+								skipNextPushRef.current = true;
+								setSelectedId(null);
+								queueMicrotask(() => {
+									skipNextPushRef.current = false;
+									setSelectedId(topId);
+								});
+							} else {
+								skipNextPushRef.current = false;
+								setSelectedId(topId);
 							}
-						} catch {
-							/* non-fatal */
 						}
 					}
 					return;
 				}
+
 
 				const params = new URLSearchParams();
 				if (query.trim()) params.set('q', query.trim());
@@ -6522,7 +6765,7 @@ export default function ProfilesClient({
 
 	function handleCopyProfileDossier() {
 		if (!detail) return;
-		const pageUrl = typeof window !== 'undefined' ? window.location.href : `https://creater.local/profiles/${detail.profile.slug}`;
+		const pageUrl = profileDossierCopyPageUrl(detail.profile.slug);
 		const text = buildProfileDossierCopyText(detail, pageUrl);
 		const markCopied = () => {
 			// Clear first so rapid re-clicks restart the highlight animation.
@@ -7032,9 +7275,9 @@ export default function ProfilesClient({
 		};
 	}, []);
 
-	// When history entries change while History tab is active, refresh the left list.
+	// When viewing history changes, refresh All Profiles / History (recency-merged list).
 	useEffect(() => {
-		if (typeFilter !== HISTORY_FILTER) return;
+		if (typeFilter !== 'all' && typeFilter !== HISTORY_FILTER) return;
 		const timer = setTimeout(() => {
 			void loadList();
 		}, 60);
@@ -8304,9 +8547,12 @@ export default function ProfilesClient({
 						return;
 					}
 					setOffset(0);
+					if (typeFilter === 'all' || typeFilter === HISTORY_FILTER) {
+						await loadList({ resetOffset: true });
+						return;
+					}
 					const listParams = new URLSearchParams();
-					if (typeFilter === HISTORY_FILTER) listParams.set('type', 'historic_event');
-					else if (typeFilter && typeFilter !== 'all') listParams.set('type', typeFilter);
+					if (typeFilter && typeFilter !== 'all') listParams.set('type', typeFilter);
 					if (query.trim()) listParams.set('q', query.trim());
 					if (countryCode) listParams.set('country', countryCode);
 					listParams.set('limit', '60');
@@ -8715,10 +8961,7 @@ export default function ProfilesClient({
 
 	async function refreshLeftListForProfile(opts: { profileKey: string; profileType?: string | null; keepTab?: boolean }) {
 		const keepType = String(opts.profileType || '');
-		const nextTypeFilter =
-			keepType === 'historic_event' ? HISTORY_FILTER
-			: keepType ? keepType
-			: 'all';
+		const nextTypeFilter = keepType && ALL_TYPES.includes(keepType as ProfileType) ? keepType : 'all';
 		setPendingCategorySync(true);
 		setQuery('');
 		setQueryDraft('');
@@ -8730,9 +8973,14 @@ export default function ProfilesClient({
 		setSelectedId(opts.profileKey);
 		setMainView('profile');
 		if (!opts.keepTab) setProfileTab('overview');
+		// All Profiles merges viewing history client-side — use loadList there.
+		if (nextTypeFilter === 'all') {
+			await loadList({ resetOffset: true });
+			await loadDetail(opts.profileKey);
+			return;
+		}
 		const listParams = new URLSearchParams();
-		if (nextTypeFilter === HISTORY_FILTER) listParams.set('type', 'historic_event');
-		else if (nextTypeFilter && nextTypeFilter !== 'all') listParams.set('type', nextTypeFilter);
+		if (nextTypeFilter && nextTypeFilter !== 'all') listParams.set('type', nextTypeFilter);
 		listParams.set('limit', '60');
 		listParams.set('offset', '0');
 		listParams.set('stats', '1');
@@ -9470,26 +9718,6 @@ export default function ProfilesClient({
 										<button
 											type='button'
 											role='menuitem'
-											title='Recently viewed profiles (stored in this browser)'
-											onClick={() => {
-												setPendingCategorySync(false);
-												setTypeFilter(HISTORY_FILTER);
-												setOffset(0);
-												setMainView('profile');
-												syncUrl({
-													view: 'profile',
-													profile: detail?.profile.slug || selectedId || null,
-												});
-												setShowChromeMenu(false);
-											}}
-											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${
-												typeFilter === HISTORY_FILTER && mainView === 'profile' ? 'p-chrome-btn--active' : ''
-											}`.trim()}>
-											History ({viewHistory.length.toLocaleString()})
-										</button>
-										<button
-											type='button'
-											role='menuitem'
 											title='Profiles you bookmarked (stored on this server)'
 											onClick={() => {
 												setPendingCategorySync(false);
@@ -9607,23 +9835,29 @@ export default function ProfilesClient({
 					</div>
 				:	null}
 
-				{/* Stats Bar / Quick Type Filters (History lives in the gear control panel) */}
+				{/* Stats Bar / Quick Type Filters (All Profiles = viewing history first, then recent/new) */}
 				{stats ?
 					<section className='p-stats-grid'>
 						<button
 							type='button'
+							title='Recently viewed first; then recently updated or new profiles'
 							onClick={() => {
 								setTypeFilter('all');
 								setOffset(0);
 								setMainView('profile');
 							}}
-							className={`p-stat-card ${typeFilter === 'all' && mainView === 'profile' ? 'p-stat-card--active' : ''}`.trim()}>
+							className={`p-stat-card ${
+								(typeFilter === 'all' || typeFilter === HISTORY_FILTER) && mainView === 'profile' ? 'p-stat-card--active' : ''
+							}`.trim()}>
 							<div className='p-stat-card__label'>All Profiles</div>
 							<div className='p-stat-card__val'>{stats.totalProfiles.toLocaleString()}</div>
 						</button>
 						{ALL_TYPES.map((t) => {
 							const isFiltered = typeFilter === t && mainView === 'profile';
-							const isCurrentProfileType = typeFilter === 'all' && mainView === 'profile' && detail?.profile.profileType === t;
+							const isCurrentProfileType =
+								(typeFilter === 'all' || typeFilter === HISTORY_FILTER) &&
+								mainView === 'profile' &&
+								detail?.profile.profileType === t;
 							return (
 								<button
 									key={t}
@@ -10240,10 +10474,13 @@ export default function ProfilesClient({
 									if (visibleProfiles.length === 0 && !loadingList) {
 										return (
 											<div className='p-sidebar__empty'>
-												{typeFilter === HISTORY_FILTER ?
-													<>No viewing history yet. Open any profile and it will show up here (kept in this browser, up to {HISTORY_LIMIT}).</>
-												: typeFilter === BOOKMARKS_FILTER ?
+												{typeFilter === BOOKMARKS_FILTER ?
 													<>No bookmarks yet. Use the bookmark icon on a profile header to save it here.</>
+												: typeFilter === 'all' || typeFilter === HISTORY_FILTER ?
+													<>
+														No profiles yet. Open any profile to start viewing history (kept in this browser), or click{' '}
+														<strong>Sync &amp; Align All Data</strong> to populate from local corpora.
+													</>
 												:	<>
 														No profiles yet. Click <strong>Sync &amp; Align All Data</strong> above to populate from all local corpora.
 													</>
@@ -10446,6 +10683,27 @@ export default function ProfilesClient({
 														className='p-btn p-detail-head__btn p-btn--accent'>
 														{enriching ? 'Researching…' : 'Research & Fill Details'}
 													</button>
+													<ProfileResearchStatusChip
+														profileSlug={detail.profile.slug}
+														enriching={enriching}
+														autoResearch={
+															(
+																detail.profile.metadata as
+																	| {
+																			autoResearch?: {
+																				status?: string | null;
+																				currentStep?: string | null;
+																				stepNumber?: number | null;
+																				totalSteps?: number | null;
+																				model?: string | null;
+																				error?: string | null;
+																				startedAt?: string | null;
+																			};
+																	  }
+																	| undefined
+															)?.autoResearch
+														}
+													/>
 												</div>
 												<div className='p-detail-head__actions-right'>
 													<button
@@ -10788,7 +11046,10 @@ export default function ProfilesClient({
 															.toLowerCase()
 															.replace(/[^a-z0-9]+/g, ' ')
 															.trim();
-													const seenAlt = new Set<string>([normAltKey(detail.profile.name)]);
+													const titleBase = detail.profile.name.replace(/\s*\([^)]*\)\s*$/g, '').trim();
+													const seenAlt = new Set<string>(
+														[normAltKey(detail.profile.name), normAltKey(titleBase)].filter(Boolean),
+													);
 													const pushUnique = (raw: string, into: string[]) => {
 														const base = raw
 															.replace(/[\[\]]+/g, '')
@@ -10796,8 +11057,12 @@ export default function ProfilesClient({
 															.trim();
 														const cleaned = isPerson ? formatPersonNameFirstLast(base) : base;
 														const key = normAltKey(cleaned);
-														if (!key || seenAlt.has(key)) return;
+														const keyBase = normAltKey(cleaned.replace(/\s*\([^)]*\)\s*$/g, '').trim());
+														// Skip "National Science Foundation" when title is already
+														// "National Science Foundation (NSF)".
+														if (!key || seenAlt.has(key) || (keyBase && seenAlt.has(keyBase))) return;
 														seenAlt.add(key);
+														if (keyBase) seenAlt.add(keyBase);
 														into.push(cleaned);
 													};
 													const altNames: string[] = [];

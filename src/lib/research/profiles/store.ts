@@ -4132,11 +4132,22 @@ function buildOwnershipGroup(
 		seen: Set<string>,
 		pathIds: Set<string> | null,
 		capOffPath: boolean,
+		ancestorIds: Set<string> | null = null,
+		focusHasOwnTree = false,
 	): FirmOwnershipGroupNode[] => {
 		if (depth <= 0) return [];
 		const raw = loadDirectChildren(parentId);
 		let selected = raw;
-		if (pathIds && capOffPath) {
+		// When the focused card has its own operating subsidiaries, prune conglomerate
+		// sister branches at ancestor levels (e.g. Rabbit under BTS MATCH without MOVE/MIX/Thanulux),
+		// and under the focus itself expand every child (no sibling cap).
+		if (pathIds && focusHasOwnTree && ancestorIds?.has(parentId)) {
+			selected = raw
+				.filter((r) => pathIds.has(String(r.id)))
+				.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+		} else if (pathIds && focusHasOwnTree) {
+			selected = raw;
+		} else if (pathIds && capOffPath) {
 			const onPath = raw.filter((r) => pathIds.has(String(r.id)));
 			const offPath = raw
 				.filter((r) => !pathIds.has(String(r.id)))
@@ -4153,7 +4164,7 @@ function buildOwnershipGroup(
 			seen.add(id);
 			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
 			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
-			const kids = nestChildren(id, depth - 1, seen, pathIds, capOffPath);
+			const kids = nestChildren(id, depth - 1, seen, pathIds, capOffPath, ancestorIds, focusHasOwnTree);
 			out.push(
 				toSubNode(
 					id,
@@ -4194,7 +4205,9 @@ function buildOwnershipGroup(
 		let cur = profile.id;
 		const climbSeen = new Set<string>([cur]);
 		for (let i = 0; i < 12; i++) {
-			const parents = loadCurrentParents(cur);
+			const parents = loadCurrentParents(cur).filter(
+				(p) => p.link_end_date == null || String(p.link_end_date) === '',
+			);
 			if (!parents.length) break;
 			const pick = parents[0]!;
 			const pid = String(pick.id);
@@ -4223,14 +4236,26 @@ function buildOwnershipGroup(
 			endDate: profile.endDate,
 		};
 		const seen = new Set<string>([profile.id]);
-		const subsidiaries = nestChildren(profile.id, OWNERSHIP_NEST_DEPTH, seen, null, false);
+		const subsidiaries = nestChildren(profile.id, OWNERSHIP_NEST_DEPTH, seen, null, false, null, false);
 		return { currentProfileId: profile.id, root, subsidiaries };
 	}
 
-	const ultimate = ancestorPath[0]!;
-	const pathIds = new Set<string>([...ancestorPath.map((a) => a.id), profile.id]);
+	const focusHasOwnTree = childRows.length > 0;
+	// When the focused card has its own operating tree and the climb apex is a thematic
+	// architecture hub (Maple-8 / master-index style), root at the immediate parent only
+	// (Oxford -> OMERS, not Maple-8). Ordinary holding climbs (Rabbit -> MATCH -> BTS) stay intact.
+	const ultimateName = ancestorPath[0] ? String(ancestorPath[0].name || "") : "";
+	const thematicApex =
+		/Maple-8|Architecture \(1847|Power Structure|Master Index|Finance.?Real Estate.?Health Architecture/i.test(
+			ultimateName,
+		);
+	const climbPath =
+		focusHasOwnTree && ancestorPath.length > 1 && thematicApex ? ancestorPath.slice(-1) : ancestorPath;
+	const ultimate = climbPath[0]!;
+	const pathIds = new Set<string>([...climbPath.map((a) => a.id), profile.id]);
+	const ancestorIds = new Set<string>(climbPath.map((a) => a.id));
 	// Cap off-path siblings only when we climbed past the immediate parent (Co. ← Holdings ← Bank).
-	const climbedPastImmediate = ancestorPath.length >= 2;
+	const climbedPastImmediate = climbPath.length >= 2;
 
 	const root: FirmOwnershipGroupNode = {
 		id: ultimate.id,
@@ -4246,6 +4271,8 @@ function buildOwnershipGroup(
 		seen,
 		pathIds,
 		climbedPastImmediate,
+		ancestorIds,
+		focusHasOwnTree,
 	);
 
 	// Ensure the focused profile is present on the path even if sibling-capped away.
@@ -4264,7 +4291,7 @@ function buildOwnershipGroup(
 			ancestorPath[ancestorPath.length - 1]?.roleLabel ?? null,
 			profile.startDate,
 			profile.endDate,
-			nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen, pathIds, climbedPastImmediate),
+			nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen, pathIds, climbedPastImmediate, ancestorIds, focusHasOwnTree),
 		);
 		for (let i = ancestorPath.length - 1; i >= 1; i--) {
 			const a = ancestorPath[i]!;

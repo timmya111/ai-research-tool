@@ -50,32 +50,59 @@ export default function MapsPopupClient() {
 
 		const ac = new AbortController();
 		setGeocoding(true);
-		const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`;
-		void fetch(url, {
-			signal: ac.signal,
-			headers: { Accept: 'application/json' },
-		})
-			.then(async (res) => {
-				if (!res.ok) throw new Error(`geocode HTTP ${res.status}`);
-				const data = (await res.json()) as Array<{ lat?: string; lon?: string }>;
-				const hit = data?.[0];
-				const lat = Number(hit?.lat);
-				const lon = Number(hit?.lon);
-				if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-					setGeocodeError('No map match for that place.');
-					setResolved(null);
-					return;
+
+		/** Nominatim often fails on "Company, 123 Street…" — try stripped address variants. */
+		const geocodeCandidates = (q: string): string[] => {
+			const out: string[] = [];
+			const push = (s: string) => {
+				const cleaned = s.replace(/\s+/g, ' ').trim();
+				if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+			};
+			push(q);
+			// Drop leading name before first street number.
+			const fromNumber = q.match(/\b\d{1,6}[A-Za-z]?\b.*$/);
+			if (fromNumber) push(fromNumber[0]);
+			// First comma-segment that looks like a street, plus rest.
+			const parts = q.split(',').map((part) => part.trim()).filter(Boolean);
+			const streetIdx = parts.findIndex(
+				(part) =>
+					/\b\d{1,6}[A-Za-z]?\b/.test(part) &&
+					/(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|ct|pl|place)\b/i.test(part),
+			);
+			if (streetIdx >= 0) push(parts.slice(streetIdx).join(', '));
+			return out;
+		};
+
+		void (async () => {
+			try {
+				for (const candidate of geocodeCandidates(query)) {
+					if (ac.signal.aborted) return;
+					const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(candidate)}`;
+					const res = await fetch(url, {
+						signal: ac.signal,
+						headers: { Accept: 'application/json' },
+					});
+					if (!res.ok) throw new Error(`geocode HTTP ${res.status}`);
+					const data = (await res.json()) as Array<{ lat?: string; lon?: string }>;
+					const hit = data?.[0];
+					const lat = Number(hit?.lat);
+					const lon = Number(hit?.lon);
+					if (Number.isFinite(lat) && Number.isFinite(lon)) {
+						setResolved({ lat, lon });
+						setGeocodeError(null);
+						return;
+					}
 				}
-				setResolved({ lat, lon });
-			})
-			.catch((err: unknown) => {
+				setGeocodeError('No map match for that place.');
+				setResolved(null);
+			} catch (err: unknown) {
 				if (ac.signal.aborted) return;
 				setGeocodeError(err instanceof Error ? err.message : 'Geocode failed');
 				setResolved(null);
-			})
-			.finally(() => {
+			} finally {
 				if (!ac.signal.aborted) setGeocoding(false);
-			});
+			}
+		})();
 
 		return () => ac.abort();
 	}, [query, parsed]);

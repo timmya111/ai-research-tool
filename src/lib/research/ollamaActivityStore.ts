@@ -5,8 +5,6 @@ import type { OllamaActivityTask } from '@/lib/research/ollamaActivityTypes';
 
 type GlobalActivityStore = {
 	tasks: Map<string, OllamaActivityTask>;
-	/** Serialize disk writes so concurrent start/update/finish stay consistent. */
-	writeChain: Promise<void>;
 };
 
 const GLOBAL_KEY = '__aiResearchOllamaActivityV1';
@@ -23,7 +21,7 @@ function tasksFilePath(): string {
 function getStore(): GlobalActivityStore {
 	const g = globalThis as unknown as Record<string, GlobalActivityStore | undefined>;
 	if (!g[GLOBAL_KEY]) {
-		g[GLOBAL_KEY] = { tasks: new Map(), writeChain: Promise.resolve() };
+		g[GLOBAL_KEY] = { tasks: new Map() };
 		hydrateFromDisk(g[GLOBAL_KEY]);
 	}
 	return g[GLOBAL_KEY]!;
@@ -53,23 +51,23 @@ function pruneMap(tasks: Map<string, OllamaActivityTask>): void {
 }
 
 function persistToDisk(store: GlobalActivityStore): void {
-	store.writeChain = store.writeChain
-		.then(() => {
-			const dir = monitorDir();
-			fs.mkdirSync(dir, { recursive: true });
-			const payload = {
-				updatedAt: new Date().toISOString(),
-				pid: process.pid,
-				tasks: [...store.tasks.values()],
-			};
-			const fullPath = tasksFilePath();
-			const tmp = `${fullPath}.${process.pid}.tmp`;
-			fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
-			fs.renameSync(tmp, fullPath);
-		})
-		.catch(() => {
-			/* disk full / permission — keep in-memory */
-		});
+	// Synchronous write so a Sync & Align child process is visible to Next's
+	// `/api/ollama/activity` poll on the next tick (async chains lagged the strip).
+	try {
+		const dir = monitorDir();
+		fs.mkdirSync(dir, { recursive: true });
+		const payload = {
+			updatedAt: new Date().toISOString(),
+			pid: process.pid,
+			tasks: [...store.tasks.values()],
+		};
+		const fullPath = tasksFilePath();
+		const tmp = `${fullPath}.${process.pid}.tmp`;
+		fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
+		fs.renameSync(tmp, fullPath);
+	} catch {
+		/* disk full / permission — keep in-memory */
+	}
 }
 
 /**
@@ -136,6 +134,14 @@ export function startOllamaActivity(input: {
 	pruneMap(store.tasks);
 	const id = input.id || `${input.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 	const now = new Date().toISOString();
+	// Sync & Align is a singleton strip entry — drop leftovers from crashed/OOM runs.
+	if (input.kind === 'profiles_sync') {
+		for (const [existingId, task] of [...store.tasks.entries()]) {
+			if (task.kind === 'profiles_sync' && existingId !== id) {
+				store.tasks.delete(existingId);
+			}
+		}
+	}
 	store.tasks.set(id, {
 		id,
 		kind: input.kind,
