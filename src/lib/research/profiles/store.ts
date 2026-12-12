@@ -4054,7 +4054,13 @@ function buildOwnershipGroup(
 	_links: ProfileLink[],
 	db: DatabaseSync,
 ): FirmOwnershipGroup {
-	const OWNERSHIP_NEST_DEPTH = 4;
+	const OWNERSHIP_NEST_DEPTH = 8;
+	/** Parallel Related Companies structure hubs — do not expand each other as siblings when one is focus. */
+	const RELATED_PARALLEL_OWNERSHIP_HUBS = new Set([
+		'structure:related-regional-sector-operating-divisions',
+		'structure:related-key-joint-ventures-co-development',
+		'structure:related-affiliated-sister-platforms',
+	]);
 	/** Cap off-path siblings only after climbing past the immediate parent (mega-groups like JPM). */
 	const OWNERSHIP_SIBLING_CAP = 8;
 
@@ -4077,7 +4083,7 @@ function buildOwnershipGroup(
 	const loadDirectChildren = (parentId: string) =>
 		db
 			.prepare(
-				`SELECT fp.id AS id, fp.name AS name,
+				`SELECT fp.id AS id, fp.name AS name, fp.slug AS slug,
               pl.role_label AS role_label,
               pl.start_date AS link_start_date,
               pl.end_date AS link_end_date,
@@ -4134,6 +4140,8 @@ function buildOwnershipGroup(
 		capOffPath: boolean,
 		ancestorIds: Set<string> | null = null,
 		focusHasOwnTree = false,
+		expandSiblingAncestorIds: Set<string> | null = null,
+		focusSlug: string | null = null,
 	): FirmOwnershipGroupNode[] => {
 		if (depth <= 0) return [];
 		const raw = loadDirectChildren(parentId);
@@ -4141,10 +4149,29 @@ function buildOwnershipGroup(
 		// When the focused card has its own operating subsidiaries, prune conglomerate
 		// sister branches at ancestor levels (e.g. Rabbit under BTS MATCH without MOVE/MIX/Thanulux),
 		// and under the focus itself expand every child (no sibling cap).
+		// Immediate parent + grandparent keep siblings (ManCo↔AIFM, VGIL↔VAML).
 		if (pathIds && focusHasOwnTree && ancestorIds?.has(parentId)) {
-			selected = raw
-				.filter((r) => pathIds.has(String(r.id)))
-				.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+			if (expandSiblingAncestorIds?.has(parentId)) {
+				selected = raw
+					.filter((r) => {
+						const slug = String(r.slug || '');
+						// When focus is one Related parallel hub, hide the other hub trees under Related.
+						if (
+							focusSlug &&
+							RELATED_PARALLEL_OWNERSHIP_HUBS.has(focusSlug) &&
+							RELATED_PARALLEL_OWNERSHIP_HUBS.has(slug) &&
+							!pathIds.has(String(r.id))
+						) {
+							return false;
+						}
+						return true;
+					})
+					.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+			} else {
+				selected = raw
+					.filter((r) => pathIds.has(String(r.id)))
+					.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+			}
 		} else if (pathIds && focusHasOwnTree) {
 			selected = raw;
 		} else if (pathIds && capOffPath) {
@@ -4164,7 +4191,7 @@ function buildOwnershipGroup(
 			seen.add(id);
 			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
 			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
-			const kids = nestChildren(id, depth - 1, seen, pathIds, capOffPath, ancestorIds, focusHasOwnTree);
+			const kids = nestChildren(id, depth - 1, seen, pathIds, capOffPath, ancestorIds, focusHasOwnTree, expandSiblingAncestorIds, focusSlug);
 			out.push(
 				toSubNode(
 					id,
@@ -4194,12 +4221,14 @@ function buildOwnershipGroup(
 	const childRows = loadDirectChildren(profile.id);
 
 	// Climb owned_by parents to the ultimate root (prefer current / non-ended links).
+	/** Climb entries are parents; childRoleLabel is the focused-side child's owned_by role toward that parent. */
 	const ancestorPath: Array<{
 		id: string;
 		name: string;
 		startDate: string | null;
 		endDate: string | null;
-		roleLabel: string | null;
+		childId: string;
+		childRoleLabel: string | null;
 	}> = [];
 	{
 		let cur = profile.id;
@@ -4218,7 +4247,8 @@ function buildOwnershipGroup(
 				name: String(pick.name),
 				startDate: pick.start_date != null ? String(pick.start_date) : null,
 				endDate: pick.end_date != null ? String(pick.end_date) : null,
-				roleLabel: pick.role_label != null ? String(pick.role_label) : null,
+				childId: cur,
+				childRoleLabel: pick.role_label != null ? String(pick.role_label) : null,
 			});
 			cur = pid;
 		}
@@ -4241,10 +4271,11 @@ function buildOwnershipGroup(
 	}
 
 	const focusHasOwnTree = childRows.length > 0;
+	const focusSlug = String(profile.slug || '');
 	// When the focused card has its own operating tree and the climb apex is a thematic
 	// architecture hub (Maple-8 / master-index style), root at the immediate parent only
 	// (Oxford -> OMERS, not Maple-8). Ordinary holding climbs (Rabbit -> MATCH -> BTS) stay intact.
-	const ultimateName = ancestorPath[0] ? String(ancestorPath[0].name || "") : "";
+	const ultimateName = ancestorPath[0] ? String(ancestorPath[0].name || '') : '';
 	const thematicApex =
 		/Maple-8|Architecture \(1847|Power Structure|Master Index|Finance.?Real Estate.?Health Architecture/i.test(
 			ultimateName,
@@ -4256,6 +4287,14 @@ function buildOwnershipGroup(
 	const ancestorIds = new Set<string>(climbPath.map((a) => a.id));
 	// Cap off-path siblings only when we climbed past the immediate parent (Co. ← Holdings ← Bank).
 	const climbedPastImmediate = climbPath.length >= 2;
+	// Keep siblings under the immediate parent and grandparent of the focus.
+	const expandSiblingAncestorIds = new Set<string>();
+	if (focusHasOwnTree && climbPath.length) {
+		// Immediate parent, grandparent, and great-grandparent (AIFM; VAML; US domestic summary anchor).
+		for (let i = 1; i <= 3 && climbPath.length - i >= 0; i++) {
+			expandSiblingAncestorIds.add(climbPath[climbPath.length - i]!.id);
+		}
+	}
 
 	const root: FirmOwnershipGroupNode = {
 		id: ultimate.id,
@@ -4273,6 +4312,8 @@ function buildOwnershipGroup(
 		climbedPastImmediate,
 		ancestorIds,
 		focusHasOwnTree,
+		expandSiblingAncestorIds,
+		focusSlug,
 	);
 
 	// Ensure the focused profile is present on the path even if sibling-capped away.
@@ -4284,22 +4325,66 @@ function buildOwnershipGroup(
 		return false;
 	};
 	if (!ensureOnPath(subsidiaries, profile.id)) {
-		// Attach a minimal path chain under root when focus was dropped.
+		// Graft the missing path suffix under the deepest ancestor already present.
+		// Avoid pushing a second ultimate→… chain (duplicate segment roots + shifted roles).
+		const findNode = (
+			nodes: FirmOwnershipGroupNode[],
+			id: string,
+		): FirmOwnershipGroupNode | null => {
+			for (const n of nodes) {
+				if (n.id === id) return n;
+				if (n.children?.length) {
+					const hit = findNode(n.children, id);
+					if (hit) return hit;
+				}
+			}
+			return null;
+		};
+		const roleForChild = (childId: string): string | null => {
+			const hit = climbPath.find((a) => a.childId === childId);
+			return hit?.childRoleLabel ?? null;
+		};
+		let deepestIdx = 0; // climbPath[0] is ultimate root (not inside subsidiaries)
+		let deepest: FirmOwnershipGroupNode | null = null;
+		for (let i = 1; i < climbPath.length; i++) {
+			const hit = findNode(subsidiaries, climbPath[i]!.id);
+			if (!hit) break;
+			deepestIdx = i;
+			deepest = hit;
+		}
+		// Build focus node, then wrap missing ancestors from immediate parent down to deepestIdx+1
 		let chain: FirmOwnershipGroupNode = toSubNode(
 			profile.id,
 			profile.name,
-			ancestorPath[ancestorPath.length - 1]?.roleLabel ?? null,
+			roleForChild(profile.id),
 			profile.startDate,
 			profile.endDate,
-			nestChildren(profile.id, OWNERSHIP_NEST_DEPTH - 1, seen, pathIds, climbedPastImmediate, ancestorIds, focusHasOwnTree),
+			nestChildren(
+				profile.id,
+				Math.max(1, OWNERSHIP_NEST_DEPTH - 1),
+				seen,
+				pathIds,
+				climbedPastImmediate,
+				ancestorIds,
+				focusHasOwnTree,
+				expandSiblingAncestorIds,
+				focusSlug,
+			),
 		);
-		for (let i = ancestorPath.length - 1; i >= 1; i--) {
-			const a = ancestorPath[i]!;
-			chain = toSubNode(a.id, a.name, a.roleLabel, a.startDate, a.endDate, [chain]);
+		for (let i = climbPath.length - 1; i > deepestIdx; i--) {
+			const a = climbPath[i]!;
+			chain = toSubNode(a.id, a.name, roleForChild(a.id), a.startDate, a.endDate, [chain]);
 		}
-		subsidiaries.push(chain);
-		subsidiaries.sort((a, b) => a.name.localeCompare(b.name));
+		if (deepest) {
+			deepest.children = [...(deepest.children || []), chain].sort((a, b) =>
+				a.name.localeCompare(b.name),
+			);
+		} else {
+			subsidiaries.push(chain);
+			subsidiaries.sort((a, b) => a.name.localeCompare(b.name));
+		}
 	}
+
 
 	return { currentProfileId: profile.id, root, subsidiaries };
 }

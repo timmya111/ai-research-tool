@@ -1571,12 +1571,40 @@ async function enrichFromBrokercheck(ctx: ProfileIdentityContext): Promise<Enric
 
 	const res = await lookupBrokercheckIndividual({ crd: crdIdent.value, includeAdviserInfo: true });
 	if (!res.ok || !res.result.profile) {
+		const errNote = String(res.result.error || 'BrokerCheck lookup failed');
+		// Confirmed empty individual hit (not a transport failure / firm-CRD remap):
+		// stamp NotInScope so header chrome uses scoped FINRA: NOT IN SCOPE instead of bare stub FINRA.
+		const isConfirmedMiss =
+			/no brokercheck individual hit/i.test(errNote) && String(res.result.crdKind || '') !== 'firm';
+		if (isConfirmedMiss) {
+			const now = new Date().toISOString();
+			updateProfileFieldsTracked(
+				ctx.profileId,
+				{
+					metadata: {
+						finraBcScope: 'NotInScope',
+						finraIaScope: 'NotInScope',
+						finraLastSyncedAt: now,
+						lastBrokercheckEnrichedAt: now,
+					},
+				},
+				undefined,
+				'finra-brokercheck',
+			);
+			return {
+				source: 'brokercheck',
+				status: 'merged',
+				fieldsUpdated: ['metadata.finraBcScope', 'metadata.finraIaScope'],
+				countsAdded: counts,
+				note: `${errNote} — recorded finraBcScope/finraIaScope=NotInScope for CRD header chrome.`,
+			};
+		}
 		return {
 			source: 'brokercheck',
 			status: 'error',
 			fieldsUpdated: [],
 			countsAdded: counts,
-			note: String(res.result.error || 'BrokerCheck lookup failed'),
+			note: errNote,
 		};
 	}
 

@@ -1415,6 +1415,20 @@
 	color: var(--tone-sky-fg);
 }
 
+.overview-summary-panel__loc-with-map {
+	display: inline;
+}
+.overview-summary-panel__loc-text {
+	display: inline;
+}
+.overview-summary-panel__maps-link--separate {
+	display: inline-flex;
+	align-items: center;
+	margin-left: 0.35rem;
+	white-space: nowrap;
+	vertical-align: baseline;
+}
+
 .overview-summary-panel__maps-pill {
 	border-radius: var(--radius-sm);
 	border: 1px solid rgba(56, 189, 248, 0.35);

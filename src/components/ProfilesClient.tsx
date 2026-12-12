@@ -143,19 +143,131 @@ function parseCoordinatePairText(raw: string): { lat: number; lon: number } | nu
 	const s = String(raw || '')
 		.replace(/\*\*|__|\*|`/g, '')
 		.trim();
+	if (!s) return null;
+	// Exact "lat, lon" decimal pair
 	const dec = s.match(/^([+-]?\d{1,2}\.\d{2,})\s*,\s*([+-]?\d{1,3}\.\d{2,})$/);
 	if (dec) {
 		const lat = Number(dec[1]);
 		const lon = Number(dec[2]);
 		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
 	}
+	// Exact "30.65°N, 114.27°E"
 	const hemi = s.match(/^(\d{1,2}\.\d{2,})\s*°?\s*([NS])\s*,\s*(\d{1,3}\.\d{2,})\s*°?\s*([EW])$/i);
 	if (hemi) {
 		const lat = Number(hemi[1]) * (hemi[2].toUpperCase() === 'S' ? -1 : 1);
 		const lon = Number(hemi[3]) * (hemi[4].toUpperCase() === 'W' ? -1 : 1);
 		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
 	}
+	// Embedded in longer text, e.g. "… China (~30.653°N, 114.277°E)" or "30.653 N, 114.277 E"
+	const embeddedHemi = s.match(/([~≈]?\s*)(\d{1,2}\.\d{2,})\s*°?\s*([NS])\s*,\s*(\d{1,3}\.\d{2,})\s*°?\s*([EW])/i);
+	if (embeddedHemi) {
+		const lat = Number(embeddedHemi[2]) * (embeddedHemi[3].toUpperCase() === 'S' ? -1 : 1);
+		const lon = Number(embeddedHemi[4]) * (embeddedHemi[5].toUpperCase() === 'W' ? -1 : 1);
+		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
+	}
+	const embeddedDec = s.match(/([+-]?\d{1,2}\.\d{2,})\s*,\s*([+-]?\d{1,3}\.\d{2,})/);
+	if (embeddedDec) {
+		const lat = Number(embeddedDec[1]);
+		const lon = Number(embeddedDec[2]);
+		if (isValidCoordinatePair(lat, lon)) return { lat, lon };
+	}
 	return null;
+}
+
+function stripMarkdownInline(raw: string): string {
+	return String(raw || '')
+		.replace(/\*\*|__|\*|`/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/**
+ * From overview table/grid cell text, recover a Maps target when the cell holds a
+ * full street address and/or coordinates (including combined "Address & Coordinates" rows).
+ */
+function mapsTargetFromRichLocationText(raw: string): { address?: string; lat?: number; lon?: number } | null {
+	const cleaned = stripMarkdownInline(raw);
+	if (!cleaned) return null;
+	const coords = parseCoordinatePairText(cleaned);
+	const addressCandidate = cleaned
+		.replace(/\(\s*[~≈]?\s*\d{1,2}\.\d{2,}\s*°?\s*[NS]\s*,\s*\d{1,3}\.\d{2,}\s*°?\s*[EW]\s*\)/gi, ' ')
+		.replace(/\(\s*[+-]?\d{1,2}\.\d{2,}\s*,\s*[+-]?\d{1,3}\.\d{2,}\s*\)/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/[,;]+$/g, '');
+	const address = isFullStreetAddress(addressCandidate) ? addressCandidate : isFullStreetAddress(cleaned) ? cleaned : null;
+	if (!address && !coords) return null;
+	return {
+		...(address ? { address } : {}),
+		...(coords ? { lat: coords.lat, lon: coords.lon } : {}),
+	};
+}
+
+/**
+ * Labels that should show a separate Map control beside the value.
+ * Excludes notes/corrections that merely mention an address.
+ */
+function isLocationMapLabel(label: string | null | undefined): boolean {
+	const s = stripMarkdownInline(String(label || ''));
+	if (!s) return false;
+	if (/\b(note|notes|correction|corrections|errata|warning|disclaimer|remove|removed|belongs to|do not use)\b/i.test(s)) {
+		return false;
+	}
+	return /\b(address|addresses|coordinates?|location|locations|headquarters|\bhq\b|campus|campuses|site|facility|street|map)\b/i.test(s);
+}
+
+/** True when the cell already has an inline Map link (avoid a second Map tag). */
+function textAlreadyHasInlineMapLink(raw: string): boolean {
+	const s = String(raw || '');
+	if (/\[\s*Map\s*↗?\s*\]\s*\(/i.test(s)) return true;
+	if (/Map\s*↗/i.test(s)) return true;
+	if (/https?:\/\/(?:www\.)?google\.com\/maps/i.test(s)) return true;
+	if (/maps\.google\./i.test(s)) return true;
+	return false;
+}
+
+/**
+ * Render overview location text as normal copy, with Map as a separate control
+ * only when the value does not already include an inline Map link/tag.
+ * Keeps coordinates visible in the summary chart cell.
+ */
+function renderLocationMapsLinkedText(opts: {
+	text: string;
+	name?: string | null;
+	className?: string;
+	inlineMarkdown?: boolean;
+	/** When false, never attach a Map control (caller already decided). */
+	showMap?: boolean;
+}): ReactNode {
+	const body = opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
+	if (opts.showMap === false) return body;
+
+	if (textAlreadyHasInlineMapLink(opts.text)) return body;
+
+	const target = mapsTargetFromRichLocationText(opts.text);
+	if (!target) return body;
+
+	const mapsOpts = {
+		name: opts.name || null,
+		address: target.address || null,
+		lat: target.lat ?? null,
+		lon: target.lon ?? null,
+	};
+	const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+	if (!mapsUrl) return body;
+
+	return (
+		<span className='overview-summary-panel__loc-with-map'>
+			<span className='overview-summary-panel__loc-text'>{body}</span>{' '}
+			<GoogleMapsLink
+				opts={mapsOpts}
+				href={mapsUrl}
+				title={`Map: ${target.address || `${target.lat}, ${target.lon}`}`}
+				className={opts.className || 'overview-summary-panel__maps-link overview-summary-panel__maps-link--separate'}>
+				<span className='overview-summary-panel__maps-pill'>Map</span>
+			</GoogleMapsLink>
+		</span>
+	);
 }
 
 /** Default Maps zoom (lower = more zoomed out). Regional view; street-level is ~15. */
@@ -1664,6 +1776,7 @@ const OWNERSHIP_SEGMENT_ORDER = [
 	'Wholly Owned Active Subsidiaries',
 	'Wholly Owned & Controlled Operating Platforms',
 	'Strategic Real Estate Joint Ventures & Co-Investment Platforms',
+	'Affiliated & Sister Platforms',
 	'Flagship Owned Properties (Selected)',
 	'Divested / Historical Landmark Assets',
 	'Active Joint Ventures & Multi-Tier Project SPVs',
@@ -1739,6 +1852,9 @@ function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | nul
 	}
 	if (/Strategic Real Estate Joint Ventures & Co-Investment Platforms/i.test(role)) {
 		return 'Strategic Real Estate Joint Ventures & Co-Investment Platforms';
+	}
+	if (/Affiliated & Sister Platforms/i.test(role)) {
+		return 'Affiliated & Sister Platforms';
 	}
 	if (/Flagship Owned Properties \(Selected\)|Flagship Owned Properties/i.test(role)) {
 		return 'Flagship Owned Properties (Selected)';
@@ -2427,7 +2543,16 @@ function hasOwnershipRelations(group: FirmOwnershipGroup | null | undefined): gr
 	return group.root.id !== group.currentProfileId;
 }
 
-function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJump: (id: string) => void }): ReactNode {
+function FirmOwnershipTree({
+	group,
+	onJump,
+	currentInactive = false,
+}: {
+	group: FirmOwnershipGroup;
+	onJump: (id: string) => void;
+	/** Focused profile is FINRA/SEC inactive / NotInScope / ended — yellow you-are-here (not accent orange). */
+	currentInactive?: boolean;
+}): ReactNode {
 	const currentRef = useRef<HTMLSpanElement | null>(null);
 	const subsidiaries = [...group.subsidiaries].sort(compareOwnershipPeers);
 	const segmentBuckets = OWNERSHIP_SEGMENT_ORDER.map((label) => ({
@@ -2437,8 +2562,8 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 	const useSegments = segmentBuckets.length > 1;
 
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
-	const rootInactive = peerIsInactive(group.root);
 	const rootIsCurrent = group.root.id === group.currentProfileId;
+	const rootInactive = peerIsInactive(group.root) || (rootIsCurrent && currentInactive);
 
 	// Former/merged current nodes sit near the bottom of long Chase trees — scroll after dossier reset-to-top.
 	useEffect(() => {
@@ -2451,8 +2576,8 @@ function FirmOwnershipTree({ group, onJump }: { group: FirmOwnershipGroup; onJum
 
 	const renderNode = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean): ReactNode => {
 		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
-		const inactive = peerIsInactive(peer) || ownershipPeerIsFormer(peer);
 		const isCurrent = peer.id === group.currentProfileId;
+		const inactive = peerIsInactive(peer) || ownershipPeerIsFormer(peer) || (isCurrent && currentInactive);
 		const kids = [...(peer.children || [])].sort(compareOwnershipPeers);
 		const branch = isLast ? '└── ' : '├── ';
 		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
@@ -5499,25 +5624,17 @@ function ProfileSummaryText({
 							{block.rows.map((cells, ri) => (
 								<tr key={ri}>
 									{cells.map((cell, ci) => {
-										const coords = ci >= 1 ? parseCoordinatePairText(cell) : null;
+										const isValueCell = ci >= 1;
+										const labelCell = String(cells[0] || '');
+										const showMap =
+											isValueCell &&
+											isLocationMapLabel(labelCell) &&
+											!textAlreadyHasInlineMapLink(cell) &&
+											Boolean(mapsTargetFromRichLocationText(cell));
 										return (
 											<td key={ci} className={ci === 0 ? 'overview-summary-panel__td-key' : 'overview-summary-panel__td-val'}>
-												{coords ?
-													(() => {
-														const mapsOpts = { lat: coords.lat, lon: coords.lon };
-														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
-														if (!mapsUrl) return cell;
-														return (
-															<GoogleMapsLink
-																opts={mapsOpts}
-																href={mapsUrl}
-																title={`Open ${coords.lat}, ${coords.lon} in Google Maps`}
-																className='overview-summary-panel__maps-link'>
-																<span>{cell.replace(/\*\*|__|\*|`/g, '').trim()}</span>
-																<span className='overview-summary-panel__maps-pill'>Google Maps ↗</span>
-															</GoogleMapsLink>
-														);
-													})()
+												{showMap ?
+													renderLocationMapsLinkedText({ text: cell, inlineMarkdown: true })
 												:	<SummaryMarkdown text={cell} inline disableAutoLinks={isKeyValueTable && ci === 0} />}
 											</td>
 										);
@@ -5554,6 +5671,10 @@ function ProfileSummaryText({
 									}))
 							:	null;
 						const hasSegmentLink = Boolean(segments?.some((s) => s.hit));
+						const showMap =
+							isLocationMapLabel(row.label) &&
+							!textAlreadyHasInlineMapLink(String(row.value || '')) &&
+							Boolean(mapsTargetFromRichLocationText(String(row.value || '')));
 						return (
 							<SummarySectionCard key={`r-${idx}-${ri}`} label={row.label}>
 								{hasSegmentLink && segments && onOpenProfile ?
@@ -5575,6 +5696,8 @@ function ProfileSummaryText({
 											</span>
 										))}
 									</div>
+								: showMap ?
+									renderLocationMapsLinkedText({ text: String(row.value || ''), inlineMarkdown: true })
 								:	<SummaryMarkdown text={row.value} inline />}
 							</SummarySectionCard>
 						);
@@ -11723,7 +11846,11 @@ export default function ProfilesClient({
 																			{ownershipGroup ?
 																				<div className={`p-enriched-card p-enriched-card--full p-enriched-card--ownership ${enrichedDetailCardClass('ownershipHierarchy')}`}>
 																					<div className='p-enriched-card__label'>Ownership / Group</div>
-																					<FirmOwnershipTree group={ownershipGroup} onJump={jumpToProfile} />
+																					<FirmOwnershipTree
+																						group={ownershipGroup}
+																						onJump={jumpToProfile}
+																						currentInactive={!isCurrentPersonOrFirm(detail.profile, detail.identifiers)}
+																					/>
 																				</div>
 																			:	null}
 																			{highlightRow ?
