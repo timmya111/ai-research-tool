@@ -37,8 +37,8 @@ import {
 } from '@/lib/research/profiles/tickerListing';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
-import { isConflictOnlyPiiScheme } from '@/lib/research/profiles/identifierPrivacy';
 import {
+	findConflictingPiiScheme,
 	getProfileDetail,
 	mergeProfiles,
 	profilesHaveConflictingMajorIds,
@@ -843,27 +843,7 @@ export async function runAlignmentPass(
 			// CIK, EIN, and Wikidata merge only when the names are the same entity.
 			// A ticker merges only when the listing (country + market + symbol) matches
 			// and the canonical names are the same company.
-			// Civil PII never auto-merges or emits score≥0.9 shared_identifier (belt if SQL miss).
-			if (isConflictOnlyPiiScheme(scheme)) {
-				upsertAlignmentCandidate(
-					{
-						dedupeKey: sha256Key(['shared_identifier', p1, p2, scheme, value]),
-						alignmentKind: 'shared_identifier',
-						leftProfileId: p1,
-						rightProfileId: p2,
-						score: 0.15,
-						cautionTier: 'observation',
-						status: 'dismissed',
-						rationale: `pii_conflict:${scheme} — civil PII is conflict-only and never positive corroboration. Dismissed as noise.`,
-						evidence,
-					},
-					tx,
-				);
-				counts.sharedIdentifier += 1;
-				counts.sharedIdentifierContaminated += 1;
-				continue;
-			}
-
+			// Civil PII is excluded upstream via SQL NOT IN (conflict-only elsewhere).
 			const autoScheme =
 				scheme === 'finra_crd' ||
 				(sameName &&
@@ -978,6 +958,41 @@ export async function runAlignmentPass(
 					// not the local `finra-visualizer` corpus label or short alias overlap.
 					// Also block when any major IDs (CRD/CIK/ticker/EIN/CUSIP) conflict.
 					{
+						const piiScheme = findConflictingPiiScheme(left.profileId, right.profileId, tx);
+						if (piiScheme) {
+							const shareRegulatory = profilesShareMajorIdentity(
+								left.profileId,
+								right.profileId,
+								tx,
+							);
+							upsertAlignmentCandidate(
+								{
+									dedupeKey: sha256Key([
+										'pii_conflict',
+										left.profileId,
+										right.profileId,
+										piiScheme,
+									]),
+									alignmentKind: 'possible_match_name_only',
+									leftProfileId: left.profileId,
+									rightProfileId: right.profileId,
+									score: shareRegulatory ? 0.35 : 0.12,
+									cautionTier: shareRegulatory ? 'closer_look' : 'observation',
+									status: shareRegulatory ? 'proposed' : 'dismissed',
+									rationale: shareRegulatory
+										? `pii_conflict:${piiScheme} with overlapping regulatory IDs — manual review (likely upstream data-entry error).`
+										: `pii_conflict:${piiScheme} — civil PII conflict; dismissed as noise.`,
+									evidence: [
+										{ corpus: left.corpus, label: `${left.name} [${left.profileType}]` },
+										{ corpus: right.corpus, label: `${right.name} [${right.profileType}]` },
+									],
+								},
+								tx,
+							);
+							aliasPairSeen.add(pairKey);
+							aliasCount += 1;
+							continue;
+						}
 						if (profilesHaveConflictingMajorIds(left.profileId, right.profileId, tx)) {
 							continue;
 						}

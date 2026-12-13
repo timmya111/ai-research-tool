@@ -1,8 +1,9 @@
 import {
 	CONFLICT_ONLY_PII_SCHEMES,
+	formatPiiConflictRationale,
 	isConflictOnlyPiiScheme,
 	isSentinelPiiValue,
-	normalizePiiForCompare,
+	piiSchemeValuesConflict,
 } from '@/lib/research/profiles/identifierPrivacy';
 import {
 	irsEinSetsConflict,
@@ -1533,36 +1534,37 @@ export function evaluateIdentityMatch(
 	if (profile.profileType === 'person') {
 		for (const scheme of STRICT_PERSON_ID_SCHEMES) {
 			const isPii = CONFLICT_ONLY_PII_SCHEMES.has(scheme);
+			if (isPii) {
+				const pRaw = profile.identifiers
+					.filter((i) => i.scheme === scheme)
+					.map((i) => String(i.value || i.normalizedValue || '').trim())
+					.filter((v) => v && !isSentinelPiiValue(scheme, v));
+				const cRaw = candidateIdents
+					.filter((i) => i.scheme === scheme)
+					.map((i) => String(i.value || '').trim())
+					.filter((v) => v && !isSentinelPiiValue(scheme, v));
+				if (piiSchemeValuesConflict(scheme, pRaw, cRaw)) {
+					personIdentConflictReason = formatPiiConflictRationale(scheme, pRaw, cRaw);
+					break;
+				}
+				continue;
+			}
 			const pVals = new Set(
 				profile.identifiers
 					.filter((i) => i.scheme === scheme)
-					.map((i) => String(i.value || i.normalizedValue || '').trim())
-					.filter((v) => {
-						if (!v) return false;
-						if (isPii && isSentinelPiiValue(scheme, v)) return false;
-						return true;
-					})
-					.map((v) => (isPii ? normalizePiiForCompare(scheme, v) : v.toLowerCase()))
+					.map((i) => String(i.normalizedValue || i.value || '').trim().toLowerCase())
 					.filter(Boolean),
 			);
 			const cVals = new Set(
 				candidateIdents
 					.filter((i) => i.scheme === scheme)
-					.map((i) => String(i.value || '').trim())
-					.filter((v) => {
-						if (!v) return false;
-						if (isPii && isSentinelPiiValue(scheme, v)) return false;
-						return true;
-					})
-					.map((v) => (isPii ? normalizePiiForCompare(scheme, v) : v.toLowerCase()))
+					.map((i) => String(i.value || '').trim().toLowerCase())
 					.filter(Boolean),
 			);
 			if (pVals.size > 0 && cVals.size > 0) {
 				const overlaps = [...pVals].some((v) => cVals.has(v));
 				if (!overlaps) {
-					personIdentConflictReason = isPii
-						? `pii_conflict:${scheme} (${[...pVals].join(', ')} vs ${[...cVals].join(', ')})`
-						: `Conflicting ${scheme} identifier (${[...pVals].join(', ')} vs ${[...cVals].join(', ')})`;
+					personIdentConflictReason = `Conflicting ${scheme} identifier (${[...pVals].join(', ')} vs ${[...cVals].join(', ')})`;
 					break;
 				}
 			}

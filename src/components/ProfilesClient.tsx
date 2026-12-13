@@ -36,6 +36,10 @@ import {
 } from '@/lib/research/profiles/timelineRangeNest';
 import { formatFamilyPeerRoleLabel, invertFamilyRoleForOutbound, type PersonGender } from '@/lib/research/profiles/personGender';
 import { pickCanonicalMergeTarget as pickCanonicalMergeTargetShared } from '@/lib/research/profiles/alignmentMergeTarget';
+import {
+	isConflictOnlyPiiScheme,
+	redactPiiIdentifiers,
+} from '@/lib/research/profiles/identifierPrivacy';
 import { editableIdentifierSchemesForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import type {
 	AliasKind,
@@ -12308,7 +12312,18 @@ export default function ProfilesClient({
 													const showLocations = true;
 													const editableIdentSchemes = editableIdentifierSchemesForProfileType(
 														detail.profile.profileType,
-													).filter((s) => s !== 'source_id' && s !== 'dossier_slug' && s !== 'okcr_instrument');
+													).filter(
+														(s) =>
+															s !== 'source_id' &&
+															s !== 'dossier_slug' &&
+															s !== 'okcr_instrument' &&
+															!isConflictOnlyPiiScheme(s),
+													);
+													const maskedPiiPresence = redactPiiIdentifiers(
+														detail.identifiers.filter((idItem) =>
+															isConflictOnlyPiiScheme(String(idItem.scheme || '')),
+														),
+													);
 													return (
 														<div className='p-meta-cards-grid'>
 															{showAliases ?
@@ -12522,6 +12537,34 @@ export default function ProfilesClient({
 																						</li>
 																					);
 																				})}
+																			{profileEditing
+																				? maskedPiiPresence
+																						.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id))
+																						.map((idItem) => {
+																							const scheme = String(idItem.scheme || '').toLowerCase();
+																							const label = IDENTIFIER_SCHEME_LABELS[scheme] || scheme.replace(/_/g, ' ');
+																							return (
+																								<li key={idItem.id} className='p-section-card__row'>
+																									<span>
+																										<span className='p-sources__label'>{label}:</span>{' '}
+																										<strong>{idItem.value}</strong>{' '}
+																										<span className='p-section-card__pending-tag'>(masked)</span>
+																									</span>
+																									<button
+																										type='button'
+																										onClick={() =>
+																											setPendingDeleteIdentIds((ids) =>
+																												ids.includes(idItem.id) ? ids : [...ids, idItem.id],
+																											)
+																										}
+																										className='p-btn p-btn--2xs p-btn--dismiss'
+																										title={`Remove ${label}`}>
+																										Remove
+																									</button>
+																								</li>
+																							);
+																						})
+																				: null}
 																			{pendingNewIdents.map((ident) => (
 																				<li key={ident.key} className='p-section-card__row p-section-card__row--pending'>
 																					<span>

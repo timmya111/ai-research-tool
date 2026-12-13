@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { hydrateFirmConnectionDates } from '@/lib/research/finraEmploymentDates';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
+import { toPublicProfileDetail } from '@/lib/research/profiles/identifierPrivacy';
 import { getProfileDetail } from '@/lib/research/profiles/store';
 
 export const dynamic = 'force-dynamic';
@@ -36,7 +37,8 @@ export async function POST(request: Request, context: Ctx) {
 			return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 		}
 
-		const detail = getProfileDetail(result.firmProfileId);
+		const detailRaw = getProfileDetail(result.firmProfileId);
+		const detail = detailRaw ? toPublicProfileDetail(detailRaw) : null;
 		return NextResponse.json(
 			{ ok: true, result, detail },
 			{ headers: { 'Cache-Control': 'no-store' } },

@@ -3,6 +3,8 @@
  * corroboration; mask-only on all HTTP / markdown / export surfaces.
  */
 
+import type { ProfileDetail } from '@/lib/research/profiles/types';
+
 /** Disjoint real values block merges; matching values never clear a merge threshold alone. */
 export const CONFLICT_ONLY_PII_SCHEMES: ReadonlySet<string> = new Set([
 	'us_ssn',
@@ -10,26 +12,6 @@ export const CONFLICT_ONLY_PII_SCHEMES: ReadonlySet<string> = new Set([
 	'us_passport',
 	'driver_license',
 	'national_id',
-]);
-
-/**
- * Schemes that may raise merge/align score / auto-merge when shared.
- * Civil PII is intentionally excluded (see CONFLICT_ONLY_PII_SCHEMES).
- * national_tin stays — org/sole-prop tax, not civil population ID.
- */
-export const POSITIVE_CORROBORATING_SCHEMES: ReadonlySet<string> = new Set([
-	'finra_crd',
-	'sec_cik',
-	'ticker',
-	'irs_ein',
-	'national_tin',
-	'isni',
-	'viaf',
-	'npi',
-	'cusip',
-	'orcid',
-	'ror',
-	'wikidata',
 ]);
 
 const SENTINEL_DIGIT_SSN = new Set(['000000000', '111111111', '999999999', '123456789']);
@@ -72,13 +54,11 @@ export function isSentinelPiiValue(scheme: string, value: string): boolean {
 	if (scheme === 'us_ssn' || scheme === 'us_itin') {
 		if (norm.length < 9) return true;
 		if (SENTINEL_DIGIT_SSN.has(norm)) return true;
-		// All-same digit (e.g. 222222222)
 		if (/^(\d)\1{8}$/.test(norm)) return true;
 		return false;
 	}
 
 	if (scheme === 'us_passport' || scheme === 'driver_license' || scheme === 'national_id') {
-		// Strip common mask chars for length check
 		const alnum = norm.replace(/[^a-z0-9]/gi, '');
 		if (alnum.length < 4) return true;
 		if (/^x+$/i.test(alnum) || /^\*+$/.test(alnum)) return true;
@@ -117,8 +97,8 @@ export function piiSchemeValuesConflict(
 	return true;
 }
 
-/** Mask a civil PII value for HTTP / markdown / export (never raw). */
-export function maskSensitiveId(scheme: string, value: string): string {
+/** Mask a civil PII value (last-4 / presence badge). Never returns raw. */
+function maskSensitiveId(scheme: string, value: string): string {
 	const raw = String(value || '').trim();
 	if (!raw) return '[redacted]';
 	if (isSentinelPiiValue(scheme, raw)) {
@@ -133,7 +113,6 @@ export function maskSensitiveId(scheme: string, value: string): string {
 		return '[redacted]';
 	}
 
-	// Passport / DL / national_id — keep last 4 when long enough
 	const alnum = raw.replace(/[^a-zA-Z0-9]/g, '');
 	if (alnum.length >= 4) {
 		return `***${alnum.slice(-4)}`;
@@ -141,14 +120,30 @@ export function maskSensitiveId(scheme: string, value: string): string {
 	return '[present]';
 }
 
+/** Rationale fragment: scheme + masked last-4 only (never raw/normalized full values). */
+export function formatPiiConflictRationale(
+	scheme: string,
+	leftValues: Iterable<string>,
+	rightValues: Iterable<string>,
+): string {
+	const left = [...leftValues]
+		.filter((v) => v && !isSentinelPiiValue(scheme, v))
+		.map((v) => maskSensitiveId(scheme, v));
+	const right = [...rightValues]
+		.filter((v) => v && !isSentinelPiiValue(scheme, v))
+		.map((v) => maskSensitiveId(scheme, v));
+	const leftBit = left.length ? left.join(', ') : '—';
+	const rightBit = right.length ? right.join(', ') : '—';
+	return `pii_conflict:${scheme} (${leftBit} vs ${rightBit})`;
+}
+
 /**
- * Return identifier copies with CONFLICT_ONLY_PII values masked (or omitted).
- * Default mode is mask (presence badge / last-4). Never returns raw PII.
+ * Return identifier copies with CONFLICT_ONLY_PII values masked.
+ * Never returns raw PII.
  */
 export function redactPiiIdentifiers<
 	T extends { scheme: string; value: string; normalizedValue?: string },
->(ids: T[], opts?: { mode?: 'omit' | 'mask' }): T[] {
-	const mode = opts?.mode || 'mask';
+>(ids: T[]): T[] {
 	const out: T[] = [];
 	for (const id of ids) {
 		const scheme = String(id.scheme || '').toLowerCase();
@@ -156,7 +151,6 @@ export function redactPiiIdentifiers<
 			out.push(id);
 			continue;
 		}
-		if (mode === 'omit') continue;
 		const masked = maskSensitiveId(scheme, id.value);
 		out.push({
 			...id,
@@ -167,6 +161,14 @@ export function redactPiiIdentifiers<
 		});
 	}
 	return out;
+}
+
+/** Shallow-clone a ProfileDetail with civil PII identifiers masked for HTTP/JSON. */
+export function toPublicProfileDetail(detail: ProfileDetail): ProfileDetail {
+	return {
+		...detail,
+		identifiers: redactPiiIdentifiers(detail.identifiers || []),
+	};
 }
 
 export function isConflictOnlyPiiScheme(scheme: string): boolean {

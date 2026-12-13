@@ -22,8 +22,7 @@ import { softValidateIdentifier } from '@/lib/research/profiles/identifierValida
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import {
 	CONFLICT_ONLY_PII_SCHEMES,
-	isSentinelPiiValue,
-	normalizePiiForCompare,
+	piiSchemeValuesConflict,
 } from '@/lib/research/profiles/identifierPrivacy';
 import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
 import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
@@ -4650,20 +4649,23 @@ export const MAJOR_IDENTITY_SCHEMES = [
 
 export type MajorIdentityScheme = (typeof MAJOR_IDENTITY_SCHEMES)[number];
 
-const MAJOR_IDENTITY_SQL_LIST =
-	"'finra_crd','sec_cik','ticker','irs_ein','national_tin','isni','viaf','npi','cusip','orcid','ror','wikidata'";
+/** Official-name ID count also treats ror as an official registry anchor. */
+const OFFICIAL_NAME_ID_SCHEMES = [...MAJOR_IDENTITY_SCHEMES, 'ror'] as const;
 
-const MAJOR_IDENTITY_MAP_SQL_LIST =
-	"'finra_crd','sec_cik','ticker','irs_ein','national_tin','isni','viaf','npi','cusip','orcid','wikidata'";
+function sqlSchemeInList(schemes: readonly string[]): string {
+	return schemes.map((s) => `'${s}'`).join(',');
+}
 
-const CONFLICT_ONLY_PII_SQL_LIST = [...CONFLICT_ONLY_PII_SCHEMES].map((s) => `'${s}'`).join(',');
+const MAJOR_IDENTITY_MAP_SQL = sqlSchemeInList(MAJOR_IDENTITY_SCHEMES);
+const OFFICIAL_NAME_ID_SQL = sqlSchemeInList(OFFICIAL_NAME_ID_SCHEMES);
+const CONFLICT_ONLY_PII_SQL = sqlSchemeInList([...CONFLICT_ONLY_PII_SCHEMES]);
 
 function countOfficialNameIds(profileId: string, db: DatabaseSync): number {
 	const row = db
 		.prepare(
 			`SELECT COUNT(*) AS n FROM profile_identifiers
        WHERE profile_id = ?
-         AND lower(scheme) IN (${MAJOR_IDENTITY_SQL_LIST})`,
+         AND lower(scheme) IN (${OFFICIAL_NAME_ID_SQL})`,
 		)
 		.get(profileId) as { n?: number } | undefined;
 	return Number(row?.n || 0);
@@ -4683,7 +4685,7 @@ export function getMajorIdentityMap(
        FROM profile_identifiers i
        JOIN profiles p ON p.id = i.profile_id
        WHERE i.profile_id = ?
-         AND lower(i.scheme) IN (${MAJOR_IDENTITY_MAP_SQL_LIST})`,
+         AND lower(i.scheme) IN (${MAJOR_IDENTITY_MAP_SQL})`,
 		)
 		.all(profileId) as Array<{ scheme?: string; value?: string; exchange?: string | null }>;
 	for (const r of rows) {
@@ -4703,32 +4705,46 @@ export function getMajorIdentityMap(
 	return out;
 }
 
-/** Conflict-only civil PII values (sentinels excluded). */
-function getConflictOnlyPiiMap(
+/** Raw civil PII values by scheme (sentinels still present; conflict helper filters them). */
+function getConflictOnlyPiiRawMap(
 	profileId: string,
 	db: DatabaseSync,
-): Map<string, Set<string>> {
-	const out = new Map<string, Set<string>>();
+): Map<string, string[]> {
+	const out = new Map<string, string[]>();
 	const rows = db
 		.prepare(
 			`SELECT lower(scheme) AS scheme, value AS value
        FROM profile_identifiers
        WHERE profile_id = ?
-         AND lower(scheme) IN (${CONFLICT_ONLY_PII_SQL_LIST})`,
+         AND lower(scheme) IN (${CONFLICT_ONLY_PII_SQL})`,
 		)
 		.all(profileId) as Array<{ scheme?: string; value?: string }>;
 	for (const r of rows) {
 		const scheme = String(r.scheme || '').trim();
 		const raw = String(r.value || '').trim();
 		if (!scheme || !raw) continue;
-		if (isSentinelPiiValue(scheme, raw)) continue;
-		const value = normalizePiiForCompare(scheme, raw);
-		if (!value) continue;
-		const set = out.get(scheme) || new Set<string>();
-		set.add(value);
-		out.set(scheme, set);
+		const list = out.get(scheme) || [];
+		list.push(raw);
+		out.set(scheme, list);
 	}
 	return out;
+}
+
+/** First CONFLICT_ONLY_PII scheme with disjoint real values, or null. */
+export function findConflictingPiiScheme(
+	aId: string,
+	bId: string,
+	dbOverride?: DatabaseSync,
+): string | null {
+	const db = dbOverride || getProfilesDb();
+	const aPii = getConflictOnlyPiiRawMap(aId, db);
+	const bPii = getConflictOnlyPiiRawMap(bId, db);
+	for (const scheme of CONFLICT_ONLY_PII_SCHEMES) {
+		if (piiSchemeValuesConflict(scheme, aPii.get(scheme) || [], bPii.get(scheme) || [])) {
+			return scheme;
+		}
+	}
+	return null;
 }
 
 /** Shared ticker listings count only when firm names also match; other shared IDs count directly. */
@@ -4801,23 +4817,8 @@ export function profilesHaveConflictingMajorIds(
 	}
 	if (tickerConflict && !sharedNonTickerIdentity) return true;
 
-	const aPii = getConflictOnlyPiiMap(aId, db);
-	const bPii = getConflictOnlyPiiMap(bId, db);
-	for (const scheme of CONFLICT_ONLY_PII_SCHEMES) {
-		const av = aPii.get(scheme);
-		const bv = bPii.get(scheme);
-		if (!av?.size || !bv?.size) continue;
-		let shared = false;
-		for (const v of av) {
-			if (bv.has(v)) {
-				shared = true;
-				break;
-			}
-		}
-		// Disjoint real PII → conflict. Matching PII alone never clears merge threshold.
-		if (!shared) return true;
-	}
-	return false;
+	// Disjoint real PII → conflict. Matching PII alone never clears merge threshold.
+	return findConflictingPiiScheme(aId, bId, db) != null;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
+import { toPublicProfileDetail } from '@/lib/research/profiles/identifierPrivacy';
 import {
 	addPersonEmployment,
 	getProfileDetail,
@@ -45,10 +46,11 @@ export async function POST(request: Request, context: Ctx) {
 			return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 		}
 
-		const detail = getProfileDetail(key);
-		if (detail?.profile?.id) {
-			touchProfilesForUserAction([detail.profile.id, created.orgProfile.id]);
+		const detailRaw = getProfileDetail(key);
+		if (detailRaw?.profile?.id) {
+			touchProfilesForUserAction([detailRaw.profile.id, created.orgProfile.id]);
 		}
+		const detail = detailRaw ? toPublicProfileDetail(detailRaw) : null;
 		return NextResponse.json(
 			{ ok: true, linkId: created.linkId, orgProfile: created.orgProfile, detail },
 			{ status: 201, headers: { 'Cache-Control': 'no-store' } },

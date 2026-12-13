@@ -10,6 +10,7 @@ import {
 } from '@/lib/research/profiles/autoResearchPipeline';
 import { resolveEntityStartEndDates } from '@/lib/research/profiles/dateResolver';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
+import { toPublicProfileDetail } from '@/lib/research/profiles/identifierPrivacy';
 import {
 	addIdentifier,
 	getProfileDetail,
@@ -295,7 +296,7 @@ export async function POST(request: Request, context: Ctx) {
 		report.durationMs = Date.now() - t0;
 
 		touchProfilesForUserAction([profileId]);
-		const detail = getProfileDetail(profileId);
+		const detailRaw = getProfileDetail(profileId);
 		try {
 			const { evaluateNotificationEventSafe } = await import(
 				'@/lib/research/notifications/evaluate'
@@ -303,15 +304,16 @@ export async function POST(request: Request, context: Ctx) {
 			evaluateNotificationEventSafe({
 				type: 'profile_enriched',
 				profileId,
-				profileSlug: detail?.profile.slug,
-				profileName: detail?.profile.name,
-				profileType: detail?.profile.profileType,
-				text: detail?.profile.summary || undefined,
+				profileSlug: detailRaw?.profile.slug,
+				profileName: detailRaw?.profile.name,
+				profileType: detailRaw?.profile.profileType,
+				text: detailRaw?.profile.summary || undefined,
 				tags: ['enrich', 'profile_enriched', report.profileType].filter(Boolean) as string[],
 			});
 		} catch {
 			/* notifications are best-effort */
 		}
+		const detail = detailRaw ? toPublicProfileDetail(detailRaw) : null;
 		return NextResponse.json(
 			{ ok: true, report, autoResearch, detail },
 			{ headers: { 'Cache-Control': 'no-store' } },

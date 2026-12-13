@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
+import { toPublicProfileDetail } from '@/lib/research/profiles/identifierPrivacy';
 import { getProfileDetail, mergeProfiles } from '@/lib/research/profiles/store';
 
 export const dynamic = 'force-dynamic';
@@ -40,7 +41,8 @@ export async function POST(request: Request) {
 				{ status: 409 },
 			);
 		}
-		const detail = getProfileDetail(merged.kept.id);
+		const detailRaw = getProfileDetail(merged.kept.id);
+		const detail = detailRaw ? toPublicProfileDetail(detailRaw) : null;
 		return NextResponse.json(
 			{ ok: true, ...merged, detail },
 			{ headers: { 'Cache-Control': 'no-store' } },

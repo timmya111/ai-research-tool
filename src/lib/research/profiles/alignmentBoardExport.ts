@@ -4,6 +4,7 @@
  */
 import { listAlignments, type AlignmentOrderMode, type AlignmentScoreSort } from '@/lib/research/profiles/align';
 import { getDocument } from '@/lib/research/knowledge/documents';
+import { redactPiiIdentifiers } from '@/lib/research/profiles/identifierPrivacy';
 import { getProfileDetail } from '@/lib/research/profiles/store';
 import type {
 	AlignmentCandidate,
@@ -189,7 +190,7 @@ function peekFromProfileId(id: string | null | undefined): AlignmentBoardExportP
 		name: p.name || '',
 		slug: p.slug || '',
 		type: p.profileType || null,
-		identifiers: (detail.identifiers || [])
+		identifiers: redactPiiIdentifiers(detail.identifiers || [])
 			.map((i) => ({ scheme: String(i.scheme || ''), value: String(i.value || '') }))
 			.filter((i) => i.scheme && i.value)
 			.slice(0, 24),

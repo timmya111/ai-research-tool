@@ -10,7 +10,7 @@ import {
 	bdSecNumberForMetadata,
 	extractRegulatoryIdsFromText,
 } from '@/lib/research/profiles/extractRegulatoryIds';
-import { redactPiiIdentifiers } from '@/lib/research/profiles/identifierPrivacy';
+import { toPublicProfileDetail } from '@/lib/research/profiles/identifierPrivacy';
 import {
 	addAlias,
 	addIdentifier,
@@ -62,11 +62,6 @@ export async function GET(request: Request, context: Ctx) {
 	if (!detail) {
 		return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 	}
-	// Mask-only hard ceiling — never return raw civil PII over HTTP.
-	const safeDetail = {
-		...detail,
-		identifiers: redactPiiIdentifiers(detail.identifiers || []),
-	};
 	const url = new URL(request.url);
 	const format = String(url.searchParams.get('format') || '').trim().toLowerCase();
 	const accept = String(request.headers.get('accept') || '').toLowerCase();
@@ -77,10 +72,11 @@ export async function GET(request: Request, context: Ctx) {
 		accept.includes('text/markdown') ||
 		accept.includes('text/plain');
 	if (wantMd) {
+		// Formatter redacts PII once for the markdown surface.
 		const { formatProfileDetailMarkdown } = await import(
 			'@/lib/research/profiles/formatProfileMarkdown'
 		);
-		const body = formatProfileDetailMarkdown(safeDetail);
+		const body = formatProfileDetailMarkdown(detail);
 		const contentType =
 			format === 'txt' || accept.includes('text/plain')
 				? 'text/plain; charset=utf-8'
@@ -94,6 +90,7 @@ export async function GET(request: Request, context: Ctx) {
 			},
 		});
 	}
+	const safeDetail = toPublicProfileDetail(detail);
 	return NextResponse.json({ ok: true, ...safeDetail }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
@@ -607,10 +604,11 @@ export async function PATCH(request: Request, context: Ctx) {
 		}
 
 		const detail = getProfileDetail(updated.id);
+		const safeDetail = detail ? toPublicProfileDetail(detail) : null;
 		return NextResponse.json(
 			{
 				ok: true,
-				...detail,
+				...(safeDetail || {}),
 				...(timelineSync ? { timelineSync } : {}),
 				...(autoResearchScheduled
 					? { autoResearch: { scheduled: true, trigger: 'update', profileId: updated.id } }
