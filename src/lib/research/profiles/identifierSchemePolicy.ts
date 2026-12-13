@@ -119,7 +119,7 @@ export type ResolveIdentifierSchemeResult =
 			allowedTypes?: readonly ProfileType[];
 	  };
 
-function normalizeSchemeToken(raw: string): string {
+export function normalizeSchemeToken(raw: string): string {
 	return String(raw || '')
 		.trim()
 		.toLowerCase()

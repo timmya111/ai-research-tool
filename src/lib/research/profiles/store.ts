@@ -1788,8 +1788,6 @@ export function addIdentifier(
 		sourceCorpus?: string | null;
 		/** Persist even when softValidate returns ok:false (still runs type policy). */
 		force?: boolean;
-		/** Opt-in alias prefix rewrite on source_id (default dual-read only). */
-		promoteAliases?: boolean;
 	},
 	dbOverride?: DatabaseSync,
 ): AddIdentifierResult {
@@ -1807,10 +1805,7 @@ export function addIdentifier(
 	}
 
 	// Soft-validate BEFORE policy so bare lei/duns/swift/… remap to source_id.
-	const soft = softValidateIdentifier(String(input.scheme || ''), clean, {
-		profileType: profileRow.profile_type as ProfileType,
-		promoteAliases: Boolean(input.promoteAliases),
-	});
+	const soft = softValidateIdentifier(String(input.scheme || ''), clean);
 	let schemeForResolve = String(input.scheme || '');
 	let softRemappedFrom: string | undefined;
 	if (soft.remapped) {

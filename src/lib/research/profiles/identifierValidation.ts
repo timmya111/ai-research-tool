@@ -2,7 +2,8 @@
  * Soft identifier validation + bare cross-border remap to source_id.
  * Remap is always on; PROFILES_IDENTIFIER_SOFT_VALIDATE gates warnings only.
  */
-import type { IdentifierScheme, ProfileType } from '@/lib/research/profiles/types';
+import { normalizeSchemeToken } from '@/lib/research/profiles/identifierSchemePolicy';
+import type { IdentifierScheme } from '@/lib/research/profiles/types';
 
 /** Alias source_id prefixes → canonical (dual-read; write promote opt-in). */
 export const SCHEME_CANONICAL_MAP: Readonly<Record<string, string>> = {
@@ -35,7 +36,6 @@ export type SoftValidation = {
 };
 
 export type SoftValidateOpts = {
-	profileType?: ProfileType;
 	/** default false — dual-read only; do not rewrite alias prefixes on write */
 	promoteAliases?: boolean;
 	/** checksum / shape issues become ok:false */
@@ -50,6 +50,11 @@ function softWarningsEnabled(): boolean {
 
 function pushWarn(warnings: string[], enabled: boolean, msg: string): void {
 	if (enabled) warnings.push(msg);
+}
+
+/** Always attach diagnostics on ok:false (even when warn flag is off). */
+function pushFail(warnings: string[], msg: string): void {
+	warnings.push(msg);
 }
 
 export function parseSourceId(value: string): { prefix: string; local: string } | null {
@@ -79,17 +84,6 @@ export function canonicalizeSourceIdPrefix(prefix: string): string {
 	return SCHEME_CANONICAL_MAP[p] || p;
 }
 
-/** True when two source_id values share the same canonical prefix + local (dual-read). */
-export function sourceIdsEqualForRead(a: string, b: string): boolean {
-	const pa = parseSourceId(a);
-	const pb = parseSourceId(b);
-	if (!pa || !pb) return false;
-	return (
-		canonicalizeSourceIdPrefix(pa.prefix) === canonicalizeSourceIdPrefix(pb.prefix) &&
-		pa.local.toLowerCase() === pb.local.toLowerCase()
-	);
-}
-
 /** ISO 17442 / ISO 7064 MOD 97-10 — soft check only. */
 export function leiChecksumOk(lei: string): boolean {
 	const s = String(lei || '')
@@ -102,33 +96,11 @@ export function leiChecksumOk(lei: string): boolean {
 		if (ch >= '0' && ch <= '9') expanded += ch;
 		else expanded += String(ch.charCodeAt(0) - 55); // A=10 … Z=35
 	}
-	// mod 97 on big decimal string
 	let rest = 0;
 	for (const ch of expanded) {
 		rest = (rest * 10 + (ch.charCodeAt(0) - 48)) % 97;
 	}
 	return rest === 1;
-}
-
-function normalizeSchemeToken(raw: string): string {
-	return String(raw || '')
-		.trim()
-		.toLowerCase()
-		.replace(/[\s-]+/g, '_');
-}
-
-function hasCcColonShape(value: string): boolean {
-	return /^[a-z]{2}:.+/i.test(value);
-}
-
-/** Missing colon but looks like cc + digits, e.g. bg831373560 */
-function missingColonCcDigits(value: string): RegExpMatchArray | null {
-	return /^([a-z]{2})(\d.+)$/i.exec(value);
-}
-
-/** driver_license must be cc|state:value (e.g. us|ok:15192429) */
-function hasDriverLicenseShape(value: string): boolean {
-	return /^[a-z]{2}\|[a-z0-9]+:.+/i.test(value);
 }
 
 export function softValidateIdentifier(
@@ -141,9 +113,8 @@ export function softValidateIdentifier(
 	const strict = Boolean(opts?.strict);
 	const warnings: string[] = [];
 
-	const rawScheme = String(scheme || '').trim();
-	const schemeTok = normalizeSchemeToken(rawScheme);
-	let clean = String(value || '').trim();
+	const schemeTok = normalizeSchemeToken(String(scheme || ''));
+	const clean = String(value || '').trim();
 
 	if (!clean) {
 		return { ok: false, normalizedValue: '', warnings: ['Identifier value is empty'] };
@@ -152,7 +123,6 @@ export function softValidateIdentifier(
 	// --- Always: bare cross-border → source_id + canonical prefix ---
 	const barePrefix = BARE_CROSS_BORDER_TO_PREFIX[schemeTok];
 	if (barePrefix) {
-		// If value already looks like prefix:local, keep local part only once
 		const parsed = parseSourceId(clean);
 		const local =
 			parsed && canonicalizeSourceIdPrefix(parsed.prefix) === barePrefix
@@ -161,8 +131,9 @@ export function softValidateIdentifier(
 		const localNorm = barePrefix === 'lei' ? local.toUpperCase() : local;
 		const encoded = encodeSourceId(barePrefix, localNorm);
 		if (barePrefix === 'lei' && !leiChecksumOk(localNorm)) {
-			pushWarn(warnings, warnOn, `LEI checksum failed for "${localNorm}"`);
+			const msg = `LEI checksum failed for "${localNorm}"`;
 			if (strict) {
+				pushFail(warnings, msg);
 				return {
 					ok: false,
 					normalizedValue: encoded,
@@ -171,6 +142,7 @@ export function softValidateIdentifier(
 					remappedFrom: schemeTok,
 				};
 			}
+			pushWarn(warnings, warnOn, msg);
 		}
 		pushWarn(warnings, warnOn, `Remapped bare scheme "${schemeTok}" → source_id ${encoded}`);
 		return {
@@ -186,8 +158,12 @@ export function softValidateIdentifier(
 	if (schemeTok === 'source_id') {
 		const parsed = parseSourceId(clean);
 		if (!parsed) {
-			pushWarn(warnings, warnOn, `source_id value missing prefix: "${clean}"`);
-			if (strict) return { ok: false, normalizedValue: clean.toLowerCase(), warnings };
+			const msg = `source_id value missing prefix: "${clean}"`;
+			if (strict) {
+				pushFail(warnings, msg);
+				return { ok: false, normalizedValue: clean.toLowerCase(), warnings };
+			}
+			pushWarn(warnings, warnOn, msg);
 			return { ok: true, normalizedValue: clean.toLowerCase().replace(/\s+/g, ''), warnings };
 		}
 
@@ -196,14 +172,16 @@ export function softValidateIdentifier(
 		if (canonical === 'lei') {
 			local = local.toUpperCase().replace(/\s+/g, '');
 			if (!leiChecksumOk(local)) {
-				pushWarn(warnings, warnOn, `LEI checksum failed for "${local}"`);
+				const msg = `LEI checksum failed for "${local}"`;
 				if (strict) {
+					pushFail(warnings, msg);
 					return {
 						ok: false,
 						normalizedValue: encodeSourceId(canonical, local),
 						warnings,
 					};
 				}
+				pushWarn(warnings, warnOn, msg);
 			}
 		}
 
@@ -223,11 +201,6 @@ export function softValidateIdentifier(
 			};
 		}
 
-		// Unknown / infra prefixes: warn only (nbi:, nid:, … stay valid)
-		if (!(parsed.prefix in SCHEME_CANONICAL_MAP) && canonical === parsed.prefix) {
-			// no registry yet in PR1 — unknown is fine; light warn for empty-ish locals only
-		}
-
 		const encoded = encodeSourceId(parsed.prefix, local);
 		return { ok: true, normalizedValue: encoded, warnings };
 	}
@@ -235,10 +208,10 @@ export function softValidateIdentifier(
 	// --- national_tin / national_id ---
 	if (schemeTok === 'national_tin' || schemeTok === 'national_id') {
 		const lowered = clean.toLowerCase().replace(/\s+/g, '');
-		if (hasCcColonShape(lowered)) {
+		if (/^[a-z]{2}:.+/i.test(lowered)) {
 			return { ok: true, normalizedValue: lowered, warnings };
 		}
-		const m = missingColonCcDigits(lowered);
+		const m = /^([a-z]{2})(\d.+)$/i.exec(lowered);
 		if (m) {
 			const normalized = `${m[1].toLowerCase()}:${m[2]}`;
 			pushWarn(
@@ -248,20 +221,21 @@ export function softValidateIdentifier(
 			);
 			return { ok: true, normalizedValue: normalized, warnings };
 		}
-		pushWarn(
-			warnings,
-			warnOn,
-			`${schemeTok} should use cc:value (ISO alpha-2); got "${clean}"`,
-		);
-		if (strict) return { ok: false, normalizedValue: lowered, warnings };
+		const msg = `${schemeTok} should use cc:value (ISO alpha-2); got "${clean}"`;
+		if (strict) {
+			pushFail(warnings, msg);
+			return { ok: false, normalizedValue: lowered, warnings };
+		}
+		pushWarn(warnings, warnOn, msg);
 		return { ok: true, normalizedValue: lowered, warnings };
 	}
 
 	// --- driver_license: require cc|state:value ---
 	if (schemeTok === 'driver_license') {
 		const lowered = clean.toLowerCase().replace(/\s+/g, '');
-		if (!hasDriverLicenseShape(lowered)) {
-			warnings.push(
+		if (!/^[a-z]{2}\|[a-z0-9]+:.+/i.test(lowered)) {
+			pushFail(
+				warnings,
 				'driver_license requires cc|state:value (e.g. us|ok:15192429); bare numbers are rejected',
 			);
 			return { ok: false, normalizedValue: lowered, warnings };
@@ -269,7 +243,6 @@ export function softValidateIdentifier(
 		return { ok: true, normalizedValue: lowered, warnings };
 	}
 
-	// Default: pass through with light normalize
 	return {
 		ok: true,
 		normalizedValue: clean,
