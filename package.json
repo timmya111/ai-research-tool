@@ -6,10 +6,14 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "bash scripts/ensure-kiwix-serve.sh && next dev -p 3333",
+    "dev": "bash scripts/ensure-dev-stack.sh && next dev -p 3333",
     "build": "next build",
-    "start": "bash scripts/ensure-kiwix-serve.sh && next start -p 3333",
+    "start": "bash scripts/ensure-dev-stack.sh && next start -p 3333",
+    "dev:stack": "bash scripts/ensure-dev-stack.sh",
     "wikipedia:ensure": "bash scripts/ensure-kiwix-serve.sh",
+    "searxng:ensure": "bash scripts/ensure-searxng.sh",
+    "comfyui:ensure": "bash scripts/ensure-comfyui.sh",
+    "https:ensure": "bash scripts/ensure-caddy-lan-https.sh",
     "new-user:setup": "node scripts/new-user-setup.mjs",
     "new-user:smoke": "node scripts/new-user-smoke.mjs",
     "lint": "eslint",

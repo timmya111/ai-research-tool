@@ -3308,6 +3308,33 @@
 	margin-left: auto;
 }
 
+.p-detail-head__lifecycle {
+	display: inline-flex;
+	align-items: center;
+	max-width: min(28rem, 100%);
+	padding: 0.2rem 0.5rem;
+	border-radius: var(--radius-md);
+	font-size: 0.75rem;
+	font-weight: 600;
+	letter-spacing: 0.01em;
+	line-height: 1.25;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.p-detail-head__lifecycle--active {
+	color: color-mix(in srgb, #0f766e 88%, var(--app-fg));
+	background: color-mix(in srgb, #14b8a6 18%, transparent);
+	border: 1px solid color-mix(in srgb, #14b8a6 42%, transparent);
+}
+
+.p-detail-head__lifecycle--inactive {
+	color: color-mix(in srgb, #9f1239 80%, var(--app-fg));
+	background: color-mix(in srgb, #fb7185 14%, transparent);
+	border: 1px solid color-mix(in srgb, #fb7185 36%, transparent);
+}
+
 .p-detail-head__btn {
 	border-radius: var(--radius-md);
 	padding: 0.375rem 0.625rem;
@@ -4079,6 +4106,51 @@
 .p-emp-group__head--current {
 	color: var(--tone-emerald-strong);
 	opacity: 1;
+}
+
+.p-emp-group__head--direct-owners {
+	color: #fbbf24;
+	opacity: 1;
+	font-weight: 600;
+	text-shadow: 0 0 12px rgba(251, 191, 36, 0.25);
+}
+
+.p-emp-group__head--board-chairs {
+	color: #c4b5fd;
+	opacity: 1;
+	font-weight: 600;
+	text-shadow: 0 0 12px rgba(167, 139, 250, 0.28);
+}
+
+.p-emp-card--direct-owner {
+	border-radius: var(--radius-md);
+	border: 1px solid rgba(251, 191, 36, 0.75);
+	background: linear-gradient(135deg, rgba(251, 191, 36, 0.18), rgba(245, 158, 11, 0.08));
+	box-shadow: inset 3px 0 0 #fbbf24, 0 0 0 1px rgba(251, 191, 36, 0.12);
+	padding: 0.5rem 0.625rem;
+	font-size: var(--text-sm);
+	color: #fde68a;
+}
+
+.p-emp-card--board-chair {
+	border-radius: var(--radius-md);
+	border: 1px solid rgba(167, 139, 250, 0.75);
+	background: linear-gradient(135deg, rgba(139, 92, 246, 0.2), rgba(99, 102, 241, 0.08));
+	box-shadow: inset 3px 0 0 #a78bfa, 0 0 0 1px rgba(167, 139, 250, 0.14);
+	padding: 0.5rem 0.625rem;
+	font-size: var(--text-sm);
+	color: #ddd6fe;
+}
+
+.p-emp-card--direct-owner .p-conn__peer-link,
+.p-emp-card--direct-owner .p-conn__role,
+.p-emp-card--direct-owner .p-conn__rel {
+	color: #fde68a;
+}
+
+.p-conn__peer-link--plain {
+	font-weight: 600;
+	cursor: default;
 }
 
 .p-emp-group__list {

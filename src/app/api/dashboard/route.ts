@@ -32,7 +32,11 @@ import {
 	PREFERRED_TOOLS_MODELS,
 	PREFERRED_VISION_OCR_MODELS,
 } from '@/lib/research/ollama';
-import { heavyReasonEnabled, plannerEnabled } from '@/lib/research/orchestrator';
+import {
+	heavyReasonAutoEscalate,
+	heavyReasonEnabled,
+	plannerEnabled,
+} from '@/lib/research/orchestrator';
 import { getFinraRedis, isFinraRedisEnabled } from '@/lib/research/finraRedis';
 import { getNbiCorpusStatus, getNidCorpusStatus } from '@/lib/research/profiles/paths';
 import { getProfileStats } from '@/lib/research/profiles/store';
@@ -104,7 +108,7 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 		case 'RESEARCH_OLLAMA_KEEP_ALIVE':
 			return {
 				configured: envRaw('RESEARCH_OLLAMA_KEEP_ALIVE'),
-				effective: envRaw('RESEARCH_OLLAMA_KEEP_ALIVE') || '30m',
+				effective: envRaw('RESEARCH_OLLAMA_KEEP_ALIVE') || '2h',
 			};
 		case 'RESEARCH_PLANNER':
 			return {
@@ -115,6 +119,11 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 			return {
 				configured: envRaw('RESEARCH_HEAVY_REASON'),
 				effective: heavyReasonEnabled() ? '1' : '0',
+			};
+		case 'RESEARCH_HEAVY_REASON_AUTO':
+			return {
+				configured: envRaw('RESEARCH_HEAVY_REASON_AUTO'),
+				effective: heavyReasonAutoEscalate() ? '1' : '0',
 			};
 		case 'RESEARCH_DECISION_MODEL':
 			return {

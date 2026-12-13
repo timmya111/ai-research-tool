@@ -44,6 +44,7 @@ import {
 	profilesShareMajorIdentity,
 	getMajorIdentityMap,
 	rowToAlignment,
+	shouldSkipFirmAliasAlignment,
 	upsertAlignmentCandidate,
 	upsertSourceRecord,
 	upsertTimelineEntry,
@@ -954,6 +955,16 @@ export async function runAlignmentPass(
 
 					// Person≠firm / person≠gov / historic_event≠firm alias collisions
 					if (isCrossTypeAliasNoise(left.profileType, right.profileType)) continue;
+
+					// Legal-suffix twins (Inc. vs LLC) and ownership parent/child/siblings are
+					// distinct entities — never emit same_entity_alias for them.
+					if (
+						left.profileType === 'firm' &&
+						right.profileType === 'firm' &&
+						shouldSkipFirmAliasAlignment(left.name, right.name, left.profileId, right.profileId, tx)
+					) {
+						continue;
+					}
 
 					// FINRA identity is CRD from the visualizer merged API / dashboard,
 					// not the local `finra-visualizer` corpus label or short alias overlap.

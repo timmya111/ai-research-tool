@@ -19,16 +19,25 @@ import {
 } from '@/lib/research/profiles/edgeWeights';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
+import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
 import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
 import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
 import {
-	detectFirmActiveFinraScope,
+	detectFirmActiveFinraOrHoldingScope,
+	detectFirmActiveHoldingStatus,
 	detectFirmActiveTicker,
 	detectFirmLiveSourceUrl,
 	detectFirmRecentActivity,
 	pickPreferredWebsiteUrl,
 	sortIdentifiersByUrlPreference,
 } from '@/lib/research/profiles/liveListing';
+import {
+	buildAddressNormKey,
+	classifyAddressRole,
+	normalizeLocationRole,
+	primaryLocationOrderSql,
+	storageGeoKeyForAddress,
+} from '@/lib/research/profiles/addressAuthority';
 
 /** News RSS historic events cite articles — do not promote article URLs to Website ↗. */
 function isNewsRssHistoricProfile(
@@ -47,7 +56,9 @@ import {
 	formatCompactCityStateLocation,
 	formatPersonNameFirstLast,
 	isTooGenericLocation,
+	differsOnlyByLegalEntitySuffix,
 	makeProfileSlug,
+	normalizeCorporateLegalName,
 	normalizeIsoDate,
 	normalizeLocationRecord,
 	normalizeText,
@@ -87,6 +98,7 @@ import {
 	type ProfileAlias,
 	type FirmOwnershipGroup,
 	type FirmOwnershipGroupNode,
+	type BrokercheckDirectOwner,
 	type ProfileDetail,
 	type SharedRegulatoryOfficer,
 	type SoleFirmBridge,
@@ -960,6 +972,15 @@ export function recordDuplicateAlignmentCandidates(
 	for (const hit of hits.slice(0, 8)) {
 		const peer = hit.profile;
 		if (peer.id === p.id) continue;
+		// Inc./LLC twins and ownership neighbors are distinct legal entities — never
+		// surface as same_entity_alias from create/update duplicate validation.
+		if (
+			p.profileType === 'firm' &&
+			peer.profileType === 'firm' &&
+			shouldSkipFirmAliasAlignment(p.name, peer.name, p.id, peer.id, db)
+		) {
+			continue;
+		}
 		const isIdMatch = hit.matchReason.includes('identifier');
 		const isPersonName = p.profileType === 'person' && !isIdMatch;
 		const alignmentKind: AlignmentKind = isIdMatch
@@ -1559,7 +1580,27 @@ export function updateProfileFields(
 		patch.profileType && PROFILE_TYPES.includes(patch.profileType)
 			? patch.profileType
 			: current.profileType;
-	const nextStatus = patch.status || current.status;
+	let nextStatus = patch.status || current.status;
+	// HoldCo enrich guard: do not demote an active holding company to inactive/archived
+	// when it has no direct FINRA CRD but owns ACTIVE operating broker-dealers (≤2 hops),
+	// or when operationalStatus is already ACTIVE_HOLDING_OR_UNREGULATED.
+	if (
+		current.profileType === 'firm' &&
+		patch.status != null &&
+		(patch.status === 'inactive' || patch.status === 'archived') &&
+		current.status === 'active'
+	) {
+		const incomingMeta = patch.metadata
+			? { ...current.metadata, ...patch.metadata }
+			: current.metadata;
+		const holdCoActive =
+			detectFirmActiveHoldingStatus(incomingMeta) ||
+			detectFirmActiveHoldingStatus(current.metadata) ||
+			firmHasActiveOwnedOperatingScope(current.id, db);
+		if (holdCoActive) {
+			nextStatus = current.status;
+		}
+	}
 	const nextSummary = patch.summary !== undefined ? String(patch.summary).trim() : current.summary;
 	const nextStart =
 		patch.startDate !== undefined
@@ -1730,6 +1771,224 @@ export function getProfile(idOrSlug: string, dbOverride?: DatabaseSync): Profile
 	return null;
 }
 
+/**
+ * True when this firm owns (via owned_by, up to 2 hops) an operating firm with
+ * ACTIVE BrokerCheck/IA scope. Used so HoldCos without a direct FINRA CRD still
+ * count as active in the UI when their OpCos are live.
+ */
+export function firmHasActiveOwnedOperatingScope(
+	profileId: string,
+	dbOverride?: DatabaseSync,
+): boolean {
+	const db = dbOverride ?? getProfilesDb();
+	const row = db
+		.prepare(
+			`SELECT 1 AS ok
+       WHERE EXISTS (
+         SELECT 1
+         FROM profile_links mid
+         JOIN profiles child ON child.id = mid.from_profile_id
+         WHERE mid.to_profile_id = ?
+           AND mid.relation_type = 'owned_by'
+           AND child.profile_type = 'firm'
+           AND (
+             upper(COALESCE(json_extract(child.metadata_json, '$.finraBcScope'), '')) = 'ACTIVE'
+             OR upper(COALESCE(json_extract(child.metadata_json, '$.finraIaScope'), '')) = 'ACTIVE'
+           )
+       )
+       OR EXISTS (
+         SELECT 1
+         FROM profile_links mid
+         JOIN profile_links leaf
+           ON leaf.to_profile_id = mid.from_profile_id
+          AND leaf.relation_type = 'owned_by'
+         JOIN profiles opco ON opco.id = leaf.from_profile_id
+         WHERE mid.to_profile_id = ?
+           AND mid.relation_type = 'owned_by'
+           AND opco.profile_type = 'firm'
+           AND (
+             upper(COALESCE(json_extract(opco.metadata_json, '$.finraBcScope'), '')) = 'ACTIVE'
+             OR upper(COALESCE(json_extract(opco.metadata_json, '$.finraIaScope'), '')) = 'ACTIVE'
+           )
+       )`,
+		)
+		.get(profileId, profileId) as { ok?: number } | undefined;
+	return Boolean(row?.ok);
+}
+
+/** Batch: firm ids that own an ACTIVE OpCo within 2 owned_by hops. */
+export function firmIdsWithActiveOwnedOperatingScope(
+	profileIds: string[],
+	dbOverride?: DatabaseSync,
+): Set<string> {
+	const out = new Set<string>();
+	const ids = [...new Set(profileIds.map((id) => String(id || '').trim()).filter(Boolean))];
+	if (ids.length === 0) return out;
+	const db = dbOverride ?? getProfilesDb();
+	const chunkSize = 200;
+	for (let i = 0; i < ids.length; i += chunkSize) {
+		const chunk = ids.slice(i, i + chunkSize);
+		const placeholders = chunk.map(() => '?').join(',');
+		const direct = db
+			.prepare(
+				`SELECT DISTINCT mid.to_profile_id AS id
+         FROM profile_links mid
+         JOIN profiles child ON child.id = mid.from_profile_id
+         WHERE mid.relation_type = 'owned_by'
+           AND mid.to_profile_id IN (${placeholders})
+           AND child.profile_type = 'firm'
+           AND (
+             upper(COALESCE(json_extract(child.metadata_json, '$.finraBcScope'), '')) = 'ACTIVE'
+             OR upper(COALESCE(json_extract(child.metadata_json, '$.finraIaScope'), '')) = 'ACTIVE'
+           )`,
+			)
+			.all(...chunk) as Array<{ id: string }>;
+		for (const r of direct) out.add(String(r.id));
+		const nested = db
+			.prepare(
+				`SELECT DISTINCT mid.to_profile_id AS id
+         FROM profile_links mid
+         JOIN profile_links leaf
+           ON leaf.to_profile_id = mid.from_profile_id
+          AND leaf.relation_type = 'owned_by'
+         JOIN profiles opco ON opco.id = leaf.from_profile_id
+         WHERE mid.relation_type = 'owned_by'
+           AND mid.to_profile_id IN (${placeholders})
+           AND opco.profile_type = 'firm'
+           AND (
+             upper(COALESCE(json_extract(opco.metadata_json, '$.finraBcScope'), '')) = 'ACTIVE'
+             OR upper(COALESCE(json_extract(opco.metadata_json, '$.finraIaScope'), '')) = 'ACTIVE'
+           )`,
+			)
+			.all(...chunk) as Array<{ id: string }>;
+		for (const r of nested) out.add(String(r.id));
+	}
+	return out;
+}
+
+function shouldRejectLegalSuffixTwinAlias(
+	profileId: string,
+	profileName: string,
+	alias: string,
+	aliasNorm: string,
+	db: DatabaseSync,
+): boolean {
+	if (!differsOnlyByLegalEntitySuffix(alias, profileName)) return false;
+
+	// Exact peer firm already exists under this normalized name (or as its alias).
+	const peer = db
+		.prepare(
+			`SELECT id FROM profiles
+       WHERE id != ? AND profile_type = 'firm' AND normalized_name = ?
+       LIMIT 1`,
+		)
+		.get(profileId, aliasNorm) as { id?: string } | undefined;
+	if (peer?.id) return true;
+
+	const peerAlias = db
+		.prepare(
+			`SELECT p.id FROM profiles p
+       JOIN profile_aliases a ON a.profile_id = p.id
+       WHERE p.id != ? AND p.profile_type = 'firm' AND a.normalized_alias = ?
+       LIMIT 1`,
+		)
+		.get(profileId, aliasNorm) as { id?: string } | undefined;
+	if (peerAlias?.id) return true;
+
+	// Immediate ownership neighborhood: do not alias a suffix twin of a linked HoldCo/OpCo.
+	const neighbors = db
+		.prepare(
+			`SELECT p.id, p.name, p.normalized_name
+       FROM profiles p
+       JOIN profile_links l ON (
+         (l.from_profile_id = p.id AND l.to_profile_id = ?)
+         OR (l.to_profile_id = p.id AND l.from_profile_id = ?)
+       )
+       WHERE p.id != ?
+         AND p.profile_type = 'firm'
+         AND l.relation_type = 'owned_by'`,
+		)
+		.all(profileId, profileId, profileId) as Array<{
+		id: string;
+		name: string;
+		normalized_name: string;
+	}>;
+	const aliasBase = normalizeCorporateLegalName(alias);
+	for (const n of neighbors) {
+		if (n.normalized_name === aliasNorm) return true;
+		if (differsOnlyByLegalEntitySuffix(alias, n.name) && normalizeCorporateLegalName(n.name) === aliasBase) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * True when two firms are parent/child (≤2 owned_by hops) or siblings under the same
+ * parent. Used so Inc./LLC twins and HoldCo↔OpCo neighbors never same_entity_alias-merge.
+ */
+export function firmsLinkedByOwnership(
+	profileIdA: string,
+	profileIdB: string,
+	dbOverride?: DatabaseSync,
+): boolean {
+	const a = String(profileIdA || '').trim();
+	const b = String(profileIdB || '').trim();
+	if (!a || !b || a === b) return false;
+	const db = dbOverride ?? getProfilesDb();
+	const row = db
+		.prepare(
+			`SELECT 1 AS ok
+       WHERE EXISTS (
+         SELECT 1 FROM profile_links
+         WHERE relation_type = 'owned_by'
+           AND (
+             (from_profile_id = ? AND to_profile_id = ?)
+             OR (from_profile_id = ? AND to_profile_id = ?)
+           )
+       )
+       OR EXISTS (
+         SELECT 1
+         FROM profile_links mid
+         JOIN profile_links leaf
+           ON leaf.to_profile_id = mid.from_profile_id
+          AND leaf.relation_type = 'owned_by'
+         WHERE mid.relation_type = 'owned_by'
+           AND (
+             (mid.to_profile_id = ? AND leaf.from_profile_id = ?)
+             OR (mid.to_profile_id = ? AND leaf.from_profile_id = ?)
+           )
+       )
+       OR EXISTS (
+         SELECT 1
+         FROM profile_links l1
+         JOIN profile_links l2
+           ON l1.to_profile_id = l2.to_profile_id
+          AND l2.relation_type = 'owned_by'
+         WHERE l1.relation_type = 'owned_by'
+           AND l1.from_profile_id = ?
+           AND l2.from_profile_id = ?
+       )`,
+		)
+		.get(a, b, b, a, a, b, b, a, a, b) as { ok?: number } | undefined;
+	return Boolean(row?.ok);
+}
+
+/**
+ * Skip same_entity_alias / duplicate-validation between firm pairs that are legal-suffix
+ * twins (Inc. vs LLC) or already linked in the ownership neighborhood.
+ */
+export function shouldSkipFirmAliasAlignment(
+	leftName: string,
+	rightName: string,
+	leftProfileId: string,
+	rightProfileId: string,
+	dbOverride?: DatabaseSync,
+): boolean {
+	if (differsOnlyByLegalEntitySuffix(leftName, rightName)) return true;
+	return firmsLinkedByOwnership(leftProfileId, rightProfileId, dbOverride);
+}
+
 export function addAlias(
 	input: {
 		profileId: string;
@@ -1739,34 +1998,57 @@ export function addAlias(
 		sourceCorpus?: string | null;
 	},
 	dbOverride?: DatabaseSync,
-): void {
+): boolean {
 	const db = dbOverride ?? getProfilesDb();
 	let clean = String(input.alias || '').trim();
 	const kind = input.aliasKind || 'name';
+	const row = db
+		.prepare(`SELECT name, profile_type, normalized_name FROM profiles WHERE id = ?`)
+		.get(input.profileId) as
+		| { name?: string; profile_type?: string; normalized_name?: string }
+		| undefined;
 	if (clean && kind !== 'slug' && clean.includes(',')) {
-		const row = db
-			.prepare(`SELECT profile_type FROM profiles WHERE id = ?`)
-			.get(input.profileId) as { profile_type?: string } | undefined;
 		if (row?.profile_type === 'person') {
 			clean = formatPersonNameFirstLast(clean);
 		}
 	}
 	const norm = normalizeText(clean);
-	if (!clean || norm.length < 2) return;
+	if (!clean || norm.length < 2) return false;
+
+	// Case / punctuation duplicate of the canonical profile name — never store as alias.
+	if (kind !== 'slug' && kind !== 'crd' && kind !== 'ticker' && row?.normalized_name && norm === row.normalized_name) {
+		return false;
+	}
+
+	// Suffix-aware blocker: Inc. vs LLC vs L.P. twin when a distinct peer firm exists.
+	if (
+		row?.profile_type === 'firm' &&
+		row.name &&
+		kind !== 'slug' &&
+		kind !== 'crd' &&
+		kind !== 'ticker' &&
+		shouldRejectLegalSuffixTwinAlias(input.profileId, row.name, clean, norm, db)
+	) {
+		return false;
+	}
+
 	const id = crypto.randomUUID();
-	db.prepare(
-		`INSERT OR IGNORE INTO profile_aliases(
+	const result = db
+		.prepare(
+			`INSERT OR IGNORE INTO profile_aliases(
        id, profile_id, alias, normalized_alias, alias_kind, confidence, source_corpus
      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-	).run(
-		id,
-		input.profileId,
-		clean,
-		norm,
-		input.aliasKind || 'name',
-		input.confidence ?? 1.0,
-		input.sourceCorpus || null,
-	);
+		)
+		.run(
+			id,
+			input.profileId,
+			clean,
+			norm,
+			input.aliasKind || 'name',
+			input.confidence ?? 1.0,
+			input.sourceCorpus || null,
+		);
+	return Number(result.changes || 0) > 0;
 }
 
 export type AddIdentifierResult = {
@@ -2134,7 +2416,10 @@ export function addLocation(
 		lon?: number | null;
 		role?: LocationRole;
 		sourceCorpus?: string | null;
+		sourceScheme?: string | null;
 		confirmed?: boolean;
+		validFrom?: string | null;
+		validTo?: string | null;
 	},
 	dbOverride?: DatabaseSync,
 ): string {
@@ -2147,30 +2432,71 @@ export function addLocation(
 		country: input.country,
 	});
 	if (isTooGenericLocation(norm)) return norm.geoKey;
-	const role = input.role || 'associated';
+	const classified = classifyAddressRole(norm.raw || input.raw, input.role || 'associated');
+	const role = classified.role;
 	const raw = norm.raw || norm.geoKey;
+	const normKey = buildAddressNormKey({
+		raw,
+		city: norm.city,
+		state: norm.state,
+		country: norm.country,
+	});
+	const storageGeoKey = storageGeoKeyForAddress(norm.geoKey, normKey);
 	const lat = typeof input.lat === 'number' && Number.isFinite(input.lat) ? input.lat : null;
 	const lon = typeof input.lon === 'number' && Number.isFinite(input.lon) ? input.lon : null;
 	const sourceCorpus = input.sourceCorpus || null;
-	const confirmed = input.confirmed ? 1 : 0;
-	// UNIQUE(profile_id, geo_key, role) is city-grain — a street address shares the city geo_key
-	// with a prior "Dallas, TX" row. Upgrade city-only raws to the more specific street string.
-	const existing = db
+	const sourceScheme = input.sourceScheme || null;
+	const confirmed = classified.forced ? 0 : input.confirmed ? 1 : 0;
+	const validFrom = input.validFrom || null;
+	const validTo = input.validTo || null;
+
+	// Prefer exact street row (storage geo_key); else legacy city-grain row for upgrade.
+	let existing = db
 		.prepare(
-			`SELECT id, raw, confirmed FROM profile_locations
+			`SELECT id, raw, confirmed, geo_key, norm_key FROM profile_locations
        WHERE profile_id = ? AND geo_key = ? AND role = ?
        LIMIT 1`,
 		)
-		.get(input.profileId, norm.geoKey, role) as
-		| { id?: string; raw?: string; confirmed?: number }
+		.get(input.profileId, storageGeoKey, role) as
+		| { id?: string; raw?: string; confirmed?: number; geo_key?: string; norm_key?: string }
 		| undefined;
+	if (!existing?.id && storageGeoKey !== norm.geoKey) {
+		existing = db
+			.prepare(
+				`SELECT id, raw, confirmed, geo_key, norm_key FROM profile_locations
+         WHERE profile_id = ? AND geo_key = ? AND role = ?
+         LIMIT 1`,
+			)
+			.get(input.profileId, norm.geoKey, role) as
+			| { id?: string; raw?: string; confirmed?: number; geo_key?: string; norm_key?: string }
+			| undefined;
+		// City-grain row with a different street already stored → insert sibling under #nk: key
+		if (existing?.id) {
+			const oldNk = String(existing.norm_key || '').trim();
+			const oldRaw = String(existing.raw || '');
+			const oldHasStreet = /\d/.test(oldRaw);
+			const newHasStreet = Boolean(normKey);
+			if (oldHasStreet && newHasStreet && oldNk && normKey && oldNk !== normKey) {
+				existing = undefined;
+			} else if (oldHasStreet && newHasStreet && !oldNk && normKey) {
+				const oldBuilt = buildAddressNormKey({
+					raw: oldRaw,
+					city: norm.city,
+					state: norm.state,
+					country: norm.country,
+				});
+				if (oldBuilt && oldBuilt !== normKey) existing = undefined;
+			}
+		}
+	}
+
 	if (existing?.id) {
 		const oldRaw = String(existing.raw || '');
 		const oldHasStreet = /\d/.test(oldRaw);
 		const newHasStreet = /\d/.test(raw);
 		const shouldUpgrade =
 			(newHasStreet && !oldHasStreet) || (!oldHasStreet && !newHasStreet && raw.length > oldRaw.length);
-		if (shouldUpgrade || (input.confirmed && !existing.confirmed)) {
+		if (shouldUpgrade || (input.confirmed && !existing.confirmed) || classified.forced) {
 			db.prepare(
 				`UPDATE profile_locations
          SET raw = CASE WHEN ? THEN ? ELSE raw END,
@@ -2178,7 +2504,13 @@ export function addLocation(
              state = COALESCE(?, state), country = COALESCE(?, country),
              lat = COALESCE(?, lat), lon = COALESCE(?, lon),
              source_corpus = COALESCE(?, source_corpus),
-             confirmed = CASE WHEN ? THEN 1 ELSE confirmed END
+             source_scheme = COALESCE(?, source_scheme),
+             norm_key = COALESCE(?, norm_key),
+             geo_key = CASE WHEN ? THEN ? ELSE geo_key END,
+             role = ?,
+             valid_from = COALESCE(?, valid_from),
+             valid_to = COALESCE(?, valid_to),
+             confirmed = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE confirmed END
          WHERE id = ?`,
 			).run(
 				shouldUpgrade ? 1 : 0,
@@ -2190,16 +2522,26 @@ export function addLocation(
 				lat,
 				lon,
 				sourceCorpus,
-				confirmed,
+				sourceScheme,
+				normKey,
+				shouldUpgrade && normKey ? 1 : 0,
+				storageGeoKey,
+				role,
+				validFrom,
+				validTo,
+				confirmed && !classified.forced ? 1 : 0,
+				classified.forced ? 1 : 0,
 				existing.id,
 			);
 		}
 		return norm.geoKey;
 	}
+
 	db.prepare(
 		`INSERT INTO profile_locations(
-       id, profile_id, raw, city, county, state, country, geo_key, lat, lon, role, source_corpus, confirmed
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       id, profile_id, raw, city, county, state, country, geo_key, lat, lon, role, source_corpus, confirmed,
+       source_scheme, norm_key, valid_from, valid_to
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	).run(
 		crypto.randomUUID(),
 		input.profileId,
@@ -2208,12 +2550,16 @@ export function addLocation(
 		norm.county,
 		norm.state,
 		norm.country,
-		norm.geoKey,
+		storageGeoKey,
 		lat,
 		lon,
 		role,
 		sourceCorpus,
 		confirmed,
+		sourceScheme,
+		normKey,
+		validFrom,
+		validTo,
 	);
 	return norm.geoKey;
 }
@@ -3218,14 +3564,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
               (SELECT COUNT(*) FROM timeline_entries te WHERE te.profile_id = p.id) AS timeline_count,
               (SELECT COUNT(*) FROM alignment_candidates ac WHERE ac.left_profile_id = p.id OR ac.right_profile_id = p.id) AS alignment_count,
               (SELECT ploc.raw FROM profile_locations ploc WHERE ploc.profile_id = p.id
-               ORDER BY CASE WHEN COALESCE(ploc.confirmed, 0) = 1 THEN 0 ELSE 1 END,
-                        CASE WHEN ploc.role = 'residence' AND COALESCE(ploc.confirmed, 0) = 0 THEN 9
-                             WHEN ploc.role = 'residence' THEN 0
-                             WHEN ploc.role = 'hq' THEN 1
-                             WHEN ploc.role = 'branch' THEN 2
-                             ELSE 3 END,
-                        CASE WHEN ploc.raw GLOB '*[0-9]*' THEN 0 ELSE 1 END,
-                        length(ploc.raw) DESC, ploc.raw ASC
+               ORDER BY ${primaryLocationOrderSql('p', 'ploc')}
                LIMIT 1) AS primary_location,
               (SELECT GROUP_CONCAT(DISTINCT peer.profile_type)
                FROM profile_links pl
@@ -3367,7 +3706,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			}
 			if (prof.profileType === 'firm') {
 				prof.hasLiveSourceUrl = detectFirmLiveSourceUrl(prof.metadata, idents);
-				prof.hasActiveFinraScope = detectFirmActiveFinraScope(prof.metadata);
+				prof.hasActiveFinraScope = detectFirmActiveFinraOrHoldingScope(prof.metadata);
 				prof.hasActiveTicker = detectFirmActiveTicker(prof.metadata, idents);
 				prof.hasRecentActivity = detectFirmRecentActivity(prof.metadata, prof.summary);
 			}
@@ -3386,6 +3725,32 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 				})
 				.sort((a, b) => b.length - a.length)
 				.slice(0, 2);
+		}
+
+		// HoldCo activity rollup: firms without own ACTIVE BC/IA still light up when
+		// an owned OpCo (≤2 owned_by hops) is FINRA-active.
+		const firmIdsNeedingRollup = profiles
+			.filter(
+				(p) =>
+					p.profileType === 'firm' &&
+					!p.hasActiveFinraScope &&
+					!detectFirmActiveHoldingStatus(p.metadata),
+			)
+			.map((p) => p.id);
+		// Also roll up pure HoldCos that already have ACTIVE_HOLDING so OpCo evidence
+		// strengthens hasActiveFinraScope even when operationalStatus is set.
+		const holdCoIds = profiles
+			.filter((p) => p.profileType === 'firm' && detectFirmActiveHoldingStatus(p.metadata))
+			.map((p) => p.id);
+		const rollupIds = firmIdsWithActiveOwnedOperatingScope(
+			[...new Set([...firmIdsNeedingRollup, ...holdCoIds])],
+			db,
+		);
+		for (const prof of profiles) {
+			if (prof.profileType !== 'firm') continue;
+			if (rollupIds.has(prof.id) || detectFirmActiveHoldingStatus(prof.metadata)) {
+				prof.hasActiveFinraScope = true;
+			}
 		}
 	}
 
@@ -3429,7 +3794,9 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 	);
 	if (profile.profileType === 'firm') {
 		profile.hasLiveSourceUrl = detectFirmLiveSourceUrl(profile.metadata, identifiers);
-		profile.hasActiveFinraScope = detectFirmActiveFinraScope(profile.metadata);
+		profile.hasActiveFinraScope =
+			detectFirmActiveFinraOrHoldingScope(profile.metadata) ||
+			firmHasActiveOwnedOperatingScope(profile.id, db);
 		profile.hasActiveTicker = detectFirmActiveTicker(profile.metadata, identifiers);
 		profile.hasRecentActivity = detectFirmRecentActivity(profile.metadata, profile.summary);
 	}
@@ -3471,9 +3838,13 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		geoKey: String(r.geo_key),
 		lat: r.lat != null ? Number(r.lat) : null,
 		lon: r.lon != null ? Number(r.lon) : null,
-		role: String(r.role || 'associated') as LocationRole,
+		role: normalizeLocationRole(String(r.role || 'associated')) as LocationRole,
 		sourceCorpus: r.source_corpus != null ? String(r.source_corpus) : null,
 		confirmed: Boolean(r.confirmed),
+		sourceScheme: r.source_scheme != null ? String(r.source_scheme) : null,
+		normKey: r.norm_key != null ? String(r.norm_key) : null,
+		validFrom: r.valid_from != null ? String(r.valid_from) : null,
+		validTo: r.valid_to != null ? String(r.valid_to) : null,
 	}));
 	const locations: ProfileLocation[] = deduplicateLocations(rawLocations);
 
@@ -3488,6 +3859,16 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
        JOIN profiles tp ON tp.id = pl.to_profile_id
        WHERE pl.from_profile_id = ? OR pl.to_profile_id = ?
        ORDER BY
+         /* Prefer structural/officer edges over registered_at flood on mega-firms (LINK_DETAIL_LIMIT). */
+         CASE pl.relation_type
+           WHEN 'owned_by' THEN 0
+           WHEN 'business_tie' THEN 1
+           WHEN 'employed_by' THEN 2
+           WHEN 'family_or_associate' THEN 3
+           WHEN 'affiliated_with' THEN 4
+           WHEN 'registered_at' THEN 9
+           ELSE 5
+         END ASC,
          CASE WHEN COALESCE(pl.start_date, pl.end_date) IS NOT NULL THEN 0 ELSE 1 END ASC,
          COALESCE(pl.start_date, pl.end_date, '') DESC,
          CASE
@@ -4025,6 +4406,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		:	[];
 	const sharedRegulatoryOfficers: SharedRegulatoryOfficer[] =
 		profile.profileType === 'firm' ? listSharedRegulatoryOfficersForFirm(profile.id, undefined, db) : [];
+	const brokercheckDirectOwners: BrokercheckDirectOwner[] =
+		profile.profileType === 'firm' ? loadBrokercheckDirectOwnersForFirm(profile.metadata, identifiers) : [];
 
 	return {
 		profile,
@@ -4039,6 +4422,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		ownershipGroup,
 		soleFirmBridges,
 		sharedRegulatoryOfficers,
+		brokercheckDirectOwners,
 		counts: {
 			aliases: aliases.length,
 			identifiers: identifiers.length,
@@ -4049,6 +4433,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			employmentHistory: employmentHistory.length,
 			soleFirmBridges: soleFirmBridges.length,
 			sharedRegulatoryOfficers: sharedRegulatoryOfficers.length,
+			brokercheckDirectOwners: brokercheckDirectOwners.length,
 		},
 	};
 }
@@ -4529,22 +4914,15 @@ export function addPersonEmployment(input: {
 			db,
 		);
 		if (!input.skipOrgLocationUpdate) {
-			// Prefer HQ on the org card when it has no HQ yet (full street addresses help employment + geo weighting)
-			const orgHasHq = Boolean(
-				db
-					.prepare(
-						`SELECT 1 AS ok FROM profile_locations
-             WHERE profile_id = ? AND role = 'hq' AND trim(raw) != ''
-             LIMIT 1`,
-					)
-					.get(orgProfile.id) as { ok?: number } | undefined,
-			);
+			// Rep employment locations are branches — never promote to firm PRINCIPAL_HQ.
+			// HQ comes only from ADV / BrokerCheck main / EDGAR / registry enrich.
 			addLocation(
 				{
 					profileId: orgProfile.id,
 					raw: locClean,
-					role: orgHasHq ? 'associated' : 'hq',
+					role: 'branch',
 					sourceCorpus: corpus,
+					sourceScheme: 'rep_employment',
 				},
 				db,
 			);

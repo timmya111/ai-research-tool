@@ -156,14 +156,155 @@ export type OllamaChatMessage = {
 /**
  * Default context window for chat+tools.
  * 16384 fits 7B–9B models + KV cache on 16GB VRAM (RTX 5060 Ti) without CPU layer spill;
- * override via RESEARCH_OLLAMA_NUM_CTX=32768 when OLLAMA_KV_CACHE_TYPE=q8_0 is enabled.
+ * override via RESEARCH_OLLAMA_NUM_CTX when a fixed window is required.
+ *
+ * Prefer {@link resolveOllamaNumCtx} so tool/profile rounds stay on 8192 and only
+ * RAG/history-heavy turns allocate the full 16k KV buffer (stable runner options).
  */
 export const DEFAULT_OLLAMA_NUM_CTX = 16384;
+export const OLLAMA_NUM_CTX_FAST = 8192;
+export const OLLAMA_NUM_CTX_HEAVY = 16384;
+
+/** Core stack pinned at boot / Warm Core (fits RTX 5060 Ti 16GB with headroom). */
+export const OLLAMA_CORE_CHAT_MODEL = 'ornith:latest';
+export const OLLAMA_CORE_EMBED_MODEL = 'nomic-embed-text';
 
 export function getOllamaNumCtx(): number {
 	const n = Number(process.env.RESEARCH_OLLAMA_NUM_CTX || DEFAULT_OLLAMA_NUM_CTX);
 	if (!Number.isFinite(n)) return DEFAULT_OLLAMA_NUM_CTX;
 	return Math.max(2048, Math.min(131_072, Math.floor(n)));
+}
+
+/**
+ * Two fixed context tiers so Ollama does not reload the runner when options flip.
+ * Heavy (16384) only when history/RAG pressure exceeds ~6k tokens (~24k chars).
+ */
+export function resolveOllamaNumCtx(options?: {
+	historyChars?: number;
+	ragChars?: number;
+	preferHeavy?: boolean;
+}): number {
+	const forced = Number(process.env.RESEARCH_OLLAMA_NUM_CTX);
+	if (Number.isFinite(forced) && forced > 0) {
+		return Math.max(2048, Math.min(131_072, Math.floor(forced)));
+	}
+	if (options?.preferHeavy) return OLLAMA_NUM_CTX_HEAVY;
+	const pressure =
+		Math.max(0, Number(options?.historyChars) || 0) + Math.max(0, Number(options?.ragChars) || 0);
+	return pressure >= 24_000 ? OLLAMA_NUM_CTX_HEAVY : OLLAMA_NUM_CTX_FAST;
+}
+
+/** App-level keep_alive (request body). Default 2h — boot preload uses -1 for core models. */
+export function getOllamaKeepAlive(): string {
+	return String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '2h').trim() || '2h';
+}
+
+export type OllamaPreloadResult = {
+	ok: boolean;
+	model: string;
+	error?: string;
+	loadDurationMs?: number;
+};
+
+/**
+ * Fire-and-forget disk→VRAM touch via `/api/generate` (chat) or `/api/embeddings` (embed).
+ * Use at request start so weight load overlaps SQLite/Redis/RAG I/O.
+ */
+export async function preloadOllamaModel(
+	model: string,
+	options?: {
+		baseUrl?: string;
+		keepAlive?: string | number;
+		/** When true, use embeddings endpoint (nomic-embed-text). */
+		embed?: boolean;
+		timeoutMs?: number;
+	},
+): Promise<OllamaPreloadResult> {
+	const name = String(model || '').trim();
+	if (!name) return { ok: false, model: '', error: 'model required' };
+	const baseUrl = options?.baseUrl || getOllamaBaseUrl();
+	const keepAlive = options?.keepAlive !== undefined ? options.keepAlive : getOllamaKeepAlive();
+	const timeoutMs = Math.max(5_000, Math.min(600_000, options?.timeoutMs ?? 180_000));
+	const embed =
+		options?.embed === true ||
+		/^nomic-embed/i.test(name) ||
+		/embed/i.test(name.split(':')[0] || '');
+	try {
+		const started = Date.now();
+		const res = await fetch(embed ? `${baseUrl}/api/embeddings` : `${baseUrl}/api/generate`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(
+				embed
+					? { model: name, prompt: 'warmup', keep_alive: keepAlive }
+					: {
+							model: name,
+							prompt: '',
+							stream: false,
+							keep_alive: keepAlive,
+							options: { num_predict: 0, num_ctx: OLLAMA_NUM_CTX_FAST },
+						},
+			),
+			cache: 'no-store',
+			signal: AbortSignal.timeout(timeoutMs),
+		});
+		if (!res.ok) {
+			const text = await res.text().catch(() => '');
+			return { ok: false, model: name, error: `HTTP ${res.status}: ${text.slice(0, 200)}` };
+		}
+		const raw = (await res.json().catch(() => null)) as { load_duration?: number } | null;
+		const loadDurationMs =
+			raw && typeof raw.load_duration === 'number' ? Math.round(raw.load_duration / 1e6) : Date.now() - started;
+		return { ok: true, model: name, loadDurationMs };
+	} catch (err: unknown) {
+		return { ok: false, model: name, error: err instanceof Error ? err.message : String(err) };
+	}
+}
+
+/** Pin ornith + nomic-embed-text with keep_alive -1 (until explicit flush / daemon restart). */
+export async function warmCoreOllamaStack(options?: {
+	baseUrl?: string;
+	chatModel?: string;
+	embedModel?: string;
+}): Promise<{ ok: boolean; results: OllamaPreloadResult[] }> {
+	const chatModel =
+		String(options?.chatModel || process.env.RESEARCH_WARM_CHAT_MODEL || OLLAMA_CORE_CHAT_MODEL).trim() ||
+		OLLAMA_CORE_CHAT_MODEL;
+	const embedModel =
+		String(options?.embedModel || process.env.RESEARCH_EMBED_MODEL || OLLAMA_CORE_EMBED_MODEL).trim() ||
+		OLLAMA_CORE_EMBED_MODEL;
+	const baseUrl = options?.baseUrl;
+	const results = await Promise.all([
+		preloadOllamaModel(chatModel, { baseUrl, keepAlive: -1, embed: false }),
+		preloadOllamaModel(embedModel, { baseUrl, keepAlive: -1, embed: true }),
+	]);
+	return { ok: results.every((r) => r.ok), results };
+}
+
+/** Unload every resident model (`keep_alive: 0`). */
+export async function flushOllamaVram(options?: {
+	baseUrl?: string;
+}): Promise<{ ok: boolean; flushed: string[]; errors: string[] }> {
+	const baseUrl = options?.baseUrl || getOllamaBaseUrl();
+	const flushed: string[] = [];
+	const errors: string[] = [];
+	try {
+		const ps = await fetch(`${baseUrl}/api/ps`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+		if (!ps.ok) return { ok: false, flushed, errors: [`/api/ps HTTP ${ps.status}`] };
+		const data = (await ps.json()) as { models?: Array<{ name?: string; model?: string }> };
+		const names = (Array.isArray(data?.models) ? data.models : [])
+			.map((m) => String(m.name || m.model || '').trim())
+			.filter(Boolean);
+		for (const name of names) {
+			const embed = /^nomic-embed/i.test(name) || /embed/i.test(name.split(':')[0] || '');
+			const r = await preloadOllamaModel(name, { baseUrl, keepAlive: 0, embed, timeoutMs: 60_000 });
+			if (r.ok) flushed.push(name);
+			else errors.push(`${name}: ${r.error || 'failed'}`);
+		}
+		return { ok: errors.length === 0, flushed, errors };
+	} catch (err: unknown) {
+		return { ok: false, flushed, errors: [err instanceof Error ? err.message : String(err)] };
+	}
 }
 
 /** Prefer visible content; fall back to thinking text when content is blank. */
@@ -380,10 +521,7 @@ export async function ollamaChat(options: {
 		options.numCtx != null && Number.isFinite(Number(options.numCtx))
 			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))
 			: getOllamaNumCtx();
-	const keepAlive =
-		options.keepAlive !== undefined
-			? options.keepAlive
-			: String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '30m').trim() || '30m';
+	const keepAlive = options.keepAlive !== undefined ? options.keepAlive : getOllamaKeepAlive();
 	const payload: Record<string, unknown> = {
 		model,
 		messages: options.messages,
@@ -449,7 +587,7 @@ export async function ollamaChatStream(options: {
 		options.numCtx != null && Number.isFinite(Number(options.numCtx))
 			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))
 			: getOllamaNumCtx();
-	const keepAlive = String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '30m').trim() || '30m';
+	const keepAlive = getOllamaKeepAlive();
 	const payload: Record<string, unknown> = {
 		model,
 		messages: options.messages,

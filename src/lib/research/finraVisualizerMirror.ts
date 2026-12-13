@@ -681,6 +681,27 @@ export async function ingestIndividualFromVisualizer(
 		const regCountObj = (payload.registrationCount || {}) as Record<string, unknown>;
 		const uniqueFirmCrds = new Set(emps.map((e) => e.firmCrd));
 		const primaryOffice = emps.find((e) => e.isCurrent && e.branchAddresses.length > 0)?.branchAddresses[0] || undefined;
+		// Current firm SEC file numbers → person Sources & Identifiers (SEC File / IA SEC File).
+		const currentEmpWithSec = emps.find((e) => e.isCurrent && (e.bdSecNumber || e.iaSecNumber));
+		const personBdSec =
+			(currentEmpWithSec?.bdSecNumber && String(currentEmpWithSec.bdSecNumber).replace(/\D/g, '')) ||
+			(prevMeta.bdSecNumber != null ? String(prevMeta.bdSecNumber).replace(/\D/g, '') : '') ||
+			null;
+		const personIaSec = (() => {
+			const raw = currentEmpWithSec?.iaSecNumber ? String(currentEmpWithSec.iaSecNumber).trim() : '';
+			if (/^80[12]-\d+/i.test(raw)) return raw;
+			const digits = raw.replace(/\D/g, '');
+			if (!digits) {
+				return prevMeta.iaSecNumber != null ? String(prevMeta.iaSecNumber).trim() || null : null;
+			}
+			const rawCur = [
+				...(Array.isArray(payload.currentEmployments) ? (payload.currentEmployments as Array<Record<string, unknown>>) : []),
+				...(Array.isArray(payload.currentIAEmployments) ? (payload.currentIAEmployments as Array<Record<string, unknown>>) : []),
+			];
+			const typed = rawCur.find((r) => String(r.iaSECNumber || '').replace(/\D/g, '') === digits);
+			const typ = typed?.iaSECNumberType != null ? String(typed.iaSECNumberType).trim() : '801';
+			return /^(?:801|802)$/i.test(typ) ? `${typ}-${digits}` : `801-${digits}`;
+		})();
 
 		updateProfileFields(
 			profileId,
@@ -692,6 +713,8 @@ export async function ingestIndividualFromVisualizer(
 					finraCrd: clean,
 					finraBcScope: bi.bcScope || prevMeta.finraBcScope || null,
 					finraIaScope: bi.iaScope || prevMeta.finraIaScope || null,
+					bdSecNumber: personBdSec || prevMeta.bdSecNumber || null,
+					iaSecNumber: personIaSec || prevMeta.iaSecNumber || null,
 					hasFinraData: sourcePresence.hasFinraData,
 					hasSecData: sourcePresence.hasSecData,
 					crdSourceClass: sourcePresence.crdSourceClass,
@@ -1287,8 +1310,11 @@ export function ingestFirmDetailPayloadIntoDb(
 		for (const alt of otherNames) {
 			const c = alt.replace(/\s+/g, ' ').trim();
 			if (c && c.toLowerCase() !== firmName.toLowerCase()) {
-				addAlias({ profileId, alias: c, aliasKind: 'former_name', confidence: 0.95, sourceCorpus: CORPUS }, tx);
-				aliasesAdded += 1;
+				const added = addAlias(
+					{ profileId, alias: c, aliasKind: 'former_name', confidence: 0.95, sourceCorpus: CORPUS },
+					tx,
+				);
+				if (added) aliasesAdded += 1;
 			}
 		}
 

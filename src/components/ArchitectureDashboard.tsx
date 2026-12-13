@@ -106,6 +106,7 @@ type DashboardPayload = {
 				parameterSize: string | null;
 				sizeVramGb: number | null;
 				sizeSystemGb?: number | null;
+				gpuPercent?: number | null;
 				expiresAt: string | null;
 			}>;
 			gpu?: {
@@ -489,6 +490,8 @@ export default function ArchitectureDashboard() {
 	const [drafts, setDrafts] = useState<Record<string, string>>({});
 	const [savingEnv, setSavingEnv] = useState<string | null>(null);
 	const [knobMsg, setKnobMsg] = useState<string | null>(null);
+	const [hydrateBusy, setHydrateBusy] = useState<'warm' | 'flush' | null>(null);
+	const [hydrateMsg, setHydrateMsg] = useState<string | null>(null);
 
 	const load = useCallback(async (opts?: { showSpinner?: boolean }) => {
 		if (opts?.showSpinner) setLoading(true);
@@ -553,6 +556,48 @@ export default function ArchitectureDashboard() {
 			}
 		},
 		[load, setDraft],
+	);
+
+	const runOllamaControl = useCallback(
+		async (action: 'warm_core' | 'flush') => {
+			setHydrateBusy(action === 'warm_core' ? 'warm' : 'flush');
+			setHydrateMsg(null);
+			try {
+				const res = await fetch('/api/ollama/control', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ action }),
+				});
+				const json = (await res.json()) as {
+					ok?: boolean;
+					error?: string;
+					results?: Array<{ model: string; ok: boolean; error?: string; loadDurationMs?: number }>;
+					flushed?: string[];
+					errors?: string[];
+				};
+				if (!res.ok || !json.ok) {
+					setHydrateMsg(json.error || `HTTP ${res.status}`);
+				} else if (action === 'warm_core') {
+					const bits = (json.results || []).map(
+						(r) =>
+							`${r.model}${r.ok ? (r.loadDurationMs != null ? ` ${r.loadDurationMs}ms` : ' ok') : ` fail:${r.error || '?'}`}`,
+					);
+					setHydrateMsg(`Warm Core: ${bits.join(' · ') || 'done'}`);
+				} else {
+					setHydrateMsg(
+						`Flush VRAM: ${(json.flushed || []).join(', ') || 'none'}${
+							json.errors?.length ? ` · errors: ${json.errors.join('; ')}` : ''
+						}`,
+					);
+				}
+				await load();
+			} catch (err: unknown) {
+				setHydrateMsg(err instanceof Error ? err.message : String(err));
+			} finally {
+				setHydrateBusy(null);
+			}
+		},
+		[load],
 	);
 
 	const onSaveKnob = useCallback(
@@ -1001,12 +1046,36 @@ export default function ArchitectureDashboard() {
 								</ul>
 							</div>
 							<div className={`dashboard-section dashboard-arch-side ${PANEL_OUTLINE}`}>
-								<h2 className='dashboard-section__title--mb'>Active work (Ollama activity)</h2>
+								<div className='dashboard-section__header dashboard-section__header--row'>
+									<h2 className='dashboard-section__title--mb'>Active work (Ollama activity)</h2>
+									<div className='dashboard-lane-filters'>
+										<button
+											type='button'
+											className={PRIMARY_BTN}
+											disabled={hydrateBusy != null}
+											onClick={() => void runOllamaControl('warm_core')}
+											title='Pin ornith:latest + nomic-embed-text with keep_alive -1'
+										>
+											{hydrateBusy === 'warm' ? 'Warming…' : 'Warm Core'}
+										</button>
+										<button
+											type='button'
+											className={CONTROL_BTN}
+											disabled={hydrateBusy != null}
+											onClick={() => void runOllamaControl('flush')}
+											title='Unload all resident models (keep_alive 0)'
+										>
+											{hydrateBusy === 'flush' ? 'Flushing…' : 'Flush VRAM'}
+										</button>
+									</div>
+								</div>
+								{hydrateMsg ? <p className={`dashboard-idle-notice ${NOTICE_STRIP}`}>{hydrateMsg}</p> : null}
 								{!data.live.activity.activeWork &&
 								!(data.live.activity.inAppTasks?.length > 0) &&
-								!(data.live.activity.workers?.some((w) => w.alive)) ? (
+								!(data.live.activity.workers?.some((w) => w.alive)) &&
+								!(data.live.activity.loadedModels?.length > 0) ? (
 									<p className={`dashboard-idle-notice ${NOTICE_STRIP}`}>
-										Idle — ask a question or run enrich to see step progress here.
+										Idle — Warm Core pins ornith + nomic-embed-text, or ask a question / run enrich.
 									</p>
 								) : (
 									<div className='dashboard-activity-groups'>
@@ -1068,14 +1137,26 @@ export default function ArchitectureDashboard() {
 													Loaded models
 												</h3>
 												<ul className='dashboard-activity-list dashboard-activity-list--tight'>
-													{(data.live.activity.loadedModels || []).map((m) => (
-														<li key={m.name} className={`dashboard-activity-item--compact ${INNER_SURFACE}`}>
-															<code>{m.name}</code>
-															{m.sizeVramGb ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
-															{m.sizeSystemGb ? ` · ${m.sizeSystemGb.toFixed(1)} GB RAM` : ''}
-															{m.parameterSize ? ` · ${m.parameterSize}` : ''}
-														</li>
-													))}
+													{(data.live.activity.loadedModels || []).map((m) => {
+														let expLabel: string | null = null;
+														if (m.expiresAt && !Number.isNaN(Date.parse(m.expiresAt))) {
+															const expDate = new Date(m.expiresAt);
+															expLabel =
+																expDate.getFullYear() >= 2100
+																	? 'pinned'
+																	: `expires ${expDate.toLocaleTimeString()}`;
+														}
+														return (
+															<li key={m.name} className={`dashboard-activity-item--compact ${INNER_SURFACE}`}>
+																<code>{m.name}</code>
+																{m.sizeVramGb != null ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
+																{m.sizeSystemGb != null ? ` · ${m.sizeSystemGb.toFixed(1)} GB RAM` : ''}
+																{m.gpuPercent != null ? ` · GPU ${m.gpuPercent}%` : ''}
+																{m.parameterSize ? ` · ${m.parameterSize}` : ''}
+																{expLabel ? ` · ${expLabel}` : ''}
+															</li>
+														);
+													})}
 												</ul>
 											</div>
 										) : null}

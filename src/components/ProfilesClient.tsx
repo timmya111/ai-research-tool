@@ -13,8 +13,15 @@ import { applyProfileDetailFont, loadProfileDetailFontId } from '@/lib/research/
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
 import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN } from '@/lib/research/uiTheme';
+import { brokercheckOwnerNamesMatch } from '@/lib/research/profiles/brokercheckDirectOwnersMatch';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
-import { detectFirmActiveFinraScope, detectFirmActiveTicker, detectFirmLiveSourceUrl, detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
+import {
+	detectFirmActiveFinraOrHoldingScope,
+	detectFirmActiveHoldingStatus,
+	detectFirmActiveTicker,
+	detectFirmLiveSourceUrl,
+	detectFirmRecentActivity,
+} from '@/lib/research/profiles/liveListing';
 import { formatPersonNameFirstLast, normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
 import {
 	formatTickerListing,
@@ -66,6 +73,7 @@ const DATE_INPUT_TITLE = 'Accepted: 11-26-2026, 11262026, or November 26, 2026';
 const EVENT_DATE_INPUT_PLACEHOLDER = 'YYYY, YYYY-MM, or YYYY-MM-DD';
 const EVENT_DATE_INPUT_TITLE = 'Accepted: 1776, 07-1776 / 1776-07, or 07-04-1776 / 1776-07-04';
 const DISPLAY_MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const;
+const DISPLAY_MONTH_ABBREV = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
 /** Badge text colors assume the navy shell (both light/dark themes use navy). */
 const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: string; group: 'actor' | 'narrative' }> = {
@@ -511,10 +519,13 @@ function firmHasLiveSourceUrl(p: Pick<Profile, 'metadata' | 'hasLiveSourceUrl'>,
 	return detectFirmLiveSourceUrl(p.metadata, identifiers);
 }
 
-/** True when FINRA BrokerCheck or SEC IA scope from the visualizer/API is ACTIVE. */
+/**
+ * True when FINRA BrokerCheck/IA is ACTIVE, the server already rolled up owned OpCos
+ * into hasActiveFinraScope, or the firm is marked ACTIVE_HOLDING_OR_UNREGULATED.
+ */
 function firmHasActiveFinraScope(p: Pick<Profile, 'metadata' | 'hasActiveFinraScope'>): boolean {
 	if (p.hasActiveFinraScope === true) return true;
-	return detectFirmActiveFinraScope(p.metadata);
+	return detectFirmActiveFinraOrHoldingScope(p.metadata);
 }
 
 /** True when the firm/person card carries a FINRA CRD (metadata or identifier). */
@@ -631,7 +642,14 @@ function isCurrentPersonOrFirm(
 	if (profileHasEnded(p)) return false;
 	if (p.profileType === 'person') return !personHasInactiveFinraSecScopes(p);
 	if (p.profileType === 'firm') {
-		if (profileHasStartDate(p) || firmHasLiveSourceUrl(p, identifiers) || firmHasActiveFinraScope(p) || firmHasActiveTicker(p, identifiers) || firmHasRecentActivity(p)) {
+		if (
+			profileHasStartDate(p) ||
+			firmHasLiveSourceUrl(p, identifiers) ||
+			firmHasActiveFinraScope(p) ||
+			detectFirmActiveHoldingStatus(p.metadata) ||
+			firmHasActiveTicker(p, identifiers) ||
+			firmHasRecentActivity(p)
+		) {
 			return true;
 		}
 		// FINRA/SEC CRD firms get the same mint Firm badge as Truist even before
@@ -679,8 +697,21 @@ const INACTIVE_ROW_ACTIVE = 'p-row--inactive-active';
 const CURRENT_ACTOR_PANEL_BG = 'p-panel-bg';
 const EMP_CARD_CURRENT = 'p-emp-card--current';
 const EMP_CARD_PREVIOUS = 'p-emp-card--previous';
+const EMP_CARD_DIRECT_OWNER = 'p-emp-card--direct-owner';
+const EMP_CARD_BOARD_CHAIR = 'p-emp-card--board-chair';
 const EMP_CHIP_CURRENT = 'p-emp-chip--current';
 const EMP_CHIP_PREVIOUS = 'p-emp-chip--previous';
+
+/** Board chair / chairperson edges — pin above other Connected Profiles rows. */
+function isBoardChairLink(l: { relationType?: string | null; roleLabel?: string | null }): boolean {
+	const rel = String(l.relationType || '');
+	if (rel !== 'employed_by' && rel !== 'affiliated_with') return false;
+	const role = String(l.roleLabel || '');
+	if (/^(?:BOARD_CHAIR_AT|EXECUTIVE_CHAIR|NON_EXECUTIVE_CHAIR|SUPERVISORY_BOARD_CHAIR)\b/i.test(role)) return true;
+	return /\b(?:chairman of the board|chair(?:person)? of the board|non-?executive chair|executive chair(?:man)?|board chair(?:man|person)?)\b/i.test(
+		role,
+	);
+}
 const DETAIL_PANEL_OUTLINE = 'p-detail-outline';
 const CURRENT_ACTOR_DETAIL_OUTLINE = 'p-detail-outline--current';
 const LEFT_PANEL_TOP_CONTROLS = 'p-left-controls';
@@ -2538,6 +2569,145 @@ function profileDossierCopyPageUrl(slug: string): string {
 	return `${DOSSIER_COPY_HTTP_ORIGIN}/profiles/${pathSlug}`;
 }
 
+function dossierCopyPeerName(link: ProfileLink, focusId: string): string {
+	const outbound = link.fromProfileId === focusId;
+	return String((outbound ? link.toName : link.fromName) || '').trim() || 'Unknown';
+}
+
+function dossierCopyPeerCrd(link: ProfileLink): string {
+	const v = String(link.peerFinraCrd || '').trim();
+	return v ? ` (CRD #${v})` : '';
+}
+
+/** Plaintext Board Chairs for clipboard dossier copies (firm Connected Profiles pin). */
+function formatBoardChairsCopyAscii(detail: ProfileDetail): string {
+	if (detail.profile.profileType !== 'firm') return '';
+	const chairs = (detail.links || []).filter((l) => isBoardChairLink(l));
+	if (!chairs.length) return '';
+	const focusId = detail.profile.id;
+	const lines: string[] = [`Board Chairs (${chairs.length})`];
+	for (const l of chairs) {
+		const name = dossierCopyPeerName(l, focusId);
+		const rawRole = String(l.roleLabel || '').trim();
+		// Prefer taxonomy token (BOARD_CHAIR_AT / …) before evidence em-dash.
+		const role =
+			(rawRole.split(/\s*[—–-]\s*/)[0] || '').trim() ||
+			rawRole ||
+			'BOARD_CHAIR_AT';
+		const span = formatDateSpan(l.startDate, l.endDate, !l.endDate);
+		const bits = [`- ${name}${dossierCopyPeerCrd(l)}`, role];
+		if (span) bits.push(span);
+		lines.push(bits.join(' · '));
+	}
+	return lines.join('\n');
+}
+
+/**
+ * Plaintext Direct Owners & Executive Officers for clipboard dossier copies.
+ * Matches BrokerCheck cache rows to linked peers the same way as the Connected Profiles pin.
+ */
+function formatDirectOwnersCopyAscii(detail: ProfileDetail): string {
+	if (detail.profile.profileType !== 'firm') return '';
+	const bcOwners = detail.brokercheckDirectOwners || [];
+	if (!bcOwners.length) return '';
+	const focusId = detail.profile.id;
+	// Include board-chair links in the match pool (Riley-style EXECUTIVE CHAIRMAN may only
+	// surface as BOARD_CHAIR_AT after link merge). Count them matched; pin only non-chairs.
+	const links = detail.links || [];
+	const byPeer = new Map<string, ProfileLink[]>();
+	for (const l of links) {
+		const peerId = l.fromProfileId === focusId ? l.toProfileId : l.fromProfileId;
+		if (!peerId) continue;
+		const arr = byPeer.get(peerId);
+		if (arr) arr.push(l);
+		else byPeer.set(peerId, [l]);
+	}
+	const peerNameOf = (items: ProfileLink[]) => dossierCopyPeerName(items[0]!, focusId);
+	const rankOwnerLink = (l: ProfileLink, position: string | null) => {
+		const rel = l.relationType;
+		const role = String(l.roleLabel || '').toUpperCase();
+		const pos = String(position || '')
+			.toUpperCase()
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (rel === 'employed_by' && pos) {
+			const roleN = role.replace(/\s+/g, ' ').trim();
+			if (roleN === pos || roleN.includes(pos) || pos.includes(roleN)) return 0;
+			const posTok = pos.slice(0, Math.min(24, pos.length));
+			if (posTok && roleN.includes(posTok)) return 1;
+		}
+		if (rel === 'business_tie' && /MANAGING MEMBER|DIRECT OWNER|OWNER/.test(role)) return 2;
+		if (rel === 'employed_by') return 3;
+		if (rel === 'owned_by') return 4;
+		if (rel === 'business_tie') return 5;
+		if (rel === 'registered_at') return 6;
+		return 7;
+	};
+
+	const pinned: { name: string; crd: string; position: string | null; span: string | null }[] = [];
+	const matchedKeys = new Set<string>();
+	const usedLinkIds = new Set<string>();
+	for (const owner of bcOwners) {
+		const crd = String(owner.crdNumber || '').trim();
+		const ownerKey = `${crd || ''}|${owner.legalName.toUpperCase()}`;
+		let peerItems: ProfileLink[] | undefined;
+		if (crd) {
+			for (const items of byPeer.values()) {
+				if (items.some((i) => String(i.peerFinraCrd || '').trim() === crd)) {
+					peerItems = items;
+					break;
+				}
+			}
+		}
+		if (!peerItems) {
+			for (const items of byPeer.values()) {
+				if (brokercheckOwnerNamesMatch(peerNameOf(items), owner.legalName)) {
+					peerItems = items;
+					break;
+				}
+			}
+		}
+		if (!peerItems?.length) continue;
+		const best = [...peerItems].sort((a, b) => rankOwnerLink(a, owner.position) - rankOwnerLink(b, owner.position))[0];
+		if (!best || usedLinkIds.has(best.id)) continue;
+		usedLinkIds.add(best.id);
+		matchedKeys.add(ownerKey);
+		// Board chairs are listed in their own section — still count as matched for DO headcount.
+		if (isBoardChairLink(best)) continue;
+		pinned.push({
+			name: dossierCopyPeerName(best, focusId),
+			crd: String(best.peerFinraCrd || owner.crdNumber || '').trim(),
+			position: owner.position || best.roleLabel || null,
+			span: formatDateSpan(best.startDate, best.endDate, !best.endDate),
+		});
+	}
+	const unmatched = bcOwners.filter((owner) => {
+		const crd = String(owner.crdNumber || '').trim();
+		return !matchedKeys.has(`${crd || ''}|${owner.legalName.toUpperCase()}`);
+	});
+	const total = pinned.length + unmatched.length;
+	if (total === 0) return '';
+	const head =
+		unmatched.length > 0 ?
+			`Direct Owners & Executive Officers (${total} · ${unmatched.length} unlinked)`
+		:	`Direct Owners & Executive Officers (${total})`;
+	const lines: string[] = [head];
+	for (const row of pinned) {
+		const bits = [`- ${row.name}${row.crd ? ` (CRD #${row.crd})` : ''}`];
+		if (row.position) bits.push(row.position);
+		if (row.span) bits.push(row.span);
+		lines.push(bits.join(' · '));
+	}
+	for (const owner of unmatched) {
+		const crd = String(owner.crdNumber || '').trim();
+		const bits = [`- ${owner.legalName}${crd ? ` (CRD #${crd})` : ' · Entity'}`];
+		if (owner.position) bits.push(owner.position);
+		bits.push('unlinked');
+		lines.push(bits.join(' · '));
+	}
+	return lines.join('\n');
+}
+
 function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): string {
 	const p = detail.profile;
 	const names = [p.name, ...(detail.aliases || []).map((a) => String(a.alias || '').trim()).filter(Boolean)];
@@ -2612,6 +2782,12 @@ function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): st
 		);
 	}
 
+	const boardChairsAscii = formatBoardChairsCopyAscii(detail);
+	if (boardChairsAscii) blocks.push('', boardChairsAscii);
+
+	const directOwnersAscii = formatDirectOwnersCopyAscii(detail);
+	if (directOwnersAscii) blocks.push('', directOwnersAscii);
+
 	const bridges = detail.soleFirmBridges || [];
 	if (bridges.length > 0) {
 		const focus = p.profileType === 'firm' ? 'firm' : 'person';
@@ -2657,15 +2833,6 @@ function FirmOwnershipTree({
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
 	const rootIsCurrent = group.root.id === group.currentProfileId;
 	const rootInactive = peerIsInactive(group.root) || (rootIsCurrent && currentInactive);
-
-	// Former/merged current nodes sit near the bottom of long Chase trees — scroll after dossier reset-to-top.
-	useEffect(() => {
-		if (rootIsCurrent) return;
-		const timer = window.setTimeout(() => {
-			currentRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-		}, 160);
-		return () => window.clearTimeout(timer);
-	}, [group.currentProfileId, group.root.id, rootIsCurrent]);
 
 	const renderSharedOfficers = (guides: boolean[], isLastBranch: boolean): ReactNode => {
 		if (!officers.length) return null;
@@ -3079,6 +3246,129 @@ function formatDisplayDateLong(iso?: string | null): string {
 	const y = parsed.match(/^(\d{4})$/);
 	if (y) return y[1];
 	return formatDisplayDateShort(raw) || raw;
+}
+
+/** Header status chip dates: Dec 11, 2025 / Dec 2025 / 2025. */
+function formatDisplayDateAbbrev(iso?: string | null): string {
+	const raw = String(iso || '').trim();
+	if (!raw) return '';
+	const parsed = normalizeIsoDate(raw).date || raw;
+	const ymd = parsed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+	if (ymd) {
+		const month = Number(ymd[2]);
+		const day = Number(ymd[3]);
+		if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+			return `${DISPLAY_MONTH_ABBREV[month - 1]} ${String(day).padStart(2, '0')}, ${ymd[1]}`;
+		}
+	}
+	const us = parsed.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
+	if (us) {
+		const month = Number(us[1]);
+		const day = Number(us[2]);
+		if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+			return `${DISPLAY_MONTH_ABBREV[month - 1]} ${String(day).padStart(2, '0')}, ${us[3]}`;
+		}
+	}
+	const ym = parsed.match(/^(\d{4})-(\d{2})$/);
+	if (ym) {
+		const month = Number(ym[2]);
+		if (month >= 1 && month <= 12) return `${DISPLAY_MONTH_ABBREV[month - 1]} ${ym[1]}`;
+	}
+	const mmYyyy = parsed.match(/^(\d{2})-(\d{4})$/);
+	if (mmYyyy) {
+		const month = Number(mmYyyy[1]);
+		if (month >= 1 && month <= 12) return `${DISPLAY_MONTH_ABBREV[month - 1]} ${mmYyyy[2]}`;
+	}
+	const y = parsed.match(/^(\d{4})$/);
+	if (y) return y[1];
+	return formatDisplayDateShort(raw) || raw;
+}
+
+type ProfileInactiveReason = 'banned' | 'barred' | 'terminated' | 'deceased' | 'liquidated';
+
+/**
+ * Reason chip for inactive dossiers. People with an endDate default to deceased;
+ * firms pick banned|barred|terminated|liquidated from status / FINRA / summary clues.
+ */
+function profileInactiveReason(
+	p: Pick<Profile, 'profileType' | 'status' | 'summary' | 'metadata'>,
+): ProfileInactiveReason {
+	if (p.profileType === 'person') return 'deceased';
+	const meta = (p.metadata || {}) as Record<string, unknown>;
+	const blob = [
+		p.status,
+		meta.status,
+		meta.orgStatus,
+		meta.operatingStatus,
+		meta.operationalStatus,
+		meta.finraFirmStatus,
+		meta.eoStatus,
+		meta.freeOrgStatus,
+		meta.notes,
+		p.summary,
+	]
+		.map((v) =>
+			String(v || '')
+				.trim()
+				.toLowerCase(),
+		)
+		.filter(Boolean)
+		.join(' ');
+	if (/\bbanned\b/.test(blob)) return 'banned';
+	if (/\bbarred\b/.test(blob)) return 'barred';
+	if (/\b(liquidat|dissolv|defunct|wound\s+up|ceased\s+operations)\b/.test(blob)) return 'liquidated';
+	if (/\b(terminat|expelled|revoked|withdrawn|cancelled|canceled|closed|inactive_terminated)\b/.test(blob)) {
+		return 'terminated';
+	}
+	return 'terminated';
+}
+
+/**
+ * Left-of-Edit status line:
+ * - active / active since Dec 11, 2025
+ * - inactive (terminated) / inactive since Dec 01, 2077 (banned|barred|terminated|deceased|liquidated)
+ *
+ * Defaults to active unless endDate, closed clues, or known-inactive FINRA/SEC scopes say otherwise.
+ */
+function profileLifecycleStatusChip(
+	p: Pick<
+		Profile,
+		| 'profileType'
+		| 'status'
+		| 'startDate'
+		| 'endDate'
+		| 'summary'
+		| 'metadata'
+		| 'hasLiveSourceUrl'
+		| 'hasActiveFinraScope'
+		| 'hasActiveTicker'
+		| 'hasRecentActivity'
+	>,
+	_identifiers?: Array<{ scheme: string; value: string }> | null,
+): { active: boolean; label: string; title: string } {
+	const personInactive = personHasInactiveFinraSecScopes(p);
+	const firmInactive =
+		p.profileType === 'firm' && firmLooksFinraInactive(p) && !firmHasActiveFinraScope(p);
+	const ended = profileHasEnded(p) || orgHasClosedClues(p) || personInactive || firmInactive;
+	if (ended) {
+		const reason = profileInactiveReason(p);
+		const since = formatDisplayDateAbbrev(p.endDate);
+		const label = since ? `inactive since ${since} (${reason})` : `inactive (${reason})`;
+		return {
+			active: false,
+			label,
+			title: since
+				? `Inactive since ${since} — ${reason}`
+				: `Inactive (${reason}); set an end date to show “inactive since …”`,
+		};
+	}
+	const since = formatDisplayDateAbbrev(p.startDate);
+	const label = since ? `active since ${since}` : 'active';
+	return {
+		active: true,
+		label,
+		title: since ? `Active since ${since}` : 'Active; set a start date to show “active since …”',
+	};
 }
 
 /** Default string helper: compact MM-DD-YYYY (inputs, titles, fallbacks). */
@@ -6390,6 +6680,7 @@ export default function ProfilesClient({
 	const [connStatusFilter, setConnStatusFilter] = useState<'all' | 'current' | 'old'>('all');
 	const [disabledFinraOpen, setDisabledFinraOpen] = useState(false);
 	const [hydratingDates, setHydratingDates] = useState(false);
+	const [hydratingDirectOwners, setHydratingDirectOwners] = useState(false);
 	/** Connected-profile drafts while Edit is open (relation/role/dates/note + pending remove). */
 	const [connLinkDrafts, setConnLinkDrafts] = useState<
 		Array<{
@@ -8317,6 +8608,33 @@ export default function ProfilesClient({
 		}
 	}
 
+	async function handleHydrateDirectOwners() {
+		if (!detail || detail.profile.profileType !== 'firm') return;
+		setHydratingDirectOwners(true);
+		setError(null);
+		setBanner(null);
+		const firmId = detail.profile.id;
+		try {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(firmId)}/hydrate-direct-owners`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ hydrateIndividuals: false, thinOnly: true, maxIndividuals: 40 }),
+			});
+			const data = await res.json();
+			if (!res.ok || !data?.ok) throw new Error(data?.error || `Direct Owners hydrate failed (${res.status})`);
+			if (data.detail) setDetail(data.detail);
+			else await loadDetail(firmId);
+			const r = data.result || {};
+			setBanner(
+				`Direct Owners hydrate: ${Number(r.ownersLinked || 0)} linked, ${Number(r.individualsHydrated || 0)} individuals ingested, ${Number(r.individualsSeeded || 0)} thin summaries seeded (${Number(r.ownersFromCache || 0)} from BC cache).`,
+			);
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setHydratingDirectOwners(false);
+		}
+	}
+
 	async function handleCreateProfile(e?: React.FormEvent, opts?: { forceCreate?: boolean }) {
 		e?.preventDefault();
 		if (!newName.trim()) return;
@@ -9711,14 +10029,6 @@ export default function ProfilesClient({
 		}
 	}, [detail, profileTab]);
 
-	useEffect(() => {
-		if (!detail?.profile?.id || mainView !== 'profile') return;
-		const timer = setTimeout(() => {
-			selectedRowRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-		}, 60);
-		return () => clearTimeout(timer);
-	}, [detail?.profile?.id, profiles, mainView]);
-
 	const jumpToProfile = useCallback(
 		(
 			id: string,
@@ -9752,13 +10062,6 @@ export default function ProfilesClient({
 	useEffect(() => {
 		jumpToProfileRef.current = jumpToProfile;
 	}, [jumpToProfile]);
-
-	// Reset dossier scroll when switching profiles (sidebar or jump links).
-	useEffect(() => {
-		if (!selectedId) return;
-		const panel = detailScrollRef.current;
-		if (panel) panel.scrollTop = 0;
-	}, [selectedId]);
 
 	// After a timeline-entry jump, scroll the matching destination entry into view.
 	useEffect(() => {
@@ -11000,6 +11303,16 @@ export default function ProfilesClient({
 										<div className='p-detail-head'>
 											<div className='p-detail-head__actions'>
 												<div className='p-detail-head__actions-left'>
+													{(() => {
+														const life = profileLifecycleStatusChip(detail.profile, detail.identifiers);
+														return (
+															<span
+																className={`p-detail-head__lifecycle ${life.active ? 'p-detail-head__lifecycle--active' : 'p-detail-head__lifecycle--inactive'}`}
+																title={life.title}>
+																{life.label}
+															</span>
+														);
+													})()}
 													{profileEditing ?
 														<>
 															<button
@@ -11089,7 +11402,7 @@ export default function ProfilesClient({
 														title={
 															profileDossierCopied ?
 																'Copied profile dossier'
-															:	'Copy URL, names, IDs, and Ownership / Group or Family / Group'
+															:	'Copy URL, names, IDs, Ownership / Group, Board Chairs, and Direct Owners & Executive Officers'
 														}
 														aria-label={profileDossierCopied ? 'Copied profile dossier' : 'Copy profile dossier'}
 														className={`p-btn p-detail-head__icon-btn ${profileDossierCopied ? 'p-detail-head__icon-btn--copied' : ''}`.trim()}>
@@ -13110,6 +13423,14 @@ export default function ProfilesClient({
 														})
 														.map((l) => ({ link: l, connStatus: getConnStatus(l) }))
 														.sort((a, b) => {
+															const chairA = isBoardChairLink(a.link);
+															const chairB = isBoardChairLink(b.link);
+															if (chairA !== chairB) return chairA ? -1 : 1;
+															if (chairA && chairB) {
+																const endedA = Boolean(a.link.endDate || a.link.peerEndDate);
+																const endedB = Boolean(b.link.endDate || b.link.peerEndDate);
+																if (endedA !== endedB) return endedA ? 1 : -1;
+															}
 															/** Most recent activity first: prefer end, else start, else peer dates. */
 															const recentKey = (l: ProfileDetail['links'][number]) => l.endDate || l.peerEndDate || l.startDate || l.peerStartDate || '';
 															const da = recentKey(a.link);
@@ -13139,6 +13460,10 @@ export default function ProfilesClient({
 															connectedLinks.filter((x) => x.link.relationType === 'registered_at' && !x.link.startDate && !pendingLinkDelete.has(x.link.id)).length
 														:	0;
 													const filteredLinks = connStatusFilter === 'all' ? connectedLinks : connectedLinks.filter((x) => x.connStatus === connStatusFilter);
+													const boardChairLinks = filteredLinks.filter(
+														(x) => !pendingLinkDelete.has(x.link.id) && isBoardChairLink(x.link),
+													);
+													const boardChairLinkIds = new Set(boardChairLinks.map((x) => x.link.id));
 
 													const profileHasCrd = Boolean(resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers));
 													const isFinraOrSecLink = (l: ProfileDetail['links'][number]): boolean => {
@@ -13159,11 +13484,97 @@ export default function ProfilesClient({
 														if (!bc && ia && scopeLooksInactive(ia)) return true;
 														return false;
 													};
+
+													/** Pin BrokerCheck Direct Owners & Executive Officers at top when firm has BC cache. */
+													const bcDirectOwners = detail.profile.profileType === 'firm' ? detail.brokercheckDirectOwners || [] : [];
+													const directOwnerPinned: typeof filteredLinks = [];
+													const directOwnerLinkIds = new Set<string>();
+													const directOwnerBcPositionByLinkId = new Map<string, string>();
+													let unmatchedBcDirectOwners: typeof bcDirectOwners = [];
+													if (bcDirectOwners.length > 0) {
+														type ConnItem = (typeof filteredLinks)[number];
+														const byPeer = new Map<string, ConnItem[]>();
+														for (const item of filteredLinks) {
+															if (pendingLinkDelete.has(item.link.id)) continue;
+															const peerId =
+																item.link.fromProfileId === detail.profile.id ? item.link.toProfileId : item.link.fromProfileId;
+															const arr = byPeer.get(peerId);
+															if (arr) arr.push(item);
+															else byPeer.set(peerId, [item]);
+														}
+														const peerNameOf = (items: ConnItem[]) => {
+															const l = items[0]?.link;
+															if (!l) return '';
+															return (l.fromProfileId === detail.profile.id ? l.toName : l.fromName) || '';
+														};
+														const rankOwnerLink = (item: ConnItem, position: string | null) => {
+															const rel = item.link.relationType;
+															const role = String(item.link.roleLabel || '').toUpperCase();
+															const pos = String(position || '')
+																.toUpperCase()
+																.replace(/\s+/g, ' ')
+																.trim();
+															if (rel === 'employed_by' && pos) {
+																const roleN = role.replace(/\s+/g, ' ').trim();
+																if (roleN === pos || roleN.includes(pos) || pos.includes(roleN)) return 0;
+																const posTok = pos.slice(0, Math.min(24, pos.length));
+																if (posTok && roleN.includes(posTok)) return 1;
+															}
+															if (rel === 'business_tie' && /MANAGING MEMBER|DIRECT OWNER|OWNER/.test(role)) return 2;
+															if (rel === 'employed_by') return 3;
+															if (rel === 'owned_by') return 4;
+															if (rel === 'business_tie') return 5;
+															if (rel === 'registered_at') return 6;
+															return 7;
+														};
+														const matchedOwnerKeys = new Set<string>();
+														for (const owner of bcDirectOwners) {
+															const crd = String(owner.crdNumber || '').trim();
+															const ownerKey = `${crd || ''}|${owner.legalName.toUpperCase()}`;
+															let peerItems: ConnItem[] | undefined;
+															if (crd) {
+																for (const items of byPeer.values()) {
+																	if (items.some((i) => String(i.link.peerFinraCrd || '').trim() === crd)) {
+																		peerItems = items;
+																		break;
+																	}
+																}
+															}
+															if (!peerItems) {
+																for (const items of byPeer.values()) {
+																	if (brokercheckOwnerNamesMatch(peerNameOf(items), owner.legalName)) {
+																		peerItems = items;
+																		break;
+																	}
+																}
+															}
+															if (!peerItems?.length) continue;
+															const best = [...peerItems].sort(
+																(a, b) => rankOwnerLink(a, owner.position) - rankOwnerLink(b, owner.position),
+															)[0];
+															if (!best || directOwnerLinkIds.has(best.link.id)) continue;
+															// Already shown under Board Chairs — count as matched, do not duplicate or mark unlinked.
+															if (boardChairLinkIds.has(best.link.id)) {
+																matchedOwnerKeys.add(ownerKey);
+																continue;
+															}
+															directOwnerLinkIds.add(best.link.id);
+															matchedOwnerKeys.add(ownerKey);
+															if (owner.position) directOwnerBcPositionByLinkId.set(best.link.id, owner.position);
+															directOwnerPinned.push(best);
+														}
+														unmatchedBcDirectOwners = bcDirectOwners.filter((owner) => {
+															const crd = String(owner.crdNumber || '').trim();
+															return !matchedOwnerKeys.has(`${crd || ''}|${owner.legalName.toUpperCase()}`);
+														});
+													}
+
 													const finraSecActiveLinks: typeof filteredLinks = [];
 													const finraSecDisabledLinks: typeof filteredLinks = [];
 													const otherConnectedLinks: typeof filteredLinks = [];
 													if (profileHasCrd) {
 														for (const item of filteredLinks) {
+															if (directOwnerLinkIds.has(item.link.id) || boardChairLinkIds.has(item.link.id)) continue;
 															if (isFinraOrSecLink(item.link)) {
 																if (isDisabledFinraOrSecLink(item.link, item.connStatus)) {
 																	finraSecDisabledLinks.push(item);
@@ -13175,7 +13586,13 @@ export default function ProfilesClient({
 															}
 														}
 													}
-													const useCrdConnGrouping = profileHasCrd && (finraSecActiveLinks.length > 0 || finraSecDisabledLinks.length > 0);
+													const directOwnersSectionCount = directOwnerPinned.length + unmatchedBcDirectOwners.length;
+													const useCrdConnGrouping =
+														profileHasCrd &&
+														(finraSecActiveLinks.length > 0 ||
+															finraSecDisabledLinks.length > 0 ||
+															directOwnersSectionCount > 0 ||
+															boardChairLinks.length > 0);
 													const disabledSectionExpanded = disabledFinraOpen || connStatusFilter === 'old';
 
 													return (
@@ -13416,6 +13833,18 @@ export default function ProfilesClient({
 																				{hydratingDates ? 'Fetching Hire Dates…' : `Fetch Hire Dates (${undatedFinraCount.toLocaleString()})`}
 																			</button>
 																		:	null}
+																		{detail.profile.profileType === 'firm' && (detail.brokercheckDirectOwners || []).length > 0 ?
+																			<button
+																				type='button'
+																				disabled={hydratingDirectOwners}
+																				onClick={() => void handleHydrateDirectOwners()}
+																				className='p-btn p-btn--2xs p-btn--amber'
+																				title='Link BrokerCheck Direct Owners & Executive Officers with positions; hydrate thin peer profiles'>
+																				{hydratingDirectOwners ?
+																					'Hydrating Direct Owners…'
+																				:	`Hydrate Direct Owners (${(detail.brokercheckDirectOwners || []).length})`}
+																			</button>
+																		:	null}
 																	</div>
 																</div>
 																<p className='p-conn__hint'>
@@ -13453,7 +13882,12 @@ export default function ProfilesClient({
 																			const spanStart = draft ? normalizeIsoDate(displayStart.trim()).date || displayStart.trim() || null : l.startDate;
 																			const spanEnd = draft ? normalizeIsoDate(displayEnd.trim()).date || displayEnd.trim() || null : l.endDate;
 																			const hasConnDateSpan = Boolean(formatDateSpan(spanStart, spanEnd, connIsCurrent, peerType === 'education'));
-																			const roleClean = displayRole && !/^(?:current|previous)\s+registration$/i.test(displayRole.trim()) ? displayRole.trim() : null;
+																			const isBoardChairRow = boardChairLinkIds.has(l.id) || isBoardChairLink({ relationType: displayRelation, roleLabel: displayRole });
+																			const isDirectOwnerRow = directOwnerLinkIds.has(l.id);
+																			const bcOwnerPosition = directOwnerBcPositionByLinkId.get(l.id);
+																			const roleFromLink =
+																				displayRole && !/^(?:current|previous)\s+registration$/i.test(displayRole.trim()) ? displayRole.trim() : null;
+																			const roleClean = (isDirectOwnerRow && bcOwnerPosition ? bcOwnerPosition : roleFromLink) || null;
 																			const showRelNote =
 																				!profileEditing &&
 																				Boolean(displayNote) &&
@@ -13477,7 +13911,9 @@ export default function ProfilesClient({
 																				<div
 																					key={l.id}
 																					className={`${markedRemove ? 'p-conn__card--removed ' : ''}${
-																						connStatus === 'current' ? EMP_CARD_CURRENT
+																						isBoardChairRow ? EMP_CARD_BOARD_CHAIR
+																						: isDirectOwnerRow ? EMP_CARD_DIRECT_OWNER
+																						: connStatus === 'current' ? EMP_CARD_CURRENT
 																						: connStatus === 'old' ? EMP_CARD_PREVIOUS
 																						: 'p-conn__card'
 																					}`}>
@@ -13584,12 +14020,75 @@ export default function ProfilesClient({
 																			);
 																		};
 
+																		const renderUnmatchedDirectOwnerRow = (
+																			owner: (typeof unmatchedBcDirectOwners)[number],
+																			idx: number,
+																		) => (
+																			<div key={`bc-owner-unmatched-${owner.crdNumber || owner.legalName}-${idx}`} className={EMP_CARD_DIRECT_OWNER}>
+																				<div className='p-emp-row__top'>
+																					<div className='p-conn__main'>
+																						<span className='p-conn__rel'>Direct Owner</span>
+																						<span className='p-conn__peer-link p-conn__peer-link--plain'>{owner.legalName}</span>
+																						{owner.crdNumber ?
+																							<span className='p-badge p-badge--amber'>CRD# {owner.crdNumber}</span>
+																						:	<span className='p-badge p-badge--amber'>Entity</span>}
+																						{owner.position ?
+																							<span className='p-conn__role'>({owner.position})</span>
+																						:	null}
+																						<span className='p-conn__loc'>Not linked yet — run Hydrate Direct Owners</span>
+																					</div>
+																				</div>
+																			</div>
+																		);
+
+																		const renderBoardChairsGroup = () =>
+																			boardChairLinks.length > 0 ?
+																				<div className='p-emp-group__list'>
+																					<div className='p-emp-group__head p-emp-group__head--board-chairs'>
+																						Board Chairs ({boardChairLinks.length.toLocaleString()})
+																					</div>
+																					{boardChairLinks.map(renderConnectedLinkRow)}
+																				</div>
+																			:	null;
+
+																		const renderDirectOwnersGroup = () =>
+																			directOwnersSectionCount > 0 ?
+																				<div className='p-emp-group__list'>
+																					<div className='p-emp-group__head p-emp-group__head--direct-owners'>
+																						Direct Owners &amp; Executive Officers ({directOwnersSectionCount.toLocaleString()}
+																						{unmatchedBcDirectOwners.length > 0 ?
+																							` · ${unmatchedBcDirectOwners.length} unlinked`
+																						:	''}
+																						)
+																					</div>
+																					{directOwnerPinned.map(renderConnectedLinkRow)}
+																					{unmatchedBcDirectOwners.map(renderUnmatchedDirectOwnerRow)}
+																				</div>
+																			:	null;
+
 																		if (!useCrdConnGrouping) {
-																			return <div className='p-conn__list'>{filteredLinks.map(renderConnectedLinkRow)}</div>;
+																			if (directOwnersSectionCount === 0 && boardChairLinks.length === 0) {
+																				return <div className='p-conn__list'>{filteredLinks.map(renderConnectedLinkRow)}</div>;
+																			}
+																			const restLinks = filteredLinks.filter(
+																				(x) => !directOwnerLinkIds.has(x.link.id) && !boardChairLinkIds.has(x.link.id),
+																			);
+																			return (
+																				<div className='p-conn__groups'>
+																					{renderBoardChairsGroup()}
+																					{renderDirectOwnersGroup()}
+																					{restLinks.length > 0 ?
+																						<div className='p-conn__list'>{restLinks.map(renderConnectedLinkRow)}</div>
+																					:	null}
+																				</div>
+																			);
 																		}
 
 																		return (
 																			<div className='p-conn__groups'>
+																				{renderBoardChairsGroup()}
+																				{renderDirectOwnersGroup()}
+
 																				{finraSecActiveLinks.length > 0 ?
 																					<div className='p-emp-group__list'>
 																						<div className='p-emp-group__head p-emp-group__head--current'>

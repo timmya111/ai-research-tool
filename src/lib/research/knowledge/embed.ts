@@ -62,8 +62,12 @@ function getEmbedCache(): Map<string, Float32Array> {
 	return gEmbed.__researchEmbedCache;
 }
 
-function getEmbedKeepAlive(): string {
-	return String(process.env.RESEARCH_EMBED_KEEP_ALIVE || '30m').trim() || '30m';
+function getEmbedKeepAlive(): string | number {
+	const raw = String(process.env.RESEARCH_EMBED_KEEP_ALIVE || '').trim();
+	if (raw === '-1') return -1;
+	if (raw) return raw;
+	// Prefer pinned embed when core warm used -1; otherwise match chat keep_alive (default 2h).
+	return String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '2h').trim() || '2h';
 }
 
 /**

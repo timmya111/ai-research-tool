@@ -158,6 +158,31 @@ export function detectFirmActiveFinraScope(
 	return bc === 'ACTIVE' || ia === 'ACTIVE';
 }
 
+/**
+ * HoldCo / unregulated parent marked active via corporate status (no direct FINRA CRD).
+ * Used by UI current-firm tint and store hasActiveFinraScope rollup.
+ */
+export function detectFirmActiveHoldingStatus(
+	meta: Record<string, unknown> | null | undefined,
+): boolean {
+	if (!meta || typeof meta !== 'object') return false;
+	const ops = String(meta.operationalStatus || meta.operational_status || '')
+		.trim()
+		.toUpperCase();
+	return ops === 'ACTIVE_HOLDING_OR_UNREGULATED';
+}
+
+/**
+ * True when the firm itself is FINRA-active, or is an active holding company
+ * (ACTIVE_HOLDING_OR_UNREGULATED). Callers that can query owned OpCos should OR this
+ * with {@link firmHasActiveOwnedOperatingScope}.
+ */
+export function detectFirmActiveFinraOrHoldingScope(
+	meta: Record<string, unknown> | null | undefined,
+): boolean {
+	return detectFirmActiveFinraScope(meta) || detectFirmActiveHoldingStatus(meta);
+}
+
 /** True when the firm has a stock ticker (identifier or metadata) — treated as live/listed. */
 export function detectFirmActiveTicker(
 	meta: Record<string, unknown> | null | undefined,

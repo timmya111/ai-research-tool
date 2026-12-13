@@ -89,23 +89,37 @@ export type IdentifierScheme =
 
 export type LocationRole =
 	| 'hq'
+	| 'primary'
 	| 'residence'
 	| 'birthplace'
 	| 'branch'
+	| 'site'
+	| 'property_record'
+	| 'plant'
 	| 'event_site'
 	| 'jurisdiction'
 	| 'corridor'
-	| 'associated';
+	| 'associated'
+	| 'former_hq'
+	| 'registered_agent'
+	| 'mailing';
 
 export const LOCATION_ROLES: LocationRole[] = [
 	'hq',
+	'primary',
 	'residence',
 	'birthplace',
 	'branch',
+	'site',
+	'property_record',
+	'plant',
 	'event_site',
 	'jurisdiction',
 	'corridor',
 	'associated',
+	'former_hq',
+	'registered_agent',
+	'mailing',
 ];
 
 export type DatePrecision = 'day' | 'month' | 'year' | 'range' | 'unknown';
@@ -214,6 +228,7 @@ export type EnrichSourceOutcome = {
 		| 'brokercheck'
 		| 'knowledge_sqlite'
 		| 'free_org_enrich'
+		| 'holdco_activity_rollup'
 		| 'date_resolver'
 		| 'legal_docs_ocr'
 		| 'internet_crawl'
@@ -612,6 +627,18 @@ export type SharedRegulatoryOfficerOpts = {
 	limit?: number;
 };
 
+/**
+ * BrokerCheck firm Form BD Direct Owners & Executive Officers row.
+ * Attached on firm ProfileDetail when a local firm BC cache hit exists.
+ */
+export type BrokercheckDirectOwner = {
+	legalName: string;
+	position: string | null;
+	/** Individual CRD when the owner is a person; empty/null for entity owners. */
+	crdNumber: string | null;
+	bcScope: string | null;
+};
+
 export type ProfileDetail = {
 	profile: Profile;
 	aliases: ProfileAlias[];
@@ -639,6 +666,11 @@ export type ProfileDetail = {
 	 * Empty when none qualify or profile is not a firm.
 	 */
 	sharedRegulatoryOfficers: SharedRegulatoryOfficer[];
+	/**
+	 * Firm-only: BrokerCheck Direct Owners & Executive Officers (from local firm BC cache).
+	 * Empty when the firm has no CRD or no cached firm report.
+	 */
+	brokercheckDirectOwners: BrokercheckDirectOwner[];
 	counts: {
 		aliases: number;
 		identifiers: number;
@@ -649,6 +681,7 @@ export type ProfileDetail = {
 		employmentHistory: number;
 		soleFirmBridges: number;
 		sharedRegulatoryOfficers: number;
+		brokercheckDirectOwners: number;
 	};
 };
 
@@ -668,7 +701,7 @@ export type ProfileStats = {
 	path: string;
 };
 
-export const PROFILES_SCHEMA_VERSION = '6';
+export const PROFILES_SCHEMA_VERSION = '7';
 
 /** Medium-confidence timeline append proposals (ingest / enrich). */
 export type TimelineMilestoneCandidateStatus = 'proposed' | 'accepted' | 'dismissed';

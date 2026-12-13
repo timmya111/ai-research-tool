@@ -111,15 +111,25 @@ export function plannerEnabled(): boolean {
 }
 
 /**
- * Tools worker plus a larger reason/merge model. Default on when .env sets
- * RESEARCH_HEAVY_REASON=1 (creater). Prefers deepseek-r1:14b / phi4-reasoning
- * (~9 GB on 5060 Ti alone) then qwen3.8:27b / glm-4.7-flash / nemotron MoE
- * (~18 GB across both GPUs). Large reasoners usually unload ornith — keep
- * OLLAMA_FLASH_ATTENTION=1 and optional OLLAMA_KV_CACHE_TYPE=q8_0 so 8B–14B
- * stay on the eGPU.
+ * Tools worker plus a larger reason/merge model. Default **off** on dual-GPU
+ * (16GB + 6GB): 26B/27B reasoners span Thunderbolt and evict ornith.
+ * Prefers deepseek-r1:14b / phi4-reasoning (~9 GB on 5060 Ti alone) then
+ * qwen3.8:27b when explicitly enabled. Use RESEARCH_HEAVY_REASON_AUTO for
+ * post-tool escalation (≥4 tool rounds) without keeping heavy on every turn.
  */
 export function heavyReasonEnabled(): boolean {
-	return envOn('RESEARCH_HEAVY_REASON', '1');
+	return envOn('RESEARCH_HEAVY_REASON', '0');
+}
+
+/** After a dense tool loop, allow a one-shot 14B reason pass (default on). */
+export function heavyReasonAutoEscalate(): boolean {
+	return envOn('RESEARCH_HEAVY_REASON_AUTO', '1');
+}
+
+export function shouldEscalateHeavyReason(toolRoundCount: number): boolean {
+	if (heavyReasonEnabled()) return false;
+	if (!heavyReasonAutoEscalate()) return false;
+	return toolRoundCount >= 4;
 }
 const URL_RE = /https?:\/\/[^\s]+/i;
 /** Local Bryan / knowledge / chart questions need tools even when phrased analytically. */

@@ -60,6 +60,37 @@ export type ProfileNearbyResult = {
 const PO_BOX_RE = /\bp\.?\s*o\.?\s*box\b|\bpost\s+office\s+box\b/i;
 const ZIP5_RE = /\b(\d{5})(?:-\d{4})?\b/;
 
+/** Org / registration edges already on Employment / Ownership — omit from Same Building & Nearby. */
+const DIRECT_ORG_RELATIONS = new Set(['registered_at', 'employed_by', 'owned_by']);
+
+/**
+ * business_tie control / officer / BD principal roles already on the firm card
+ * (Shared Regulatory overlay, Schedule A, executives). Weak ties stay eligible.
+ */
+function isControlOrOfficerBusinessTie(roleLabel: string | null | undefined): boolean {
+	const r = String(roleLabel || '').toUpperCase();
+	if (!r.trim()) return false;
+	return (
+		/\bFINOP\b|\bFIN-OP\b|\bFIN\s*OP\b|\bFINOPS\b|FINANCIAL AND OPERATIONS|REGISTERED FINANCIAL PRINCIPAL|INTRODUCING BD\/FINAN/.test(
+			r,
+		) ||
+		/\bPFO\b|\bPOO\b|\bCCO\b|\bCFO\b|\bCEO\b|\bCOO\b|CHIEF COMPLIANCE|CHIEF FINANCIAL|CHIEF OPERATING|\bPRESIDENT\b/.test(
+			r,
+		) ||
+		/\bGENERAL PARTNER\b|(?:^|[^A-Z])(?:GP|RR)(?:[^A-Z]|$)|REGISTERED REP/.test(r) ||
+		/\bPRINCIPAL SHAREHOLDER\b|\bSHAREHOLDER\b|\bCONTROL PERSON\b|\bDIRECT OWNER\b|\bINDIRECT OWNER\b|\bSCHEDULE\s*[AB]\b|\bMANAGING MEMBER\b|\bDIRECTOR\b|\bOFFICER\b|\bPARTNER\b/.test(
+			r,
+		)
+	);
+}
+
+function isDirectFirmTie(relationType: string, roleLabel: string | null | undefined): boolean {
+	const rel = String(relationType || '');
+	if (DIRECT_ORG_RELATIONS.has(rel)) return true;
+	if (rel === 'business_tie' && isControlOrOfficerBusinessTie(roleLabel)) return true;
+	return false;
+}
+
 const DIR_MAP: Record<string, string> = {
 	north: 'n',
 	south: 's',
@@ -349,6 +380,8 @@ export function findNearbyProfilesForProfile(
 	const srcParsed = srcFull.length > 0 ? srcFull : [];
 
 	const connectedIds = new Set<string>();
+	/** Peers already on FINRA/SEC registration, employment, ownership, or control/officer business_tie. */
+	const directTieIds = new Set<string>();
 	const linkedPeerInfo = new Map<
 		string,
 		{
@@ -401,6 +434,7 @@ export function findNearbyProfilesForProfile(
 	}>) {
 		const pid = String(r.peer_id);
 		connectedIds.add(pid);
+		if (isDirectFirmTie(r.relation_type, r.role_label)) directTieIds.add(pid);
 		const cue = classifyLinkProximityCue({
 			relationType: r.relation_type,
 			roleLabel: r.role_label,
@@ -828,6 +862,8 @@ export function findNearbyProfilesForProfile(
 		.filter((n): n is number => n != null && Number.isFinite(n));
 
 	for (const [peerId, info] of linkedPeerInfo.entries()) {
+		// Already on Employment / Ownership / Shared Regulatory — do not re-list as proximity discovery.
+		if (directTieIds.has(peerId)) continue;
 		if (!info.proximityCue) continue;
 		const peerLocRows = db
 			.prepare(
@@ -929,6 +965,13 @@ export function findNearbyProfilesForProfile(
 
 	// Remove exact same-building profiles from the Nearby list so the two sections stay distinct
 	for (const pid of bestSameBuilding.keys()) {
+		bestNearby.delete(pid);
+	}
+
+	// Drop peers already listed via FINRA/SEC registration, employment, ownership, or
+	// control/officer business_tie — Same Building / Nearby is for undiscovered neighbors only.
+	for (const pid of directTieIds) {
+		bestSameBuilding.delete(pid);
 		bestNearby.delete(pid);
 	}
 

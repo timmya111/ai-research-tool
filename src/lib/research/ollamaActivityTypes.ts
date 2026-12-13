@@ -16,6 +16,10 @@ export type OllamaLoadedModel = {
 	parameterSize: string | null;
 	quantization: string | null;
 	sizeVramGb: number | null;
+	/** Bytes not on GPU (size - size_vram), when Ollama reports both. */
+	sizeSystemGb: number | null;
+	/** 0–100 share of model weights on GPU (null when unknown). */
+	gpuPercent: number | null;
 	contextLength: number | null;
 	expiresAt: string | null;
 };

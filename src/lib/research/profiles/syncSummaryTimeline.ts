@@ -848,13 +848,39 @@ ${src.slice(0, 12000)}`,
 	}
 }
 
-const INLINE_CLAIM_DATE_RE =
-	/(January|February|March|April|May|June|July|August|September|October|November|December|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+(?:1[6-9]|20)\d{2}/gi;
+/** Month name token for inline chronology date labels (Gemini / career pastes). */
+const INLINE_MONTH =
+	'(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+
+/**
+ * Date labels at the start of pasted chronology claims. Longer alternatives first so
+ * ranges win over bare years. Covers Gemini career pastes such as
+ * `1990 – 1994: …`, `June 2008 – July 2015: …`, `October 20, 2021 – Present: …`.
+ */
+const INLINE_CLAIM_DATE_RE = new RegExp(
+	[
+		// Month Day, Year [– Month Day, Year|Present]
+		`${INLINE_MONTH}\\.?\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}(?:\\s*[–—-]\\s*(?:${INLINE_MONTH}\\.?\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}|present|Present))?`,
+		// Month Year – Month Year|Present
+		`${INLINE_MONTH}\\.?\\s+(?:1[6-9]|20)\\d{2}\\s*[–—-]\\s*(?:${INLINE_MONTH}\\.?\\s+(?:1[6-9]|20)\\d{2}|present|Present)`,
+		// Month Year (alone)
+		`${INLINE_MONTH}\\.?\\s+(?:1[6-9]|20)\\d{2}`,
+		// ISO day / month ranges
+		'(?:1[6-9]|20)\\d{2}-\\d{2}-\\d{2}(?:\\s*[–—-]\\s*(?:(?:1[6-9]|20)\\d{2}-\\d{2}-\\d{2}|present|Present))?',
+		'(?:1[6-9]|20)\\d{2}-\\d{2}(?:\\s*[–—-]\\s*(?:(?:1[6-9]|20)\\d{2}-\\d{2}|present|Present))?',
+		// Year – Year|Present (en/em/ASCII dash)
+		'(?:1[6-9]|20)\\d{2}\\s*[–—-]\\s*(?:(?:1[6-9]|20)\\d{2}|present|Present)',
+		// Bare year (separator required after; claim-boundary filtered below)
+		'(?:1[6-9]|20)\\d{2}',
+	].join('|'),
+	'gi',
+);
 
 /**
  * Turn pasted prose chronologies like
  * `March 12, 2026 — Title (details)   August 7, 2024 — …`
- * into a `## Timeline` section with `* DATE: Title` bullets (details as following prose).
+ * or Gemini career spans `1990 – 1994: Completed…   1994 – 1999: Worked…`
+ * into a `## Timeline` section with `- **DATE** — claim` bullets.
  * Skips matches already on dated bullet lines.
  */
 export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSummaryTimelineResult {
@@ -863,22 +889,36 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 		return { summary: src, changed: false, method: 'none', datedCount: 0, alreadySorted: true };
 	}
 
-	type Claim = { date: string; title: string; detail: string; start: number; end: number };
+	type Claim = { date: string; text: string; start: number; end: number };
 	const starts: Array<{ index: number; date: string; bodyStart: number }> = [];
-	const starter = new RegExp(
-		`(${INLINE_CLAIM_DATE_RE.source})\\s*[—–-]\\s*`,
-		'gi',
-	);
+	// Colon is common in Gemini pastes (`1990 – 1994: …`). Do not use ASCII `-` alone as the
+	// claim separator — it collides with ISO `YYYY-MM-DD` / `YYYY-YYYY` date internals; ranges
+	// are consumed inside INLINE_CLAIM_DATE_RE, then the claim separator is : or an em/en dash.
+	const starter = new RegExp(`(${INLINE_CLAIM_DATE_RE.source})\\s*[:：—–]\\s*`, 'gi');
 	let m: RegExpExecArray | null;
 	while ((m = starter.exec(src))) {
 		const absIndex = m.index;
 		const lineStart = src.lastIndexOf('\n', absIndex) + 1;
 		const prefix = src.slice(lineStart, absIndex);
 		// Already a markdown bullet / numbered chronology line — leave alone.
-		if (/^\s*(?:[-*•]|\d+[.)])\s+/.test(prefix) || /\*\*.*[—–:]/.test(prefix)) continue;
+		if (/^\s*(?:[-*•]|\d+[.)])\s+/.test(prefix) || /\*\*.*[:—–]/.test(prefix)) continue;
+		// Bare-year claims must start a claim boundary (line start, sentence end, or 2+ spaces)
+		// so mid-prose years like "in 1994 the firm…" do not promote.
+		const dateLabel = stripMd(m[1] || '').replace(/\s+/g, ' ').trim();
+		const isBareYear = /^(?:1[6-9]|20)\d{2}$/.test(dateLabel);
+		if (isBareYear) {
+			const before = absIndex === 0 ? '' : src.slice(Math.max(0, absIndex - 2), absIndex);
+			const atBoundary =
+				absIndex === 0 ||
+				/^\s*$/.test(prefix) ||
+				/\.\s*$/.test(prefix) ||
+				/\s{2}$/.test(before) ||
+				/[\n\r]$/.test(before);
+			if (!atBoundary) continue;
+		}
 		starts.push({
 			index: absIndex,
-			date: stripMd(m[1] || '').replace(/\s+/g, ' ').trim(),
+			date: dateLabel,
 			bodyStart: absIndex + m[0].length,
 		});
 	}
@@ -895,25 +935,18 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 		const stop = slice.search(/\n\s*\n|\n(?=\s*Sources\b|\s*#{1,3}\s+)/i);
 		if (stop >= 0) endLimit = cur.bodyStart + stop;
 		let body = src.slice(cur.bodyStart, endLimit).trim();
-		// Trim trailing separators / whitespace left from the run.
-		body = body.replace(/\s+/g, ' ').trim();
-		if (!body) continue;
-		let title = body;
-		let detail = '';
-		const paren = body.match(/^(.+?)\s*\((.+)\)\s*$/);
-		if (paren && paren[1]!.length >= 8) {
-			title = paren[1]!.trim();
-			detail = paren[2]!.trim();
+		// Drop leftover bold closers from Gemini `**1990 – 1994:** body` shapes.
+		body = body.replace(/^\*+\s*/, '').replace(/\s+/g, ' ').trim();
+		// Trim a trailing sentence period only when the next claim butts against this one.
+		if (i + 1 < starts.length) {
+			body = body.replace(/[.\s]+$/g, '').trim();
 		} else {
-			title = titleFromBody(body);
-			if (title.length < body.length) {
-				detail = body.slice(title.length).replace(/^[\s.:—–-]+/, '').trim();
-			}
+			body = body.replace(/\s+/g, ' ').trim();
 		}
+		if (!body || body.length < 3) continue;
 		claims.push({
 			date: cur.date,
-			title: title.slice(0, 160),
-			detail,
+			text: body.slice(0, 2000),
 			start: cur.index,
 			end: endLimit,
 		});
@@ -950,8 +983,7 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 
 	const bulletLines: string[] = [];
 	for (const c of best.claims) {
-		const claimText = c.detail ? `${c.title} ${c.detail}`.replace(/\s+/g, ' ').trim() : c.title;
-		bulletLines.push(`- **${c.date}** — ${claimText}`);
+		bulletLines.push(`- **${c.date}** — ${c.text}`);
 	}
 
 	const before = src.slice(0, best.start).replace(/\s+$/, '');
@@ -1041,7 +1073,9 @@ export function timelineNeedsPasteNormalize(summary: string): boolean {
 			const bullet = trimmed.match(BULLET_RE);
 			if (!bullet) continue;
 			const content = bullet[1]!.trim();
-			const canonical = /^\*\*[^*]+\*\*\s*[—–]\s*\S/.test(content);
+			// Canonical overview bullets: `- **DATE** — claim` or `- **DATE**: claim`
+			// (colon outside bold is the Gemini/shareable form).
+			const canonical = /^\*\*[^*]+\*\*\s*(?:[—–]|:)\s*\S/.test(content);
 			const looseDated = /^(?:\*\*)?(?:(?:1[6-9]|20)\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))/i.test(
 				content,
 			);
@@ -1062,8 +1096,14 @@ export function timelineNeedsPasteNormalize(summary: string): boolean {
 /** Flexible date label (no markdown wrappers) at the start of a pasted chronology line. */
 const PASTE_DATE_LABEL_SRC =
 	'(' +
+	// Month Day, Year [– Month Day, Year|Present]
 	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?' +
 	'\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}' +
+	'(?:\\s*[–—-]\\s*(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}|present|Present))?' +
+	// Month Year – Month Year|Present
+	'|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?' +
+	'\\s+(?:1[6-9]|20)\\d{2}\\s*[–—-]\\s*(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+(?:1[6-9]|20)\\d{2}|present|Present)' +
+	// Month Year
 	'|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?' +
 	'\\s+(?:1[6-9]|20)\\d{2}' +
 	'|(?:Spring|Summer|Fall|Autumn|Winter)\\s+(?:1[6-9]|20)\\d{2}' +

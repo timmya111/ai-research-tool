@@ -16,6 +16,7 @@ import {
 	ingestFirmDetailsFromVisualizer,
 	ingestIndividualFromVisualizer,
 } from '@/lib/research/finraVisualizerMirror';
+import { hydrateBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/hydrateBrokercheckDirectOwners';
 import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/db';
 import {
 	buildProfileIdentityContext,
@@ -29,6 +30,7 @@ import {
 	type CandidateIdentityInput,
 	type ProfileIdentityContext,
 } from '@/lib/research/profiles/identity';
+import { detectFirmActiveHoldingStatus } from '@/lib/research/profiles/liveListing';
 import {
 	classifyOrgType,
 	normalizeIsoDate,
@@ -53,6 +55,7 @@ import {
 	addIdentifier,
 	addLocation,
 	addPersonEmployment,
+	firmHasActiveOwnedOperatingScope,
 	getProfileDetail,
 	pruneProfileFieldAudit,
 	updateProfileFields,
@@ -1011,7 +1014,7 @@ function applyValidatedWikipediaEnrichment(
 			}
 		}
 		for (const al of aliasCandidates) {
-			addAlias(
+			const added = addAlias(
 				{
 					profileId,
 					alias: al,
@@ -1021,7 +1024,7 @@ function applyValidatedWikipediaEnrichment(
 				},
 				tx,
 			);
-			counts.aliases += 1;
+			if (added) counts.aliases += 1;
 		}
 		if (counts.aliases > 0) fieldsUpdated.push('aliases');
 
@@ -1746,7 +1749,7 @@ async function enrichFromBrokercheck(ctx: ProfileIdentityContext): Promise<Enric
 
 		for (const on of [...new Set(otherNames)]) {
 			if (on.trim().length >= 3) {
-				addAlias(
+				const added = addAlias(
 					{
 						profileId: ctx.profileId,
 						alias: on.trim(),
@@ -1756,7 +1759,7 @@ async function enrichFromBrokercheck(ctx: ProfileIdentityContext): Promise<Enric
 					},
 					tx,
 				);
-				counts.aliases += 1;
+				if (added) counts.aliases += 1;
 			}
 		}
 		if (counts.aliases > 0) fieldsUpdated.push('aliases');
@@ -1892,6 +1895,21 @@ async function enrichFirmFromFinraConnections(ctx: ProfileIdentityContext): Prom
 		}
 	} catch {
 		/* non-fatal; proceed with connections */
+	}
+
+	// Step A2: Ensure Direct Owners & Executive Officers are linked with BC positions and thin peer profiles hydrated.
+	try {
+		const ownersHydrate = await hydrateBrokercheckDirectOwnersForFirm(ctx.profileId, {
+			hydrateIndividuals: false,
+			thinOnly: true,
+			maxIndividuals: 40,
+		});
+		if (ownersHydrate.ownersLinked > 0 || ownersHydrate.individualsHydrated > 0 || ownersHydrate.individualsSeeded > 0) {
+			counts.links += ownersHydrate.ownersLinked;
+			firmDetailNote += ` Direct Owners hydrate: ${ownersHydrate.ownersLinked} linked, ${ownersHydrate.individualsHydrated} individuals, ${ownersHydrate.individualsSeeded} thin summaries seeded.`;
+		}
+	} catch {
+		/* non-fatal */
 	}
 
 	const url = `redis:firm-connections:firm:${firmCrd}`;
@@ -2731,6 +2749,81 @@ async function enrichFromFreeOrgSources(
 }
 
 /**
+ * CRD-null holding companies: when an owned OpCo (≤2 owned_by hops) has ACTIVE
+ * BrokerCheck/IA scope, stamp entityKind=holding_company and
+ * operationalStatus=ACTIVE_HOLDING_OR_UNREGULATED so enrich passes do not leave
+ * active HoldCos looking inactive.
+ */
+function applyHoldCoActivityRollup(profileId: string): EnrichSourceOutcome {
+	const counts = emptyCounts();
+	const detail = getProfileDetail(profileId);
+	if (!detail || detail.profile.profileType !== 'firm') {
+		return {
+			source: 'holdco_activity_rollup',
+			status: 'skipped',
+			fieldsUpdated: [],
+			countsAdded: counts,
+			note: 'HoldCo rollup applies to firm profiles only.',
+		};
+	}
+
+	const hasCrd = detail.identifiers.some((i) => String(i.scheme || '').toLowerCase() === 'finra_crd');
+	const metaCrd = String(detail.profile.metadata?.finraCrd || detail.profile.metadata?.finra_crd || '').trim();
+	if (hasCrd || /^\d{1,10}$/.test(metaCrd)) {
+		return {
+			source: 'holdco_activity_rollup',
+			status: 'skipped',
+			fieldsUpdated: [],
+			countsAdded: counts,
+			note: 'Firm has a direct FINRA CRD — OpCo scopes stay authoritative.',
+		};
+	}
+
+	if (!firmHasActiveOwnedOperatingScope(profileId)) {
+		return {
+			source: 'holdco_activity_rollup',
+			status: 'skipped',
+			fieldsUpdated: [],
+			countsAdded: counts,
+			note: 'No owned OpCo with ACTIVE BrokerCheck/IA within 2 owned_by hops.',
+		};
+	}
+
+	const meta = detail.profile.metadata || {};
+	const alreadyHold =
+		String(meta.entityKind || '') === 'holding_company' && detectFirmActiveHoldingStatus(meta);
+	if (alreadyHold) {
+		return {
+			source: 'holdco_activity_rollup',
+			status: 'skipped',
+			fieldsUpdated: [],
+			countsAdded: counts,
+			note: 'Already stamped ACTIVE_HOLDING_OR_UNREGULATED with entityKind=holding_company.',
+		};
+	}
+
+	updateProfileFieldsTracked(
+		profileId,
+		{
+			metadata: {
+				entityKind: 'holding_company',
+				operationalStatus: 'ACTIVE_HOLDING_OR_UNREGULATED',
+			},
+		},
+		undefined,
+		'holdco-activity-rollup',
+	);
+
+	return {
+		source: 'holdco_activity_rollup',
+		status: 'merged',
+		fieldsUpdated: ['metadata.entityKind', 'metadata.operationalStatus'],
+		countsAdded: counts,
+		note: 'CRD-null HoldCo backed by ACTIVE owned OpCo(s) → ACTIVE_HOLDING_OR_UNREGULATED.',
+	};
+}
+
+/**
  * Research and enrich a single captured entity profile.
  * Order: Redis CRDs (local FINRA/SEC, first when CRD present) → Wikipedia/Kiwix →
  * knowledge/deeds → free-org → timeline writes (during each merge).
@@ -2821,8 +2914,14 @@ export async function enrichProfile(
 		outcomes.push(await enrichFromFreeOrgSources(ctxAfterKnowledge));
 	}
 
+	// Step 5: CRD-null HoldCo activity rollup (owned ACTIVE OpCos → ACTIVE_HOLDING_OR_UNREGULATED)
+	if (detail.profile.profileType === 'firm') {
+		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'holdco-activity-rollup' });
+		outcomes.push(applyHoldCoActivityRollup(detail.profile.id));
+	}
+
 	// bryan_ucc removed from enrichment flow per user request.
-	// Timeline entries are written during each validated merge above (step 5).
+	// Timeline entries are written during each validated merge above.
 
 	const totalsAdded = emptyCounts();
 	const fieldsSet = new Set<string>();

@@ -57,8 +57,14 @@ CREATE TABLE IF NOT EXISTS profile_locations (
   role TEXT NOT NULL DEFAULT 'associated',
   source_corpus TEXT,
   confirmed INTEGER NOT NULL DEFAULT 0,
+  source_scheme TEXT,
+  norm_key TEXT,
+  valid_from TEXT,
+  valid_to TEXT,
   UNIQUE (profile_id, geo_key, role)
 );
+CREATE INDEX IF NOT EXISTS idx_loc_norm ON profile_locations(norm_key);
+CREATE INDEX IF NOT EXISTS idx_loc_scheme ON profile_locations(source_scheme);
 
 CREATE TABLE IF NOT EXISTS source_records (
   id TEXT PRIMARY KEY,
@@ -288,6 +294,30 @@ CREATE TABLE IF NOT EXISTS profile_bookmarks (
 );
 CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON profile_bookmarks(created_at DESC);
 `);
+
+	// Always ensure additive location columns (safe on every open).
+	const locCols = db.prepare(`PRAGMA table_info(profile_locations)`).all() as Array<{ name?: string }>;
+	const locColNames = new Set(locCols.map((c) => String(c.name || '')));
+	if (locColNames.size > 0) {
+		if (!locColNames.has('confirmed')) {
+			db.exec(`ALTER TABLE profile_locations ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`);
+		}
+		if (!locColNames.has('source_scheme')) {
+			db.exec(`ALTER TABLE profile_locations ADD COLUMN source_scheme TEXT`);
+		}
+		if (!locColNames.has('norm_key')) {
+			db.exec(`ALTER TABLE profile_locations ADD COLUMN norm_key TEXT`);
+		}
+		if (!locColNames.has('valid_from')) {
+			db.exec(`ALTER TABLE profile_locations ADD COLUMN valid_from TEXT`);
+		}
+		if (!locColNames.has('valid_to')) {
+			db.exec(`ALTER TABLE profile_locations ADD COLUMN valid_to TEXT`);
+		}
+		db.exec(`CREATE INDEX IF NOT EXISTS idx_loc_norm ON profile_locations(norm_key)`);
+		db.exec(`CREATE INDEX IF NOT EXISTS idx_loc_scheme ON profile_locations(source_scheme)`);
+	}
+
 	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
 		| { value?: string }
 		| undefined;
@@ -301,12 +331,6 @@ CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON profile_bookmarks(created_at
 	} catch (error: unknown) {
 		const msg = error instanceof Error ? error.message : String(error);
 		if (!/already exists/i.test(msg)) throw error;
-	}
-
-	const locCols = db.prepare(`PRAGMA table_info(profile_locations)`).all() as Array<{ name?: string }>;
-	const locColNames = new Set(locCols.map((c) => String(c.name || '')));
-	if (!locColNames.has('confirmed')) {
-		db.exec(`ALTER TABLE profile_locations ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`);
 	}
 
 	// Never FTS-rebuild on open: that scans aliases and can lock a 12 GiB host.

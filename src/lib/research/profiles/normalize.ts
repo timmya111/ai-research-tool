@@ -46,32 +46,34 @@ export function stripLegalSuffixes(name: string): string {
 		.trim();
 }
 
+/** Terminal legal-entity suffixes only (Inc./LLC/L.P./…); identity words like "Holdings" stay. */
+export const CORPORATE_LEGAL_ENTITY_SUFFIXES = [
+	'limited liability company',
+	'limited liability partnership',
+	'l l c',
+	'l l p',
+	'l p',
+	'incorporated',
+	'corporation',
+	'company',
+	'limited',
+	'inc',
+	'corp',
+	'llc',
+	'llp',
+	'ltd',
+	'plc',
+	'co',
+	'lp',
+] as const;
+
 /** Normalize only terminal legal forms; retain identity-bearing words like "Holdings". */
 export function normalizeCorporateLegalName(name: string): string {
 	const tokens = normalizeText(name).split(/\s+/).filter(Boolean);
-	const suffixes = [
-		'limited liability company',
-		'limited liability partnership',
-		'l l c',
-		'l l p',
-		'l p',
-		'incorporated',
-		'corporation',
-		'company',
-		'limited',
-		'inc',
-		'corp',
-		'llc',
-		'llp',
-		'ltd',
-		'plc',
-		'co',
-		'lp',
-	];
 	let changed = true;
 	while (changed && tokens.length > 1) {
 		changed = false;
-		for (const suffix of suffixes) {
+		for (const suffix of CORPORATE_LEGAL_ENTITY_SUFFIXES) {
 			const parts = suffix.split(' ');
 			if (parts.length > tokens.length) continue;
 			const start = tokens.length - parts.length;
@@ -82,6 +84,20 @@ export function normalizeCorporateLegalName(name: string): string {
 		}
 	}
 	return tokens.join(' ');
+}
+
+/**
+ * True when two firm names share the same corporate base after stripping terminal
+ * legal-entity suffixes (Inc. / LLC / L.P. / Ltd. / Corp. / …) but are not the same
+ * normalized string — e.g. "B. Riley Securities Holdings, Inc." vs "... LLC".
+ */
+export function differsOnlyByLegalEntitySuffix(a: string, b: string): boolean {
+	const aNorm = normalizeText(a);
+	const bNorm = normalizeText(b);
+	if (!aNorm || !bNorm || aNorm === bNorm) return false;
+	const aBase = normalizeCorporateLegalName(a);
+	const bBase = normalizeCorporateLegalName(b);
+	return Boolean(aBase) && aBase === bBase;
 }
 
 const SEC_JURISDICTION_SUFFIXES = new Set([

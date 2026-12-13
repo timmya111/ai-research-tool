@@ -4,6 +4,11 @@ import {
 	normalizeToolCallArguments,
 	ollamaChat,
 	ollamaChatStream,
+	ollamaTags,
+	PREFERRED_REASON_MODELS,
+	preloadOllamaModel,
+	resolveInstalledModel,
+	resolveOllamaNumCtx,
 	type OllamaChatMessage,
 	type OllamaToolCall,
 } from '@/lib/research/ollama';
@@ -22,6 +27,7 @@ import {
 import {
 	RESEARCH_AUTO_MODEL,
 	routeResearchModel,
+	shouldEscalateHeavyReason,
 	shouldHeuristicMulti,
 	type ResearchRouteDecision,
 	type ResearchWorkerPlan,
@@ -307,6 +313,18 @@ const MUTATING_RESEARCH_TOOLS = new Set([
 ]);
 
 export type ResearchAgentStreamEvent =
+	| {
+			type: 'status';
+			stage:
+				| 'hydrating_vram'
+				| 'embedding_rag'
+				| 'routing'
+				| 'tool_round'
+				| 'streaming'
+				| 'factcheck'
+				| 'heavy_reason';
+			detail?: string;
+	  }
 	| { type: 'thinking'; delta: string }
 	| { type: 'content'; delta: string }
 	| { type: 'tool_call'; tool: string; args: Record<string, unknown> }
@@ -347,6 +365,7 @@ async function runToolAgentLoop(options: {
 	workerFocus?: string;
 	priorContext?: string;
 	stream?: boolean;
+	numCtx?: number;
 	onEvent?: (event: ResearchAgentStreamEvent) => void;
 }): Promise<{
 	ok: boolean;
@@ -355,6 +374,7 @@ async function runToolAgentLoop(options: {
 	toolTrace: ResearchAgentResult['toolTrace'];
 	error?: string;
 }> {
+	const numCtx = options.numCtx;
 	const sessionHistory = compactSessionHistory(options.history);
 	const followUpQuery = buildFollowUpAwareQuery(options.question, sessionHistory);
 	const userContent =
@@ -407,6 +427,7 @@ async function runToolAgentLoop(options: {
 						model: options.model,
 						messages,
 						tools: activeTools,
+						numCtx,
 						onThinkingDelta: (delta) => options.onEvent?.({ type: 'thinking', delta }),
 						onContentDelta: (delta) => options.onEvent?.({ type: 'content', delta }),
 						onToolCall: (call: OllamaToolCall) => {
@@ -426,6 +447,7 @@ async function runToolAgentLoop(options: {
 						model: options.model,
 						messages,
 						tools: activeTools,
+						numCtx,
 					}));
 				}
 			} catch (chatErr: unknown) {
@@ -522,6 +544,7 @@ async function runToolAgentLoop(options: {
 			const { message: finalMessage } = await ollamaChat({
 				model: options.model,
 				messages,
+				numCtx,
 				// Explicitly omit tools so the model must produce prose.
 			});
 			messages.push(finalMessage);
@@ -612,10 +635,20 @@ async function maybeFactCheckAnswer(options: {
 	answer: string;
 	factCheckModel?: string | null;
 	toolTrace?: ResearchAgentResult['toolTrace'];
+	/** RAG / attachment evidence count — skip minicheck when nothing external was used. */
+	retrievedCount?: number;
 }): Promise<string> {
 	const model = String(options.factCheckModel || '').trim();
 	const answer = String(options.answer || '').trim();
 	if (!model || !answer || answer.startsWith('(empty')) return options.answer;
+
+	const toolCount = (options.toolTrace || []).length;
+	const retrieved = Math.max(0, Number(options.retrievedCount) || 0);
+	const forceCheck = /\b(fact[- ]?check|shell|nominee|fraud|fraudulent|straw[- ]?party)\b/i.test(
+		String(options.question || ''),
+	);
+	// Avoid loading bespoke-minicheck:7b on pure chat / cached-profile turns (VRAM thrash).
+	if (!forceCheck && toolCount === 0 && retrieved === 0) return options.answer;
 
 	const evidence = (options.toolTrace || [])
 		.slice(0, 6)
@@ -630,7 +663,7 @@ async function maybeFactCheckAnswer(options: {
 			model,
 			numCtx: 8192,
 			think: false,
-			keepAlive: '30s',
+			keepAlive: '10m',
 			messages: [
 				{
 					role: 'system',
@@ -686,12 +719,18 @@ export async function runResearchAgent(options: {
 	const chatActivityId = startOllamaActivity({
 		kind: 'chat',
 		title: `Research Chat: ${String(options.question || '').trim().slice(0, 64) || 'Query'}`,
-		step: 'Routing model & retrieving local knowledge',
+		step: 'Hydrating VRAM & retrieving local knowledge',
 		stepNumber: 1,
-		totalSteps: 3,
+		totalSteps: 4,
 		model: requested === RESEARCH_AUTO_MODEL ? null : requested,
 	});
 	try {
+	// Fire-and-forget weight touch at t=0 so disk→VRAM overlaps RAG/SQLite/Redis I/O.
+	const preloadModel =
+		requested !== RESEARCH_AUTO_MODEL && requested ? requested : DEFAULT_RESEARCH_MODEL;
+	options.onEvent?.({ type: 'status', stage: 'hydrating_vram', detail: preloadModel });
+	void preloadOllamaModel(preloadModel, { keepAlive: undefined }).catch(() => {});
+
 	// Chat has no project picker — RAG resolves seismic / tornado / Research Drive /
 	// Bryan County (etc.) from the question text. Tool calls can still pass an explicit id.
 	let projectId: string | null = null;
@@ -716,6 +755,17 @@ export async function runResearchAgent(options: {
 			? `${followUpQuery}\n\n${attachmentContext.slice(0, 1500)}`
 			: followUpQuery;
 
+	if (ragAuto && projectId && !preSuppliedSnippets) {
+		options.onEvent?.({ type: 'status', stage: 'embedding_rag', detail: `top_k=${topK}` });
+		updateOllamaActivity(chatActivityId, {
+			step: 'Embedding & SQLite RAG retrieval',
+			stepNumber: 1,
+			totalSteps: 4,
+		});
+	} else {
+		options.onEvent?.({ type: 'status', stage: 'routing' });
+	}
+
 	// Overlap model routing + capability probing with RAG embedding & SQLite retrieval.
 	const [route, ragResult] = await Promise.all([
 		routeResearchModel({
@@ -737,6 +787,10 @@ export async function runResearchAgent(options: {
 					})
 			: Promise.resolve({ retrievedCount: 0, snippets: preSuppliedSnippets }),
 	]);
+
+	const historyChars = history.reduce((n, m) => n + String(m.content || '').length, 0);
+	const ragChars = String(ragResult.snippets || '').length;
+	const numCtx = resolveOllamaNumCtx({ historyChars, ragChars });
 	const envDefault = Number(process.env.RESEARCH_AGENT_MAX_ROUNDS);
 	const defaultRounds =
 		Number.isFinite(envDefault) && envDefault > 0 ? Math.floor(envDefault) : 8;
@@ -789,11 +843,12 @@ export async function runResearchAgent(options: {
 	if (!workers.length) {
 		const model = route.model || DEFAULT_RESEARCH_MODEL;
 		updateOllamaActivity(chatActivityId, {
-			step: `Running tools & reasoning (${model})`,
+			step: `Running tools & reasoning (${model}, num_ctx=${numCtx})`,
 			stepNumber: 2,
-			totalSteps: 3,
+			totalSteps: 4,
 			model,
 		});
+		options.onEvent?.({ type: 'status', stage: 'tool_round', detail: model });
 		const ran = await runToolAgentLoop({
 			model,
 			question: options.question,
@@ -805,54 +860,116 @@ export async function runResearchAgent(options: {
 			projectId,
 			knowledgeSnippets,
 			stream: options.stream,
+			numCtx,
 			onEvent: (ev) => {
 				if (ev.type === 'tool_call') {
 					updateOllamaActivity(chatActivityId, {
 						step: `Calling tool: ${ev.tool} (${model})`,
 						stepNumber: 2,
-						totalSteps: 3,
+						totalSteps: 4,
 						model,
 					});
 				} else if (ev.type === 'thinking') {
 					updateOllamaActivity(chatActivityId, {
 						step: `Reasoning (${model})`,
 						stepNumber: 2,
-						totalSteps: 3,
+						totalSteps: 4,
 						model,
 					});
 				} else if (ev.type === 'content') {
+					options.onEvent?.({ type: 'status', stage: 'streaming', detail: model });
 					updateOllamaActivity(chatActivityId, {
 						step: `Streaming answer (${model})`,
 						stepNumber: 3,
-						totalSteps: 3,
+						totalSteps: 4,
 						model,
 					});
 				}
 				options.onEvent?.(ev);
 			},
 		});
+
+		let answer = ran.answer;
+		// Dense tool evidence → optional one-shot 14B reason pass (does not keep HEAVY_REASON=1).
+		if (ran.ok && shouldEscalateHeavyReason(ran.toolTrace.length)) {
+			const tags = await ollamaTags().catch(() => ({ ok: false as const, models: [] as string[] }));
+			const installed = tags.ok ? tags.models : options.availableModels || [];
+			let reasonModel: string | null = null;
+			for (const pref of PREFERRED_REASON_MODELS) {
+				// Prefer ≤14B-class tags that fit the 16GB card alone (skip 26B/27B auto-escalate).
+				if (/27b|26b|nemotron|glm-4\.7-flash/i.test(pref)) continue;
+				reasonModel = resolveInstalledModel(pref, installed);
+				if (reasonModel && reasonModel !== model) break;
+				reasonModel = null;
+			}
+			if (reasonModel) {
+				options.onEvent?.({ type: 'status', stage: 'heavy_reason', detail: reasonModel });
+				updateOllamaActivity(chatActivityId, {
+					step: `Heavy reason synthesis (${reasonModel})`,
+					stepNumber: 3,
+					totalSteps: 4,
+					model: reasonModel,
+				});
+				void preloadOllamaModel(reasonModel, { keepAlive: '10m' }).catch(() => {});
+				try {
+					const { message } = await ollamaChat({
+						model: reasonModel,
+						numCtx: resolveOllamaNumCtx({ preferHeavy: true }),
+						keepAlive: '10m',
+						think: false,
+						messages: [
+							{
+								role: 'system',
+								content:
+									'You synthesize tool-backed research. Improve clarity and reconcile conflicts. Do not invent instruments, parties, or dates absent from the draft/evidence.',
+							},
+							{
+								role: 'user',
+								content: `Question:\n${options.question}\n\nDraft answer:\n${String(ran.answer || '').slice(0, 6000)}\n\nTool evidence (JSON previews):\n${ran.toolTrace
+									.slice(0, 8)
+									.map((t) => `- ${t.tool}: ${JSON.stringify(t.result).slice(0, 400)}`)
+									.join('\n')}\n\nRevised answer:`,
+							},
+						],
+					});
+					const revised = assistantMessageText(message).trim();
+					if (revised) answer = revised;
+				} catch (err: unknown) {
+					console.error('[agent] heavy reason escalate failed', err);
+				}
+			}
+		}
+
 		const shouldCheck =
 			ran.ok &&
 			Boolean(route.factCheckModel) &&
 			(route.pipeline === 'multi' ||
 				shouldHeuristicMulti(options.question) ||
+				ran.toolTrace.length > 0 ||
+				retrievedCount > 0 ||
 				/\b(fact[- ]?check|shell|nominee|fraud|fraudulent|straw[- ]?party)\b/i.test(options.question));
 		if (shouldCheck) {
+			options.onEvent?.({
+				type: 'status',
+				stage: 'factcheck',
+				detail: route.factCheckModel || undefined,
+			});
 			updateOllamaActivity(chatActivityId, {
 				step: `Fact-checking answer (${route.factCheckModel})`,
-				stepNumber: 3,
-				totalSteps: 3,
+				stepNumber: 4,
+				totalSteps: 4,
 				model: route.factCheckModel || model,
 			});
 		}
-		const answer = shouldCheck
+		answer = shouldCheck
 			? await maybeFactCheckAnswer({
 					question: options.question,
-					answer: ran.answer,
+					answer,
 					factCheckModel: route.factCheckModel,
 					toolTrace: ran.toolTrace,
+					retrievedCount,
 				})
-			: ran.answer;
+			: answer;
 		return {
 			ok: ran.ok,
 			model,
@@ -884,6 +1001,7 @@ export async function runResearchAgent(options: {
 			knowledgeSnippets,
 			workerFocus: worker.focus,
 			priorContext: prior || undefined,
+			numCtx,
 		});
 		workerTraces.push({
 			id: worker.id,
@@ -938,6 +1056,7 @@ export async function runResearchAgent(options: {
 		answer: merged.answer,
 		factCheckModel: route.factCheckModel,
 		toolTrace: allToolTrace,
+		retrievedCount,
 	});
 
 	return {

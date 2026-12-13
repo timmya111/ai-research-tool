@@ -446,12 +446,29 @@ async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; mod
 			}>;
 		};
 		const models: OllamaLoadedModel[] = (Array.isArray(data?.models) ? data.models : []).map((m) => {
-			const vramBytes = typeof m.size_vram === 'number' && m.size_vram > 0 ? m.size_vram : m.size;
+			const totalBytes = typeof m.size === 'number' && m.size > 0 ? m.size : null;
+			const vramBytes =
+				typeof m.size_vram === 'number' && m.size_vram > 0
+					? m.size_vram
+					: totalBytes;
+			const systemBytes =
+				totalBytes != null && typeof m.size_vram === 'number' && m.size_vram >= 0
+					? Math.max(0, totalBytes - m.size_vram)
+					: null;
+			const gpuPercent =
+				totalBytes != null && totalBytes > 0 && typeof m.size_vram === 'number'
+					? Math.round((100 * Math.min(totalBytes, Math.max(0, m.size_vram))) / totalBytes)
+					: vramBytes != null && totalBytes == null
+						? 100
+						: null;
 			return {
 				name: String(m.name || m.model || ''),
 				parameterSize: m.details?.parameter_size ? String(m.details.parameter_size) : null,
 				quantization: m.details?.quantization_level ? String(m.details.quantization_level) : null,
 				sizeVramGb: typeof vramBytes === 'number' && vramBytes > 0 ? Number((vramBytes / 1e9).toFixed(1)) : null,
+				sizeSystemGb:
+					systemBytes != null && systemBytes > 0 ? Number((systemBytes / 1e9).toFixed(1)) : null,
+				gpuPercent,
 				contextLength: typeof m.context_length === 'number' ? m.context_length : null,
 				expiresAt: m.expires_at ? String(m.expires_at) : null,
 			};

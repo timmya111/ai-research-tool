@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Idempotent: if kiwix-serve already answers on KIWIX_PORT, exit 0.
-# Otherwise start via repo-local scripts/wikipedia-zim-serve.sh (Docker).
-# Soft-fail (exit 0) when SKIP_KIWIX_ENSURE=1, Docker missing, or ZIM absent so Next still boots.
+# Prefer native LR runner (~/.grok/.../run_kiwix_serve.sh), then Docker wikipedia-zim-serve.sh.
+# Soft-fail (exit 0) when SKIP_KIWIX_ENSURE=1, runners missing, or ZIM absent so Next still boots.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,9 +9,10 @@ PORT="${KIWIX_PORT:-8765}"
 ORIGIN="${KIWIX_SERVE_ORIGIN:-${RESEARCH_KIWIX_ORIGIN:-http://127.0.0.1:${PORT}}}"
 ORIGIN="${ORIGIN%/}"
 NAME="${KIWIX_CONTAINER:-kiwix-wikipedia}"
-RUN_SCRIPT="${KIWIX_RUN_SCRIPT:-${ROOT}/scripts/wikipedia-zim-serve.sh}"
+NATIVE_RUN="${KIWIX_NATIVE_RUN_SCRIPT:-${HOME}/.grok/long-running-background-tasks/run_kiwix_serve.sh}"
+DOCKER_RUN="${KIWIX_RUN_SCRIPT:-${ROOT}/scripts/wikipedia-zim-serve.sh}"
 ZIM_DIR="${KIWIX_ZIM_DIR:-${ROOT}/.data/wikipedia}"
-LOG_DIR="${KIWIX_LOG_DIR:-${ZIM_DIR}}"
+LOG_DIR="${KIWIX_LOG_DIR:-${HOME}/.grok/long-running-background-tasks}"
 LOG="${LOG_DIR}/kiwix_ensure.log"
 
 mkdir -p "$LOG_DIR"
@@ -30,6 +31,20 @@ if curl -fsS -o /dev/null --max-time 2 "${ORIGIN}/" 2>/dev/null; then
   exit 0
 fi
 
+# Prefer native kiwix-serve (setsid nohup) when the LR runner exists.
+if [[ -f "$NATIVE_RUN" ]]; then
+  log "starting via $NATIVE_RUN"
+  set +e
+  bash "$NATIVE_RUN"
+  rc=$?
+  set -e
+  if curl -fsS -o /dev/null --max-time 3 "${ORIGIN}/" 2>/dev/null; then
+    log "ready at ${ORIGIN}/"
+    exit 0
+  fi
+  log "native start exited ${rc}; probe still failing — trying Docker fallback if available"
+fi
+
 # Container running but not healthy yet — wait briefly before restarting
 if command -v docker >/dev/null 2>&1 && docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null | grep -q true; then
   log "container ${NAME} running; waiting for health…"
@@ -44,12 +59,12 @@ if command -v docker >/dev/null 2>&1 && docker inspect -f '{{.State.Running}}' "
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
-  log "docker not found — skip (wiki offline until Docker + pnpm wikipedia:serve)"
+  log "docker not found and native probe failed — wiki offline"
   exit 0
 fi
 
-if [[ ! -f "$RUN_SCRIPT" ]]; then
-  log "missing start script: $RUN_SCRIPT"
+if [[ ! -f "$DOCKER_RUN" ]]; then
+  log "missing Docker start script: $DOCKER_RUN"
   exit 0
 fi
 
@@ -59,9 +74,9 @@ if ! ls "${ZIM_DIR}"/wikipedia_en_all_*.zim >/dev/null 2>&1; then
   exit 0
 fi
 
-log "starting via $RUN_SCRIPT"
+log "starting via $DOCKER_RUN"
 set +e
-bash "$RUN_SCRIPT"
+bash "$DOCKER_RUN"
 rc=$?
 set -e
 if [[ $rc -ne 0 ]]; then
