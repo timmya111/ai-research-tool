@@ -54,12 +54,14 @@ export type IdentifierScheme =
 	| 'us_itin'
 	/**
 	 * Person or firm national tax ID outside US EIN/SSN/ITIN.
-	 * Prefer `cc:value` (ISO 3166-1 alpha-2), e.g. `es:12345678Z`, `br:CPF…`.
+	 * Prefer `cc:value` (ISO 3166-1 alpha-2), e.g. `es:12345678Z`, `br:CPF…`, `bg:831373560`.
+	 * Soft validation warns (and may normalize `bg831373560` → `bg:…`) when the separator is missing.
 	 */
 	| 'national_tin'
 	/**
 	 * National civil / population ID (person). Prefer `cc:value`,
 	 * e.g. `in:aadhaar…`, `mx:CURP…`, `gb:NINO…`, `ca:SIN…`.
+	 * Soft validation warns when `cc:` shape is missing.
 	 */
 	| 'national_id'
 	/** International Standard Name Identifier (persons / creators). */
@@ -80,11 +82,20 @@ export type IdentifierScheme =
 	| 'spc_om'
 	| 'dossier_slug'
 	| 'okcr_instrument'
+	/**
+	 * Catch-all registry / corpus key. Value carries a lowercase prefix:
+	 * `lei:{20}`, `uk-companies-house:…`, `bg-uic:…`, `swift:{8|11}`, `nbi:…`, etc.
+	 * Bare scheme names `lei`/`duns`/`swift`/`bic`/`giin`/`permid` are remapped here on write.
+	 * Alias prefixes (`uk-ch`, `bg-eik`, `bic`, …) dual-read to canonical; write-normalize is opt-in.
+	 */
 	| 'source_id'
 	| 'url'
 	/** U.S. passport book number (e.g. A04768849). */
 	| 'us_passport'
-	/** State driver license / ID number (store digits/letters only; note state in summary). */
+	/**
+	 * Driver license / state ID. Prefer `cc|state:value` (e.g. `us|ok:15192429`).
+	 * Soft validation rejects bare numbers without jurisdiction prefix unless force.
+	 */
 	| 'driver_license'
 
 export type LocationRole =

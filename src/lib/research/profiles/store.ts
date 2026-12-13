@@ -18,6 +18,7 @@ import {
 	relationPriority,
 } from '@/lib/research/profiles/edgeWeights';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
+import { softValidateIdentifier } from '@/lib/research/profiles/identifierValidation';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
 import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
@@ -1775,6 +1776,7 @@ export type AddIdentifierResult = {
 	skipped?: boolean;
 	scheme?: IdentifierScheme;
 	remappedFrom?: string;
+	warnings?: string[];
 	error?: string;
 };
 
@@ -1784,11 +1786,15 @@ export function addIdentifier(
 		scheme: IdentifierScheme | string;
 		value: string;
 		sourceCorpus?: string | null;
+		/** Persist even when softValidate returns ok:false (still runs type policy). */
+		force?: boolean;
+		/** Opt-in alias prefix rewrite on source_id (default dual-read only). */
+		promoteAliases?: boolean;
 	},
 	dbOverride?: DatabaseSync,
 ): AddIdentifierResult {
 	const db = dbOverride ?? getProfilesDb();
-	const clean = String(input.value || '').trim();
+	let clean = String(input.value || '').trim();
 	if (!clean) return { ok: false, skipped: true, error: 'Identifier value is empty' };
 
 	const profileRow = db
@@ -1800,16 +1806,43 @@ export function addIdentifier(
 		return { ok: false, skipped: true, error: 'Profile not found' };
 	}
 
-	const resolved = resolveIdentifierSchemeForProfileType(profileRow.profile_type, String(input.scheme || ''));
+	// Soft-validate BEFORE policy so bare lei/duns/swift/… remap to source_id.
+	const soft = softValidateIdentifier(String(input.scheme || ''), clean, {
+		profileType: profileRow.profile_type as ProfileType,
+		promoteAliases: Boolean(input.promoteAliases),
+	});
+	let schemeForResolve = String(input.scheme || '');
+	let softRemappedFrom: string | undefined;
+	if (soft.remapped) {
+		schemeForResolve = soft.remapped.scheme;
+		clean = soft.remapped.value;
+		softRemappedFrom = soft.remappedFrom;
+	} else if (soft.normalizedValue) {
+		clean = soft.normalizedValue;
+	}
+	if (!soft.ok && !input.force) {
+		return {
+			ok: false,
+			error: soft.warnings[0] || 'Identifier failed soft validation',
+			warnings: soft.warnings.length ? soft.warnings : undefined,
+			scheme: soft.remapped?.scheme,
+			...(softRemappedFrom ? { remappedFrom: softRemappedFrom } : {}),
+		};
+	}
+
+	const resolved = resolveIdentifierSchemeForProfileType(profileRow.profile_type, schemeForResolve);
 	if (!resolved.ok) {
 		return {
 			ok: false,
 			error: resolved.error,
 			scheme: resolved.scheme as IdentifierScheme | undefined,
+			warnings: soft.warnings.length ? soft.warnings : undefined,
+			...(softRemappedFrom ? { remappedFrom: softRemappedFrom } : {}),
 		};
 	}
 	const scheme = resolved.scheme;
 	const schemeLower = scheme;
+	const remappedFrom = softRemappedFrom || resolved.remappedFrom;
 	const digitSchemes = new Set(['finra_crd', 'sec_cik', 'parent_sec_cik', 'irs_ein', 'us_ssn', 'us_itin', 'npi']);
 	const norm = digitSchemes.has(schemeLower)
 		? clean.replace(/\D/g, '') || clean.toLowerCase().replace(/\s+/g, '')
@@ -1888,7 +1921,8 @@ export function addIdentifier(
 				return {
 					ok: true,
 					scheme,
-					...(resolved.remappedFrom ? { remappedFrom: resolved.remappedFrom } : {}),
+					...(remappedFrom ? { remappedFrom } : {}),
+					...(soft.warnings.length ? { warnings: soft.warnings } : {}),
 				};
 			}
 			// Re-entrant from mergeProfiles identifier transfer — fall through to INSERT.
@@ -2011,7 +2045,8 @@ export function addIdentifier(
 	return {
 		ok: true,
 		scheme,
-		...(resolved.remappedFrom ? { remappedFrom: resolved.remappedFrom } : {}),
+		...(remappedFrom ? { remappedFrom } : {}),
+		...(soft.warnings.length ? { warnings: soft.warnings } : {}),
 	};
 }
 
