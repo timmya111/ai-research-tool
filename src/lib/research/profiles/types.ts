@@ -89,37 +89,23 @@ export type IdentifierScheme =
 
 export type LocationRole =
 	| 'hq'
-	| 'primary'
 	| 'residence'
 	| 'birthplace'
 	| 'branch'
-	| 'site'
-	| 'property_record'
-	| 'plant'
 	| 'event_site'
 	| 'jurisdiction'
 	| 'corridor'
-	| 'associated'
-	| 'former_hq'
-	| 'registered_agent'
-	| 'mailing';
+	| 'associated';
 
 export const LOCATION_ROLES: LocationRole[] = [
 	'hq',
-	'primary',
 	'residence',
 	'birthplace',
 	'branch',
-	'site',
-	'property_record',
-	'plant',
 	'event_site',
 	'jurisdiction',
 	'corridor',
 	'associated',
-	'former_hq',
-	'registered_agent',
-	'mailing',
 ];
 
 export type DatePrecision = 'day' | 'month' | 'year' | 'range' | 'unknown';
@@ -627,6 +613,39 @@ export type SharedRegulatoryOfficerOpts = {
 	limit?: number;
 };
 
+/** Concurrent interlock vs sequential founder/sponsor lineage for ownership bridges. */
+export type OwnershipBridgeKind = 'concurrent_interlock' | 'sequential_lineage';
+
+/**
+ * GOVERNANCE_AND_LINEAGE overlay leaf under Ownership / Group.
+ * Never merged into owned_by; keeps the corporate spine a pure ownership tree.
+ */
+export type OwnershipBridgePerson = {
+	person: SoleFirmBridgeEndpoint;
+	/** Firm node in the ownership tree that hosts this leaf. */
+	anchorFirmId: string;
+	/** Compact role at the anchor firm (FOUNDER, CEO, …). */
+	roleAtAnchor: string;
+	roleLabelAtAnchor: string | null;
+	/** Cross-tree firm this person uniquely bridges to. */
+	targetFirm: SoleFirmBridgeEndpoint;
+	roleAtTarget: string;
+	roleLabelAtTarget: string | null;
+	bridgeKind: OwnershipBridgeKind;
+	/** High-signal firm degree for this person (must be in [2, 8]). */
+	firmDegree: number;
+	edgeTier: 'GOVERNANCE_AND_LINEAGE';
+};
+
+export type OwnershipBridgePersonOpts = {
+	minFirmDegree?: number;
+	maxFirmDegree?: number;
+	/** Cap bridge leaves returned for a firm detail view (default 12). */
+	limit?: number;
+	/** Skip firm pairs within this many open owned_by hops (default 2). */
+	ownershipNearHops?: number;
+};
+
 /**
  * BrokerCheck firm Form BD Direct Owners & Executive Officers row.
  * Attached on firm ProfileDetail when a local firm BC cache hit exists.
@@ -667,6 +686,11 @@ export type ProfileDetail = {
 	 */
 	sharedRegulatoryOfficers: SharedRegulatoryOfficer[];
 	/**
+	 * Firm-only: GOVERNANCE_AND_LINEAGE bridge people (articulation points) for Ownership / Group.
+	 * Anchored under ownership-tree firms; never owned_by. Empty when none qualify.
+	 */
+	ownershipBridgePeople: OwnershipBridgePerson[];
+	/**
 	 * Firm-only: BrokerCheck Direct Owners & Executive Officers (from local firm BC cache).
 	 * Empty when the firm has no CRD or no cached firm report.
 	 */
@@ -681,6 +705,7 @@ export type ProfileDetail = {
 		employmentHistory: number;
 		soleFirmBridges: number;
 		sharedRegulatoryOfficers: number;
+		ownershipBridgePeople: number;
 		brokercheckDirectOwners: number;
 	};
 };
@@ -701,7 +726,7 @@ export type ProfileStats = {
 	path: string;
 };
 
-export const PROFILES_SCHEMA_VERSION = '7';
+export const PROFILES_SCHEMA_VERSION = '6';
 
 /** Medium-confidence timeline append proposals (ingest / enrich). */
 export type TimelineMilestoneCandidateStatus = 'proposed' | 'accepted' | 'dismissed';

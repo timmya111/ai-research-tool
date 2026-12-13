@@ -1015,6 +1015,11 @@
 	background-color: rgba(168, 85, 247, 0.08);
 }
 
+/* GOVERNANCE_AND_LINEAGE person bridges inside Ownership / Group (never owned_by) */
+.p-tree-box__governance-overlay {
+	margin-top: 0.1rem;
+}
+
 /* Shared Regulatory Officers (non-equity service overlay inside Ownership / Group) */
 .p-tree-box__service-overlay {
 	margin-top: 0.15rem;

@@ -123,6 +123,9 @@ export default function ProfileResearchStatusChip({
 			const t = window.setTimeout(() => setHoldFinished(null), 12_000);
 			return () => window.clearTimeout(t);
 		}
+		// Keep the completed/failed hold visible even if the client enriching flag
+		// has not cleared yet (legal-docs stage still draining the enrich POST).
+		if (autoStatus === 'completed' || autoStatus === 'failed') return undefined;
 		if (autoActive || enriching || task) setHoldFinished(null);
 		return undefined;
 	}, [autoStatus, autoResearch?.error, autoActive, enriching, task]);
@@ -140,7 +143,6 @@ export default function ProfileResearchStatusChip({
 					.join(' · '),
 			);
 		}
-		if (enriching) return 'Researching… enriching sources & details';
 		if (autoActive) {
 			const step =
 				autoResearch?.stepNumber != null && autoResearch?.totalSteps != null ?
@@ -157,6 +159,12 @@ export default function ProfileResearchStatusChip({
 					.filter(Boolean)
 					.join(' · '),
 			);
+		}
+		// Client enriching flag can linger while legal-docs ingest finishes after
+		// autoResearch already completed — do not keep the sky "Researching…" pulse.
+		if (enriching) {
+			if (autoStatus === 'completed' || autoStatus === 'failed') return null;
+			return 'Researching… enriching sources & details';
 		}
 		return null;
 	}, [task, enriching, autoActive, autoResearch, autoStatus, nowTick]);

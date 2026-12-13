@@ -1830,6 +1830,63 @@ type DiscoveredEntity = {
 	relationType: ProfileRelationType;
 };
 
+/** Promote acquisition / ownership language to owned_by so Ownership/Group trees populate. */
+function refineFirmOwnershipRelation(entity: DiscoveredEntity): DiscoveredEntity {
+	if (entity.profileType !== 'firm' && entity.profileType !== 'nonprofit') return entity;
+	if (entity.relationType === 'owned_by') return entity;
+	const hay = `${entity.role || ''} ${entity.milestone || ''}`;
+	const parentCue =
+		/\b(ultimate\s+parent|parent(?:\s+compan(?:y|ies))?|holdco|holding\s+compan|owner|majority\s+shareholder|controlling)\b/i.test(
+			hay,
+		) || /\bowned\s+by\b/i.test(hay);
+	const subCue =
+		/\b(subsidiar(?:y|ies)|opco|operating\s+compan|division|wholly\s+owned)\b/i.test(hay) ||
+		/\bacquir(?:ed|es|ing)\b/i.test(hay);
+	if (!parentCue && !subCue) return entity;
+	let role = entity.role;
+	if (!role) role = parentCue && !subCue ? 'parent' : 'subsidiary';
+	return { ...entity, relationType: 'owned_by', role };
+}
+
+/**
+ * owned_by convention: from = subsidiary / OpCo, to = parent / HoldCo.
+ * Discovered peers labeled parent/owner link subject→peer; subsidiary/OpCo peers link peer→subject.
+ */
+function discoveredEntityLinkEndpoints(
+	subjectProfileId: string,
+	peerProfileId: string,
+	entity: Pick<DiscoveredEntity, 'relationType' | 'role' | 'milestone'>,
+): { fromProfileId: string; toProfileId: string; relationType: ProfileRelationType } {
+	if (entity.relationType !== 'owned_by') {
+		return {
+			fromProfileId: peerProfileId,
+			toProfileId: subjectProfileId,
+			relationType: entity.relationType,
+		};
+	}
+	const role = String(entity.role || '');
+	const mile = String(entity.milestone || '');
+	const hay = `${role} ${mile}`;
+	const peerIsParent =
+		/\b(ultimate\s+parent|parent(?:\s+compan(?:y|ies))?|holdco|holding\s+compan|owner|acquir(?:ed|er)|controlling)\b/i.test(
+			hay,
+		) || /\bowned\s+by\b/i.test(mile);
+	const peerIsSub =
+		/\b(subsidiar(?:y|ies)|opco|operating\s+compan|division|wholly\s+owned|affiliate\s+opco)\b/i.test(hay);
+	if (peerIsParent && !peerIsSub) {
+		return {
+			fromProfileId: subjectProfileId,
+			toProfileId: peerProfileId,
+			relationType: 'owned_by',
+		};
+	}
+	return {
+		fromProfileId: peerProfileId,
+		toProfileId: subjectProfileId,
+		relationType: 'owned_by',
+	};
+}
+
 function refineEntityType(entity: DiscoveredEntity, wikiHit: WikiHit | null): ProfileType {
 	if (entity.profileType === 'person' || entity.profileType === 'historic_event' || entity.profileType === 'region' || entity.profileType === 'structure') {
 		return entity.profileType;
@@ -1918,7 +1975,14 @@ const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
 					milestone: { type: 'string' },
 					relationType: {
 						type: 'string',
-						enum: ['participated_in', 'affiliated_with', 'business_tie', 'employed_by', 'mentioned_in'],
+						enum: [
+							'participated_in',
+							'affiliated_with',
+							'business_tie',
+							'employed_by',
+							'mentioned_in',
+							'owned_by',
+						],
 					},
 				},
 				required: ['name', 'profileType'],
@@ -1976,6 +2040,16 @@ HISTORIC EVENT / NEWS DOSSIER FORMAT (CRITICAL):
 - Preserve every Source / outlet URL already present; never invent sources.`
 			: '';
 
+	const firmStructureInstructions =
+		p.profileType === 'firm' || p.profileType === 'nonprofit'
+			? `
+FIRM / CORPORATE STRUCTURE FORMAT (CRITICAL):
+- "lead": 2-3 sentences on what the firm does, HQ, and current corporate status (public ticker/parent/successor if stated).
+- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, IPOs, bankruptcies, major divestitures). Prefer month/day when stated.
+- "entities": ALWAYS extract the corporate tree peers named in the evidence — parents/HoldCos, subsidiaries/OpCos, merger parties, predecessors, and successors. Use relationType **"owned_by"** for ownership edges and set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** when the peer owns or parents "${p.name}", or **"subsidiary"** / **"OpCo"** / **"division"** when "${p.name}" owns the peer. Use business_tie for predecessors/successors/merger counterparts that are not a clean ownership edge. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Technologies).
+- Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, or merger parties.`
+			: '';
+
 	const prompt = `Analyze the verified research material below for "${p.name}" (profile type: ${p.profileType}).
 
 Return STRICT JSON ONLY with this exact shape:
@@ -2000,11 +2074,11 @@ Return STRICT JSON ONLY with this exact shape:
     {
       "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation) mentioned in the profile or crawled sources — NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'",
       "profileType": "person|firm|government|nonprofit|education|medical_hospital|historic_event|region|structure",
-      "role": "concise role/title/category or null",
+      "role": "concise role/title/category or null (for ownership: parent|ultimate parent|HoldCo|subsidiary|OpCo|division|predecessor|successor)",
       "affiliation": "employer/parent org/agency or null",
       "location": "city/county/state/country if stated or null",
       "milestone": "1-2 sentence factual connection/claim involving this entity (include exact date if known)",
-      "relationType": "participated_in|affiliated_with|business_tie|employed_by|mentioned_in"
+      "relationType": "participated_in|affiliated_with|business_tie|employed_by|mentioned_in|owned_by"
     }
   ]
 }
@@ -2013,7 +2087,7 @@ Rules:
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
 - Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
-- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${historicEventInstructions}${personFinraInstructions}
+- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${historicEventInstructions}${firmStructureInstructions}${personFinraInstructions}
 
 === VERIFIED RESEARCH MATERIAL ===
 ${evidenceBundle.slice(0, 16_000)}`;
@@ -2023,10 +2097,18 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		{
 			role: 'system' as const,
 			content:
-				'You are a careful local research analyst specializing in county land records, public filings, and historical timelines. Never hallucinate dates, addresses, or facts. Output valid JSON matching the schema.',
+				'You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, and historical timelines. Never hallucinate dates, addresses, or facts. Output valid JSON matching the schema.',
 		},
 		{ role: 'user' as const, content: prompt },
 	];
+
+	// Firms need denser JSON (milestones + ownership entities); keep extract sampling
+	// but do not cap predict at 2048 or trees/timelines get truncated mid-JSON.
+	const synthOptionMode = p.profileType === 'firm' || p.profileType === 'nonprofit' ? 'synthesis' : 'extract';
+	const synthOllamaOptions =
+		synthOptionMode === 'synthesis'
+			? { temperature: 0.2, num_predict: -1, repeat_penalty: 1.08, min_p: 0.05 }
+			: undefined;
 
 	let message: Awaited<ReturnType<typeof ollamaChat>>['message'];
 	try {
@@ -2035,7 +2117,8 @@ ${evidenceBundle.slice(0, 16_000)}`;
 			numCtx: 16384,
 			format: PROFILE_SYNTHESIS_JSON_SCHEMA,
 			think: synthThink,
-			optionMode: 'extract',
+			optionMode: synthOptionMode,
+			...(synthOllamaOptions ? { ollamaOptions: synthOllamaOptions } : {}),
 			messages: synthMessages,
 		}));
 	} catch {
@@ -2043,7 +2126,8 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		({ message } = await ollamaChat({
 			model,
 			numCtx: 16384,
-			optionMode: 'extract',
+			optionMode: synthOptionMode,
+			...(synthOllamaOptions ? { ollamaOptions: synthOllamaOptions } : {}),
 			messages: synthMessages,
 		}));
 	}
@@ -2134,7 +2218,14 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		seenE.add(key);
 		const relRaw = String(item?.relationType || 'mentioned_in').trim().toLowerCase();
 		const relationType: ProfileRelationType = (
-			['participated_in', 'affiliated_with', 'business_tie', 'employed_by', 'mentioned_in'].includes(relRaw)
+			[
+				'participated_in',
+				'affiliated_with',
+				'business_tie',
+				'employed_by',
+				'mentioned_in',
+				'owned_by',
+			].includes(relRaw)
 				? relRaw
 				: 'mentioned_in'
 		) as ProfileRelationType;
@@ -2262,6 +2353,84 @@ const INVALID_DISCOVERED_ENTITY_NAMES = new Set([
 	'oil company',
 	'oil companies',
 ]);
+
+/** Heuristic firm-tree peers from overview prose when Ollama returns zero entities. */
+function seedFirmStructureEntitiesFromSummary(summary: string, subjectName: string): DiscoveredEntity[] {
+	const text = String(summary || '').replace(/\s+/g, ' ').trim();
+	if (text.length < 80) return [];
+	const self = normalizeText(subjectName);
+	const out: DiscoveredEntity[] = [];
+	const seen = new Set<string>();
+	const push = (
+		rawName: string,
+		role: string,
+		relationType: ProfileRelationType,
+		milestone: string,
+	) => {
+		const name = String(rawName || '')
+			.replace(/\s+/g, ' ')
+			.replace(/^[,;:\-\s]+|[,;:\-\s]+$/g, '')
+			.trim();
+		if (name.length < 4 || name.length > 110) return;
+		if (/^(?:a|an|the|and|of|or)\b/i.test(name)) return;
+		if (/^(?:business|provider|company|companies|services|solutions)\b/i.test(name)) return;
+		const hasLegal =
+			/\b(?:Inc\.?|LLC|L\.?L\.?C\.?|Corp\.?|Corporation|Company|Co\.|Ltd\.?|Holdings|Technologies|Group|Partners|Management|Acquisition)\b/i.test(
+				name,
+			);
+		const titleCaseTokens = (name.match(/\b[A-Z][A-Za-z0-9&.\-']+\b/g) || []).length;
+		if (!hasLegal && titleCaseTokens < 2) return;
+		const key = normalizeText(name);
+		if (!key || key === self || seen.has(key)) return;
+		if (INVALID_DISCOVERED_ENTITY_NAMES.has(key)) return;
+		seen.add(key);
+		out.push({
+			name,
+			profileType: 'firm',
+			role,
+			affiliation: null,
+			location: null,
+			milestone: milestone.slice(0, 420),
+			relationType,
+		});
+	};
+
+	// "acquired by X" / "owned by X until …"
+	for (const m of text.matchAll(
+		/\b(?:acquired|owned|controlled)\s+by\s+([A-Z][A-Za-z0-9&.,'\-]+(?:\s+[A-Z][A-Za-z0-9&.,'\-]+){0,6}(?:\s+(?:LLC|Inc\.?|Corp\.?|Corporation|Holdings|Technologies|Group|Partners|Management))?)/g,
+	)) {
+		push(m[1]!, 'parent', 'owned_by', m[0]!);
+	}
+	// "merger of A and B" / "merge … A, B and C"
+	for (const m of text.matchAll(
+		/\b(?:merger|merge[ds]?)\s+(?:in\s+\w+\s+\d{4}\s+)?(?:of|between)\s+([^.]+?)(?:\s+to\s+(?:create|form)\s+|\.|$)/gi,
+	)) {
+		const clause = m[1] || '';
+		for (const part of clause.split(/\s*(?:,|\band\b)\s*/i)) {
+			push(part, 'merger party', 'business_tie', m[0]!.slice(0, 220));
+		}
+	}
+	// "merged to create X" / "will merge to create X"
+	for (const m of text.matchAll(
+		/\b(?:merge[ds]?|combined?)\s+(?:to\s+)?(?:create|form|become)\s+([A-Z][A-Za-z0-9&.,'\-]+(?:\s+[A-Z][A-Za-z0-9&.,'\-]+){0,6}(?:\s+(?:LLC|Inc\.?|Corp\.?|Corporation|Holdings|Technologies|Group))?)/g,
+	)) {
+		push(m[1]!, 'successor', 'business_tie', m[0]!);
+	}
+	// "X acquired Y" when Y is the subject
+	const subjEsc = subjectName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	try {
+		const acqRe = new RegExp(
+			`\\b([A-Z][A-Za-z0-9&.,'\\-]+(?:\\s+[A-Z][A-Za-z0-9&.,'\\-]+){0,5})\\s+acquired\\s+(?:the\\s+)?${subjEsc}\\b`,
+			'g',
+		);
+		for (const m of text.matchAll(acqRe)) {
+			push(m[1]!, 'parent', 'owned_by', m[0]!);
+		}
+	} catch {
+		/* ignore bad regex */
+	}
+	return out.slice(0, 12);
+}
 
 /** Stage 5: Match discovered entity via strong ID + fuzzy name (`identity.ts`), then update or create. */
 async function matchUpdateOrCreateDiscoveredEntity(
@@ -2535,10 +2704,11 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		if (normalizeText(entity.name) !== normalizeText(existing.name)) {
 			addAlias({ profileId: existing.id, alias: entity.name, aliasKind: 'name', sourceCorpus: PIPELINE_CORPUS });
 		}
+		const linkEnds = discoveredEntityLinkEndpoints(parentDetail.profile.id, existing.id, entity);
 		upsertProfileLink({
-			fromProfileId: existing.id,
-			toProfileId: parentDetail.profile.id,
-			relationType: entity.relationType,
+			fromProfileId: linkEnds.fromProfileId,
+			toProfileId: linkEnds.toProfileId,
+			relationType: linkEnds.relationType,
 			roleLabel: entity.role,
 			startDate: eventDate,
 			status: 'observed',
@@ -2749,10 +2919,11 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	if (ppHit?.url) addIdentifier({ profileId: created.id, scheme: 'url', value: ppHit.url, sourceCorpus: 'propublica' });
 	if (entity.location) addLocation({ profileId: created.id, raw: entity.location, role: 'associated', sourceCorpus: PIPELINE_CORPUS });
 
+	const createdLinkEnds = discoveredEntityLinkEndpoints(parentDetail.profile.id, created.id, entity);
 	upsertProfileLink({
-		fromProfileId: created.id,
-		toProfileId: parentDetail.profile.id,
-		relationType: entity.relationType,
+		fromProfileId: createdLinkEnds.fromProfileId,
+		toProfileId: createdLinkEnds.toProfileId,
+		relationType: createdLinkEnds.relationType,
 		roleLabel: entity.role,
 		startDate: eventDate,
 		status: 'observed',
@@ -3171,6 +3342,58 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
+		// Firm/nonprofit: if Ollama returned a thin milestone set, seed dated corporate
+		// events from the existing summary / wiki prose so ## Timeline can still be built.
+		if (
+			(detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit') &&
+			extracted.milestones.length < 2
+		) {
+			const proseSeed = extractHistoricalTimelineBullets(
+				[
+					detail.profile.summary || '',
+					...bundleParts.filter((p) => /wikipedia|wikidata|current profile summary|crawled internet/i.test(p.slice(0, 80))),
+				].join('\n\n'),
+				10,
+			);
+			const seenSeed = new Set(
+				extracted.milestones.map((m) => `${m.date.toLowerCase()}|${m.title.toLowerCase().slice(0, 50)}`),
+			);
+			for (const b of proseSeed) {
+				const title = b.text.slice(0, 100).replace(/\s+/g, ' ').trim();
+				const key = `${b.date.toLowerCase()}|${title.toLowerCase().slice(0, 50)}`;
+				if (seenSeed.has(key)) continue;
+				seenSeed.add(key);
+				extracted.milestones.push({
+					date: b.date,
+					title,
+					summary: b.text.slice(0, 600),
+					sourceUrl: null,
+					sourceKind: 'local',
+				});
+			}
+			extracted.milestones.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+			if (!extracted.lead || extracted.lead.length < 80) {
+				const firstPara = String(detail.profile.summary || '')
+					.split(/\n{2,}/)[0]
+					?.replace(/\s+/g, ' ')
+					.trim();
+				if (firstPara && firstPara.length >= 80) extracted.lead = firstPara.slice(0, 600);
+			}
+		}
+
+		// Firm: if Ollama returned no corporate peers, seed high-signal parents / merger
+		// parties / predecessors from summary prose so Ownership/Group is not left empty.
+		if (
+			(detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit') &&
+			extracted.entities.length === 0
+		) {
+			const seededPeers = seedFirmStructureEntitiesFromSummary(
+				detail.profile.summary || '',
+				detail.profile.name,
+			);
+			extracted.entities.push(...seededPeers);
+		}
+
 		// Ensure every local deed has a milestone in extracted.milestones so none are silently omitted
 		if (localDeeds.length > 0) {
 			const coveredInsts = new Set<string>();
@@ -3227,11 +3450,20 @@ export async function runAutoProfileResearchPipeline(
 			!(latestBeforeUpgrade?.metadata?.userTouchedAt && currentSum.length >= 600);
 		const finraCrdSubject = profileFinraCrd(detail);
 		const isFinraPersonSubject = detail.profile.profileType === 'person' && Boolean(finraCrdSubject);
+		const isFirmOrNonprofit =
+			detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit';
 		const firmBoilerSummary = isFinraPersonSubject && summaryHasFirmBoilerplateNoise(currentSum, detail.profile.name);
+		// Firms: always build lead + ## Timeline when the heading is missing and we have
+		// ≥1 grounded milestone (including prose-seeded). Long Wikipedia prose alone used to
+		// skip upgrade via summaryAlreadyHasTimelinedView, leaving no summary Timeline rail.
+		const firmNeedsTimelineSection =
+			isFirmOrNonprofit && !hasNarrativeTimelineHeading && extracted.milestones.length >= 1;
 		const needsSummaryUpgrade =
 			(extracted.milestones.length >= (localDeeds.length > 0 ? 1 : 2) ||
+				firmNeedsTimelineSection ||
 				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400))) &&
 			(hasOnlyDeedsStub ||
+				firmNeedsTimelineSection ||
 				currentSum.length < 260 ||
 				!summaryAlreadyHasTimelinedView(currentSum) ||
 				firmBoilerSummary);
@@ -3396,7 +3628,7 @@ export async function runAutoProfileResearchPipeline(
 		const resolvedPeerIds: string[] = [];
 		for (const ent of extracted.entities) {
 			try {
-				const res = await matchUpdateOrCreateDiscoveredEntity(ent, detail);
+				const res = await matchUpdateOrCreateDiscoveredEntity(refineFirmOwnershipRelation(ent), detail);
 				if (res.action === 'updated') {
 					status.stages.entitiesDiscovered.matchedUpdated += 1;
 					if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);

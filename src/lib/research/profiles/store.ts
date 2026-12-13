@@ -20,6 +20,10 @@ import {
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
+import {
+	collectOwnershipGroupFirmIds,
+	listOwnershipBridgePeopleForFirm,
+} from '@/lib/research/profiles/ownershipBridgePeople';
 import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
 import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
 import {
@@ -31,16 +35,6 @@ import {
 	pickPreferredWebsiteUrl,
 	sortIdentifiersByUrlPreference,
 } from '@/lib/research/profiles/liveListing';
-import {
-	buildAddressNormKey,
-	classifyAddressRole,
-	normalizeLocationRole,
-	pickPrimaryAddress,
-	pickPrimaryAddressDetailed,
-	primaryLocationActiveTenureSql,
-	primaryLocationOrderSql,
-	storageGeoKeyForAddress,
-} from '@/lib/research/profiles/addressAuthority';
 
 /** News RSS historic events cite articles — do not promote article URLs to Website ↗. */
 function isNewsRssHistoricProfile(
@@ -102,6 +96,7 @@ import {
 	type FirmOwnershipGroup,
 	type FirmOwnershipGroupNode,
 	type BrokercheckDirectOwner,
+	type OwnershipBridgePerson,
 	type ProfileDetail,
 	type SharedRegulatoryOfficer,
 	type SoleFirmBridge,
@@ -2419,10 +2414,7 @@ export function addLocation(
 		lon?: number | null;
 		role?: LocationRole;
 		sourceCorpus?: string | null;
-		sourceScheme?: string | null;
 		confirmed?: boolean;
-		validFrom?: string | null;
-		validTo?: string | null;
 	},
 	dbOverride?: DatabaseSync,
 ): string {
@@ -2435,71 +2427,30 @@ export function addLocation(
 		country: input.country,
 	});
 	if (isTooGenericLocation(norm)) return norm.geoKey;
-	const classified = classifyAddressRole(norm.raw || input.raw, input.role || 'associated');
-	const role = classified.role;
+	const role = input.role || 'associated';
 	const raw = norm.raw || norm.geoKey;
-	const normKey = buildAddressNormKey({
-		raw,
-		city: norm.city,
-		state: norm.state,
-		country: norm.country,
-	});
-	const storageGeoKey = storageGeoKeyForAddress(norm.geoKey, normKey);
 	const lat = typeof input.lat === 'number' && Number.isFinite(input.lat) ? input.lat : null;
 	const lon = typeof input.lon === 'number' && Number.isFinite(input.lon) ? input.lon : null;
 	const sourceCorpus = input.sourceCorpus || null;
-	const sourceScheme = input.sourceScheme || null;
-	const confirmed = classified.forced ? 0 : input.confirmed ? 1 : 0;
-	const validFrom = input.validFrom || null;
-	const validTo = input.validTo || null;
-
-	// Prefer exact street row (storage geo_key); else legacy city-grain row for upgrade.
-	let existing = db
+	const confirmed = input.confirmed ? 1 : 0;
+	// UNIQUE(profile_id, geo_key, role) is city-grain — a street address shares the city geo_key
+	// with a prior "Dallas, TX" row. Upgrade city-only raws to the more specific street string.
+	const existing = db
 		.prepare(
-			`SELECT id, raw, confirmed, geo_key, norm_key FROM profile_locations
+			`SELECT id, raw, confirmed FROM profile_locations
        WHERE profile_id = ? AND geo_key = ? AND role = ?
        LIMIT 1`,
 		)
-		.get(input.profileId, storageGeoKey, role) as
-		| { id?: string; raw?: string; confirmed?: number; geo_key?: string; norm_key?: string }
+		.get(input.profileId, norm.geoKey, role) as
+		| { id?: string; raw?: string; confirmed?: number }
 		| undefined;
-	if (!existing?.id && storageGeoKey !== norm.geoKey) {
-		existing = db
-			.prepare(
-				`SELECT id, raw, confirmed, geo_key, norm_key FROM profile_locations
-         WHERE profile_id = ? AND geo_key = ? AND role = ?
-         LIMIT 1`,
-			)
-			.get(input.profileId, norm.geoKey, role) as
-			| { id?: string; raw?: string; confirmed?: number; geo_key?: string; norm_key?: string }
-			| undefined;
-		// City-grain row with a different street already stored → insert sibling under #nk: key
-		if (existing?.id) {
-			const oldNk = String(existing.norm_key || '').trim();
-			const oldRaw = String(existing.raw || '');
-			const oldHasStreet = /\d/.test(oldRaw);
-			const newHasStreet = Boolean(normKey);
-			if (oldHasStreet && newHasStreet && oldNk && normKey && oldNk !== normKey) {
-				existing = undefined;
-			} else if (oldHasStreet && newHasStreet && !oldNk && normKey) {
-				const oldBuilt = buildAddressNormKey({
-					raw: oldRaw,
-					city: norm.city,
-					state: norm.state,
-					country: norm.country,
-				});
-				if (oldBuilt && oldBuilt !== normKey) existing = undefined;
-			}
-		}
-	}
-
 	if (existing?.id) {
 		const oldRaw = String(existing.raw || '');
 		const oldHasStreet = /\d/.test(oldRaw);
 		const newHasStreet = /\d/.test(raw);
 		const shouldUpgrade =
 			(newHasStreet && !oldHasStreet) || (!oldHasStreet && !newHasStreet && raw.length > oldRaw.length);
-		if (shouldUpgrade || (input.confirmed && !existing.confirmed) || classified.forced) {
+		if (shouldUpgrade || (input.confirmed && !existing.confirmed)) {
 			db.prepare(
 				`UPDATE profile_locations
          SET raw = CASE WHEN ? THEN ? ELSE raw END,
@@ -2507,13 +2458,7 @@ export function addLocation(
              state = COALESCE(?, state), country = COALESCE(?, country),
              lat = COALESCE(?, lat), lon = COALESCE(?, lon),
              source_corpus = COALESCE(?, source_corpus),
-             source_scheme = COALESCE(?, source_scheme),
-             norm_key = COALESCE(?, norm_key),
-             geo_key = CASE WHEN ? THEN ? ELSE geo_key END,
-             role = ?,
-             valid_from = COALESCE(?, valid_from),
-             valid_to = COALESCE(?, valid_to),
-             confirmed = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE confirmed END
+             confirmed = CASE WHEN ? THEN 1 ELSE confirmed END
          WHERE id = ?`,
 			).run(
 				shouldUpgrade ? 1 : 0,
@@ -2525,26 +2470,16 @@ export function addLocation(
 				lat,
 				lon,
 				sourceCorpus,
-				sourceScheme,
-				normKey,
-				shouldUpgrade && normKey ? 1 : 0,
-				storageGeoKey,
-				role,
-				validFrom,
-				validTo,
-				confirmed && !classified.forced ? 1 : 0,
-				classified.forced ? 1 : 0,
+				confirmed,
 				existing.id,
 			);
 		}
 		return norm.geoKey;
 	}
-
 	db.prepare(
 		`INSERT INTO profile_locations(
-       id, profile_id, raw, city, county, state, country, geo_key, lat, lon, role, source_corpus, confirmed,
-       source_scheme, norm_key, valid_from, valid_to
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       id, profile_id, raw, city, county, state, country, geo_key, lat, lon, role, source_corpus, confirmed
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	).run(
 		crypto.randomUUID(),
 		input.profileId,
@@ -2553,16 +2488,12 @@ export function addLocation(
 		norm.county,
 		norm.state,
 		norm.country,
-		storageGeoKey,
+		norm.geoKey,
 		lat,
 		lon,
 		role,
 		sourceCorpus,
 		confirmed,
-		sourceScheme,
-		normKey,
-		validFrom,
-		validTo,
 	);
 	return norm.geoKey;
 }
@@ -3567,8 +3498,14 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
               (SELECT COUNT(*) FROM timeline_entries te WHERE te.profile_id = p.id) AS timeline_count,
               (SELECT COUNT(*) FROM alignment_candidates ac WHERE ac.left_profile_id = p.id OR ac.right_profile_id = p.id) AS alignment_count,
               (SELECT ploc.raw FROM profile_locations ploc WHERE ploc.profile_id = p.id
-               AND ${primaryLocationActiveTenureSql('ploc')}
-               ORDER BY ${primaryLocationOrderSql('p', 'ploc')}
+               ORDER BY CASE WHEN COALESCE(ploc.confirmed, 0) = 1 THEN 0 ELSE 1 END,
+                        CASE WHEN ploc.role = 'residence' AND COALESCE(ploc.confirmed, 0) = 0 THEN 9
+                             WHEN ploc.role = 'residence' THEN 0
+                             WHEN ploc.role = 'hq' THEN 1
+                             WHEN ploc.role = 'branch' THEN 2
+                             ELSE 3 END,
+                        CASE WHEN ploc.raw GLOB '*[0-9]*' THEN 0 ELSE 1 END,
+                        length(ploc.raw) DESC, ploc.raw ASC
                LIMIT 1) AS primary_location,
               (SELECT GROUP_CONCAT(DISTINCT peer.profile_type)
                FROM profile_links pl
@@ -3630,8 +3567,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		>();
 		const locRows = db
 			.prepare(
-				`SELECT profile_id, raw, city, county, state, country, geo_key, role, confirmed,
-                source_scheme, valid_from, valid_to
+				`SELECT profile_id, raw, city, county, state, country, geo_key, role, confirmed
          FROM profile_locations
          WHERE profile_id IN (${placeholders})`,
 			)
@@ -3648,9 +3584,6 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 				geoKey: String(lr.geo_key || ''),
 				role: lr.role != null ? String(lr.role) : null,
 				confirmed: Boolean(lr.confirmed),
-				sourceScheme: lr.source_scheme != null ? String(lr.source_scheme) : null,
-				validFrom: lr.valid_from != null ? String(lr.valid_from) : null,
-				validTo: lr.valid_to != null ? String(lr.valid_to) : null,
 			});
 			locByPid.set(pid, list);
 		}
@@ -3699,7 +3632,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			});
 			// Left-list: compact City, ST (omit USA; append ISO when abroad) for all types.
 			{
-				const best = pickPrimaryAddress(locs, prof.profileType) || pickBestLocation(locs);
+				const best = pickBestLocation(locs);
 				prof.primaryLocation = best
 					? formatCompactCityStateLocation(best, {
 							countryAbbrev: countryToIsoAbbrev(best.country),
@@ -3846,13 +3779,9 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		geoKey: String(r.geo_key),
 		lat: r.lat != null ? Number(r.lat) : null,
 		lon: r.lon != null ? Number(r.lon) : null,
-		role: normalizeLocationRole(String(r.role || 'associated')) as LocationRole,
+		role: String(r.role || 'associated') as LocationRole,
 		sourceCorpus: r.source_corpus != null ? String(r.source_corpus) : null,
 		confirmed: Boolean(r.confirmed),
-		sourceScheme: r.source_scheme != null ? String(r.source_scheme) : null,
-		normKey: r.norm_key != null ? String(r.norm_key) : null,
-		validFrom: r.valid_from != null ? String(r.valid_from) : null,
-		validTo: r.valid_to != null ? String(r.valid_to) : null,
 	}));
 	const locations: ProfileLocation[] = deduplicateLocations(rawLocations);
 
@@ -3953,22 +3882,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 	profile.corpora = Array.isArray(profile.metadata.corpora)
 		? (profile.metadata.corpora as unknown[]).map(String)
 		: [];
-	// Profile-type-aware primary (excludes expired valid_to; never treats rep_employment as PRINCIPAL_HQ)
-	{
-		const picked = pickPrimaryAddressDetailed(locations, profile.profileType);
-		profile.primaryLocation = picked
-			? pickBestFullAddress([picked.location]) || picked.location.raw || null
-			: pickBestFullAddress(locations) || locations[0]?.raw || null;
-		if (picked && !picked.isAuthoritativeHq && profile.profileType === 'firm') {
-			const meta = { ...(profile.metadata || {}) } as Record<string, unknown>;
-			if (picked.kind === 'branch_fallback') {
-				meta.primaryLocationKind = 'branch_fallback';
-				meta.primaryLocationSourceScheme =
-					picked.location.sourceScheme || 'rep_employment';
-			}
-			profile.metadata = meta;
-		}
-	}
+	// Prefer digit-bearing street HQ over country/city-only rows (same rule as listProfiles SQL)
+	profile.primaryLocation = pickBestFullAddress(locations) || locations[0]?.raw || null;
 
 	// Compute main category labels as tags from linked orgs/events + manual metadata.categoryTags
 	const tagSet = new Set<ProfileType>();
@@ -4428,6 +4343,15 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		:	[];
 	const sharedRegulatoryOfficers: SharedRegulatoryOfficer[] =
 		profile.profileType === 'firm' ? listSharedRegulatoryOfficersForFirm(profile.id, undefined, db) : [];
+	const ownershipBridgePeople: OwnershipBridgePerson[] =
+		profile.profileType === 'firm' ?
+			listOwnershipBridgePeopleForFirm(
+				profile.id,
+				collectOwnershipGroupFirmIds(ownershipGroup),
+				undefined,
+				db,
+			)
+		:	[];
 	const brokercheckDirectOwners: BrokercheckDirectOwner[] =
 		profile.profileType === 'firm' ? loadBrokercheckDirectOwnersForFirm(profile.metadata, identifiers) : [];
 
@@ -4444,6 +4368,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		ownershipGroup,
 		soleFirmBridges,
 		sharedRegulatoryOfficers,
+		ownershipBridgePeople,
 		brokercheckDirectOwners,
 		counts: {
 			aliases: aliases.length,
@@ -4455,6 +4380,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			employmentHistory: employmentHistory.length,
 			soleFirmBridges: soleFirmBridges.length,
 			sharedRegulatoryOfficers: sharedRegulatoryOfficers.length,
+			ownershipBridgePeople: ownershipBridgePeople.length,
 			brokercheckDirectOwners: brokercheckDirectOwners.length,
 		},
 	};
@@ -4563,9 +4489,15 @@ function buildOwnershipGroup(
 		focusHasOwnTree = false,
 		expandSiblingAncestorIds: Set<string> | null = null,
 		focusSlug: string | null = null,
+		/** When true, only follow further ended owned_by (historical chain); never open kids. */
+		historicalChainOnly = false,
 	): FirmOwnershipGroupNode[] => {
 		if (depth <= 0) return [];
-		const raw = loadDirectChildren(parentId);
+		let raw = loadDirectChildren(parentId);
+		if (historicalChainOnly) {
+			// Continue Exela→Intermediate→BPA (all ended) without inheriting BPA's open XBP-era kids.
+			raw = raw.filter((r) => r.link_end_date != null && String(r.link_end_date) !== '');
+		}
 		let selected = raw;
 		// When the focused card has its own operating subsidiaries, prune conglomerate
 		// sister branches at ancestor levels (e.g. Rabbit under BTS MATCH without MOVE/MIX/Thanulux),
@@ -4612,7 +4544,20 @@ function buildOwnershipGroup(
 			seen.add(id);
 			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
 			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
-			const kids = nestChildren(id, depth - 1, seen, pathIds, capOffPath, ancestorIds, focusHasOwnTree, expandSiblingAncestorIds, focusSlug);
+			// Severed / historical owned_by: may continue an ended-only chain, but never pull the
+			// child's *current* open subsidiaries (different active spine — e.g. XBP/SourceHOV).
+			const kids = nestChildren(
+				id,
+				depth - 1,
+				seen,
+				pathIds,
+				capOffPath,
+				ancestorIds,
+				focusHasOwnTree,
+				expandSiblingAncestorIds,
+				focusSlug,
+				Boolean(linkEnd) || historicalChainOnly,
+			);
 			out.push(
 				toSubNode(
 					id,
@@ -4936,15 +4881,22 @@ export function addPersonEmployment(input: {
 			db,
 		);
 		if (!input.skipOrgLocationUpdate) {
-			// Rep employment locations are branches — never promote to firm PRINCIPAL_HQ.
-			// HQ comes only from ADV / BrokerCheck main / EDGAR / registry enrich.
+			// Prefer HQ on the org card when it has no HQ yet (full street addresses help employment + geo weighting)
+			const orgHasHq = Boolean(
+				db
+					.prepare(
+						`SELECT 1 AS ok FROM profile_locations
+             WHERE profile_id = ? AND role = 'hq' AND trim(raw) != ''
+             LIMIT 1`,
+					)
+					.get(orgProfile.id) as { ok?: number } | undefined,
+			);
 			addLocation(
 				{
 					profileId: orgProfile.id,
 					raw: locClean,
-					role: 'branch',
+					role: orgHasHq ? 'associated' : 'hq',
 					sourceCorpus: corpus,
-					sourceScheme: 'rep_employment',
 				},
 				db,
 			);

@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
 import {
 	ingestLegalDocsForProfile,
@@ -242,53 +242,46 @@ export async function POST(request: Request, context: Ctx) {
 			}
 		}
 
-		// Stage 6: Court Filings, CFPB & OCR Documents + Counterparty Link Sync
-		if (body.includeLegalDocs !== false && report.profileType !== 'historic_event' && report.profileType !== 'region' && report.profileType !== 'structure') {
-			try {
-				const legal = await ingestLegalDocsForProfile(profileId, {
-					sources: ['cfpb', 'govinfo', 'oscn'],
-					maxDocsPerSource: 4,
-					downloadPdfs: true,
-					syncToProfile: true,
-					touchProfile: false,
-				});
-				const ocrLinks = syncOcrNameMatchesToProfileLinks(profileId);
-				const docCount = legal.documents.length;
-				const linksAdded = legal.profileSync.linksUpserted + ocrLinks.linksUpserted;
-				const tlAdded = legal.profileSync.timelineEntriesUpserted;
-				const legalFields: string[] = [];
-				if (linksAdded > 0) legalFields.push('links');
-				if (tlAdded > 0) legalFields.push('timeline');
-				for (const f of legalFields) fieldsSet.add(f);
-
-				report.outcomes.push({
-					source: 'legal_docs_ocr',
-					status: docCount > 0 || linksAdded > 0 ? 'merged' : 'not_found',
-					fieldsUpdated: legalFields,
-					countsAdded: {
-						...emptyOutcomeCounts(),
-						links: linksAdded,
-						timelineEntries: tlAdded,
-					},
-					note:
-						docCount > 0
-							? `${docCount} court/CFPB doc(s) cached${legal.cfpbSummary ? ` (${legal.cfpbSummary.totalMatching.toLocaleString()} CFPB complaints)` : ''} · ${linksAdded} counterparty link(s) synced`
-							: 'No CFPB, GovInfo USCOURTS, or OSCN filings found.',
-				});
-				if (docCount > 0 || linksAdded > 0) {
-					report.validatedSources += 1;
-					report.totalsAdded.links += linksAdded;
-					report.totalsAdded.timelineEntries += tlAdded;
+		// Stage 6: Court Filings / CFPB / OCR — run after the HTTP response so the
+		// UI enriching flag clears when Ollama auto-research finishes (legal ingest
+		// can take minutes and does not use the green Ready Ollama runner).
+		const scheduleLegalDocs =
+			body.includeLegalDocs !== false &&
+			report.profileType !== 'historic_event' &&
+			report.profileType !== 'region' &&
+			report.profileType !== 'structure';
+		if (scheduleLegalDocs) {
+			report.outcomes.push({
+				source: 'legal_docs_ocr',
+				status: 'not_found',
+				fieldsUpdated: [],
+				countsAdded: emptyOutcomeCounts(),
+				note: 'Court/CFPB/OSCN ingest scheduled in background after enrich response.',
+			});
+			after(async () => {
+				try {
+					const legal = await ingestLegalDocsForProfile(profileId, {
+						sources: ['cfpb', 'govinfo', 'oscn'],
+						maxDocsPerSource: 4,
+						downloadPdfs: true,
+						syncToProfile: true,
+						touchProfile: true,
+					});
+					syncOcrNameMatchesToProfileLinks(profileId);
+					console.info(
+						'[enrich] background legal docs',
+						profileId,
+						`${legal.documents.length} docs`,
+						`${legal.profileSync.linksUpserted} links`,
+					);
+				} catch (e: unknown) {
+					console.error(
+						'[enrich] background legal docs failed',
+						profileId,
+						e instanceof Error ? e.message : String(e),
+					);
 				}
-			} catch (e: unknown) {
-				report.outcomes.push({
-					source: 'legal_docs_ocr',
-					status: 'error',
-					fieldsUpdated: [],
-					countsAdded: emptyOutcomeCounts(),
-					note: e instanceof Error ? e.message : String(e),
-				});
-			}
+			});
 		}
 
 		report.fieldsUpdated = [...fieldsSet];
