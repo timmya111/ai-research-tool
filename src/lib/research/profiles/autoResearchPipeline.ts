@@ -2035,6 +2035,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 			numCtx: 16384,
 			format: PROFILE_SYNTHESIS_JSON_SCHEMA,
 			think: synthThink,
+			optionMode: 'extract',
 			messages: synthMessages,
 		}));
 	} catch {
@@ -2042,6 +2043,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		({ message } = await ollamaChat({
 			model,
 			numCtx: 16384,
+			optionMode: 'extract',
 			messages: synthMessages,
 		}));
 	}

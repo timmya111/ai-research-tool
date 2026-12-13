@@ -12,6 +12,123 @@ import {
 	type OllamaChatMessage,
 	type OllamaToolCall,
 } from '@/lib/research/ollama';
+
+/** Questions that benefit from outline → section expand instead of one short free-form pass. */
+function wantsStructuredLongSynthesis(question: string): boolean {
+	const q = String(question || '');
+	if (String(process.env.RESEARCH_SYNTHESIS_SECTIONS || '').trim() === '1') return true;
+	return /\b(ownership|subsidiar|org(?:anization)?\s*chart|corporate\s*tree|holding\s*compan|audit|timeline|milestones?|dossier|governance|board|identifiers?|hygiene|diff|CRD|BrokerCheck|FINRA)\b/i.test(
+		q,
+	);
+}
+
+/**
+ * Multi-stage synthesis: outline 4–6 sections, expand each, then merge.
+ * Yields denser structured output from 8B–14B locals than a single free-form pass.
+ */
+async function synthesizeInSections(options: {
+	model: string;
+	numCtx: number;
+	question: string;
+	draft: string;
+	evidenceBlock: string;
+}): Promise<string | null> {
+	const outlinePrompt = `Question:\n${options.question}\n\nDraft (may be incomplete):\n${options.draft.slice(0, 4000)}\n\nEvidence:\n${options.evidenceBlock.slice(0, 4000)}\n\nList 4–6 concrete section headers for a dense structured answer (e.g. Entity & Identifier Audit, Ownership & Subsidiary Tree, Governance, Chronological Milestones, Guardrails). Reply with ONLY a numbered list of headers, one per line.`;
+	let headers: string[] = [];
+	try {
+		const { message } = await ollamaChat({
+			model: options.model,
+			numCtx: options.numCtx,
+			optionMode: 'extract',
+			think: false,
+			keepAlive: '10m',
+			messages: [
+				{
+					role: 'system',
+					content: 'You plan research-answer outlines. Output only a short numbered list of section headers. No prose.',
+				},
+				{ role: 'user', content: outlinePrompt },
+			],
+		});
+		headers = assistantMessageText(message)
+			.split('\n')
+			.map((line) =>
+				line
+					.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, '')
+					.replace(/\*\*/g, '')
+					.trim(),
+			)
+			.filter((h) => h.length >= 3 && h.length <= 120)
+			.slice(0, 6);
+	} catch (err: unknown) {
+		console.error('[agent] synthesis outline failed', err);
+		return null;
+	}
+	if (headers.length < 3) return null;
+
+	const sections: Array<{ title: string; body: string }> = [];
+	for (const title of headers) {
+		try {
+			const { message } = await ollamaChat({
+				model: options.model,
+				numCtx: options.numCtx,
+				optionMode: 'synthesis',
+				think: false,
+				keepAlive: '10m',
+				messages: [
+					{
+						role: 'system',
+						content: `You write one dense research section. Use exact IDs, dates, CRDs, and parent/child edges from the evidence. Prefer bullets, ASCII trees, and checklists over vague prose. Do not invent facts absent from the evidence. Section only — no preamble about other sections.`,
+					},
+					{
+						role: 'user',
+						content: `Question:\n${options.question}\n\nSection to write: ${title}\n\nDraft context:\n${options.draft.slice(0, 3000)}\n\nEvidence:\n${options.evidenceBlock.slice(0, 5000)}\n\nWrite the "${title}" section now.`,
+					},
+				],
+			});
+			const body = assistantMessageText(message).trim();
+			if (body) sections.push({ title, body });
+		} catch (err: unknown) {
+			console.error('[agent] synthesis section failed', title, err);
+		}
+	}
+	if (sections.length < 2) return null;
+
+	try {
+		const { message } = await ollamaChat({
+			model: options.model,
+			numCtx: options.numCtx,
+			optionMode: 'synthesis',
+			think: false,
+			keepAlive: '10m',
+			messages: [
+				{
+					role: 'system',
+					content: `You merge section drafts into one final research answer.
+Output contract:
+1) 2-sentence executive summary
+2) Each section with its heading, preserving trees/tables/IDs
+3) Resolve conflicts explicitly; prefer tool-backed claims
+Do not invent citations or IDs absent from the sections.`,
+				},
+				{
+					role: 'user',
+					content: `Question:\n${options.question}\n\nSections:\n${sections
+						.map((s) => `## ${s.title}\n${s.body}`)
+						.join('\n\n')}\n\nWrite the final merged answer.`,
+				},
+			],
+		});
+		const merged = assistantMessageText(message).trim();
+		return merged || null;
+	} catch (err: unknown) {
+		console.error('[agent] synthesis merge failed', err);
+		if (sections.length) {
+			return sections.map((s) => `## ${s.title}\n\n${s.body}`).join('\n\n');
+		}
+		return null;
+	}
+}
 import {
 	finishOllamaActivity,
 	startOllamaActivity,
@@ -428,6 +545,7 @@ async function runToolAgentLoop(options: {
 						messages,
 						tools: activeTools,
 						numCtx,
+						optionMode: 'tool',
 						onThinkingDelta: (delta) => options.onEvent?.({ type: 'thinking', delta }),
 						onContentDelta: (delta) => options.onEvent?.({ type: 'content', delta }),
 						onToolCall: (call: OllamaToolCall) => {
@@ -448,6 +566,7 @@ async function runToolAgentLoop(options: {
 						messages,
 						tools: activeTools,
 						numCtx,
+						optionMode: 'tool',
 					}));
 				}
 			} catch (chatErr: unknown) {
@@ -537,7 +656,7 @@ async function runToolAgentLoop(options: {
 		// no-tools synthesis from whatever evidence is already in the thread.
 		const synthesizeHint =
 			toolTrace.length > 0
-				? `You have used all ${options.maxRounds} tool rounds. Do NOT call any more tools. Using only the tool results already in this conversation, write a clear final answer to the user's question. Cite concrete evidence from those results. If evidence is incomplete, say what you found and what is still missing.`
+				? `You have used all ${options.maxRounds} tool rounds. Do NOT call any more tools. Using only the tool results already in this conversation, write a dense final answer to the user's question. Prefer exact IDs, dates, CRDs, parent/child edges, ASCII trees, and reverse-chronological timelines when the evidence supports them. Cite concrete evidence from those results. If evidence is incomplete, say what you found and what is still missing.`
 				: `You have used all ${options.maxRounds} tool rounds without usable tool results. Do NOT call any more tools. Answer from what you already know in this conversation, and clearly say what you could not verify.`;
 		messages.push({ role: 'user', content: synthesizeHint });
 		try {
@@ -545,6 +664,7 @@ async function runToolAgentLoop(options: {
 				model: options.model,
 				messages,
 				numCtx,
+				optionMode: 'synthesis',
 				// Explicitly omit tools so the model must produce prose.
 			});
 			messages.push(finalMessage);
@@ -601,16 +721,17 @@ async function mergeWorkerAnswers(options: {
 	try {
 		const { message } = await ollamaChat({
 			model: options.mergeModel,
+			optionMode: 'synthesis',
 			messages: [
 				{
 					role: 'system',
-					content: `You merge specialist worker answers into one final reply for a local research assistant.
+					content: `You merge specialist worker answers into one dense final reply for a local research assistant.
 Rules:
 - Prefer concrete tool facts (URLs fetched, quotes, numbers, dates, instrument IDs) over speculation.
 - Resolve conflicts explicitly; if workers disagree, say so and prefer tool-backed claims.
 - Do not invent citations absent from the worker findings.
 - For fraud / nominee / shell / pattern questions: keep observation vs interpretation separate. Use caution tiers (observation / worth a closer look / stronger indicators). Do not hard-label shells, nominees, or fraud unless multiple concrete indicators appear in the worker findings.
-- Keep the answer concise. Lead with the strongest evidenced list, then brief caveats.`,
+- Output contract when evidence supports it: (1) short executive summary, (2) bulleted audit with exact IDs, (3) ASCII ownership/relationship tree when relevant, (4) reverse-chronological timeline with bold dates. Lead with the strongest evidenced material, then caveats.`,
 				},
 				{
 					role: 'user',
@@ -911,29 +1032,72 @@ export async function runResearchAgent(options: {
 					model: reasonModel,
 				});
 				void preloadOllamaModel(reasonModel, { keepAlive: '10m' }).catch(() => {});
+				const heavyNumCtx = resolveOllamaNumCtx({ preferHeavy: true });
+				const evidenceBlock = ran.toolTrace
+					.slice(0, 8)
+					.map((t) => `- ${t.tool}: ${JSON.stringify(t.result).slice(0, 400)}`)
+					.join('\n');
 				try {
-					const { message } = await ollamaChat({
-						model: reasonModel,
-						numCtx: resolveOllamaNumCtx({ preferHeavy: true }),
-						keepAlive: '10m',
-						think: false,
-						messages: [
-							{
-								role: 'system',
-								content:
-									'You synthesize tool-backed research. Improve clarity and reconcile conflicts. Do not invent instruments, parties, or dates absent from the draft/evidence.',
-							},
-							{
-								role: 'user',
-								content: `Question:\n${options.question}\n\nDraft answer:\n${String(ran.answer || '').slice(0, 6000)}\n\nTool evidence (JSON previews):\n${ran.toolTrace
-									.slice(0, 8)
-									.map((t) => `- ${t.tool}: ${JSON.stringify(t.result).slice(0, 400)}`)
-									.join('\n')}\n\nRevised answer:`,
-							},
-						],
-					});
-					const revised = assistantMessageText(message).trim();
-					if (revised) answer = revised;
+					if (wantsStructuredLongSynthesis(options.question)) {
+						updateOllamaActivity(chatActivityId, {
+							step: `Heavy reason sections (${reasonModel})`,
+							stepNumber: 3,
+							totalSteps: 4,
+							model: reasonModel,
+						});
+						const sectioned = await synthesizeInSections({
+							model: reasonModel,
+							numCtx: heavyNumCtx,
+							question: options.question,
+							draft: String(ran.answer || ''),
+							evidenceBlock,
+						});
+						if (sectioned) {
+							answer = sectioned;
+						} else {
+							const { message } = await ollamaChat({
+								model: reasonModel,
+								numCtx: heavyNumCtx,
+								keepAlive: '10m',
+								think: false,
+								optionMode: 'synthesis',
+								messages: [
+									{
+										role: 'system',
+										content:
+											'You synthesize tool-backed research into a dense structured answer. Prefer exact IDs, trees, and timelines. Reconcile conflicts. Do not invent instruments, parties, or dates absent from the draft/evidence.',
+									},
+									{
+										role: 'user',
+										content: `Question:\n${options.question}\n\nDraft answer:\n${String(ran.answer || '').slice(0, 6000)}\n\nTool evidence (JSON previews):\n${evidenceBlock}\n\nRevised answer:`,
+									},
+								],
+							});
+							const revised = assistantMessageText(message).trim();
+							if (revised) answer = revised;
+						}
+					} else {
+						const { message } = await ollamaChat({
+							model: reasonModel,
+							numCtx: heavyNumCtx,
+							keepAlive: '10m',
+							think: false,
+							optionMode: 'synthesis',
+							messages: [
+								{
+									role: 'system',
+									content:
+										'You synthesize tool-backed research. Improve clarity and reconcile conflicts. Prefer exact IDs and dates. Do not invent instruments, parties, or dates absent from the draft/evidence.',
+								},
+								{
+									role: 'user',
+									content: `Question:\n${options.question}\n\nDraft answer:\n${String(ran.answer || '').slice(0, 6000)}\n\nTool evidence (JSON previews):\n${evidenceBlock}\n\nRevised answer:`,
+								},
+							],
+						});
+						const revised = assistantMessageText(message).trim();
+						if (revised) answer = revised;
+					}
 				} catch (err: unknown) {
 					console.error('[agent] heavy reason escalate failed', err);
 				}

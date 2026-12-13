@@ -199,6 +199,89 @@ export function getOllamaKeepAlive(): string {
 	return String(process.env.RESEARCH_OLLAMA_KEEP_ALIVE || '2h').trim() || '2h';
 }
 
+/**
+ * Chat option presets for local models that otherwise stop early (RLHF brevity).
+ * - `tool`: tool-routing / short tool-call turns (bounded predict)
+ * - `synthesis`: long structured prose (trees, audits, timelines) — uncapped predict
+ * - `extract`: JSON / short extraction (low temperature)
+ *
+ * Env overrides (optional): RESEARCH_OLLAMA_NUM_PREDICT, RESEARCH_OLLAMA_TEMPERATURE,
+ * RESEARCH_OLLAMA_REPEAT_PENALTY, RESEARCH_OLLAMA_MIN_P — apply to all modes when set.
+ */
+export type OllamaChatOptionMode = 'tool' | 'synthesis' | 'extract';
+
+function envNum(name: string): number | null {
+	const raw = String(process.env[name] || '').trim();
+	if (!raw) return null;
+	const n = Number(raw);
+	return Number.isFinite(n) ? n : null;
+}
+
+export function getOllamaRunnerOptions(mode: OllamaChatOptionMode = 'tool'): Record<string, unknown> {
+	const envPredict = envNum('RESEARCH_OLLAMA_NUM_PREDICT');
+	const envTemp = envNum('RESEARCH_OLLAMA_TEMPERATURE');
+	const envRepeat = envNum('RESEARCH_OLLAMA_REPEAT_PENALTY');
+	const envMinP = envNum('RESEARCH_OLLAMA_MIN_P');
+
+	const base: Record<string, unknown> =
+		mode === 'synthesis'
+			? {
+					// -1 = no artificial output cap (up to num_ctx). Avoid wrapper defaults of 512/1024.
+					num_predict: -1,
+					temperature: 0.35,
+					// Moderate: high repeat_penalty kills markdown tables / CRD # / OWNED_BY reuse.
+					repeat_penalty: 1.08,
+					min_p: 0.05,
+				}
+			: mode === 'extract'
+				? {
+						num_predict: 2048,
+						temperature: 0.1,
+						repeat_penalty: 1.05,
+						min_p: 0.05,
+					}
+				: {
+						// Tool rounds also leave predict uncapped so a final prose answer in the
+						// same turn is not cut at 512/1024; stream path aborts on repetition loops.
+						num_predict: -1,
+						temperature: 0.2,
+						repeat_penalty: 1.08,
+						min_p: 0.05,
+					};
+
+	if (envPredict != null) base.num_predict = envPredict === 0 ? -1 : Math.trunc(envPredict);
+	if (envTemp != null) base.temperature = Math.max(0, Math.min(2, envTemp));
+	if (envRepeat != null) base.repeat_penalty = Math.max(0.5, Math.min(2, envRepeat));
+	if (envMinP != null) base.min_p = Math.max(0, Math.min(1, envMinP));
+	return base;
+}
+
+/**
+ * Detect degeneration loops when `num_predict: -1` (same ~80-char window repeating).
+ * Returns true when `window` chars appear `repeats` times consecutively near the end.
+ */
+export function detectDegenerateRepetition(
+	text: string,
+	opts?: { window?: number; repeats?: number },
+): boolean {
+	const window = Math.max(24, Math.min(200, opts?.window ?? 80));
+	const repeats = Math.max(3, Math.min(12, opts?.repeats ?? 4));
+	const s = String(text || '');
+	if (s.length < window * repeats) return false;
+	const needle = s.slice(-window);
+	if (!needle.trim()) return false;
+	let count = 0;
+	let idx = s.length;
+	while (count < repeats) {
+		const start = idx - window;
+		if (start < 0) break;
+		if (s.slice(start, idx) !== needle) break;
+		count += 1;
+		idx = start;
+	}
+	return count >= repeats;
+}
+
 export type OllamaPreloadResult = {
 	ok: boolean;
 	model: string;
@@ -501,7 +584,12 @@ export async function ollamaChat(options: {
 	format?: 'json' | Record<string, unknown>;
 	/** Per-request thinking control (`false` skips CoT on thinking models for fast extraction/routing). */
 	think?: OllamaThinkLevel;
-	/** Optional Ollama runner options merged with `{ num_ctx }`. */
+	/**
+	 * Runner preset before `ollamaOptions` merge.
+	 * Default `tool`. Use `synthesis` for long trees/audits/timelines (`num_predict: -1`).
+	 */
+	optionMode?: OllamaChatOptionMode;
+	/** Optional Ollama runner options merged over the mode preset + `{ num_ctx }`. */
 	ollamaOptions?: Record<string, unknown>;
 	baseUrl?: string;
 	/** Override RESEARCH_OLLAMA_NUM_CTX / default 16384 for this call. */
@@ -522,12 +610,17 @@ export async function ollamaChat(options: {
 			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))
 			: getOllamaNumCtx();
 	const keepAlive = options.keepAlive !== undefined ? options.keepAlive : getOllamaKeepAlive();
+	const runnerOpts = {
+		...getOllamaRunnerOptions(options.optionMode || 'tool'),
+		...(options.ollamaOptions || {}),
+		num_ctx: numCtx,
+	};
 	const payload: Record<string, unknown> = {
 		model,
 		messages: options.messages,
 		stream: false,
 		keep_alive: keepAlive,
-		options: { ...(options.ollamaOptions || {}), num_ctx: numCtx },
+		options: runnerOpts,
 	};
 	if (options.tools !== undefined) payload.tools = options.tools;
 	if (options.format !== undefined) payload.format = options.format;
@@ -570,9 +663,12 @@ export async function ollamaChatStream(options: {
 	tools?: unknown[];
 	format?: 'json' | Record<string, unknown>;
 	think?: OllamaThinkLevel;
+	optionMode?: OllamaChatOptionMode;
 	ollamaOptions?: Record<string, unknown>;
 	baseUrl?: string;
 	numCtx?: number;
+	/** Override keep_alive (defaults to RESEARCH_OLLAMA_KEEP_ALIVE). */
+	keepAlive?: string | number;
 	onContentDelta?: (delta: string) => void;
 	onThinkingDelta?: (delta: string) => void;
 	onToolCall?: (call: OllamaToolCall) => void;
@@ -580,6 +676,8 @@ export async function ollamaChatStream(options: {
 }): Promise<{
 	message: OllamaChatMessage;
 	stats: OllamaChatStats;
+	/** True when the stream aborted early due to a repetition loop under uncapped `num_predict`. */
+	abortedForRepetition?: boolean;
 }> {
 	const baseUrl = options.baseUrl || getOllamaBaseUrl();
 	const model = options.model || DEFAULT_RESEARCH_MODEL;
@@ -587,13 +685,18 @@ export async function ollamaChatStream(options: {
 		options.numCtx != null && Number.isFinite(Number(options.numCtx))
 			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))
 			: getOllamaNumCtx();
-	const keepAlive = getOllamaKeepAlive();
+	const keepAlive = options.keepAlive !== undefined ? options.keepAlive : getOllamaKeepAlive();
+	const runnerOpts: Record<string, unknown> = {
+		...getOllamaRunnerOptions(options.optionMode || 'tool'),
+		...(options.ollamaOptions || {}),
+		num_ctx: numCtx,
+	};
 	const payload: Record<string, unknown> = {
 		model,
 		messages: options.messages,
 		stream: true,
 		keep_alive: keepAlive,
-		options: { ...(options.ollamaOptions || {}), num_ctx: numCtx },
+		options: runnerOpts,
 	};
 	if (options.tools !== undefined) payload.tools = options.tools;
 	if (options.format !== undefined) payload.format = options.format;
@@ -626,6 +729,8 @@ export async function ollamaChatStream(options: {
 	let thinking = '';
 	const toolCalls: OllamaToolCall[] = [];
 	let finalStats: OllamaChatStats = {};
+	let abortedForRepetition = false;
+	const guardUncappedPredict = Number(runnerOpts.num_predict) === -1;
 
 	const handleLine = (line: string) => {
 		const trimmed = line.trim();
@@ -648,6 +753,9 @@ export async function ollamaChatStream(options: {
 		if (typeof msg.content === 'string' && msg.content) {
 			content += msg.content;
 			options.onContentDelta?.(msg.content);
+			if (guardUncappedPredict && detectDegenerateRepetition(content)) {
+				abortedForRepetition = true;
+			}
 		}
 		if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
 			for (const tc of msg.tool_calls as OllamaToolCall[]) {
@@ -661,6 +769,14 @@ export async function ollamaChatStream(options: {
 	};
 
 	while (true) {
+		if (abortedForRepetition) {
+			try {
+				await reader.cancel('degenerate_repetition');
+			} catch {
+				/* ignore */
+			}
+			break;
+		}
 		const { done, value } = await reader.read();
 		if (done) break;
 		buf += decoder.decode(value, { stream: true });
@@ -669,10 +785,13 @@ export async function ollamaChatStream(options: {
 			handleLine(buf.slice(0, nl));
 			buf = buf.slice(nl + 1);
 			nl = buf.indexOf('\n');
+			if (abortedForRepetition) break;
 		}
 	}
-	buf += decoder.decode();
-	if (buf.trim()) handleLine(buf);
+	if (!abortedForRepetition) {
+		buf += decoder.decode();
+		if (buf.trim()) handleLine(buf);
+	}
 
 	const message: OllamaChatMessage = {
 		role,
@@ -680,7 +799,7 @@ export async function ollamaChatStream(options: {
 		...(thinking.trim() ? { thinking } : {}),
 		...(toolCalls.length ? { tool_calls: toolCalls } : {}),
 	};
-	return { message, stats: finalStats };
+	return { message, stats: finalStats, ...(abortedForRepetition ? { abortedForRepetition: true } : {}) };
 }
 
 export type OllamaDecisionQuestion = {
