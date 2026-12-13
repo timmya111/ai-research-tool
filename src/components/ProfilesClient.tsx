@@ -4575,8 +4575,8 @@ function isParentheticalColonSplit(label: string, value: string): boolean {
 	if (!lab || !val) return false;
 	// Unclosed "(" in the label means the matched colon sat inside a parenthetical.
 	if (!/\([^)]*$/.test(lab)) return false;
-	// Value should close that paren soon (ticker / exchange / short code), then continue as prose.
-	return /^[^)\n]{0,24}\)/.test(val);
+	// Value closes that paren (ticker / exchange / formerly-name clause), then may continue as prose.
+	return /^[^)\n]*\)/.test(val);
 }
 
 type SummaryTimelineEntry = { date: string; text: string; sourceTag?: string | null };
@@ -11373,27 +11373,6 @@ export default function ProfilesClient({
 														className='p-btn p-detail-head__btn p-btn--accent'>
 														{enriching ? 'Researching…' : 'Research & Fill Details'}
 													</button>
-													<ProfileResearchStatusChip
-														profileSlug={detail.profile.slug}
-														enriching={enriching}
-														autoResearch={
-															(
-																detail.profile.metadata as
-																	| {
-																			autoResearch?: {
-																				status?: string | null;
-																				currentStep?: string | null;
-																				stepNumber?: number | null;
-																				totalSteps?: number | null;
-																				model?: string | null;
-																				error?: string | null;
-																				startedAt?: string | null;
-																			};
-																	  }
-																	| undefined
-															)?.autoResearch
-														}
-													/>
 												</div>
 												<div className='p-detail-head__actions-right'>
 													<button
@@ -12078,98 +12057,58 @@ export default function ProfilesClient({
 														);
 													})()
 												}
-												{(() => {
-													const ar = (
-														detail.profile.metadata as
-															| {
-																	autoResearch?: {
-																		status?: string;
-																		model?: string | null;
-																		currentStep?: string | null;
-																		stepNumber?: number | null;
-																		totalSteps?: number | null;
-																		stages?: {
-																			localValidation?: { rssEventsLinked?: number; duplicateAlignments?: number };
-																			internetCrawl?: { urlsCrawled?: number; pdfsExtracted?: number; dataLayersFound?: number; milestonesAdded?: number };
-																			entitiesDiscovered?: { matchedUpdated?: number; created?: number };
-																		};
-																		error?: string | null;
-																	};
-															  }
-															| undefined
-													)?.autoResearch;
-													if (!ar?.status) return null;
-													if (ar.status === 'running') {
-														return (
-															<div className='p-autoresearch'>
-																<span className='p-autoresearch__dot' />
-																{ar.stepNumber && ar.totalSteps ?
-																	<span className='p-autoresearch__step'>
-																		Step {ar.stepNumber}/{ar.totalSteps}
-																	</span>
-																:	null}
-																<span>
-																	Auto-research running{ar.model ? ` (${ar.model})` : ' (auto)'}
-																	{ar.currentStep ? ` — ${ar.currentStep}…` : ' — local validation · APIs/RSS · web/PDF/data-layer crawl · entity discovery…'}
-																</span>
-															</div>
-														);
-													}
-													if (ar.status === 'completed' && ar.stages) {
-														const ic = ar.stages.internetCrawl;
-														const ed = ar.stages.entitiesDiscovered;
-														const lv = ar.stages.localValidation;
-														return (
-															<div className='p-autoresearch p-autoresearch--done'>
-																<span>Auto-research{ar.model ? ` (${ar.model})` : ''}:</span>
-																<span>{ic?.urlsCrawled ?? 0} web/data crawled</span>
-																{(ic?.pdfsExtracted ?? 0) > 0 ?
-																	<span>· {ic?.pdfsExtracted} PDFs</span>
-																:	null}
-																{(ic?.dataLayersFound ?? 0) > 0 ?
-																	<span>· {ic?.dataLayersFound} data layers</span>
-																:	null}
-																<span>· +{ic?.milestonesAdded ?? 0} milestones</span>
-																<span>
-																	· {ed?.created ?? 0} new / {ed?.matchedUpdated ?? 0} updated entities
-																</span>
-																{(lv?.rssEventsLinked ?? 0) > 0 ?
-																	<span>· {lv?.rssEventsLinked} RSS events linked</span>
-																:	null}
-															</div>
-														);
-													}
-													return null;
-												})()}
-												{profileEditing ?
-													<div className='p-detail-head__summary-edit'>
-														<textarea
-															value={summaryDraft}
-															onChange={(e) => setSummaryDraft(e.target.value)}
-															rows={10}
-															placeholder='Profile summary / research notes…'
-															className='p-input p-detail-head__summary-textarea'
-														/>
-													</div>
-												:	<div className='p-detail-head__summary-view'>
-														<ProfileVisualsGallery
-															profileId={detail.profile.id}
-															profileSlug={detail.profile.slug}
-															metadata={(detail.profile.metadata || {}) as Record<string, unknown>}
-														/>
-														{detail.profile.summary ?
-															<ProfileSummaryText
-																text={detail.profile.summary}
-																sourceDate={detail.profile.startDate}
-																eventTitle={detail.profile.name}
-																ensureEventTimeline={detail.profile.profileType === 'historic_event'}
-																eventLinks={detail.profile.profileType === 'historic_event' ? overviewEventLinks : null}
-																relatedProfileLinks={overviewRelatedProfileLinks}
-																onOpenProfile={jumpToProfile}
+												<div className='p-detail-head__summary'>
+													<ProfileResearchStatusChip
+														profileSlug={detail.profile.slug}
+														enriching={enriching}
+														autoResearch={
+															(
+																detail.profile.metadata as
+																	| {
+																			autoResearch?: {
+																				status?: string | null;
+																				currentStep?: string | null;
+																				stepNumber?: number | null;
+																				totalSteps?: number | null;
+																				model?: string | null;
+																				error?: string | null;
+																				startedAt?: string | null;
+																			};
+																	  }
+																	| undefined
+															)?.autoResearch
+														}
+													/>
+													{profileEditing ?
+														<div className='p-detail-head__summary-edit'>
+															<textarea
+																value={summaryDraft}
+																onChange={(e) => setSummaryDraft(e.target.value)}
+																rows={10}
+																placeholder='Profile summary / research notes…'
+																className='p-input p-detail-head__summary-textarea'
 															/>
-														:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
-													</div>
-												}
+														</div>
+													:	<div className='p-detail-head__summary-view'>
+															<ProfileVisualsGallery
+																profileId={detail.profile.id}
+																profileSlug={detail.profile.slug}
+																metadata={(detail.profile.metadata || {}) as Record<string, unknown>}
+															/>
+															{detail.profile.summary ?
+																<ProfileSummaryText
+																	text={detail.profile.summary}
+																	sourceDate={detail.profile.startDate}
+																	eventTitle={detail.profile.name}
+																	ensureEventTimeline={detail.profile.profileType === 'historic_event'}
+																	eventLinks={detail.profile.profileType === 'historic_event' ? overviewEventLinks : null}
+																	relatedProfileLinks={overviewRelatedProfileLinks}
+																	onOpenProfile={jumpToProfile}
+																/>
+															:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
+														</div>
+													}
+												</div>
 											</div>
 										</div>
 										{(
@@ -12817,14 +12756,29 @@ export default function ProfilesClient({
 																				.map((idItem) => {
 																					const scheme = String(idItem.scheme || '').toLowerCase();
 																					const label = IDENTIFIER_SCHEME_LABELS[scheme] || scheme.replace(/_/g, ' ');
-																					let display = scrubEpsteinSourceLabels(idItem.value);
-																					if (scheme === 'ticker') {
-																						display = formatTickerListing(display, typeof meta.exchange === 'string' ? meta.exchange : null);
-																					}
+																					const rawDisplay = scrubEpsteinSourceLabels(idItem.value);
+																					const exchangeHint =
+																						typeof meta.exchange === 'string' ? meta.exchange
+																						: typeof meta.listingExchange === 'string' ? meta.listingExchange
+																						: null;
+																					const tickerListing =
+																						scheme === 'ticker' ?
+																							resolveTickerListing(rawDisplay, exchangeHint)
+																						:	null;
+																					const display =
+																						scheme === 'ticker' ?
+																							tickerListing ?
+																								`${tickerListing.market} · ${tickerListing.symbol}`
+																							:	formatTickerListing(rawDisplay, exchangeHint)
+																						:	rawDisplay;
 																					return (
 																						<li key={idItem.id} className='p-section-card__row'>
-																							<span>
-																								<span className='p-sources__label'>{label}:</span> <strong>{display}</strong>
+																							<span className='p-sources__ident'>
+																								<span className='p-sources__label'>{label}:</span>{' '}
+																								{tickerListing?.country ?
+																									<CountryFlags codes={[tickerListing.country]} size='sm' />
+																								:	null}{' '}
+																								<strong>{display}</strong>
 																							</span>
 																							{profileEditing ?
 																								<button

@@ -16,6 +16,10 @@ import {
 	sharedSignificantFirmTokens,
 	type GeoProximity,
 } from '@/lib/research/profiles/edgeWeights';
+import {
+	isAlignableLocationRole,
+	regionalGeoKey,
+} from '@/lib/research/profiles/addressAuthority';
 import { isMalformedCityGeoKey, normalizeText } from '@/lib/research/profiles/normalize';
 import {
 	buildProfileIdentityContext,
@@ -1530,9 +1534,11 @@ export async function runAlignmentPass(
 		}
 
 		for (const r of cityLocRows) {
-			const geoKey = String(r.geo_key || '');
+			const storedGeoKey = String(r.geo_key || '');
+			const geoKey = regionalGeoKey(storedGeoKey) || storedGeoKey;
 			const role = String(r.role || '');
-			if (role && !/hq|registered|associated|branch|campus/i.test(role)) continue;
+			// registered_agent / mailing never contribute align weight (shared CT Corp / PO Box).
+			if (!isAlignableLocationRole(role)) continue;
 			const raw = String(r.raw || '');
 			const keys = extractAddressProximityKeys(raw, geoKey);
 			const cityEligible = isCityLevelGeoKey(geoKey);

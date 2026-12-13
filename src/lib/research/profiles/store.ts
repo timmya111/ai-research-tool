@@ -35,6 +35,9 @@ import {
 	buildAddressNormKey,
 	classifyAddressRole,
 	normalizeLocationRole,
+	pickPrimaryAddress,
+	pickPrimaryAddressDetailed,
+	primaryLocationActiveTenureSql,
 	primaryLocationOrderSql,
 	storageGeoKeyForAddress,
 } from '@/lib/research/profiles/addressAuthority';
@@ -3564,6 +3567,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
               (SELECT COUNT(*) FROM timeline_entries te WHERE te.profile_id = p.id) AS timeline_count,
               (SELECT COUNT(*) FROM alignment_candidates ac WHERE ac.left_profile_id = p.id OR ac.right_profile_id = p.id) AS alignment_count,
               (SELECT ploc.raw FROM profile_locations ploc WHERE ploc.profile_id = p.id
+               AND ${primaryLocationActiveTenureSql('ploc')}
                ORDER BY ${primaryLocationOrderSql('p', 'ploc')}
                LIMIT 1) AS primary_location,
               (SELECT GROUP_CONCAT(DISTINCT peer.profile_type)
@@ -3626,7 +3630,8 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		>();
 		const locRows = db
 			.prepare(
-				`SELECT profile_id, raw, city, county, state, country, geo_key, role, confirmed
+				`SELECT profile_id, raw, city, county, state, country, geo_key, role, confirmed,
+                source_scheme, valid_from, valid_to
          FROM profile_locations
          WHERE profile_id IN (${placeholders})`,
 			)
@@ -3643,6 +3648,9 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 				geoKey: String(lr.geo_key || ''),
 				role: lr.role != null ? String(lr.role) : null,
 				confirmed: Boolean(lr.confirmed),
+				sourceScheme: lr.source_scheme != null ? String(lr.source_scheme) : null,
+				validFrom: lr.valid_from != null ? String(lr.valid_from) : null,
+				validTo: lr.valid_to != null ? String(lr.valid_to) : null,
 			});
 			locByPid.set(pid, list);
 		}
@@ -3691,7 +3699,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			});
 			// Left-list: compact City, ST (omit USA; append ISO when abroad) for all types.
 			{
-				const best = pickBestLocation(locs);
+				const best = pickPrimaryAddress(locs, prof.profileType) || pickBestLocation(locs);
 				prof.primaryLocation = best
 					? formatCompactCityStateLocation(best, {
 							countryAbbrev: countryToIsoAbbrev(best.country),
@@ -3945,8 +3953,22 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 	profile.corpora = Array.isArray(profile.metadata.corpora)
 		? (profile.metadata.corpora as unknown[]).map(String)
 		: [];
-	// Prefer digit-bearing street HQ over country/city-only rows (same rule as listProfiles SQL)
-	profile.primaryLocation = pickBestFullAddress(locations) || locations[0]?.raw || null;
+	// Profile-type-aware primary (excludes expired valid_to; never treats rep_employment as PRINCIPAL_HQ)
+	{
+		const picked = pickPrimaryAddressDetailed(locations, profile.profileType);
+		profile.primaryLocation = picked
+			? pickBestFullAddress([picked.location]) || picked.location.raw || null
+			: pickBestFullAddress(locations) || locations[0]?.raw || null;
+		if (picked && !picked.isAuthoritativeHq && profile.profileType === 'firm') {
+			const meta = { ...(profile.metadata || {}) } as Record<string, unknown>;
+			if (picked.kind === 'branch_fallback') {
+				meta.primaryLocationKind = 'branch_fallback';
+				meta.primaryLocationSourceScheme =
+					picked.location.sourceScheme || 'rep_employment';
+			}
+			profile.metadata = meta;
+		}
+	}
 
 	// Compute main category labels as tags from linked orgs/events + manual metadata.categoryTags
 	const tagSet = new Set<ProfileType>();

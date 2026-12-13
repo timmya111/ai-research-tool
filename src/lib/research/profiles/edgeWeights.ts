@@ -10,6 +10,7 @@
  */
 
 import { isMalformedCityGeoKey } from '@/lib/research/profiles/normalize';
+import { regionalGeoKey } from '@/lib/research/profiles/addressAuthority';
 import type { ProfileRelationType, ProfileType } from '@/lib/research/profiles/types';
 
 /** Main actor + narrative categories the weighting model applies to. */
@@ -420,7 +421,7 @@ export function extractAddressProximityKeys(
 	const zipM = cleaned.match(ZIP_RE);
 	const zip = zipM ? zipM[1] : null;
 	const cityFromGeo = (() => {
-		const gk = String(geoKey || '');
+		const gk = regionalGeoKey(geoKey);
 		const m = gk.match(/:city:([^:]+)$/) || gk.match(/^city:([^:]+)$/);
 		return m ? m[1] : null;
 	})();
@@ -623,7 +624,7 @@ export function cautionForCityWeight(
 
 /** True when geo_key is city-level enough for co-location (not country-only / raw / state-as-city). */
 export function isCityLevelGeoKey(geoKey: string): boolean {
-	const gk = String(geoKey || '');
+	const gk = regionalGeoKey(geoKey);
 	if (!gk || gk.startsWith('country:') || gk.startsWith('raw:')) return false;
 	// State-only US keys (`us:ca`) are not city co-location
 	if (/^us:[a-z]{2}$/i.test(gk)) return false;

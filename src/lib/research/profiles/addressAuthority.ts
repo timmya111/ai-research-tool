@@ -42,7 +42,7 @@ const ROLE_ALIASES: Record<string, LocationRole> = {
 
 /** Famous DE / CT / CSC registered-agent streets and mail-drop cues. */
 const REGISTERED_AGENT_STREET_RE =
-	/\b(?:1209\s+orange\s+st(?:reet)?|251\s+little\s+falls\s+dr(?:ive)?|corporation\s+trust\s+center|ct\s+corporation(?:\s+system)?|corporation\s+service\s+company|\bcsc\b|national\s+registered\agents|registered\s+agents?\s+of|the\s+corporation\trust\s+company)\b/i;
+	/\b(?:1209\s+(?:n(?:orth)?\s+)?orange\s+st(?:reet)?|251\s+little\s+falls\s+dr(?:ive)?(?:\.?|,)|corporation\s+trust\s+center|ct\s+corporation(?:\s+system)?|corporation\s+service\s+company|\bcsc\b|national\s+registered\agents|registered\s+agents?\s+of|the\s+corporation\trust\s+company)\b/i;
 
 const PO_BOX_RE = /\b(?:p\.?\s*o\.?\s*box|post\s*office\s*box|pmb)\b/i;
 
@@ -157,6 +157,45 @@ export function storageGeoKeyForAddress(regionalGeoKey: string, normKey: string 
 	return `${regionalGeoKey}#nk:${normKey.slice(0, 48)}`;
 }
 
+/** Strip `#nk:…` street suffix so regional / city-prefix queries stay consistent. */
+export function regionalGeoKey(geoKey?: string | null): string {
+	const gk = String(geoKey || '').trim();
+	if (!gk) return '';
+	const hash = gk.indexOf('#nk:');
+	return hash >= 0 ? gk.slice(0, hash) : gk;
+}
+
+/** True when a stored geo_key is the regional key or a street `#nk:` variant of it. */
+export function geoKeyMatchesRegional(storedGeoKey: string, regional: string): boolean {
+	const reg = regionalGeoKey(regional) || String(regional || '');
+	if (!reg) return false;
+	const stored = String(storedGeoKey || '');
+	return stored === reg || stored.startsWith(`${reg}#nk:`);
+}
+
+/**
+ * Roles that may participate in align.ts geo co-location.
+ * registered_agent / mailing are never merge evidence (weight 0).
+ */
+export function isAlignableLocationRole(role?: string | null): boolean {
+	const r = normalizeLocationRole(role);
+	if (NON_PRIMARY_ADDRESS_ROLES.has(r)) return false;
+	return r === 'hq' || r === 'primary' || r === 'branch' || r === 'associated' || r === 'site' || r === 'office';
+}
+
+/** Active tenure: missing valid_to, or valid_to on/after asOf (ISO date). */
+export function isLocationTenureActive(
+	loc: { validFrom?: string | null; validTo?: string | null },
+	asOfIso?: string | null,
+): boolean {
+	const asOf = String(asOfIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+	const to = String(loc.validTo || '').trim().slice(0, 10);
+	if (to && to < asOf) return false;
+	const from = String(loc.validFrom || '').trim().slice(0, 10);
+	if (from && from > asOf) return false;
+	return true;
+}
+
 const SOURCE_SCHEME_RANK: Record<string, number> = {
 	sec_adv: 100,
 	finra_bc: 95,
@@ -247,12 +286,54 @@ export type PrimaryAddressCandidate = {
 	sourceScheme?: string | null;
 	sourceCorpus?: string | null;
 	normKey?: string | null;
+	validFrom?: string | null;
+	validTo?: string | null;
 };
+
+/** How the chosen row should be treated in UI / API (never call a rep branch PRINCIPAL_HQ). */
+export type PrimaryAddressKind =
+	| 'principal_hq'
+	| 'branch_fallback'
+	| 'residence'
+	| 'facility_situs'
+	| 'other';
+
+export type PrimaryAddressPick<T extends PrimaryAddressCandidate = PrimaryAddressCandidate> = {
+	location: T;
+	kind: PrimaryAddressKind;
+	/** True only for firm/org hq/primary from a non-rep_employment source. */
+	isAuthoritativeHq: boolean;
+};
+
+export function classifyPrimaryAddressKind(
+	loc: PrimaryAddressCandidate,
+	profileType?: ProfileType | string | null,
+): PrimaryAddressKind {
+	const role = normalizeLocationRole(loc.role);
+	const t = String(profileType || '').toLowerCase();
+	const scheme = String(loc.sourceScheme || '').toLowerCase();
+	if (t === 'person' && role === 'residence') return 'residence';
+	if (t === 'structure' || t === 'region' || t === 'historic_event') {
+		if (role === 'site' || role === 'property_record' || role === 'plant' || role === 'corridor') {
+			return 'facility_situs';
+		}
+	}
+	if (role === 'hq' || role === 'primary') {
+		if (scheme === 'rep_employment') return 'branch_fallback';
+		return 'principal_hq';
+	}
+	if (role === 'branch' || scheme === 'rep_employment') return 'branch_fallback';
+	return 'other';
+}
 
 export function scorePrimaryAddress(
 	loc: PrimaryAddressCandidate,
 	profileType?: ProfileType | string | null,
+	asOfIso?: string | null,
 ): number {
+	if (!isLocationTenureActive(loc, asOfIso)) {
+		return -20_000;
+	}
 	const role = normalizeLocationRole(loc.role);
 	if (NON_PRIMARY_ADDRESS_ROLES.has(role) && !(profileType === 'person' && role === 'residence')) {
 		return -10_000;
@@ -274,23 +355,49 @@ export function scorePrimaryAddress(
 export function pickPrimaryAddress<T extends PrimaryAddressCandidate>(
 	locs: T[],
 	profileType?: ProfileType | string | null,
+	asOfIso?: string | null,
 ): T | null {
+	return pickPrimaryAddressDetailed(locs, profileType, asOfIso)?.location ?? null;
+}
+
+export function pickPrimaryAddressDetailed<T extends PrimaryAddressCandidate>(
+	locs: T[],
+	profileType?: ProfileType | string | null,
+	asOfIso?: string | null,
+): PrimaryAddressPick<T> | null {
 	if (!locs.length) return null;
 	let best: T | null = null;
 	let bestScore = -Infinity;
 	for (const loc of locs) {
-		const score = scorePrimaryAddress(loc, profileType);
+		const score = scorePrimaryAddress(loc, profileType, asOfIso);
 		if (score > bestScore) {
 			bestScore = score;
 			best = loc;
 		}
 	}
-	return bestScore > -1000 ? best : null;
+	if (!best || bestScore <= -1000) return null;
+	const kind = classifyPrimaryAddressKind(best, profileType);
+	return {
+		location: best,
+		kind,
+		isAuthoritativeHq: kind === 'principal_hq',
+	};
+}
+
+/**
+ * SQL WHERE fragment: keep rows with open tenure (valid_to null/blank or >= today).
+ * Pair with primaryLocationOrderSql in list subqueries.
+ */
+export function primaryLocationActiveTenureSql(locAlias = 'ploc', asOfIso?: string | null): string {
+	const asOf = String(asOfIso || new Date().toISOString().slice(0, 10)).slice(0, 10).replace(/'/g, '');
+	return `(${locAlias}.valid_to IS NULL OR trim(COALESCE(${locAlias}.valid_to,'')) = '' OR substr(${locAlias}.valid_to,1,10) >= '${asOf}')
+ AND (${locAlias}.valid_from IS NULL OR trim(COALESCE(${locAlias}.valid_from,'')) = '' OR substr(${locAlias}.valid_from,1,10) <= '${asOf}')`;
 }
 
 /** SQL ORDER BY fragment for primary_location subquery; bind profile alias `p`. */
 export function primaryLocationOrderSql(profileAlias = 'p', locAlias = 'ploc'): string {
 	// profile_type-aware role ranks; registered_agent/mailing/former sink
+	// Prefer authoritative hq sources over rep_employment branch rows.
 	return `
 CASE
   WHEN lower(COALESCE(${locAlias}.role,'')) IN ('registered_agent','mailing','former_hq','former') THEN 900
@@ -311,10 +418,15 @@ CASE
     WHEN 'branch' THEN 15
     ELSE 30 END
   ELSE CASE lower(COALESCE(${locAlias}.role,''))
-    WHEN 'hq' THEN CASE WHEN COALESCE(${locAlias}.confirmed,0)=1 THEN 0 ELSE 2 END
+    WHEN 'hq' THEN CASE
+      WHEN lower(COALESCE(${locAlias}.source_scheme,'')) = 'rep_employment' THEN 12
+      WHEN COALESCE(${locAlias}.confirmed,0)=1 THEN 0
+      ELSE 2 END
     WHEN 'headquarters' THEN 1
     WHEN 'primary' THEN 3
-    WHEN 'branch' THEN 10
+    WHEN 'branch' THEN CASE
+      WHEN lower(COALESCE(${locAlias}.source_scheme,'')) = 'rep_employment' THEN 14
+      ELSE 10 END
     WHEN 'site' THEN 15
     WHEN 'associated' THEN 20
     WHEN 'residence' THEN 50
