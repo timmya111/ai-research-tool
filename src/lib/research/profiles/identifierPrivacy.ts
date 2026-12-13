@@ -29,7 +29,7 @@ const SENTINEL_TEXT = new Set([
 ]);
 
 /** Normalize a PII value for equality / conflict comparison. */
-export function normalizePiiForCompare(scheme: string, value: string): string {
+function normalizePiiForCompare(scheme: string, value: string): string {
 	const raw = String(value || '').trim();
 	if (scheme === 'us_ssn' || scheme === 'us_itin') {
 		return raw.replace(/\D/g, '');
@@ -69,7 +69,7 @@ export function isSentinelPiiValue(scheme: string, value: string): boolean {
 }
 
 /** Real (non-sentinel) normalized values for a scheme. */
-export function realPiiValueSet(scheme: string, values: Iterable<string>): Set<string> {
+function realPiiValueSet(scheme: string, values: Iterable<string>): Set<string> {
 	const out = new Set<string>();
 	for (const v of values) {
 		if (isSentinelPiiValue(scheme, v)) continue;
