@@ -2,6 +2,7 @@
  * Plain-text / Markdown serialization of a profile detail for LLM URL readers
  * (Gemini, etc.) that do not execute the client SPA.
  */
+import { redactPiiIdentifiers } from '@/lib/research/profiles/identifierPrivacy';
 import type { ProfileDetail } from '@/lib/research/profiles/types';
 
 function clean(s: unknown): string {
@@ -45,7 +46,8 @@ export function formatProfileDetailMarkdown(detail: ProfileDetail, opts?: { cano
 		lines.push('');
 	}
 
-	const ids = detail.identifiers || [];
+	// Mask-only hard ceiling — never dump raw civil PII into markdown/export.
+	const ids = redactPiiIdentifiers(detail.identifiers || []);
 	if (ids.length) {
 		lines.push('## Identifiers');
 		for (const id of ids.slice(0, 40)) {

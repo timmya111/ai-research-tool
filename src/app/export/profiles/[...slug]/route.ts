@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { formatProfileDetailMarkdown } from '@/lib/research/profiles/formatProfileMarkdown';
+import { redactPiiIdentifiers } from '@/lib/research/profiles/identifierPrivacy';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
 import { getProfileDetail } from '@/lib/research/profiles/store';
 
@@ -11,6 +12,7 @@ type Ctx = { params: Promise<{ slug: string[] }> };
 /**
  * Gemini / LLM-friendly Markdown export for a profile path.
  * Example: /export/profiles/firm/ta-strategic-partners-fund-b-l-p
+ * Civil PII is unconditionally masked (no includeSensitive=raw).
  */
 export async function GET(request: Request, context: Ctx) {
 	const blocked = rejectUnlessLocalKnowledge(request);
@@ -29,7 +31,11 @@ export async function GET(request: Request, context: Ctx) {
 	if (!detail) {
 		return NextResponse.json({ ok: false, error: `Profile not found: ${profileSlug}` }, { status: 404 });
 	}
-	const body = formatProfileDetailMarkdown(detail, {
+	const safeDetail = {
+		...detail,
+		identifiers: redactPiiIdentifiers(detail.identifiers || []),
+	};
+	const body = formatProfileDetailMarkdown(safeDetail, {
 		canonicalPath: `/profiles/${parts[0]}/${parts.slice(1).join('/')}`,
 	});
 	return new NextResponse(body, {

@@ -1015,16 +1015,14 @@ function isHiddenEpsteinSourceIdentifier(scheme: string, value: string): boolean
 
 /** Public registry / market identifiers shown in External Identifiers. */
 // okcr_instrument URLs are property filings — shown as ## Land Deeds content, never as ID chips.
+// Civil PII (us_ssn / us_itin / national_id / us_passport / driver_license) omitted — conflict-only / masked on HTTP.
 const PUBLIC_IDENTIFIER_SCHEMES = new Set([
 	'finra_crd',
 	'sec_cik',
 	'parent_sec_cik',
 	'ticker',
 	'irs_ein',
-	'us_ssn',
-	'us_itin',
 	'national_tin',
-	'national_id',
 	'isni',
 	'viaf',
 	'npi',
@@ -1037,8 +1035,6 @@ const PUBLIC_IDENTIFIER_SCHEMES = new Set([
 	'wikidata',
 	'usgs_event',
 	'spc_om',
-	'us_passport',
-	'driver_license',
 ]);
 
 const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
@@ -1121,8 +1117,9 @@ function isNewsRssHistoricMetadata(meta: Record<string, unknown> | null | undefi
 function sourceLabelFromSchemeValue(scheme: string, value: string): string | null {
 	const s = String(scheme || '').toLowerCase();
 	const v = String(value || '').trim();
-	// Only URL locators become Sources text (wikipedia, youtube, …).
-	// wikidata / source_id / dossier_slug stay out of both Identifiers and Sources.
+	// Only URL locators become Sources host labels (wikipedia, youtube, …).
+	// First-class schemes like wikidata stay on Identifiers chips; they do not
+	// become Sources host labels here. source_id / dossier_slug stay out of both.
 	if (s === 'url') return sourceLabelFromUrl(v);
 	return null;
 }

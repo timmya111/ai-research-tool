@@ -1,4 +1,10 @@
 import {
+	CONFLICT_ONLY_PII_SCHEMES,
+	isConflictOnlyPiiScheme,
+	isSentinelPiiValue,
+	normalizePiiForCompare,
+} from '@/lib/research/profiles/identifierPrivacy';
+import {
 	irsEinSetsConflict,
 	normalizeText,
 	stripLegalSuffixes,
@@ -1154,11 +1160,13 @@ export function evaluateIdentityMatch(
 	};
 
 	// 1. Exact shared identifier check (CRD, CIK, EIN, Wikidata, ORCID, ROR, instrument).
+	// Civil PII is never positive corroboration (conflict-only elsewhere).
 	// Tickers count only when symbol, listing country, and market match; they still need a name match.
 	const candidateIdents = candidate.candidateIdentifiers || [];
 	for (const pi of profile.identifiers) {
 		for (const ci of candidateIdents) {
 			if (pi.scheme !== ci.scheme) continue;
+			if (isConflictOnlyPiiScheme(pi.scheme)) continue;
 			if (pi.scheme === 'ticker') {
 				const left = tickerListingKey(
 					resolveTickerListing(pi.value, profile.listingExchange),
@@ -1509,33 +1517,52 @@ export function evaluateIdentityMatch(
 		candidateCiks.size > 0 &&
 		![...profileCiks].some((value) => candidateCiks.has(value));
 
-	// Strict personal identifier conflict check (never merge two different CRDs, ORCIDs, Wikidatas, passports, or DLs)
+	// Strict personal identifier conflict check (never merge two different CRDs, ORCIDs,
+	// Wikidatas, or civil PII). Civil PII is conflict-only; sentinels are ignored.
 	const STRICT_PERSON_ID_SCHEMES = new Set([
 		'finra_crd',
 		'orcid',
 		'wikidata',
 		'us_passport',
 		'driver_license',
+		'us_ssn',
+		'us_itin',
+		'national_id',
 	]);
 	let personIdentConflictReason: string | null = null;
 	if (profile.profileType === 'person') {
 		for (const scheme of STRICT_PERSON_ID_SCHEMES) {
+			const isPii = CONFLICT_ONLY_PII_SCHEMES.has(scheme);
 			const pVals = new Set(
 				profile.identifiers
 					.filter((i) => i.scheme === scheme)
-					.map((i) => String(i.normalizedValue || i.value || '').trim().toLowerCase())
+					.map((i) => String(i.value || i.normalizedValue || '').trim())
+					.filter((v) => {
+						if (!v) return false;
+						if (isPii && isSentinelPiiValue(scheme, v)) return false;
+						return true;
+					})
+					.map((v) => (isPii ? normalizePiiForCompare(scheme, v) : v.toLowerCase()))
 					.filter(Boolean),
 			);
 			const cVals = new Set(
 				candidateIdents
 					.filter((i) => i.scheme === scheme)
-					.map((i) => String(i.value || '').trim().toLowerCase())
+					.map((i) => String(i.value || '').trim())
+					.filter((v) => {
+						if (!v) return false;
+						if (isPii && isSentinelPiiValue(scheme, v)) return false;
+						return true;
+					})
+					.map((v) => (isPii ? normalizePiiForCompare(scheme, v) : v.toLowerCase()))
 					.filter(Boolean),
 			);
 			if (pVals.size > 0 && cVals.size > 0) {
 				const overlaps = [...pVals].some((v) => cVals.has(v));
 				if (!overlaps) {
-					personIdentConflictReason = `Conflicting ${scheme} identifier (${[...pVals].join(', ')} vs ${[...cVals].join(', ')})`;
+					personIdentConflictReason = isPii
+						? `pii_conflict:${scheme} (${[...pVals].join(', ')} vs ${[...cVals].join(', ')})`
+						: `Conflicting ${scheme} identifier (${[...pVals].join(', ')} vs ${[...cVals].join(', ')})`;
 					break;
 				}
 			}

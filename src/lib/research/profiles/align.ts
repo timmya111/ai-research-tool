@@ -37,6 +37,7 @@ import {
 } from '@/lib/research/profiles/tickerListing';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
+import { isConflictOnlyPiiScheme } from '@/lib/research/profiles/identifierPrivacy';
 import {
 	getProfileDetail,
 	mergeProfiles,
@@ -411,7 +412,10 @@ export async function runAlignmentPass(
          ON a.scheme = b.scheme AND a.normalized_value = b.normalized_value AND a.profile_id < b.profile_id
        JOIN profiles p1 ON p1.id = a.profile_id
        JOIN profiles p2 ON p2.id = b.profile_id
-       WHERE a.scheme NOT IN ('parent_sec_cik', 'url', 'source_id', 'dossier_slug', 'okcr_instrument')
+       WHERE a.scheme NOT IN (
+         'parent_sec_cik', 'url', 'source_id', 'dossier_slug', 'okcr_instrument',
+         'us_ssn', 'us_itin', 'us_passport', 'driver_license', 'national_id'
+       )
          AND NOT (
            a.scheme = 'finra_crd'
            AND (
@@ -839,15 +843,33 @@ export async function runAlignmentPass(
 			// CIK, EIN, and Wikidata merge only when the names are the same entity.
 			// A ticker merges only when the listing (country + market + symbol) matches
 			// and the canonical names are the same company.
+			// Civil PII never auto-merges or emits score≥0.9 shared_identifier (belt if SQL miss).
+			if (isConflictOnlyPiiScheme(scheme)) {
+				upsertAlignmentCandidate(
+					{
+						dedupeKey: sha256Key(['shared_identifier', p1, p2, scheme, value]),
+						alignmentKind: 'shared_identifier',
+						leftProfileId: p1,
+						rightProfileId: p2,
+						score: 0.15,
+						cautionTier: 'observation',
+						status: 'dismissed',
+						rationale: `pii_conflict:${scheme} — civil PII is conflict-only and never positive corroboration. Dismissed as noise.`,
+						evidence,
+					},
+					tx,
+				);
+				counts.sharedIdentifier += 1;
+				counts.sharedIdentifierContaminated += 1;
+				continue;
+			}
+
 			const autoScheme =
 				scheme === 'finra_crd' ||
 				(sameName &&
 					(scheme === 'sec_cik' ||
 						scheme === 'irs_ein' ||
-						scheme === 'us_ssn' ||
-						scheme === 'us_itin' ||
 						scheme === 'national_tin' ||
-						scheme === 'national_id' ||
 						scheme === 'isni' ||
 						scheme === 'viaf' ||
 						scheme === 'npi' ||
@@ -873,10 +895,7 @@ export async function runAlignmentPass(
 			if (
 				!sameName &&
 				(scheme === 'irs_ein' ||
-					scheme === 'us_ssn' ||
-					scheme === 'us_itin' ||
 					scheme === 'national_tin' ||
-					scheme === 'national_id' ||
 					scheme === 'isni' ||
 					scheme === 'viaf' ||
 					scheme === 'npi' ||

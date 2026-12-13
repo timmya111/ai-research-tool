@@ -20,6 +20,11 @@ import {
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { softValidateIdentifier } from '@/lib/research/profiles/identifierValidation';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
+import {
+	CONFLICT_ONLY_PII_SCHEMES,
+	isSentinelPiiValue,
+	normalizePiiForCompare,
+} from '@/lib/research/profiles/identifierPrivacy';
 import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
 import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
 import {
@@ -4624,34 +4629,41 @@ export function addPersonEmployment(input: {
 	return { linkId, orgProfile };
 }
 
-/** Major identity schemes; ticker overlap is supporting evidence, not an independent merge key. */
+/**
+ * Major identity schemes used for positive merge/align corroboration.
+ * Civil PII (SSN/ITIN/passport/DL/national_id) is conflict-only — see
+ * CONFLICT_ONLY_PII_SCHEMES. national_tin stays (org/sole-prop tax).
+ */
 export const MAJOR_IDENTITY_SCHEMES = [
 	'finra_crd',
 	'sec_cik',
 	'ticker',
 	'irs_ein',
-	'us_ssn',
-	'us_itin',
 	'national_tin',
-	'national_id',
 	'isni',
 	'viaf',
 	'npi',
 	'cusip',
 	'orcid',
 	'wikidata',
-	'us_passport',
-	'driver_license',
 ] as const;
 
 export type MajorIdentityScheme = (typeof MAJOR_IDENTITY_SCHEMES)[number];
+
+const MAJOR_IDENTITY_SQL_LIST =
+	"'finra_crd','sec_cik','ticker','irs_ein','national_tin','isni','viaf','npi','cusip','orcid','ror','wikidata'";
+
+const MAJOR_IDENTITY_MAP_SQL_LIST =
+	"'finra_crd','sec_cik','ticker','irs_ein','national_tin','isni','viaf','npi','cusip','orcid','wikidata'";
+
+const CONFLICT_ONLY_PII_SQL_LIST = [...CONFLICT_ONLY_PII_SCHEMES].map((s) => `'${s}'`).join(',');
 
 function countOfficialNameIds(profileId: string, db: DatabaseSync): number {
 	const row = db
 		.prepare(
 			`SELECT COUNT(*) AS n FROM profile_identifiers
        WHERE profile_id = ?
-         AND lower(scheme) IN ('finra_crd','sec_cik','ticker','irs_ein','us_ssn','us_itin','national_tin','national_id','isni','viaf','npi','cusip','orcid','ror','wikidata','us_passport','driver_license')`,
+         AND lower(scheme) IN (${MAJOR_IDENTITY_SQL_LIST})`,
 		)
 		.get(profileId) as { n?: number } | undefined;
 	return Number(row?.n || 0);
@@ -4671,7 +4683,7 @@ export function getMajorIdentityMap(
        FROM profile_identifiers i
        JOIN profiles p ON p.id = i.profile_id
        WHERE i.profile_id = ?
-         AND lower(i.scheme) IN ('finra_crd','sec_cik','ticker','irs_ein','us_ssn','us_itin','national_tin','national_id','isni','viaf','npi','cusip','orcid','wikidata','us_passport','driver_license')`,
+         AND lower(i.scheme) IN (${MAJOR_IDENTITY_MAP_SQL_LIST})`,
 		)
 		.all(profileId) as Array<{ scheme?: string; value?: string; exchange?: string | null }>;
 	for (const r of rows) {
@@ -4683,6 +4695,34 @@ export function getMajorIdentityMap(
 		if (scheme === 'ticker') {
 			value = tickerListingKey(resolveTickerListing(String(r.value || ''), r.exchange));
 		}
+		if (!value) continue;
+		const set = out.get(scheme) || new Set<string>();
+		set.add(value);
+		out.set(scheme, set);
+	}
+	return out;
+}
+
+/** Conflict-only civil PII values (sentinels excluded). */
+function getConflictOnlyPiiMap(
+	profileId: string,
+	db: DatabaseSync,
+): Map<string, Set<string>> {
+	const out = new Map<string, Set<string>>();
+	const rows = db
+		.prepare(
+			`SELECT lower(scheme) AS scheme, value AS value
+       FROM profile_identifiers
+       WHERE profile_id = ?
+         AND lower(scheme) IN (${CONFLICT_ONLY_PII_SQL_LIST})`,
+		)
+		.all(profileId) as Array<{ scheme?: string; value?: string }>;
+	for (const r of rows) {
+		const scheme = String(r.scheme || '').trim();
+		const raw = String(r.value || '').trim();
+		if (!scheme || !raw) continue;
+		if (isSentinelPiiValue(scheme, raw)) continue;
+		const value = normalizePiiForCompare(scheme, raw);
 		if (!value) continue;
 		const set = out.get(scheme) || new Set<string>();
 		set.add(value);
@@ -4727,6 +4767,7 @@ export function profilesShareMajorIdentity(
 
 /**
  * Conflicting strong IDs block merges; a ticker conflict also blocks unless another major ID is shared.
+ * Civil PII is conflict-only: disjoint real (non-sentinel) values block; matching PII alone does not.
  */
 export function profilesHaveConflictingMajorIds(
 	aId: string,
@@ -4758,7 +4799,25 @@ export function profilesHaveConflictingMajorIds(
 		}
 		if (scheme !== 'ticker') sharedNonTickerIdentity = true;
 	}
-	return tickerConflict && !sharedNonTickerIdentity;
+	if (tickerConflict && !sharedNonTickerIdentity) return true;
+
+	const aPii = getConflictOnlyPiiMap(aId, db);
+	const bPii = getConflictOnlyPiiMap(bId, db);
+	for (const scheme of CONFLICT_ONLY_PII_SCHEMES) {
+		const av = aPii.get(scheme);
+		const bv = bPii.get(scheme);
+		if (!av?.size || !bv?.size) continue;
+		let shared = false;
+		for (const v of av) {
+			if (bv.has(v)) {
+				shared = true;
+				break;
+			}
+		}
+		// Disjoint real PII → conflict. Matching PII alone never clears merge threshold.
+		if (!shared) return true;
+	}
+	return false;
 }
 
 /**
