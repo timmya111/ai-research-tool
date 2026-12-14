@@ -19,6 +19,7 @@ function applyProfilesDbPragmas(db: DatabaseSync): void {
 	db.exec('PRAGMA cache_size = -262144;');
 	db.exec('PRAGMA mmap_size = 2147483648;');
 	db.exec('PRAGMA temp_store = MEMORY;');
+	db.exec('PRAGMA wal_autocheckpoint = 2000;');
 }
 
 export function getProfilesDb(): DatabaseSync {

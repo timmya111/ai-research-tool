@@ -632,6 +632,11 @@ export type OwnershipBridgePerson = {
 	roleAtTarget: string;
 	roleLabelAtTarget: string | null;
 	bridgeKind: OwnershipBridgeKind;
+	/**
+	 * Target is an inactive / terminated / consolidated predecessor (FINRA INACTIVE, etc.).
+	 * UI shows "(legacy lineage)" instead of "(interlock)".
+	 */
+	targetIsLegacy: boolean;
 	/** High-signal firm degree for this person (must be in [2, 8]). */
 	firmDegree: number;
 	edgeTier: 'GOVERNANCE_AND_LINEAGE';
@@ -644,6 +649,16 @@ export type OwnershipBridgePersonOpts = {
 	limit?: number;
 	/** Skip firm pairs within this many open owned_by hops (default 2). */
 	ownershipNearHops?: number;
+	/**
+	 * When set (subsidiary card), only emit PERSON BRIDGE leaves whose anchorFirmId is in
+	 * this focus subtree (focus firm + descendants). Ultimate-parent governance roles for the
+	 * same legacy target are suppressed as duplicate cross-tree bridges.
+	 */
+	focusSubtreeIds?: Set<string> | string[];
+	/** Ownership-tree depth map (root = 0) used to prefer OpCo anchors over HoldCo/parent. */
+	ownershipDepthByFirmId?: Map<string, number> | Record<string, number>;
+	/** Ultimate ownership root id — bridges prefer non-root anchors for the same person+target. */
+	ownershipRootId?: string;
 };
 
 /**

@@ -21,6 +21,7 @@ import {
 	findExistingProfileDuplicate,
 	getProfile,
 	getProfileDetail,
+	profileHasStrictIdentity,
 	recordDuplicateAlignmentCandidates,
 	replaceOtherNames,
 	touchProfilesForUserAction,
@@ -581,18 +582,24 @@ export async function PATCH(request: Request, context: Ctx) {
 			metadataPatch.formattedBy === 'historic-events-basic-timeline' ||
 			metadataPatch.sparseTimelineEnrichedAt != null ||
 			metadataPatch.entityCrawledAt != null;
+		const addedIdentifierThisPatch = Boolean(
+			body.addIdentifier ||
+				(Array.isArray(body.identifiers) && body.identifiers.length > 0) ||
+				body.identifier,
+		);
+		const hasStrictIds = profileHasStrictIdentity(updated.id);
 		const autoResearchScheduled =
 			!skipAutoResearch &&
 			!isAutomatedBatchPatch &&
-			forceAutoResearch &&
-			shouldScheduleAutoResearch(updated.id, { force: true });
+			(forceAutoResearch || (addedIdentifierThisPatch && hasStrictIds)) &&
+			shouldScheduleAutoResearch(updated.id, { force: forceAutoResearch || (addedIdentifierThisPatch && hasStrictIds) });
 		if (autoResearchScheduled) {
 			const pid = updated.id;
 			after(async () => {
 				try {
 					await runAutoProfileResearchPipeline(pid, {
 						trigger: 'update',
-						force: forceAutoResearch,
+						force: forceAutoResearch || (addedIdentifierThisPatch && hasStrictIds),
 					});
 				} catch (err) {
 					console.error('[auto-research] update pipeline failed', err);

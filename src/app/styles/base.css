@@ -305,6 +305,23 @@
 	white-space: nowrap;
 }
 
+.ollama-status-bar__profile-id {
+	color: inherit;
+	text-decoration: underline;
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.12em;
+	text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+	cursor: pointer;
+}
+
+.ollama-status-bar__profile-id:hover,
+.ollama-status-bar__profile-id:focus-visible {
+	color: var(--app-status-sky-fg);
+	text-decoration-thickness: 1px;
+	text-decoration-color: currentColor;
+	outline: none;
+}
+
 .ollama-status-bar--amber .ollama-status-bar__msg {
 	color: var(--app-status-amber-muted);
 }

@@ -1,7 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { OllamaActivitySnapshot } from '@/lib/research/ollamaActivityTypes';
+import { PROFILE_TYPES } from '@/lib/research/profiles/types';
 
 const CHUNK_ROTATE_MS = 3500;
 
@@ -18,7 +20,35 @@ function clean(text: string): string {
 	return String(text || '').replace(/\s+/g, ' ').trim();
 }
 
-type StatusChunk = { key: string; text: string };
+/** `/profiles/type/slug` for `type:slug`; bare ids stay under `/profiles/id`. */
+function profileSlugToHref(idOrSlug: string): string {
+	const raw = String(idOrSlug || '').trim();
+	if (!raw) return '';
+	const colonIdx = raw.indexOf(':');
+	if (colonIdx > 0) {
+		return `/profiles/${encodeURIComponent(raw.slice(0, colonIdx))}/${encodeURIComponent(raw.slice(colonIdx + 1))}`;
+	}
+	return `/profiles/${encodeURIComponent(raw)}`;
+}
+
+function looksLikeProfileSlug(value: string | null | undefined): string | null {
+	const raw = String(value || '').trim();
+	if (!raw) return null;
+	const colonIdx = raw.indexOf(':');
+	if (colonIdx <= 0) return null;
+	const type = raw.slice(0, colonIdx);
+	const rest = raw.slice(colonIdx + 1).trim();
+	if (!rest || !(PROFILE_TYPES as readonly string[]).includes(type)) return null;
+	return raw;
+}
+
+type StatusChunk = {
+	key: string;
+	text: string;
+	/** Canonical `type:slug` when known; only this token is rendered as a link. */
+	profileId: string | null;
+	profileHref: string | null;
+};
 
 /** One chunk per task/worker — full text; CSS truncates only at the row edge. */
 function buildChunks(snap: OllamaActivitySnapshot): StatusChunk[] {
@@ -37,7 +67,13 @@ function buildChunks(snap: OllamaActivitySnapshot): StatusChunk[] {
 			task.model ? `[${task.model}]` : '',
 			formatElapsed(task.startedAt),
 		].filter(Boolean);
-		chunks.push({ key: `task:${task.id}`, text: clean(parts.join(' ')) });
+		const slug = looksLikeProfileSlug(task.targetSlug);
+		chunks.push({
+			key: `task:${task.id}`,
+			text: clean(parts.join(' ')),
+			profileId: slug,
+			profileHref: slug ? profileSlugToHref(slug) : null,
+		});
 	}
 
 	for (const w of aliveWorkers) {
@@ -51,10 +87,59 @@ function buildChunks(snap: OllamaActivitySnapshot): StatusChunk[] {
 			progress,
 			rate,
 		].filter(Boolean);
-		chunks.push({ key: `worker:${w.id}`, text: clean(parts.join(' ')) });
+		const slug =
+			looksLikeProfileSlug(w.currentItem) ||
+			// Thin enrich puts the slug in step as "Wave ≤1 · firm:…"
+			looksLikeProfileSlug(
+				String(w.step || '')
+					.split('·')
+					.map((p) => p.trim())
+					.find((p) => looksLikeProfileSlug(p)) || null,
+			);
+		chunks.push({
+			key: `worker:${w.id}`,
+			text: clean(parts.join(' ')),
+			profileId: slug,
+			profileHref: slug ? profileSlugToHref(slug) : null,
+		});
 	}
 
 	return chunks;
+}
+
+/** Status line with only the profile id as a link (when present in the text). */
+function StatusMsg({ chunk }: { chunk: StatusChunk }) {
+	const { text, profileId, profileHref } = chunk;
+	if (!profileId || !profileHref) {
+		return (
+			<span className='ollama-status-bar__msg' title={text}>
+				{text}
+			</span>
+		);
+	}
+	const idx = text.indexOf(profileId);
+	if (idx < 0) {
+		// Id known but not in the visible line — append a compact link.
+		return (
+			<span className='ollama-status-bar__msg' title={text}>
+				{text}{' '}
+				<Link href={profileHref} className='ollama-status-bar__profile-id' title={`Open ${profileId}`}>
+					{profileId}
+				</Link>
+			</span>
+		);
+	}
+	const before = text.slice(0, idx);
+	const after = text.slice(idx + profileId.length);
+	return (
+		<span className='ollama-status-bar__msg' title={text}>
+			{before}
+			<Link href={profileHref} className='ollama-status-bar__profile-id' title={`Open ${profileId}`}>
+				{profileId}
+			</Link>
+			{after}
+		</span>
+	);
 }
 
 function Shell({
@@ -291,9 +376,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 					{hostVram}
 				</span>
 			:	null}
-			<span className='ollama-status-bar__msg' title={activeChunk.text}>
-				{activeChunk.text}
-			</span>
+			<StatusMsg chunk={activeChunk} />
 			{totalActive > 1 ?
 				<span className='ollama-status-bar__pager'>
 					{((chunkIdx % totalActive) + 1).toLocaleString()}/{totalActive.toLocaleString()}

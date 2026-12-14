@@ -886,6 +886,81 @@ export function formatPersonNameFirstLast(raw: string): string {
 	return formatted.replace(/\s+/g, ' ').trim();
 }
 
+/** Internal route/slug strings — never show in Names / alias UI lists. */
+const INTERNAL_PROFILE_SLUG_ALIAS_RE = /^(firm|person|location|structure|instrument):/i;
+
+export function isInternalProfileSlugAlias(alias: string | null | undefined): boolean {
+	return INTERNAL_PROFILE_SLUG_ALIAS_RE.test(String(alias || '').trim());
+}
+
+const FIRM_LEGAL_SUFFIX_DISPLAY: Record<string, string> = {
+	INC: 'Inc.',
+	'INC.': 'Inc.',
+	INCORPORATED: 'Incorporated',
+	LLC: 'LLC',
+	'L.L.C.': 'L.L.C.',
+	'L.L.C': 'L.L.C.',
+	LTD: 'Ltd.',
+	'LTD.': 'Ltd.',
+	LIMITED: 'Limited',
+	LP: 'LP',
+	'L.P.': 'L.P.',
+	'LLP': 'LLP',
+	'L.L.P.': 'L.L.P.',
+	PLC: 'PLC',
+	'P.L.C.': 'P.L.C.',
+	CORP: 'Corp.',
+	'CORP.': 'Corp.',
+	CORPORATION: 'Corporation',
+	CO: 'Co.',
+	'CO.': 'Co.',
+	PC: 'PC',
+	'P.C.': 'P.C.',
+	PLLC: 'PLLC',
+	NA: 'N.A.',
+	'N.A.': 'N.A.',
+	'N.A': 'N.A.',
+};
+
+/**
+ * Title-case FINRA/CRD ALL-CAPS (or all-lowercase) display labels for people and firms.
+ * Preserves mixed-case curated names. Brand fix: VFINANCE → vFinance.
+ */
+export function formatProfileDisplayName(raw: string | null | undefined): string {
+	const cleaned = String(raw || '')
+		.replace(/[\[\]]+/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!cleaned) return '';
+	const letters = cleaned.replace(/[^A-Za-z]/g, '');
+	const isAllUpper = letters.length > 2 && letters === letters.toUpperCase();
+	const isAllLower = letters.length > 2 && letters === letters.toLowerCase();
+	if (!isAllUpper && !isAllLower) return cleaned;
+
+	const titlePart = (part: string): string => {
+		if (!part || /^\s+$/.test(part)) return part;
+		const comma = part.endsWith(',') ? ',' : '';
+		const core = comma ? part.slice(0, -1) : part;
+		const legal = FIRM_LEGAL_SUFFIX_DISPLAY[core.toUpperCase()];
+		if (legal) return `${legal}${comma}`;
+		if (PERSON_SUFFIX_RE.test(core)) return `${titleCasePersonToken(core)}${comma}`;
+		return `${toTitleCaseSegment(core)}${comma}`;
+	};
+
+	if (/^vfinance\b/i.test(cleaned)) {
+		const rest = cleaned.replace(/^vfinance\b/i, '');
+		return `vFinance${rest.split(/(\s+)/).map(titlePart).join('')}`;
+	}
+
+	// Prefer person FIRST LAST reorder when comma-inverted ALL CAPS
+	if (cleaned.includes(',') && !ORG_COMMA_SUFFIX_RE.test(cleaned)) {
+		const person = formatPersonNameFirstLast(cleaned);
+		if (person && person !== cleaned) return person;
+	}
+
+	return cleaned.split(/(\s+)/).map(titlePart).join('');
+}
+
 export function formatCompactCityStateLocation(
 	loc: {
 		raw?: string | null;

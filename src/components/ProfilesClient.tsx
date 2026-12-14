@@ -22,7 +22,13 @@ import {
 	detectFirmLiveSourceUrl,
 	detectFirmRecentActivity,
 } from '@/lib/research/profiles/liveListing';
-import { formatPersonNameFirstLast, normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
+import {
+	formatPersonNameFirstLast,
+	formatProfileDisplayName,
+	isInternalProfileSlugAlias,
+	normalizeIsoDate,
+	normalizeText,
+} from '@/lib/research/profiles/normalize';
 import {
 	formatTickerListing,
 	resolveTickerListing,
@@ -361,7 +367,13 @@ const GOOGLE_MAPS_LAUNCH_SPINNER_MS = 2800;
  * Map appear broken — prefer the in-app popup shell.)
  */
 async function openGoogleMapsApp(opts: GoogleMapsLaunchOpts): Promise<void> {
-	const query = buildGoogleMapsSearchQuery(opts);
+	// Prefer pinned lat/lon for the in-app popup so OSM embed skips Nominatim
+	// (suite/unit queries often return zero hits). Google Maps href still uses
+	// buildGoogleMapsSearchUrl, which already special-cases coordinates.
+	const query =
+		isValidCoordinatePair(opts.lat, opts.lon) ?
+			`${Number(opts.lat)},${Number(opts.lon)}`
+		:	buildGoogleMapsSearchQuery(opts);
 	if (!query) return;
 	openAppPopup(`/maps-popup?q=${encodeURIComponent(query)}`, 'google-maps-popup', {
 		width: 1100,
@@ -1089,6 +1101,8 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	tx_sos_file: 'TX SOS File',
 	tx_taxpayer: 'TX Taxpayer',
 	ok_sos_file: 'OK SOS File',
+	de_sos_file: 'DE SOS File',
+	ny_dos_file: 'NY DOS',
 	cusip: 'CUSIP',
 	ror: 'ROR',
 	orcid: 'ORCID',
@@ -1099,6 +1113,33 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	us_passport: 'Passport',
 	driver_license: 'Driver license',
 };
+
+/**
+ * Promote state SOS / DOS `source_id` values (e.g. de-sos:4515491, ny-dos:…) into Identifiers
+ * display. Underlying rows stay `source_id`; UI maps them to labeled chips so hydrate IDs are visible.
+ */
+function stateSosDisplayFromSourceId(value: string): { scheme: string; value: string; label: string } | null {
+	const v = String(value || '').trim();
+	if (!v) return null;
+	const sos = v.match(/^([a-z]{2})-sos:(.+)$/i);
+	if (sos) {
+		const st = sos[1].toLowerCase();
+		const num = String(sos[2] || '').trim();
+		if (!num) return null;
+		return {
+			scheme: `${st}_sos_file`,
+			value: num,
+			label: `${st.toUpperCase()} SOS File`,
+		};
+	}
+	const dos = v.match(/^ny-dos:(.+)$/i) || v.match(/^nys-dos:(.+)$/i);
+	if (dos) {
+		const num = String(dos[1] || '').trim();
+		if (!num) return null;
+		return { scheme: 'ny_dos_file', value: num, label: 'NY DOS' };
+	}
+	return null;
+}
 
 /** Hostname without leading www (e.g. bbc.co.uk). */
 function hostnameFromUrl(raw: string): string | null {
@@ -1501,12 +1542,11 @@ function specificFirmStatusLabel(firmStatus: unknown): string {
 }
 
 /**
- * FINRA chip label for firms: prefer Terminated / Barred / Expulsion-style firmStatus
- * over generic INACTIVE bcScope so Colin-style terminated firms show the real text.
+ * FINRA chip label for firms: prefer BrokerCheck/IA scope (ACTIVE|INACTIVE) so the
+ * header matches overview “BrokerCheck: …”. Specific firmStatus (TERMINATED|BARRED|…)
+ * is shown as a separate Status fact chip when it differs from the scope.
  */
-function firmFinraStatusChipLabel(bcScope: string, firmStatus: unknown): string {
-	const specific = specificFirmStatusLabel(firmStatus);
-	if (specific) return specific;
+function firmFinraStatusChipLabel(bcScope: string, _firmStatus: unknown): string {
 	return bcScope;
 }
 
@@ -1579,7 +1619,13 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 	}
 
 	if (opts.profileType === 'firm') {
+		const specificStatus = specificFirmStatusLabel(meta.finraFirmStatus);
 		const facts: Array<{ label: string; value: string }> = [
+			// When firmStatus is TERMINATED/BARRED/… and differs from bcScope, surface it
+			// as Status so FINRA: INACTIVE stays aligned with BrokerCheck overview copy.
+			...(specificStatus && specificStatus !== bcScope ?
+				[{ label: 'Status', value: specificStatus }]
+			:	[]),
 			{ label: 'District', value: String(meta.finraDistrict || '').trim() },
 			{ label: 'Type', value: String(meta.finraFirmType || '').trim() },
 			{ label: 'State', value: String(meta.finraFormedState || '').trim() },
@@ -2446,6 +2492,13 @@ function ownershipBridgeCrdBit(crd: string | null | undefined): string {
 	return v ? ` (CRD #${v})` : '';
 }
 
+/** interlock vs sequential lineage vs inactive/merged predecessor. */
+function ownershipBridgeKindLabel(b: OwnershipBridgePerson): string {
+	if (b.bridgeKind === 'sequential_lineage') return 'lineage';
+	if (b.targetIsLegacy) return 'legacy lineage';
+	return 'interlock';
+}
+
 /** GOVERNANCE_AND_LINEAGE bridge-person leaves under an ownership-tree firm. */
 function formatOwnershipBridgeLeavesAscii(
 	bridges: OwnershipBridgePerson[],
@@ -2458,15 +2511,17 @@ function formatOwnershipBridgeLeavesAscii(
 		const last = i === bridges.length - 1;
 		const branch = last && !parentContinues ? '└── ' : '├── ';
 		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
-		const roleBit = [b.roleAtAnchor, b.roleAtTarget].filter(Boolean).join(' / ');
+		const roleBit = b.roleAtAnchor || '';
+		const personName = formatProfileDisplayName(b.person.name);
+		const targetName = formatProfileDisplayName(b.targetFirm.name);
 		lines.push(
-			`${prefix}[PERSON BRIDGE] ${b.person.name}${ownershipBridgeCrdBit(b.person.crd)}${roleBit ? ` · ${roleBit}` : ''}`,
+			`${prefix}[PERSON BRIDGE] ${personName}${ownershipBridgeCrdBit(b.person.crd)}${roleBit ? ` · ${roleBit}` : ''}`,
 		);
 		const subGuides = [...guides, !(last && !parentContinues)];
 		const subPrefix = subGuides.map((g) => (g ? '│   ' : '    ')).join('') + '└── ';
-		const kindBit = b.bridgeKind === 'sequential_lineage' ? 'lineage' : 'interlock';
+		const kindBit = ownershipBridgeKindLabel(b);
 		lines.push(
-			`${subPrefix}⇄ Only corporate bridge to: ${b.targetFirm.name}${ownershipBridgeCrdBit(b.targetFirm.crd)} · ${b.roleAtTarget} (${kindBit})`,
+			`${subPrefix}⇄ Only corporate bridge to: ${targetName}${ownershipBridgeCrdBit(b.targetFirm.crd)} · ${b.roleAtTarget} (${kindBit})`,
 		);
 	});
 	return lines.join('\n');
@@ -2768,7 +2823,13 @@ function formatDirectOwnersCopyAscii(detail: ProfileDetail): string {
 
 function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): string {
 	const p = detail.profile;
-	const names = [p.name, ...(detail.aliases || []).map((a) => String(a.alias || '').trim()).filter(Boolean)];
+	const names = [
+		p.name,
+		...(detail.aliases || [])
+			.filter((a) => a.aliasKind !== 'slug' && !isInternalProfileSlugAlias(a.alias))
+			.map((a) => String(a.alias || '').trim())
+			.filter(Boolean),
+	];
 	const uniqueNames = dedupeProfileCopyNames(names);
 
 	const idLines: string[] = [`profile_id: ${p.id}`, `slug: ${p.slug}`];
@@ -2961,8 +3022,10 @@ function FirmOwnershipTree({
 					const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
 					const childGuides = [...guides, !useLast];
 					const subPrefix = childGuides.map((g) => (g ? '│   ' : '    ')).join('') + '└── ';
-					const roleBit = [b.roleAtAnchor, b.roleAtTarget].filter(Boolean).join(' / ');
-					const kindBit = b.bridgeKind === 'sequential_lineage' ? 'lineage' : 'interlock';
+					const roleBit = b.roleAtAnchor || '';
+					const kindBit = ownershipBridgeKindLabel(b);
+					const personName = formatProfileDisplayName(b.person.name);
+					const targetName = formatProfileDisplayName(b.targetFirm.name);
 					return (
 						<div key={`${b.person.id}|${b.anchorFirmId}|${b.targetFirm.id}`} className='p-tree-box__bridge-block'>
 							<div className='p-tree-box__row p-tree-box__row--own'>
@@ -2974,7 +3037,7 @@ function FirmOwnershipTree({
 										onClick={() => onJump(b.person.id)}
 										className={PROFILE_PEER_JUMP_LINK_CLASS}
 										title={`${roleBit || 'Governance bridge'} · ${kindBit} · GOVERNANCE_AND_LINEAGE`}>
-										{b.person.name}
+										{personName}
 										{ownershipBridgeCrdBit(b.person.crd)}
 									</button>
 									{roleBit ? <span className='p-tree-box__own-role'> · {roleBit}</span> : null}
@@ -2990,8 +3053,8 @@ function FirmOwnershipTree({
 										type='button'
 										onClick={() => onJump(b.targetFirm.id)}
 										className={PROFILE_PEER_JUMP_LINK_CLASS}
-										title={`${b.targetFirm.name} · ${b.roleAtTarget} · ${kindBit}`}>
-										{b.targetFirm.name}
+										title={`${targetName} · ${b.roleAtTarget} · ${kindBit}`}>
+										{targetName}
 										{ownershipBridgeCrdBit(b.targetFirm.crd)}
 									</button>
 									<span className='p-tree-box__own-role'>
@@ -6710,6 +6773,8 @@ export default function ProfilesClient({
 	// Sync, Enrich & Create states
 	const [syncing, setSyncing] = useState(false);
 	const [enriching, setEnriching] = useState(false);
+	/** Profile id/slug whose background Research & Fill / Timeline job we keep polling after navigate. */
+	const [autoResearchWatchKey, setAutoResearchWatchKey] = useState<string | null>(null);
 	const [lastEnrichReport, setLastEnrichReport] = useState<EnrichProfileReport | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -8377,34 +8442,56 @@ export default function ProfilesClient({
 		return () => clearTimeout(timer);
 	}, [selectedId, mainView, profileTab, loadTimeline, detail?.profile?.profileType]);
 
-	// Auto-refresh profile detail & timeline while background auto-research pipeline is running.
+	// Auto-refresh while background auto-research / Timeline build is queued or running.
+	// `autoResearchWatchKey` keeps polling even after navigating to another profile.
 	const autoResearchState = (detail?.profile?.metadata as { autoResearch?: { status?: string } } | undefined)?.autoResearch?.status;
 	useEffect(() => {
-		const pid = detail?.profile?.id;
-		const ptype = detail?.profile?.profileType;
-		if (!pid || autoResearchState !== 'running') return;
+		const openSt = String(autoResearchState || '').toLowerCase();
+		const openKey =
+			openSt === 'running' || openSt === 'queued' ?
+				detail?.profile?.slug || detail?.profile?.id || null
+			:	null;
+		const key = autoResearchWatchKey || openKey;
+		if (!key) return;
 		let cancelled = false;
 		let attempts = 0;
+		const selectedIdRef = { current: selectedId };
+		selectedIdRef.current = selectedId;
 		const timer = setInterval(async () => {
 			if (cancelled) return;
 			attempts += 1;
-			if (attempts > 30) {
+			// ~6 minutes at 4s — matches enrich maxDuration / Ollama Timeline build
+			if (attempts > 90) {
 				clearInterval(timer);
+				setAutoResearchWatchKey(null);
 				return;
 			}
 			try {
-				const res = await fetch(`/api/profiles/${encodeURIComponent(pid)}`, { cache: 'no-store' });
+				const res = await fetch(`/api/profiles/${encodeURIComponent(key)}`, { cache: 'no-store' });
 				const data = await res.json();
 				if (cancelled || !res.ok || !data?.ok) return;
-				const nextStatus = (data.profile?.metadata as { autoResearch?: { status?: string } } | undefined)?.autoResearch?.status;
-				if (nextStatus && nextStatus !== 'running') {
-					clearInterval(timer);
-					setDetail(data as ProfileDetail);
-					await loadTimeline(pid, {
-						includeLinkedEvents: ptype === 'historic_event' ? false : undefined,
-					});
-					await loadList({ resetOffset: true });
+				const nextStatus = String(
+					(data.profile?.metadata as { autoResearch?: { status?: string } } | undefined)?.autoResearch?.status || '',
+				).toLowerCase();
+				const prof = data.profile as ProfileDetail['profile'] | undefined;
+				const stillViewing =
+					Boolean(prof) &&
+					(selectedIdRef.current === prof?.id ||
+						selectedIdRef.current === prof?.slug ||
+						selectedIdRef.current === key);
+				if (nextStatus === 'running' || nextStatus === 'queued') {
+					if (stillViewing) setDetail(data as ProfileDetail);
+					return;
 				}
+				clearInterval(timer);
+				setAutoResearchWatchKey(null);
+				if (stillViewing && prof) {
+					setDetail(data as ProfileDetail);
+					await loadTimeline(prof.id || key, {
+						includeLinkedEvents: prof.profileType === 'historic_event' ? false : undefined,
+					});
+				}
+				await loadList({ resetOffset: true });
 			} catch {
 				/* ignore transient poll error */
 			}
@@ -8413,7 +8500,15 @@ export default function ProfilesClient({
 			cancelled = true;
 			clearInterval(timer);
 		};
-	}, [detail?.profile?.id, detail?.profile?.profileType, autoResearchState, loadTimeline, loadList]);
+	}, [
+		autoResearchWatchKey,
+		autoResearchState,
+		detail?.profile?.id,
+		detail?.profile?.slug,
+		selectedId,
+		loadTimeline,
+		loadList,
+	]);
 
 	// Resolve ## Related profiles / ## Linked ... / ## See also bullets into clickable in-app profile links.
 	useEffect(() => {
@@ -10086,14 +10181,19 @@ export default function ProfilesClient({
 
 	async function handleEnrichProfile() {
 		if (!selectedId) return;
+		const enrichKey = selectedId;
 		setEnriching(true);
+		setAutoResearchWatchKey(enrichKey);
 		setError(null);
 		setBanner(null);
 		setLastEnrichReport(null);
 		try {
-			const res = await fetch(`/api/profiles/${encodeURIComponent(selectedId)}/enrich`, {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(enrichKey)}/enrich`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
+				// Keep the POST alive across soft navigations; Timeline/auto-research now
+				// continues in Next `after()` even if this connection drops.
+				keepalive: true,
 				body: JSON.stringify({
 					includeWikipedia: true,
 					includeBrokercheck: true,
@@ -10107,10 +10207,20 @@ export default function ProfilesClient({
 			if (!res.ok || !data?.ok) throw new Error(data?.error || 'Research enrichment failed');
 			const report = data.report as EnrichProfileReport;
 			setLastEnrichReport(report);
-			if (data.detail) setDetail(data.detail as ProfileDetail);
+			const detailOut = data.detail as ProfileDetail | undefined;
+			const watchSlug = detailOut?.profile?.slug || enrichKey;
+			const watchId = detailOut?.profile?.id || enrichKey;
+			setAutoResearchWatchKey(watchSlug || watchId);
+			const stillOnTarget =
+				selectedId === enrichKey ||
+				selectedId === watchSlug ||
+				selectedId === watchId ||
+				detail?.profile?.id === enrichKey ||
+				detail?.profile?.slug === enrichKey;
+			if (detailOut && stillOnTarget) setDetail(detailOut);
 			await loadList({ resetOffset: true });
-			const legalKey = (data.detail as ProfileDetail | undefined)?.profile?.slug || selectedId;
-			if (legalKey && (data.detail as ProfileDetail | undefined)?.profile?.profileType !== 'historic_event') {
+			const legalKey = detailOut?.profile?.slug || enrichKey;
+			if (legalKey && detailOut?.profile?.profileType !== 'historic_event') {
 				void fetch(`/api/profiles/${encodeURIComponent(legalKey)}/legal-docs`, { cache: 'no-store' })
 					.then((r) => (r.ok ? r.json() : null))
 					.then((legalData) => {
@@ -10118,29 +10228,37 @@ export default function ProfilesClient({
 					})
 					.catch(() => undefined);
 			}
-			if (profileTab === 'timeline') await loadTimeline(selectedId);
+			if (stillOnTarget && profileTab === 'timeline') await loadTimeline(enrichKey);
+			const autoQueued = Boolean(
+				data?.autoResearch?.scheduled ||
+					['queued', 'running'].includes(
+						String(detailOut?.profile?.metadata?.autoResearch?.status || '').toLowerCase(),
+					),
+			);
 			const summaryMsg =
 				report.validatedSources > 0 ?
 					`Validated enrichment from ${report.validatedSources} source(s) (${report.fieldsUpdated.join(', ') || 'refreshed'}).`
 				:	'No validated new fields merged.';
+			const bgMsg = autoQueued ? ' Timeline & deep research continue in the background — safe to navigate.' : '';
 			const noteMsg = report.heldNameOnlyNotes > 0 ? ` ${report.heldNameOnlyNotes} name-only match(es) held as review notes (NOT merged).` : '';
-			setBanner(`${summaryMsg}${noteMsg}`);
-			const profileName = (data.detail as ProfileDetail | undefined)?.profile?.name || detail?.profile?.name || 'Profile';
-			const rawSlug = String((data.detail as ProfileDetail | undefined)?.profile?.slug || selectedId);
+			setBanner(`${summaryMsg}${bgMsg}${noteMsg}`);
+			const profileName = detailOut?.profile?.name || detail?.profile?.name || 'Profile';
+			const rawSlug = String(detailOut?.profile?.slug || enrichKey);
 			const profilePath = `/profiles/${rawSlug.replace(/^([^:]+):/, '$1/')}`;
 			void notifyJobComplete({
-				title: 'Enrichment complete',
-				body: `${profileName}: ${summaryMsg}`,
+				title: autoQueued ? 'Enrichment started' : 'Enrichment complete',
+				body: `${profileName}: ${summaryMsg}${bgMsg}`,
 				url: profilePath,
-				tag: `enrich-${selectedId}`,
+				tag: `enrich-${enrichKey}`,
 			});
 		} catch (e: unknown) {
+			setAutoResearchWatchKey(null);
 			setError(e instanceof Error ? e.message : String(e));
 			void notifyJobComplete({
 				title: 'Enrichment failed',
 				body: e instanceof Error ? e.message : String(e),
 				url: typeof window !== 'undefined' ? window.location.pathname : '/profiles',
-				tag: `enrich-fail-${selectedId}`,
+				tag: `enrich-fail-${enrichKey}`,
 			});
 		} finally {
 			setEnriching(false);
@@ -11300,7 +11418,11 @@ export default function ProfilesClient({
 											(() => {
 												const pinnedCrd = resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers);
 												const altNames = detail.aliases
-													.filter((a) => a.aliasKind === 'other_name' || a.aliasKind === 'former_name' || a.aliasKind === 'name')
+													.filter(
+														(a) =>
+															(a.aliasKind === 'other_name' || a.aliasKind === 'former_name' || a.aliasKind === 'name') &&
+															!isInternalProfileSlugAlias(a.alias),
+													)
 													.map((a) =>
 														a.alias
 															.replace(/[\[\]]+/g, '')
@@ -11926,10 +12048,12 @@ export default function ProfilesClient({
 													};
 													const altNames: string[] = [];
 													for (const a of detail.aliases) {
+														if (isInternalProfileSlugAlias(a.alias) || a.aliasKind === 'slug') continue;
 														if (a.aliasKind === 'other_name') pushUnique(a.alias, altNames);
 													}
 													if (altNames.length === 0) {
 														for (const a of detail.aliases) {
+															if (isInternalProfileSlugAlias(a.alias) || a.aliasKind === 'slug') continue;
 															if (a.aliasKind !== 'former_name' && a.aliasKind !== 'name') {
 																continue;
 															}
@@ -11964,7 +12088,10 @@ export default function ProfilesClient({
 																		tag.kind === 'fact' ?
 																			<span key={`${tag.label}-${idx}`} className={tag.className}>
 																				<span className='p-detail-head__crd-label'>{tag.label}</span>
-																				<span>{tag.value}</span>
+																				<span className='p-detail-head__crd-sep' aria-hidden>
+																					{' · '}
+																				</span>
+																				<span className='p-detail-head__crd-value'>{tag.value}</span>
 																			</span>
 																		:	<span key={`${tag.kind}-${tag.label}-${idx}`} className={tag.className} title={'title' in tag ? tag.title : undefined}>
 																				{tag.label}
@@ -12677,6 +12804,26 @@ export default function ProfilesClient({
 															out.push(idItem);
 														}
 														out.push(...nonTickers);
+														// Promote de-sos: / ny-dos: source_id rows into Identifiers (hydrate IDs otherwise invisible).
+														const seenSos = new Set(
+															out
+																.filter((idItem) => /_sos_file$|_dos_file$/i.test(String(idItem.scheme || '')))
+																.map((idItem) => `${String(idItem.scheme).toLowerCase()}:${String(idItem.value).trim()}`),
+														);
+														for (const idItem of detail.identifiers) {
+															if (String(idItem.scheme || '').toLowerCase() !== 'source_id') continue;
+															if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) continue;
+															const promoted = stateSosDisplayFromSourceId(idItem.value);
+															if (!promoted) continue;
+															const key = `${promoted.scheme}:${promoted.value}`;
+															if (seenSos.has(key)) continue;
+															seenSos.add(key);
+															out.push({
+																...idItem,
+																scheme: promoted.scheme as typeof idItem.scheme,
+																value: promoted.value,
+															});
+														}
 														return out;
 													})();
 													const hasMetaOnlyCrd = Boolean(
@@ -12764,7 +12911,12 @@ export default function ProfilesClient({
 																<div className='p-section-card'>
 																	<h3 className='p-section-card__title'>
 																		Aliases / other names (
-																		{profileEditing ? aliasRowsDraft.filter((r) => !r.deleted).length : detail.aliases.filter((a) => a.aliasKind !== 'slug').length})
+																		{profileEditing ?
+																			aliasRowsDraft.filter((r) => !r.deleted).length
+																		:	detail.aliases.filter(
+																				(a) => a.aliasKind !== 'slug' && !isInternalProfileSlugAlias(a.alias),
+																			).length}
+																		)
 																	</h3>
 																	<ul className='p-section-card__list'>
 																		{profileEditing ?
@@ -12812,10 +12964,12 @@ export default function ProfilesClient({
 																						</li>
 																					))
 
-																		: detail.aliases.filter((a) => a.aliasKind !== 'slug').length === 0 ?
+																		: detail.aliases.filter(
+																				(a) => a.aliasKind !== 'slug' && !isInternalProfileSlugAlias(a.alias),
+																			).length === 0 ?
 																			<li className='p-section-card__empty'>No other names yet.</li>
 																		:	detail.aliases
-																				.filter((a) => a.aliasKind !== 'slug')
+																				.filter((a) => a.aliasKind !== 'slug' && !isInternalProfileSlugAlias(a.alias))
 																				.slice(0, 32)
 																				.map((a) => {
 																					const kindLabel =

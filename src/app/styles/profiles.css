@@ -3058,6 +3058,15 @@
 	letter-spacing: 0.04em;
 	opacity: 0.7;
 	font-size: var(--text-sm);
+	margin-right: 0.15rem;
+}
+
+.p-detail-head__crd-sep {
+	opacity: 0.55;
+}
+
+.p-detail-head__crd-value {
+	font-weight: 500;
 }
 
 .p-detail-head__title {

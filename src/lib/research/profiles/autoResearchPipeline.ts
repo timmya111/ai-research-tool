@@ -66,6 +66,7 @@ import {
 	upsertTimelineEntry,
 } from '@/lib/research/profiles/store';
 import {
+	appendOverviewTimelineBullet,
 	ensureSummaryTimelineNewestFirst,
 	syncSummaryTimelineToEntries,
 } from '@/lib/research/profiles/syncSummaryTimeline';
@@ -3459,6 +3460,7 @@ export async function runAutoProfileResearchPipeline(
 		const firmNeedsTimelineSection =
 			isFirmOrNonprofit && !hasNarrativeTimelineHeading && extracted.milestones.length >= 1;
 		const needsSummaryUpgrade =
+			!hasNarrativeTimelineHeading &&
 			(extracted.milestones.length >= (localDeeds.length > 0 ? 1 : 2) ||
 				firmNeedsTimelineSection ||
 				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400))) &&
@@ -3468,7 +3470,29 @@ export async function runAutoProfileResearchPipeline(
 				!summaryAlreadyHasTimelinedView(currentSum) ||
 				firmBoilerSummary);
 
-		if (needsSummaryUpgrade && latestBeforeUpgrade) {
+		// Append-only policy: once ## Timeline exists, never rewrite existing bullets —
+		// only append newly extracted milestones (fact-check/curated edits remain separate).
+		if (hasNarrativeTimelineHeading && latestBeforeUpgrade && extracted.milestones.length > 0) {
+			let nextSum = currentSum;
+			let appended = 0;
+			for (const m of extracted.milestones) {
+				const dateLabel = String(m.date || '').trim();
+				const claim = String(m.title || m.summary || '').replace(/\s+/g, ' ').trim();
+				if (!dateLabel || !claim) continue;
+				const r = appendOverviewTimelineBullet(nextSum, { dateLabel, claim: claim.slice(0, 400) });
+				if (r.changed) {
+					nextSum = r.summary;
+					appended += 1;
+				}
+			}
+			if (appended > 0) {
+				updateProfileFields(profileId, { summary: nextSum }, undefined, {
+					sourceCorpus: PIPELINE_CORPUS,
+				});
+				syncSummaryTimelineToEntries(profileId, { mirrorToRelated: false });
+				status.stages.summaryUpgraded = true;
+			}
+		} else if (needsSummaryUpgrade && latestBeforeUpgrade) {
 			// Preserve existing ## Land Deeds block (or build one from localDeeds) so deed tables & clickable links stay intact
 			const existingLandDeedsMatch = currentSum.match(/(##\s+Land Deeds\b[\s\S]*?)(?=\n##\s+|$)/i);
 			let preservedLandDeeds = existingLandDeedsMatch ? existingLandDeedsMatch[1]!.trim() : '';

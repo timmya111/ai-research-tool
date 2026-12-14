@@ -4,7 +4,7 @@
  * medium-confidence matches go to timeline_milestone_candidates for triage.
  */
 import { getProfilesDb } from '@/lib/research/profiles/db';
-import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
+import { normalizeIsoDate, normalizeText, sha256Key } from '@/lib/research/profiles/normalize';
 import {
 	appendOverviewTimelineBullet,
 	parseTimelineDateLabel,
@@ -12,6 +12,7 @@ import {
 } from '@/lib/research/profiles/syncSummaryTimeline';
 import {
 	getProfile,
+	getProfileDetail,
 	updateProfileFields,
 	upsertProfileLink,
 	upsertTimelineEntry,
@@ -612,8 +613,8 @@ export function appendMilestoneToProfile(
 		linkId = upsertProfileLink({
 			fromProfileId: profile.id,
 			toProfileId: evidence.historicEventProfileId,
-			relationType: 'business_tie',
-			roleLabel: 'Related news / historic event',
+			relationType: 'mentioned_in',
+			roleLabel: 'Named in article / historic event',
 			startDate: resolved.eventDate,
 			status: 'observed',
 			confidence: 0.85,
@@ -1037,4 +1038,190 @@ export function loadNotableProfilesForMatching(limit = 2500): NotableProfileRef[
 		});
 	}
 	return out;
+}
+
+/**
+ * When a historic_event / news card is created: match mentioned entities in the
+ * article text, link them (`mentioned_in`), and append a dated milestone onto
+ * each matched profile Timeline (append-only Overview bullet + timeline_entries).
+ */
+export function fanOutHistoricEventToRelatedProfiles(eventProfileId: string): {
+	ok: boolean;
+	links: number;
+	appended: number;
+	proposed: number;
+	skipped?: string;
+} {
+	const detail = getProfileDetail(eventProfileId);
+	if (!detail?.profile) return { ok: false, links: 0, appended: 0, proposed: 0, skipped: 'not_found' };
+	const p = detail.profile;
+	if (p.profileType !== 'historic_event') {
+		return { ok: false, links: 0, appended: 0, proposed: 0, skipped: 'not_historic_event' };
+	}
+
+	const articleBody = `${p.name}\n${(p.summary || '').split(/\n##\s+(?:Local Wikipedia cross-check|Source articles)\b/i)[0] || ''}`;
+	const meta = (p.metadata || {}) as { sourceUrl?: string; corpora?: string[] };
+	const sourceUrl =
+		detail.identifiers.find((i) => i.scheme === 'url')?.value ||
+		(typeof meta.sourceUrl === 'string' ? meta.sourceUrl : null);
+
+	let appended = 0;
+	let proposed = 0;
+	let links = 0;
+
+	const evidence: MilestoneEvidence = {
+		title: p.name.slice(0, 400),
+		summary: articleBody.replace(/\s+/g, ' ').trim().slice(0, 2000),
+		eventDate: p.startDate,
+		dateLabel: p.startDate,
+		sourceCorpus:
+			(Array.isArray(meta.corpora) && meta.corpora[0] ? String(meta.corpora[0]) : null) ||
+			'historic-event-fanout',
+		sourceUrl,
+		evidenceText: articleBody.slice(0, 8000),
+		historicEventProfileId: p.id,
+	};
+
+	const notable = loadNotableProfilesForMatching(2500);
+	const matches = resolveCandidateProfiles(
+		[evidence.title, evidence.summary || '', evidence.evidenceText || ''].join('\n'),
+		notable,
+	);
+	for (const m of matches.slice(0, 12)) {
+		const d = ingestMatchedMilestone(evidence, m);
+		if (d.action === 'appended') appended += 1;
+		else if (d.action === 'proposed') proposed += 1;
+	}
+
+	if (articleBody.trim().length >= 30) {
+		const GENERIC_SKIP = new Set([
+			'united states',
+			'united kingdom',
+			'european union',
+			'new york',
+			'los angeles',
+			'white house',
+			'supreme court',
+			'government',
+			'company',
+			'companies',
+			'president',
+		]);
+		const candNorms = new Set<string>();
+		const phraseRe =
+			/\b[A-Z][A-Za-z0-9&.'’-]*(?:\s+(?:of|for|the|and|&|in|on|de|la|del|van|von|[A-Z][A-Za-z0-9&.'’-]*)){0,6}\b/g;
+		let pm: RegExpExecArray | null;
+		while ((pm = phraseRe.exec(articleBody)) !== null) {
+			const rawPhrase = pm[0].trim();
+			const words = rawPhrase.split(/\s+/).filter(Boolean);
+			const maxLen = Math.min(words.length, 6);
+			for (let start = 0; start < words.length; start += 1) {
+				if (!/^[A-Z]/.test(words[start]!)) continue;
+				for (let len = 1; len <= maxLen - start; len += 1) {
+					const slice = words
+						.slice(start, start + len)
+						.join(' ')
+						.replace(/[.,;:!?]+$/, '')
+						.trim();
+					if (len === 1 && slice.length < 6) continue;
+					if (slice.length < 5) continue;
+					const norm = normalizeText(slice);
+					if (!norm || norm.length < 5 || GENERIC_SKIP.has(norm)) continue;
+					candNorms.add(norm);
+				}
+			}
+		}
+		if (candNorms.size > 0) {
+			const db = getProfilesDb();
+			const normArr = [...candNorms].slice(0, 260);
+			const placeholders = normArr.map(() => '?').join(',');
+			const matched = new Map<
+				string,
+				{ id: string; name: string; profileType: string; matchedTerm: string }
+			>();
+			const byName = db
+				.prepare(
+					`SELECT id, name, profile_type, normalized_name
+           FROM profiles
+           WHERE id != ? AND status IN ('active','pinned')
+             AND profile_type IN ('firm','government','nonprofit','education','medical_hospital','person')
+             AND normalized_name IN (${placeholders})
+           LIMIT 40`,
+				)
+				.all(p.id, ...normArr) as Array<{
+				id: string;
+				name: string;
+				profile_type: string;
+				normalized_name: string;
+			}>;
+			for (const r of byName) {
+				if (!matched.has(r.id)) {
+					matched.set(r.id, {
+						id: r.id,
+						name: r.name,
+						profileType: r.profile_type,
+						matchedTerm: r.name,
+					});
+				}
+			}
+			const byAlias = db
+				.prepare(
+					`SELECT p.id, p.name, p.profile_type, pa.alias
+           FROM profile_aliases pa
+           JOIN profiles p ON p.id = pa.profile_id
+           WHERE p.id != ? AND p.status IN ('active','pinned')
+             AND p.profile_type IN ('firm','government','nonprofit','education','medical_hospital','person')
+             AND pa.alias_kind IN ('name','other_name','former_name','legal_name')
+             AND pa.normalized_alias IN (${placeholders})
+           LIMIT 40`,
+				)
+				.all(p.id, ...normArr) as Array<{ id: string; name: string; profile_type: string; alias: string }>;
+			for (const r of byAlias) {
+				if (!matched.has(r.id)) {
+					matched.set(r.id, {
+						id: r.id,
+						name: r.name,
+						profileType: r.profile_type,
+						matchedTerm: r.alias,
+					});
+				}
+			}
+
+			for (const hit of matched.values()) {
+				const esc = hit.matchedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+				const wb = new RegExp(`(?:^|[^A-Za-z0-9])${esc}(?:[^A-Za-z0-9]|$)`);
+				if (!wb.test(articleBody)) continue;
+				upsertProfileLink({
+					fromProfileId: hit.id,
+					toProfileId: p.id,
+					relationType: 'mentioned_in',
+					roleLabel: `Named in article (${hit.profileType.replace(/_/g, ' ')})`,
+					startDate: p.startDate,
+					status: 'observed',
+					confidence: 0.9,
+					angle: 'corporate',
+					sourceCorpus: 'historic-event-fanout',
+					evidenceNote: `Matched "${hit.matchedTerm}" in ${p.name}`,
+					dedupeHint: `event-fanout|${p.id}`,
+				});
+				links += 1;
+				const result = appendMilestoneToProfile(
+					hit.id,
+					{
+						title: p.name.slice(0, 180),
+						summary: articleBody.replace(/\s+/g, ' ').trim().slice(0, 420),
+						eventDate: p.startDate,
+						dateLabel: p.startDate,
+						sourceCorpus: 'historic-event-fanout',
+						sourceUrl,
+						historicEventProfileId: p.id,
+					},
+					{ matchSignals: [`name:${hit.matchedTerm}`], linkHistoricEvent: true },
+				);
+				if (result.ok && !result.skipped) appended += 1;
+			}
+		}
+	}
+
+	return { ok: true, links, appended, proposed };
 }

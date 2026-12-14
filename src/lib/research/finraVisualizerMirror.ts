@@ -1162,6 +1162,16 @@ export function ingestFirmDetailPayloadIntoDb(
 	const approvedRaw =
 		typeof firmAddr.finraLastApprovalDate === 'string' ? firmAddr.finraLastApprovalDate : null;
 	const approvedDate = approvedRaw ? normalizeIsoDate(approvedRaw.slice(0, 10)).date : null;
+	const formedDateRaw = typeof bi.formedDate === 'string' ? bi.formedDate : null;
+	const formedDate = formedDateRaw ? normalizeIsoDate(String(formedDateRaw).slice(0, 10)).date : null;
+	const statusDateRaw = typeof bi.firmStatusDate === 'string' ? bi.firmStatusDate : null;
+	const statusDate = statusDateRaw ? normalizeIsoDate(String(statusDateRaw).slice(0, 10)).date : null;
+	const firmStatusCompact = String(bi.firmStatus || '')
+		.replace(/[^a-z0-9]+/gi, '')
+		.toLowerCase();
+	const statusLooksEnded = /(terminated|barred|expelled|revoked|cancelled|canceled|withdrawn|defunct|dissolved|closed)/.test(
+		firmStatusCompact,
+	);
 
 	const officeAddr = formatAddressObj(firmAddr.officeAddress) || formatAddressObj(iaAddr.officeAddress);
 	const mailingAddr = formatAddressObj(firmAddr.mailingAddress);
@@ -1225,8 +1235,10 @@ export function ingestFirmDetailPayloadIntoDb(
 
 		addIdentifier({ profileId, scheme: 'finra_crd', value: clean, sourceCorpus: CORPUS }, tx);
 
-		const curRow = tx.prepare('SELECT metadata_json, summary, start_date FROM profiles WHERE id = ?').get(profileId) as
-			| { metadata_json?: string; summary?: string; start_date?: string | null }
+		const curRow = tx
+			.prepare('SELECT metadata_json, summary, start_date, end_date FROM profiles WHERE id = ?')
+			.get(profileId) as
+			| { metadata_json?: string; summary?: string; start_date?: string | null; end_date?: string | null }
 			| undefined;
 		let prevMeta: Record<string, unknown> = {};
 		try {
@@ -1236,6 +1248,8 @@ export function ingestFirmDetailPayloadIntoDb(
 		}
 		const prevCorpora = Array.isArray(prevMeta.corpora) ? prevMeta.corpora.map(String) : [];
 		const nextCorpora = prevCorpora.includes(CORPUS) ? prevCorpora : [...prevCorpora, CORPUS];
+		const nextStartDate = curRow?.start_date || approvedDate || formedDate || null;
+		const nextEndDate = curRow?.end_date || (statusLooksEnded && statusDate ? statusDate : null);
 
 		const stateListFromRegs = Array.isArray(regs.stateList)
 			? (regs.stateList as Array<Record<string, unknown>>).map((s) => String(s.state || '')).filter(Boolean)
@@ -1271,7 +1285,8 @@ export function ingestFirmDetailPayloadIntoDb(
 			profileId,
 			{
 				summary: firmSummaryText,
-				startDate: curRow?.start_date || approvedDate || undefined,
+				...(nextStartDate ? { startDate: nextStartDate } : {}),
+				...(nextEndDate ? { endDate: nextEndDate } : {}),
 				metadata: {
 					...prevMeta,
 					corpora: nextCorpora,
@@ -1286,8 +1301,10 @@ export function ingestFirmDetailPayloadIntoDb(
 					finraFormedState: bi.formedState || undefined,
 					finraFirmSize: bi.firmSize || undefined,
 					finraFirmStatus: bi.firmStatus || undefined,
+					finraFirmStatusDate: statusDate || prevMeta.finraFirmStatusDate || undefined,
+					finraFormedDate: formedDate || prevMeta.finraFormedDate || undefined,
 					finraDistrict: bi.districtName || undefined,
-					finraApprovedDate: approvedDate || undefined,
+					finraApprovedDate: approvedDate || prevMeta.finraApprovedDate || undefined,
 					finraPhone: firmAddr.businessPhoneNumber || undefined,
 					finraDisclosureCount: disclosures.length || undefined,
 					finraRegisteredStates: stateList.length ? stateList : undefined,

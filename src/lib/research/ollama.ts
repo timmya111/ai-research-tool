@@ -364,6 +364,27 @@ export async function warmCoreOllamaStack(options?: {
 	return { ok: results.every((r) => r.ok), results };
 }
 
+/** Unload one resident model (`keep_alive: 0`). */
+export async function unloadOllamaModel(
+	model: string,
+	options?: { baseUrl?: string; embed?: boolean; timeoutMs?: number },
+): Promise<OllamaPreloadResult> {
+	const name = String(model || '').trim();
+	if (!name) {
+		return { ok: false, model: '', error: 'model required' };
+	}
+	const embed =
+		options?.embed === true ||
+		/^nomic-embed/i.test(name) ||
+		/embed/i.test(name.split(':')[0] || '');
+	return preloadOllamaModel(name, {
+		baseUrl: options?.baseUrl,
+		keepAlive: 0,
+		embed,
+		timeoutMs: options?.timeoutMs ?? 60_000,
+	});
+}
+
 /** Unload every resident model (`keep_alive: 0`). */
 export async function flushOllamaVram(options?: {
 	baseUrl?: string;

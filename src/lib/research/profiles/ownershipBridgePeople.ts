@@ -59,6 +59,26 @@ function classifyBridgeRole(roleLabel: string | null | undefined): string {
 	const r = String(roleLabel || '').trim();
 	if (!r) return 'GOVERNANCE';
 	const u = r.toUpperCase();
+	// Preserve curated f/k/a annotations (e.g. EXECUTIVE_CHAIR (f/k/a CEO) · Apr 2026…)
+	const fkA = r.match(
+		/\b(EXECUTIVE[_\s-]?CHAIR(?:MAN)?|CEO|CHAIRMAN|FOUNDER|DIRECTOR|PRESIDENT)\b\s*\(\s*f\/k\/a\s+[^)]+\)/i,
+	);
+	if (fkA) {
+		return fkA[0]
+			.replace(/EXECUTIVE[_\s-]?CHAIR(?:MAN)?/i, 'EXECUTIVE_CHAIR')
+			.replace(/\s+/g, ' ')
+			.trim();
+	}
+	// Preserve short compound governance labels (e.g. CEO / DIRECTOR)
+	const compound = r.split('·')[0]?.trim() || '';
+	if (/^[A-Z][A-Z_\s\-/]{1,40}$/i.test(compound) && /\s\/\s/.test(compound)) {
+		return compound
+			.replace(/EXECUTIVE[_\s-]?CHAIR(?:MAN)?/gi, 'EXECUTIVE_CHAIR')
+			.replace(/CHIEF EXECUTIVE OFFICER/gi, 'CEO')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.toUpperCase();
+	}
 	if (/\bFOUNDER(?:_OF)?\b|\bCO-FOUNDER\b|\bFOUNDING\b/.test(u)) return 'FOUNDER';
 	if (/\bSPONSOR(?:_OF)?\b/.test(u)) return 'SPONSOR';
 	if (/\bMANAGING[_\s-]?MEMBER(?:_OF)?\b/.test(u)) return 'MANAGING_MEMBER';
@@ -140,6 +160,32 @@ function endpoint(row: {
 	};
 }
 
+/** Inactive / terminated / consolidated BD or OpCo — bridge tag uses legacy lineage. */
+function isLegacyTerminatedFirm(db: DatabaseSync, firmId: string): boolean {
+	const row = db
+		.prepare(`SELECT status, metadata_json FROM profiles WHERE id = ?`)
+		.get(firmId) as { status: string | null; metadata_json: string | null } | undefined;
+	if (!row) return false;
+	if (String(row.status || '').toLowerCase() === 'inactive') return true;
+	let meta: Record<string, unknown> = {};
+	try {
+		meta = row.metadata_json ? (JSON.parse(String(row.metadata_json)) as Record<string, unknown>) : {};
+	} catch {
+		meta = {};
+	}
+	const ops = String(meta.operationalStatus || meta.operational_status || '')
+		.trim()
+		.toUpperCase();
+	if (/INACTIVE|TERMINATED|MERGED|ABSORBED|DEREGISTERED|WITHDRAWN|CONSOLIDATED/.test(ops)) {
+		return true;
+	}
+	const bc = String(meta.finraBcScope || '')
+		.trim()
+		.toUpperCase();
+	if (bc === 'INACTIVE') return true;
+	return false;
+}
+
 type FirmEdge = {
 	firmId: string;
 	firmSlug: string;
@@ -151,31 +197,133 @@ type FirmEdge = {
 	relationType: string;
 };
 
-function resolveOpts(opts?: OwnershipBridgePersonOpts): Required<
-	Pick<OwnershipBridgePersonOpts, 'minFirmDegree' | 'maxFirmDegree' | 'limit' | 'ownershipNearHops'>
-> {
+function resolveOpts(opts?: OwnershipBridgePersonOpts): {
+	minFirmDegree: number;
+	maxFirmDegree: number;
+	limit: number;
+	ownershipNearHops: number;
+	focusSubtreeIds: Set<string> | null;
+	ownershipDepthByFirmId: Map<string, number>;
+	ownershipRootId: string | null;
+} {
+	const focusSubtreeIds =
+		opts?.focusSubtreeIds == null ? null
+		: opts.focusSubtreeIds instanceof Set ? opts.focusSubtreeIds
+		: new Set(opts.focusSubtreeIds);
+	const ownershipDepthByFirmId =
+		opts?.ownershipDepthByFirmId instanceof Map ? opts.ownershipDepthByFirmId
+		: opts?.ownershipDepthByFirmId ?
+			new Map(Object.entries(opts.ownershipDepthByFirmId).map(([k, v]) => [k, Number(v)]))
+		:	new Map<string, number>();
 	return {
 		minFirmDegree: Math.max(2, Number(opts?.minFirmDegree ?? MIN_FIRM_DEGREE) || MIN_FIRM_DEGREE),
 		maxFirmDegree: Math.max(2, Number(opts?.maxFirmDegree ?? MAX_FIRM_DEGREE) || MAX_FIRM_DEGREE),
 		limit: Math.max(1, Math.min(40, Number(opts?.limit ?? 12) || 12)),
 		ownershipNearHops: Math.max(1, Math.min(4, Number(opts?.ownershipNearHops ?? OWNERSHIP_NEAR_HOPS) || OWNERSHIP_NEAR_HOPS)),
+		focusSubtreeIds,
+		ownershipDepthByFirmId,
+		ownershipRootId: opts?.ownershipRootId ? String(opts.ownershipRootId) : null,
 	};
 }
 
+/**
+ * Prefer deeper OpCo anchors over ultimate-parent governance for the same legacy target.
+ * Focus match is only a light tie-breaker so a BRC root view still anchors Bryant under
+ * B. Riley Securities, Inc. rather than emitting a duplicate root PERSON BRIDGE leaf.
+ */
+function bridgeAnchorScore(
+	b: OwnershipBridgePerson,
+	focusId: string,
+	depthByFirmId: Map<string, number>,
+	rootId: string | null,
+): number {
+	let score = 0;
+	const depth = depthByFirmId.get(b.anchorFirmId);
+	if (depth != null && Number.isFinite(depth)) score += depth * 20;
+	if (rootId && b.anchorFirmId === rootId) score -= 80;
+	if (b.targetIsLegacy || b.bridgeKind === 'sequential_lineage') score += 10;
+	if (b.anchorFirmId === focusId) score += 5;
+	score -= b.firmDegree;
+	return score;
+}
+
+type OwnershipTreeNode = { id: string; children?: OwnershipTreeNode[] };
+
 /** Collect firm IDs in the Ownership / Group tree (root + descendants). */
 export function collectOwnershipGroupFirmIds(group: {
-	root: { id: string; children?: Array<{ id: string; children?: unknown[] }> };
-	subsidiaries: Array<{ id: string; children?: unknown[] }>;
+	root: OwnershipTreeNode;
+	subsidiaries: OwnershipTreeNode[];
 }): Set<string> {
 	const out = new Set<string>();
-	const walk = (n: { id: string; children?: unknown[] } | null | undefined) => {
+	const walk = (n: OwnershipTreeNode | null | undefined) => {
 		if (!n?.id) return;
 		out.add(n.id);
-		for (const c of (n.children || []) as Array<{ id: string; children?: unknown[] }>) walk(c);
+		for (const c of n.children || []) walk(c);
 	};
 	walk(group.root);
 	for (const s of group.subsidiaries || []) walk(s);
 	return out;
+}
+
+/**
+ * Focus firm + its descendants in the Ownership / Group tree.
+ * On a subsidiary HoldCo card, PERSON BRIDGE leaves should attach only inside this branch
+ * (not duplicate top-level governance leaves under the ultimate parent for the same legacy target).
+ */
+export function collectFocusSubtreeFirmIds(
+	group: {
+		root: OwnershipTreeNode;
+		subsidiaries: OwnershipTreeNode[];
+		currentProfileId?: string;
+	},
+	focusId?: string,
+): Set<string> {
+	const focus = String(focusId || group.currentProfileId || '').trim();
+	const all = collectOwnershipGroupFirmIds(group);
+	if (!focus || !all.has(focus) || focus === group.root.id) return all;
+
+	const find = (n: OwnershipTreeNode | null | undefined): OwnershipTreeNode | null => {
+		if (!n?.id) return null;
+		if (n.id === focus) return n;
+		for (const c of n.children || []) {
+			const hit = find(c);
+			if (hit) return hit;
+		}
+		return null;
+	};
+
+	let node: OwnershipTreeNode | null = find(group.root);
+	if (!node) {
+		for (const s of group.subsidiaries || []) {
+			node = find(s);
+			if (node) break;
+		}
+	}
+	if (!node) return all;
+
+	const out = new Set<string>();
+	const walk = (n: OwnershipTreeNode) => {
+		out.add(n.id);
+		for (const c of n.children || []) walk(c);
+	};
+	walk(node);
+	return out;
+}
+
+/** Depth from ownership root (0 = root). Missing firms → -1. */
+export function buildOwnershipDepthMap(group: {
+	root: OwnershipTreeNode;
+	subsidiaries: OwnershipTreeNode[];
+}): Map<string, number> {
+	const depth = new Map<string, number>();
+	const walk = (n: OwnershipTreeNode | null | undefined, d: number) => {
+		if (!n?.id) return;
+		if (!depth.has(n.id) || (depth.get(n.id) as number) < d) depth.set(n.id, d);
+		for (const c of n.children || []) walk(c, d + 1);
+	};
+	walk(group.root, 0);
+	for (const s of group.subsidiaries || []) walk(s, 1);
+	return depth;
 }
 
 function loadHighSignalFirmEdges(db: DatabaseSync, personId: string): FirmEdge[] {
@@ -348,12 +496,21 @@ export function listOwnershipBridgePeopleForFirm(
 	const focusId = String(firmId || '').trim();
 	if (!focusId) return [];
 	const db = dbOverride ?? getProfilesDb();
-	const { minFirmDegree, maxFirmDegree, limit, ownershipNearHops } = resolveOpts(opts);
+	const {
+		minFirmDegree,
+		maxFirmDegree,
+		limit,
+		ownershipNearHops,
+		focusSubtreeIds,
+		ownershipDepthByFirmId,
+		ownershipRootId,
+	} = resolveOpts(opts);
 	const groupIds = ownershipFirmIds instanceof Set ? ownershipFirmIds : new Set(ownershipFirmIds);
 	if (!groupIds.size) groupIds.add(focusId);
 	// Current corporate spine only — ended owned_by kids still appear in the UI tree but are
 	// not "already connected" for articulation (e.g. HGM ⇢ Holdings lineage via Chadha).
 	const openComponentIds = collectOpenOwnershipComponent(db, focusId);
+	const subtreeIds = focusSubtreeIds && focusSubtreeIds.size ? focusSubtreeIds : groupIds;
 
 	// Candidate people: high-signal edge into any firm in the ownership group
 	const ph = [...groupIds].map(() => '?').join(',');
@@ -448,6 +605,7 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 				}
 
 				seenPair.add(pairKey);
+				const targetLegacy = isLegacyTerminatedFirm(db, target.firmId);
 				out.push({
 					person: endpoint(personRow),
 					anchorFirmId: anchor.firmId,
@@ -462,6 +620,7 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 					roleAtTarget: classifyBridgeRole(target.roleLabel),
 					roleLabelAtTarget: target.roleLabel,
 					bridgeKind: concurrent ? 'concurrent_interlock' : 'sequential_lineage',
+					targetIsLegacy: targetLegacy,
 					firmDegree: edges.length,
 					edgeTier: 'GOVERNANCE_AND_LINEAGE',
 				});
@@ -469,8 +628,12 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 		}
 	}
 
-	// Prefer focus-anchored, then targets outside the open component, then lower degree
+	// Prefer deeper OpCo / focus anchors over ultimate-parent for the same legacy target,
+	// then focus-anchored, then targets outside the open component, then lower degree.
 	out.sort((a, b) => {
+		const as = bridgeAnchorScore(a, focusId, ownershipDepthByFirmId, ownershipRootId);
+		const bs = bridgeAnchorScore(b, focusId, ownershipDepthByFirmId, ownershipRootId);
+		if (as !== bs) return bs - as;
 		const af = a.anchorFirmId === focusId ? 0 : 1;
 		const bf = b.anchorFirmId === focusId ? 0 : 1;
 		if (af !== bf) return af - bf;
@@ -481,15 +644,23 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 		return a.person.name.localeCompare(b.person.name);
 	});
 
-	// One bridge row per person+anchor (best target)
-	const deduped: OwnershipBridgePerson[] = [];
-	const seenPersonAnchor = new Set<string>();
+	// One bridge row per person+target (best anchor) — suppresses duplicate PERSON BRIDGE
+	// leaves under BRC root and under OpCo that both ⇄ the same legacy firm.
+	const bestByPersonTarget = new Map<string, OwnershipBridgePerson>();
 	for (const b of out) {
-		const k = `${b.person.id}|${b.anchorFirmId}`;
-		if (seenPersonAnchor.has(k)) continue;
-		seenPersonAnchor.add(k);
-		deduped.push(b);
-		if (deduped.length >= limit) break;
+		const k = `${b.person.id}|${b.targetFirm.id}`;
+		if (!bestByPersonTarget.has(k)) bestByPersonTarget.set(k, b);
 	}
-	return deduped;
+
+	// Scope to the focal branch on subsidiary cards (focus + descendants only).
+	const scoped = [...bestByPersonTarget.values()].filter((b) => subtreeIds.has(b.anchorFirmId));
+
+	scoped.sort((a, b) => {
+		const as = bridgeAnchorScore(a, focusId, ownershipDepthByFirmId, ownershipRootId);
+		const bs = bridgeAnchorScore(b, focusId, ownershipDepthByFirmId, ownershipRootId);
+		if (as !== bs) return bs - as;
+		return a.person.name.localeCompare(b.person.name);
+	});
+
+	return scoped.slice(0, limit);
 }

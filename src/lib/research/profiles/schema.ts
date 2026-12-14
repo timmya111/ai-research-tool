@@ -316,7 +316,15 @@ CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON profile_bookmarks(created_at
 		}
 		db.exec(`CREATE INDEX IF NOT EXISTS idx_loc_norm ON profile_locations(norm_key)`);
 		db.exec(`CREATE INDEX IF NOT EXISTS idx_loc_scheme ON profile_locations(source_scheme)`);
+		db.exec(`CREATE INDEX IF NOT EXISTS idx_loc_profile_role_confirmed ON profile_locations(profile_id, role, confirmed)`);
 	}
+
+	// Ownership / alignment hot paths (1M+ profiles): composite link + identifier indexes.
+	db.exec(`CREATE INDEX IF NOT EXISTS idx_links_from_rel ON profile_links(from_profile_id, relation_type)`);
+	db.exec(`CREATE INDEX IF NOT EXISTS idx_links_to_rel ON profile_links(to_profile_id, relation_type)`);
+	db.exec(`CREATE INDEX IF NOT EXISTS idx_links_from_rel_end ON profile_links(from_profile_id, relation_type, end_date)`);
+	db.exec(`CREATE INDEX IF NOT EXISTS idx_links_to_rel_end ON profile_links(to_profile_id, relation_type, end_date)`);
+	db.exec(`CREATE INDEX IF NOT EXISTS idx_ident_scheme_val_profile ON profile_identifiers(scheme, value)`);
 
 	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
 		| { value?: string }

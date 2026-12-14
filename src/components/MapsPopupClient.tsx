@@ -51,25 +51,42 @@ export default function MapsPopupClient() {
 		const ac = new AbortController();
 		setGeocoding(true);
 
-		/** Nominatim often fails on "Company, 123 Street…" — try stripped address variants. */
+		/** Nominatim often fails on "Company, 123 Street…" and "…, Suite N, …" — try stripped variants. */
 		const geocodeCandidates = (q: string): string[] => {
 			const out: string[] = [];
 			const push = (s: string) => {
 				const cleaned = s.replace(/\s+/g, ' ').trim();
 				if (cleaned && !out.includes(cleaned)) out.push(cleaned);
 			};
+			const stripUnit = (s: string) =>
+				s
+					.replace(/\b(?:suite|ste|unit|apt|apartment|#)\s*[A-Za-z0-9-]+\b/gi, ' ')
+					.replace(/\s+,/g, ',')
+					.replace(/,\s*,+/g, ',')
+					.replace(/\s+/g, ' ')
+					.trim()
+					.replace(/^,|,$/g, '')
+					.trim();
+			const streetWord =
+				/(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|pkwy|parkway|hwy|highway|ct|court|pl|place|cir|circle|ter|terrace|trl|trail|loop|pass)\b/i;
 			push(q);
+			push(stripUnit(q));
 			// Drop leading name before first street number.
 			const fromNumber = q.match(/\b\d{1,6}[A-Za-z]?\b.*$/);
-			if (fromNumber) push(fromNumber[0]);
+			if (fromNumber) {
+				push(fromNumber[0]);
+				push(stripUnit(fromNumber[0]));
+			}
 			// First comma-segment that looks like a street, plus rest.
 			const parts = q.split(',').map((part) => part.trim()).filter(Boolean);
 			const streetIdx = parts.findIndex(
-				(part) =>
-					/\b\d{1,6}[A-Za-z]?\b/.test(part) &&
-					/(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|ct|pl|place)\b/i.test(part),
+				(part) => /\b\d{1,6}[A-Za-z]?\b/.test(part) && streetWord.test(part),
 			);
-			if (streetIdx >= 0) push(parts.slice(streetIdx).join(', '));
+			if (streetIdx >= 0) {
+				const fromStreet = parts.slice(streetIdx).join(', ');
+				push(fromStreet);
+				push(stripUnit(fromStreet));
+			}
 			return out;
 		};
 

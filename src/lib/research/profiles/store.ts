@@ -23,6 +23,8 @@ import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brok
 import {
 	collectOwnershipGroupFirmIds,
 	listOwnershipBridgePeopleForFirm,
+	collectFocusSubtreeFirmIds,
+	buildOwnershipDepthMap,
 } from '@/lib/research/profiles/ownershipBridgePeople';
 import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
 import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
@@ -4348,7 +4350,11 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			listOwnershipBridgePeopleForFirm(
 				profile.id,
 				collectOwnershipGroupFirmIds(ownershipGroup),
-				undefined,
+				{
+					focusSubtreeIds: collectFocusSubtreeFirmIds(ownershipGroup, profile.id),
+					ownershipDepthByFirmId: buildOwnershipDepthMap(ownershipGroup),
+					ownershipRootId: ownershipGroup.root.id,
+				},
 				db,
 			)
 		:	[];
@@ -5011,6 +5017,18 @@ export function getMajorIdentityMap(
 		out.set(scheme, set);
 	}
 	return out;
+}
+
+/** True when the profile has at least one strict/major public identity (CRD, CIK, ticker, EIN, ORCID, Wikidata, …). */
+export function profileHasStrictIdentity(
+	profileId: string,
+	dbOverride?: DatabaseSync,
+): boolean {
+	const map = getMajorIdentityMap(profileId, dbOverride);
+	for (const vals of map.values()) {
+		if (vals.size > 0) return true;
+	}
+	return false;
 }
 
 /** Shared ticker listings count only when firm names also match; other shared IDs count directly. */

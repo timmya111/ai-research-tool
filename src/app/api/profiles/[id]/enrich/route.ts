@@ -125,132 +125,134 @@ export async function POST(request: Request, context: Ctx) {
 			});
 		}
 
-		// Stage 3–5: Full Auto-Research Pipeline (DB/RSS cross-checks, external APIs, web/PDF/data-layer crawl,
-		// Ollama "auto" milestone & overview upgrade, and strong-validated entity discovery with start/end date gate)
-		let autoResearch: AutoResearchStatus | null = null;
-		if (body.includeFullFlow !== false) {
-			try {
-				const beforePipeline = getProfileDetail(profileId);
-				const beforeStart = beforePipeline?.profile.startDate || null;
-				const beforeEnd = beforePipeline?.profile.endDate || null;
-				autoResearch = await runAutoProfileResearchPipeline(profileId, {
-					trigger: 'manual',
-					force: true,
-					skipLocalEnrich: true,
-				});
-				if (!autoResearch) {
-					report.outcomes.push({
-						source: 'internet_crawl',
-						status: 'skipped',
-						fieldsUpdated: [],
-						countsAdded: emptyOutcomeCounts(),
-						note: 'Auto-research pipeline is already running for this profile.',
-					});
-				} else {
-				const ic = autoResearch.stages.internetCrawl;
-				const ed = autoResearch.stages.entitiesDiscovered;
-				const lv = autoResearch.stages.localValidation;
-
-				const crawlFields: string[] = [];
-				if (ic.milestonesAdded > 0) crawlFields.push('timeline');
-				if (autoResearch.stages.summaryUpgraded) crawlFields.push('summary');
-				if (lv.rssEventsLinked > 0) crawlFields.push('links');
-				for (const f of crawlFields) fieldsSet.add(f);
-
-				report.outcomes.push({
-					source: 'internet_crawl',
-					status:
-						autoResearch.status === 'failed'
-							? 'error'
-							: crawlFields.length > 0 || ic.urlsCrawled > 0
-								? 'merged'
-								: 'not_found',
-					fieldsUpdated: crawlFields,
-					countsAdded: {
-						...emptyOutcomeCounts(),
-						timelineEntries: ic.milestonesAdded,
-						links: lv.rssEventsLinked,
-					},
-					note:
-						autoResearch.status === 'failed'
-							? autoResearch.error || 'Auto-research pipeline failed'
-							: `${ic.urlsCrawled} web/data crawled · ${ic.pdfsExtracted} PDFs · ${ic.dataLayersFound} data layers · +${ic.milestonesAdded} milestones${autoResearch.stages.summaryUpgraded ? ' · summary upgraded' : ''}${lv.rssEventsLinked > 0 ? ` · ${lv.rssEventsLinked} RSS events linked` : ''}`,
-				});
-				if (crawlFields.length > 0) {
-					report.validatedSources += 1;
-					report.totalsAdded.timelineEntries += ic.milestonesAdded;
-					report.totalsAdded.links += lv.rssEventsLinked;
-				}
-
-				const entFields = ed.created > 0 || ed.matchedUpdated > 0 ? ['links'] : [];
-				for (const f of entFields) fieldsSet.add(f);
-				report.outcomes.push({
-					source: 'entity_discovery',
-					status: entFields.length > 0 ? 'merged' : 'not_found',
-					fieldsUpdated: entFields,
-					countsAdded: {
-						...emptyOutcomeCounts(),
-						links: ed.created + ed.matchedUpdated,
-					},
-					note: `${ed.extracted} extracted · ${ed.matchedUpdated} matched/updated · ${ed.created} created${ed.skippedMissingDates ? ` · ${ed.skippedMissingDates} held (missing dates)` : ''}${ed.skippedAmbiguous > 0 ? ` · ${ed.skippedAmbiguous} ambiguous skipped` : ''}`,
-				});
-				if (entFields.length > 0) {
-					report.validatedSources += 1;
-					report.totalsAdded.links += ed.created + ed.matchedUpdated;
-				}
-
-				// Surface start/end dates newly filled during Ollama hydrate (timeline/milestones)
-				const afterHydrate = getProfileDetail(profileId);
-				if (afterHydrate) {
-					const hydrateDateFields: string[] = [];
-					if (afterHydrate.profile.startDate && afterHydrate.profile.startDate !== beforeStart) {
-						hydrateDateFields.push('start_date');
-						fieldsSet.add('start_date');
-					}
-					if (afterHydrate.profile.endDate && afterHydrate.profile.endDate !== beforeEnd) {
-						hydrateDateFields.push('end_date');
-						fieldsSet.add('end_date');
-					}
-					if (hydrateDateFields.length > 0) {
-						report.outcomes.push({
-							source: 'hydrate_dates',
-							status: 'merged',
-							fieldsUpdated: hydrateDateFields,
-							countsAdded: emptyOutcomeCounts(),
-							note: `Post-hydrate dates: ${[
-								afterHydrate.profile.startDate ? `start=${afterHydrate.profile.startDate}` : '',
-								afterHydrate.profile.endDate ? `end=${afterHydrate.profile.endDate}` : '',
-								afterHydrate.profile.metadata?.recentActivityAt
-									? `recentActivity=${String(afterHydrate.profile.metadata.recentActivityAt)}`
-									: '',
-							]
-								.filter(Boolean)
-								.join(', ')}`,
-						});
-						report.validatedSources += 1;
-					}
-				}
-				}
-			} catch (e: unknown) {
-				report.outcomes.push({
-					source: 'internet_crawl',
-					status: 'error',
-					fieldsUpdated: [],
-					countsAdded: emptyOutcomeCounts(),
-					note: e instanceof Error ? e.message : String(e),
-				});
-			}
-		}
-
-		// Stage 6: Court Filings / CFPB / OCR — run after the HTTP response so the
-		// UI enriching flag clears when Ollama auto-research finishes (legal ingest
-		// can take minutes and does not use the green Ready Ollama runner).
+		// Stage 3–6: Auto-research (Timeline / milestones / entities) + legal docs run in
+		// `after()` so navigating away from the dossier cannot cancel the HTTP handler mid-pipeline
+		// (that was aborting ## Timeline creation). Local enrich above already returned fields.
+		const scheduleFullFlow = body.includeFullFlow !== false;
 		const scheduleLegalDocs =
 			body.includeLegalDocs !== false &&
 			report.profileType !== 'historic_event' &&
 			report.profileType !== 'region' &&
 			report.profileType !== 'structure';
-		if (scheduleLegalDocs) {
+
+		let autoResearch: AutoResearchStatus | { scheduled: true; status: 'queued' } | null = null;
+		if (scheduleFullFlow) {
+			const beforeBg = getProfileDetail(profileId);
+			const queuedAt = new Date().toISOString();
+			const queuedMeta = {
+				status: 'queued' as const,
+				trigger: 'manual' as const,
+				startedAt: queuedAt,
+				finishedAt: null,
+				model: null,
+				currentStep: 'Queued — Research & Fill continues in background',
+				stepNumber: 0,
+				totalSteps: 6,
+				stages: {
+					localValidation: {
+						enrichValidatedSources: report.validatedSources || 0,
+						duplicateAlignments: 0,
+						rssEventsLinked: 0,
+						rssFeedHits: 0,
+					},
+					apiLookup: { wikipedia: false, wikidataQid: null, propublica: false },
+					internetCrawl: {
+						queriesRun: 0,
+						urlsCrawled: 0,
+						pdfsExtracted: 0,
+						dataLayersFound: 0,
+						milestonesAdded: 0,
+						agentFallbackUsed: false,
+					},
+					entitiesDiscovered: {
+						extracted: 0,
+						matchedUpdated: 0,
+						created: 0,
+						skippedAmbiguous: 0,
+						slugs: [],
+					},
+					summaryUpgraded: false,
+				},
+				error: null,
+			};
+			try {
+				updateProfileFields(
+					profileId,
+					{
+						metadata: {
+							...(beforeBg?.profile.metadata || {}),
+							autoResearch: queuedMeta,
+						},
+					},
+					undefined,
+					{ sourceCorpus: 'enrich-route', skipAutoResearch: true },
+				);
+			} catch {
+				/* best-effort queue stamp */
+			}
+			autoResearch = { scheduled: true, status: 'queued' };
+			report.outcomes.push({
+				source: 'internet_crawl',
+				status: 'not_found',
+				fieldsUpdated: [],
+				countsAdded: emptyOutcomeCounts(),
+				note: 'Auto-research + Timeline upgrade scheduled in background (survives navigation).',
+			});
+			if (scheduleLegalDocs) {
+				report.outcomes.push({
+					source: 'legal_docs_ocr',
+					status: 'not_found',
+					fieldsUpdated: [],
+					countsAdded: emptyOutcomeCounts(),
+					note: 'Court/CFPB/OSCN ingest scheduled after auto-research in background.',
+				});
+			}
+			after(async () => {
+				try {
+					const result = await runAutoProfileResearchPipeline(profileId, {
+						trigger: 'manual',
+						force: true,
+						skipLocalEnrich: true,
+					});
+					console.info(
+						'[enrich] background auto-research',
+						profileId,
+						result ?
+							`${result.status} summaryUpgraded=${result.stages.summaryUpgraded} milestones=${result.stages.internetCrawl.milestonesAdded}`
+						:	'already-running',
+					);
+				} catch (e: unknown) {
+					console.error(
+						'[enrich] background auto-research failed',
+						profileId,
+						e instanceof Error ? e.message : String(e),
+					);
+				}
+				if (!scheduleLegalDocs) return;
+				try {
+					const legal = await ingestLegalDocsForProfile(profileId, {
+						sources: ['cfpb', 'govinfo', 'oscn'],
+						maxDocsPerSource: 4,
+						downloadPdfs: true,
+						syncToProfile: true,
+						touchProfile: true,
+					});
+					syncOcrNameMatchesToProfileLinks(profileId);
+					console.info(
+						'[enrich] background legal docs',
+						profileId,
+						`${legal.documents.length} docs`,
+						`${legal.profileSync.linksUpserted} links`,
+					);
+				} catch (e: unknown) {
+					console.error(
+						'[enrich] background legal docs failed',
+						profileId,
+						e instanceof Error ? e.message : String(e),
+					);
+				}
+			});
+		} else if (scheduleLegalDocs) {
 			report.outcomes.push({
 				source: 'legal_docs_ocr',
 				status: 'not_found',

@@ -315,6 +315,14 @@ const KNOWN_MONITORS: Array<{
 		itemKey: 'lastProfile',
 		defaultStep: 'Hydrating profile summaries via Ollama',
 	},
+	{
+		id: 'thin-profiles-enrich-ollama',
+		label: 'Thin Profiles Enrich',
+		fileName: 'thin-profiles-enrich-ollama.json',
+		totalKey: 'total',
+		itemKey: 'lastProfile',
+		defaultStep: 'Filling thin profiles (Wiki/BrokerCheck + Timeline)',
+	},
 ];
 
 function humanizeMonitorId(id: string): string {
