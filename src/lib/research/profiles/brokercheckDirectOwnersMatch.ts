@@ -29,7 +29,16 @@ export function brokercheckOwnerNamesMatch(a: string, b: string): boolean {
 			const nb = normalizeBrokercheckOwnerName(right);
 			if (!na || !nb) continue;
 			if (na === nb) return true;
-			if (na.length >= 6 && nb.length >= 6 && (na.includes(nb) || nb.includes(na))) return true;
+			// Substring match only when names are nearly the same length.
+			// Blocks "JUDITH SCHULTZ" ⊆ "Article 6th Trust … Judith Schultz TTEE" (and Cynthia Hornig ⊆ her GST trust).
+			const [shorter, longer] = na.length <= nb.length ? [na, nb] : [nb, na];
+			if (
+				shorter.length >= 6 &&
+				longer.includes(shorter) &&
+				shorter.length / longer.length >= 0.85
+			) {
+				return true;
+			}
 		}
 	}
 	return false;

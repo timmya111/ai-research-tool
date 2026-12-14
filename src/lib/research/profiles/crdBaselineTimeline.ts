@@ -441,7 +441,7 @@ export function ensureCrdBaselineTimeline(
 
 	const employment = profile.profileType === 'person' ? loadEmploymentMilestones(profileId) : [];
 	const finraRows = loadFinraTimelineMilestones(profileId);
-	const landRows = profile.profileType === 'person' ? loadLandRecordMilestones(profileId) : [];
+	const landRows = (profile.profileType === 'person' || profile.profileType === 'firm') ? loadLandRecordMilestones(profileId) : [];
 	const firmSeeds =
 		profile.profileType === 'firm'
 			? seedFirmDateMilestones({

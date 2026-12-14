@@ -622,7 +622,8 @@ function personHasInactiveFinraSecScopes(p: Pick<Profile, 'profileType' | 'summa
 	const meta = (p.metadata || {}) as Record<string, unknown>;
 	const bcRaw = formatFinraScopeLabel(meta.finraBcScope);
 	const iaRaw = formatFinraScopeLabel(meta.finraIaScope);
-	const scopes = [bcRaw, iaRaw].filter(Boolean);
+	// Ignore NOT IN SCOPE — Schedule A / control-person CRDs are still "current".
+	const scopes = [bcRaw, iaRaw].filter((s) => s && s !== 'NOT IN SCOPE');
 	if (scopes.length > 0) {
 		return scopes.every((s) => scopeLooksInactive(s));
 	}
@@ -1108,7 +1109,7 @@ const PUBLIC_IDENTIFIER_SCHEMES = new Set([
 ]);
 
 const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
-	finra_crd: 'CRD',
+	finra_crd: 'FINRA CRD',
 	sec_cik: 'CIK',
 	parent_sec_cik: 'Parent CIK',
 	ticker: 'Ticker',
@@ -1547,8 +1548,12 @@ function formatFinraScopeLabel(scope: unknown): string {
 }
 
 function scopeLooksInactive(scopeLabel: string): boolean {
-	return /(inactive|terminated|revoked|suspended|notinscope|withdrawn|barred|expelled|denied|ceased|closed|cancelled|canceled|previouslyregistered|nolongerregistered|notregistered|historical)/i.test(
-		scopeLabel.replace(/[^a-z0-9]+/gi, ''),
+	// NotInScope is "no retail BrokerCheck/IAPD page" (often Schedule A control person),
+	// not an inactive/terminated registration — keep it out of the inactive regex.
+	const compact = scopeLabel.replace(/[^a-z0-9]+/gi, '');
+	if (/^notinscope$/i.test(compact)) return false;
+	return /(inactive|terminated|revoked|suspended|withdrawn|barred|expelled|denied|ceased|closed|cancelled|canceled|previouslyregistered|nolongerregistered|notregistered|historical)/i.test(
+		compact,
 	);
 }
 
@@ -1583,6 +1588,14 @@ type FinraCrdHeaderTag =
  * B/IA role chips omitted), plus District/Type/State/Size facts for firms.
  * Type badge above the name already says Person/Firm.
  */
+function personIsFinraControlPerson(meta: Record<string, unknown>): boolean {
+	if (meta.finraControlPerson === true) return true;
+	const reason = String(meta.finraNotInScopeReason || '').trim();
+	if (reason) return true;
+	if (meta.scheduleAOnly === true) return true;
+	return false;
+}
+
 function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; metadata: Record<string, unknown> | null | undefined }): FinraCrdHeaderTag[] {
 	const meta = opts.metadata || {};
 	const bcScope = formatFinraScopeLabel(meta.finraBcScope);
@@ -1596,10 +1609,36 @@ function buildFinraCrdHeaderTags(opts: { profileType: ProfileType; crd: string; 
 		className: 'p-crd-tag p-crd-tag--sky',
 	});
 
+	// Person + NotInScope (Schedule A / control-person CRD with no retail BrokerCheck page):
+	// amber CONTROL PERSON / OWNER ONLY — never rose FINRA: NOT IN SCOPE.
+	const personBcNotInScope = opts.profileType === 'person' && bcScope === 'NOT IN SCOPE';
+	if (personBcNotInScope && personIsFinraControlPerson(meta)) {
+		const reason = String(meta.finraNotInScopeReason || '').trim();
+		tags.push({
+			kind: 'role',
+			label: 'CONTROL PERSON / OWNER ONLY',
+			title: reason || 'FINRA CRD is Schedule A / control-person only — no public retail BrokerCheck individual page',
+			className: 'p-crd-tag p-crd-tag--amber',
+		});
+	} else if (personBcNotInScope) {
+		// NotInScope without control-person flags: amber (not rose inactive).
+		const reason = String(meta.finraNotInScopeReason || '').trim();
+		tags.push({
+			kind: 'role',
+			label: 'FINRA: NOT IN SCOPE',
+			title: reason || 'No public BrokerCheck individual registration page for this CRD',
+			className: 'p-crd-tag p-crd-tag--amber',
+		});
+	}
+
 	// Target chrome (U.S. Bancorp Advisors / Timothy Register): FINRA: ACTIVE|INACTIVE|
 	// TERMINATED|BARRED + SEC: … Never invent ACTIVE. Bare FINRA presence only for CRD
 	// stubs with no BC scope and no IA scope yet (IA-only firms show SEC: … alone).
-	const firmStatusChip = opts.profileType === 'firm' ? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus) : bcScope;
+	// Skip person NotInScope — handled above as control-person / amber chip.
+	const firmStatusChip =
+		opts.profileType === 'firm' ? firmFinraStatusChipLabel(bcScope, meta.finraFirmStatus)
+		: personBcNotInScope ? ''
+		: bcScope;
 	if (firmStatusChip) {
 		const inactive = scopeLooksInactive(firmStatusChip);
 		tags.push({
@@ -1800,6 +1839,16 @@ function treeYearOf(raw?: string | null): number | null {
 }
 
 /** Compact year span for ASCII trees: `1936–`, `2002–2011`, `1962`. */
+function ownershipNodeYearLabel(peer: {
+	startDate?: string | null;
+	endDate?: string | null;
+	yearLabel?: string | null;
+}): string | null {
+	const custom = peer.yearLabel != null ? String(peer.yearLabel).trim() : '';
+	if (custom) return custom;
+	return formatTreeYearSpan(peer.startDate, peer.endDate);
+}
+
 function formatTreeYearSpan(startDate?: string | null, endDate?: string | null): string | null {
 	const s = treeYearOf(startDate);
 	const e = treeYearOf(endDate);
@@ -1851,6 +1900,18 @@ function compareTreePeersByRecentYear(
 }
 
 /** Ownership / Group: current units first; Former… / ended roles last; then recent-year order. */
+function scheduleAShareholderTierRank(role: string | null | undefined): number | null {
+	const r = String(role || '').toUpperCase();
+	if (!/SCHEDULE_A_SHAREHOLDER/.test(r)) return null;
+	if (/75_TO_100|WHOLLY|100/.test(r)) return 0;
+	if (/50_TO_75/.test(r)) return 1;
+	if (/25_TO_50/.test(r)) return 2;
+	if (/10_TO_25/.test(r)) return 3;
+	if (/5_TO_10/.test(r)) return 4;
+	if (/UNDER_5|LESS_THAN_5/.test(r)) return 5;
+	return 6;
+}
+
 function compareOwnershipPeers(
 	a: { name: string; startDate?: string | null; endDate?: string | null; role?: string | null },
 	b: { name: string; startDate?: string | null; endDate?: string | null; role?: string | null },
@@ -1858,6 +1919,9 @@ function compareOwnershipPeers(
 	const aFormer = ownershipPeerIsFormer(a);
 	const bFormer = ownershipPeerIsFormer(b);
 	if (aFormer !== bFormer) return aFormer ? 1 : -1;
+	const aTier = scheduleAShareholderTierRank(a.role);
+	const bTier = scheduleAShareholderTierRank(b.role);
+	if (aTier != null && bTier != null && aTier !== bTier) return aTier - bTier;
 	return compareTreePeersByRecentYear(a, b);
 }
 
@@ -2592,7 +2656,7 @@ function formatOwnershipGroupAscii(
 	bridgePeople: OwnershipBridgePerson[] = [],
 ): string {
 	const lines: string[] = ['Ownership / Group'];
-	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
+	const rootYears = ownershipNodeYearLabel(group.root);
 	lines.push(`${group.root.name}${ownershipCrdBit(group.root.crd)}${rootYears ? ` (${rootYears})` : ''}`);
 	const officersFollow = sharedOfficers.length > 0;
 	const bridgesByAnchor = new Map<string, OwnershipBridgePerson[]>();
@@ -2603,7 +2667,7 @@ function formatOwnershipGroupAscii(
 	}
 
 	const walk = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean) => {
-		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
+		const years = ownershipNodeYearLabel(peer);
 		const branch = isLast ? '└── ' : '├── ';
 		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
 		const role = peer.role ? ` · ${peer.role}` : '';
@@ -2794,6 +2858,11 @@ function formatDirectOwnersCopyAscii(detail: ProfileDetail): string {
 		else byPeer.set(peerId, [l]);
 	}
 	const peerNameOf = (items: ProfileLink[]) => dossierCopyPeerName(items[0]!, focusId);
+	const peerTypeOf = (items: ProfileLink[]) => {
+		const l = items[0];
+		if (!l) return '';
+		return String((l.fromProfileId === focusId ? l.toType : l.fromType) || '');
+	};
 	const rankOwnerLink = (l: ProfileLink, position: string | null) => {
 		const rel = l.relationType;
 		const role = String(l.roleLabel || '').toUpperCase();
@@ -2832,6 +2901,12 @@ function formatDirectOwnersCopyAscii(detail: ProfileDetail): string {
 		}
 		if (!peerItems) {
 			for (const items of byPeer.values()) {
+				const pType = peerTypeOf(items);
+				if (crd) {
+					if (pType === 'firm' || pType === 'structure') continue;
+				} else if (pType === 'person') {
+					continue;
+				}
 				if (brokercheckOwnerNamesMatch(peerNameOf(items), owner.legalName)) {
 					peerItems = items;
 					break;
@@ -2840,11 +2915,29 @@ function formatDirectOwnersCopyAscii(detail: ProfileDetail): string {
 		}
 		if (!peerItems?.length) continue;
 		const best = [...peerItems].sort((a, b) => rankOwnerLink(a, owner.position) - rankOwnerLink(b, owner.position))[0];
-		if (!best || usedLinkIds.has(best.id)) continue;
-		usedLinkIds.add(best.id);
+		if (!best) continue;
 		matchedKeys.add(ownerKey);
 		// Board chairs are listed in their own section — still count as matched for DO headcount.
 		if (isBoardChairLink(best)) continue;
+		const posNorm = String(owner.position || '')
+			.toUpperCase()
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (usedLinkIds.has(best.id)) {
+			// Same peer, distinct Schedule A position — keep a second dossier line.
+			if (!posNorm) continue;
+			if (pinned.some((r) => r.name === dossierCopyPeerName(best, focusId) && String(r.position || '').toUpperCase().replace(/\s+/g, ' ').trim() === posNorm)) {
+				continue;
+			}
+			pinned.push({
+				name: dossierCopyPeerName(best, focusId),
+				crd: String(best.peerFinraCrd || owner.crdNumber || '').trim(),
+				position: owner.position || best.roleLabel || null,
+				span: formatDateSpan(best.startDate, best.endDate, !best.endDate),
+			});
+			continue;
+		}
+		usedLinkIds.add(best.id);
 		pinned.push({
 			name: dossierCopyPeerName(best, focusId),
 			crd: String(best.peerFinraCrd || owner.crdNumber || '').trim(),
@@ -3024,8 +3117,9 @@ function FirmOwnershipTree({
 		return m;
 	}, [ownershipBridgePeople]);
 
-	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
+	const rootYears = ownershipNodeYearLabel(group.root);
 	const rootIsCurrent = group.root.id === group.currentProfileId;
+	const rootIsVirtual = Boolean(group.rootIsVirtual || group.root.virtual);
 	const rootInactive = peerIsInactive(group.root) || (rootIsCurrent && currentInactive);
 	const rootBridges = bridgesByAnchor.get(group.root.id) || [];
 
@@ -3129,8 +3223,9 @@ function FirmOwnershipTree({
 	};
 
 	const renderNode = (peer: FirmOwnershipGroupNode, guides: boolean[], isLast: boolean): ReactNode => {
-		const years = formatTreeYearSpan(peer.startDate, peer.endDate);
+		const years = ownershipNodeYearLabel(peer);
 		const isCurrent = peer.id === group.currentProfileId;
+		const isVirtual = Boolean(peer.virtual);
 		const inactive = peerIsInactive(peer) || ownershipPeerIsFormer(peer) || (isCurrent && currentInactive);
 		const kids = [...(peer.children || [])].sort(compareOwnershipPeers);
 		const injectOfficers = isCurrent && officers.length > 0;
@@ -3140,30 +3235,39 @@ function FirmOwnershipTree({
 		const firmIsLast = isLast && !injectOfficers && !injectBridges;
 		const firmBranch = firmIsLast ? '└── ' : '├── ';
 		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + firmBranch;
+		const yearTitle = peer.yearLabel
+			? peer.yearLabel
+			: years
+				? `Ownership span ${years}${peer.role ? ` · ${peer.role}` : ''}`
+				: peer.role || peer.name;
 		return (
 			<div key={peer.id}>
 				<div className={`p-tree-box__row p-tree-box__row--own ${inactive && !isCurrent ? 'p-tree-box__row--own-inactive' : ''}`.trim()}>
 					<span className='p-tree-box__guide p-tree-box__guide--own'>{prefix}</span>
 					<span className='p-tree-box__node--own'>
-						{isCurrent ?
+						{isCurrent || isVirtual ?
 							<span
-								ref={currentRef}
-								className={`p-tree-box__current ${inactive ? 'p-tree-box__current--inactive' : ''}`.trim()}>
+								ref={isCurrent ? currentRef : undefined}
+								className={`${isCurrent ? 'p-tree-box__current' : 'p-tree-box__service-label'} ${inactive && isCurrent ? 'p-tree-box__current--inactive' : ''}`.trim()}>
 								{peer.name}
 							</span>
 						:	<button
 								type='button'
 								onClick={() => onJump(peer.id)}
-								title={years ? `Ownership span ${years}${peer.role ? ` · ${peer.role}` : ''}` : peer.role || peer.name}
+								title={yearTitle}
 								className={inactive ? PROFILE_PEER_JUMP_LINK_INACTIVE_CLASS : PROFILE_PEER_JUMP_LINK_CLASS}>
 								{peer.name}
 							</button>
 						}
-						<OwnershipCrdTag crd={peer.crd} />
+						{isVirtual ? null : <OwnershipCrdTag crd={peer.crd} />}
 						{years ?
 							<span
 								className={`p-tree-box__own-years ${inactive ? 'p-tree-box__own-years--inactive' : ''}`.trim()}
-								title='Parent ownership span (not unit founding year)'>
+								title={
+									peer.yearLabel
+										? 'FINRA membership vs corporate formation'
+										: 'Parent ownership span (not unit founding year)'
+								}>
 								{years}
 							</span>
 						:	null}
@@ -3195,7 +3299,7 @@ function FirmOwnershipTree({
 	return (
 		<div className='p-tree-box p-tree-box--ownership'>
 			<div className={`p-tree-box__head ${rootInactive ? 'p-tree-box__head--own-inactive' : ''}`.trim()}>
-				{rootIsCurrent ?
+				{rootIsCurrent || rootIsVirtual ?
 					<span className={`p-tree-box__current ${rootInactive ? 'p-tree-box__current--inactive' : ''}`.trim()}>{group.root.name}</span>
 				:	<button
 						type='button'
@@ -3204,9 +3308,17 @@ function FirmOwnershipTree({
 						{group.root.name}
 					</button>
 				}
-				<OwnershipCrdTag crd={group.root.crd} />
+				{rootIsVirtual ? null : <OwnershipCrdTag crd={group.root.crd} />}
 				{rootYears ?
-					<span className={`p-tree-box__own-years p-tree-box__own-years--head ${rootInactive ? 'p-tree-box__own-years--inactive' : ''}`.trim()}>{rootYears}</span>
+					<span
+						className={`p-tree-box__own-years p-tree-box__own-years--head ${rootInactive ? 'p-tree-box__own-years--inactive' : ''}`.trim()}
+						title={
+							group.root.yearLabel
+								? 'FINRA membership vs corporate formation'
+								: 'Parent ownership span (not unit founding year)'
+						}>
+						{rootYears}
+					</span>
 				:	null}
 			</div>
 			{useSegments ?
@@ -12174,16 +12286,52 @@ export default function ProfilesClient({
 													const meta = detail.profile.metadata || {};
 
 													const isFaculty = (r?: string | null) => /\b(?:professor|faculty|dean|chancellor|lecturer|instructor|researcher|provost|teacher)\b/i.test(r || '');
-													const nonAlumniWork = isPerson ? detail.employmentHistory.filter((e) => !(e.orgCategory === 'education' && !isFaculty(e.role))) : [];
+													const isHeaderNoiseEmp = (e: { role?: string | null; orgName?: string | null; relationType?: string | null }) => {
+														const role = String(e.role || '');
+														const org = String(e.orgName || '');
+														// Trustee-of-trust / Schedule A equity labels must not land in the person title line.
+														if (/^(?:CO-)?TRUSTEE(?:_OF)?$/i.test(role.trim()) || /^TRUSTEE[-_]/i.test(role.trim())) return true;
+														if (/SCHEDULE_A_|PERSONAL_STAKE/i.test(role)) return true;
+														if (/\bGST\b|\bEXEMPT TRUST\b|\bTRUST U\/D\b|\bTRUST UW\b|\bTTEE\b|\bDYNASTY TRUST\b|\bREVOCABLE TRUST\b|\bIRREVOCABLE TRUST\b|\bLIVING TRUST\b|\bFAMILY TRUST\b/i.test(org)) return true;
+														if (e.relationType === 'business_tie') return true;
+														return false;
+													};
+													const cleanHeaderRole = (role?: string | null) => {
+														const parts = String(role || '')
+															.split(',')
+															.map((s) => s.trim())
+															.filter(Boolean)
+															.map((s) =>
+																s
+																	.replace(/\bSCHEDULE_A_[A-Z0-9_]+/gi, '')
+																	.replace(/\bPERSONAL_STAKE[_A-Z0-9]*/gi, '')
+																	.replace(/\b(?:CO-)?TRUSTEE(?:_OF)?(?:\s+OF)?(?:\s+THE)?\s+[^,;/]*\b(?:TRUST|TTEE)\b(?:\s+DATED\s+\d{1,2}\/\d{1,2}\/\d{2,4})?[^,;*/]*/gi, '')
+																	.replace(/\bTRUSTEE-[^,;/]+/gi, '')
+																	.replace(/\b(?:GRANTOR AND\s+)?TRUSTEE\b/gi, '')
+																	.replace(/\bDATED\s+\d{1,2}\/\d{1,2}\/\d{2,4}/gi, '')
+																	.replace(/^\d{1,2}\/\d{2,4}\b[, ]*/g, '')
+																	.replace(/\s*[\/|]\s*$/g, '')
+																	.replace(/^\s*[\/|]\s*/g, '')
+																	.replace(/\s{2,}/g, ' ')
+																	.trim(),
+															)
+															.filter((s) => s && !/^(?:current|previous)\s+registration$/i.test(s))
+															.filter((s) => !/^(?:CO-)?TRUSTEE(?:_OF)?$/i.test(s))
+															.filter(Boolean);
+														return parts.length ? parts.join(', ') : null;
+													};
+													const nonAlumniWork = isPerson
+														? detail.employmentHistory.filter((e) => !(e.orgCategory === 'education' && !isFaculty(e.role)) && !isHeaderNoiseEmp(e))
+														: [];
 													const explicitCurrent = nonAlumniWork.filter((e) => e.isCurrent === true);
-													const activeOrgs =
-														explicitCurrent.length > 0 ? explicitCurrent.slice(0, 2) : nonAlumniWork.filter((e) => e.isCurrent !== false && !e.endDate).slice(0, 2);
+													const activeOrgs = (
+														explicitCurrent.length > 0 ? explicitCurrent.slice(0, 2) : nonAlumniWork.filter((e) => e.isCurrent !== false && !e.endDate).slice(0, 2)
+													).map((e) => ({ ...e, role: cleanHeaderRole(e.role) }));
 
 													const fallbackTitle =
-														isPerson && activeOrgs.length === 0 ?
-															typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim()
-															: Array.isArray(meta.officesHeld) && meta.officesHeld[0] ? String(meta.officesHeld[0]).trim()
-															: null
+														typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim()
+														: isPerson && activeOrgs.length === 0 && Array.isArray(meta.officesHeld) && meta.officesHeld[0] ?
+															String(meta.officesHeld[0]).trim()
 														:	null;
 
 													const normAltKey = (s: string) =>
@@ -12232,6 +12380,20 @@ export default function ProfilesClient({
 														const m = String(detail.profile.name || '').match(/\bCRD\s*#\s*(\d{1,10})\b/i);
 														return m ? m[1] : null;
 													})();
+													// Schedule A trusts / related HoldCos often have no own finra_crd; show issuer CRD only
+													// (do not invent FINRA/SEC scope chips from the issuer BD).
+													const issuerCrd = (() => {
+														if (headerCrd) return null;
+														const raw = String(meta.scheduleAIssuerCrd || meta.ownershipDisplayCrd || '').trim();
+														return /^\d{1,10}$/.test(raw) ? raw : null;
+													})();
+													const issuerCrdTitle = (() => {
+														if (!issuerCrd) return undefined;
+														const issuerName = String(meta.scheduleAIssuerName || '').trim();
+														return issuerName
+															? `Schedule A issuer CRD — ${issuerName} (CRD #${issuerCrd})`
+															: `Schedule A / ownership display CRD #${issuerCrd} (not this profile's own CRD)`;
+													})();
 													const crdHeaderTags =
 														headerCrd && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
 															buildFinraCrdHeaderTags({
@@ -12244,6 +12406,15 @@ export default function ProfilesClient({
 																{
 																	kind: 'crd' as const,
 																	label: `CRD ${structureNameCrd}`,
+																	className: 'p-crd-tag p-crd-tag--sky',
+																},
+															]
+														: issuerCrd ?
+															[
+																{
+																	kind: 'crd' as const,
+																	label: `FINRA CRD ${issuerCrd}`,
+																	title: issuerCrdTitle,
 																	className: 'p-crd-tag p-crd-tag--sky',
 																},
 															]
@@ -12762,6 +12933,7 @@ export default function ProfilesClient({
 															detail.ownershipGroup
 														:	null;
 													const soleFirmBridges = detail.soleFirmBridges || [];
+													const includedTrusts = detail.includedTrusts || [];
 													const occupationOrgPeers = detail.links
 														.map((l) => {
 															if (!OCCUPATION_LINK_RELATIONS.has(l.relationType)) return null;
@@ -12796,7 +12968,8 @@ export default function ProfilesClient({
 														!titleOccupationRow &&
 														!familyPeers.length &&
 														!ownershipGroup &&
-														!soleFirmBridges.length
+														!soleFirmBridges.length &&
+														!includedTrusts.length
 													) {
 														return null;
 													}
@@ -12807,7 +12980,8 @@ export default function ProfilesClient({
 															titleOccupationRow ||
 															familyPeers.length > 0 ||
 															ownershipGroup ||
-															soleFirmBridges.length ?
+															soleFirmBridges.length ||
+															includedTrusts.length ?
 																(() => {
 																	const compactRows = generalRows.filter((r) => !isFullWidthDetailCard(r.key, r.text));
 																	const wideRows = generalRows.filter((r) => isFullWidthDetailCard(r.key, r.text));
@@ -12876,6 +13050,52 @@ export default function ProfilesClient({
 																						sharedRegulatoryOfficers={sharedRegulatoryOfficers}
 																						ownershipBridgePeople={ownershipBridgePeople}
 																					/>
+																				</div>
+																			:	null}
+																			{includedTrusts.length > 0 ?
+																				<div className={`p-enriched-card p-enriched-card--full ${enrichedDetailCardClass('includedTrusts')}`}>
+																					<div className='p-enriched-card__label'>
+																						{`Included Trusts (Trustee) (${includedTrusts.length}) · Fiduciary control — not personal ownership`}
+																					</div>
+																					<ul className='p-section-card__list p-section-card__list--tight'>
+																						{includedTrusts.map((tr) => {
+																							const tenure = [tr.startDate, tr.endDate].filter(Boolean).join(' – ') || null;
+																							const down = tr.downstreamOwnership || [];
+																							return (
+																								<li key={tr.trustId}>
+																									<button
+																										type='button'
+																										className='p-linkish'
+																										onClick={() => jumpToProfile(tr.trustId)}
+																										title={tr.trustSlug}
+																									>
+																										{tr.trustName}
+																									</button>
+																									<span className='p-muted'>
+																										{' · '}
+																										{tr.roleLabel || 'TRUSTEE_OF'}
+																										{tenure ? ` · ${tenure}` : ''}
+																									</span>
+																									{down.length > 0 ?
+																										<ul className='p-section-card__list p-section-card__list--tight' style={{ marginTop: 4 }}>
+																											{down.map((d) => (
+																												<li key={`${tr.trustId}-${d.firmId}`}>
+																													<span className='p-muted'>Schedule A → </span>
+																													<button type='button' className='p-linkish' onClick={() => jumpToProfile(d.firmId)}>
+																														{d.firmName}
+																														{d.firmCrd ? ` (CRD #${d.firmCrd})` : ''}
+																													</button>
+																													{d.roleLabel ?
+																														<span className='p-muted'>{` · ${d.roleLabel}`}</span>
+																													:	null}
+																												</li>
+																											))}
+																										</ul>
+																									:	null}
+																								</li>
+																							);
+																						})}
+																					</ul>
 																				</div>
 																			:	null}
 																			{soleFirmBridges.length > 0 ?
@@ -13004,6 +13224,16 @@ export default function ProfilesClient({
 													const hasMetaOnlyCrd = Boolean(
 														finraCrd && !publicIds.some((idItem) => String(idItem.scheme || '').toLowerCase() === 'finra_crd' && String(idItem.value || '').trim() === finraCrd),
 													);
+													const scheduleAIssuerCrdDisplay = (() => {
+														if (finraCrd) return null;
+														const raw = String(meta.scheduleAIssuerCrd || '').trim();
+														return /^\d{1,10}$/.test(raw) ? raw : null;
+													})();
+													const scheduleAIssuerCrdLabel = (() => {
+														if (!scheduleAIssuerCrdDisplay) return null;
+														const issuerName = String(meta.scheduleAIssuerName || '').trim();
+														return issuerName ? `FINRA CRD (issuer · ${issuerName})` : 'FINRA CRD (issuer)';
+													})();
 													const formatSecFileDisplay = (raw: string, kind: 'bd' | 'ia'): string => {
 														const t = String(raw || '').trim();
 														if (!t) return '';
@@ -13021,7 +13251,7 @@ export default function ProfilesClient({
 													const displayBdSec = metaBdSecRaw ? formatSecFileDisplay(metaBdSecRaw, 'bd') : secFileFromSourceId.find((v) => /^8-/i.test(v)) || '';
 													const displayIaSec = metaIaSecRaw ? formatSecFileDisplay(metaIaSecRaw, 'ia') : secFileFromSourceId.find((v) => /^80[12]-/i.test(v)) || '';
 													const hasMetaSecFile = Boolean(displayBdSec || displayIaSec);
-													const totalPublicIdCount = publicIds.length + (hasMetaOnlyCrd ? 1 : 0) + (displayBdSec ? 1 : 0) + (displayIaSec ? 1 : 0);
+													const totalPublicIdCount = publicIds.length + (hasMetaOnlyCrd ? 1 : 0) + (scheduleAIssuerCrdDisplay ? 1 : 0) + (displayBdSec ? 1 : 0) + (displayIaSec ? 1 : 0);
 													const isNewsRssHistoric = detail.profile.profileType === 'historic_event' && isNewsRssHistoricMetadata(meta);
 													const sourceLabels = collectProfileSourceLabels(detail.identifiers);
 													const wikiHost = typeof meta.wikipediaUrl === 'string' ? hostnameFromUrl(meta.wikipediaUrl) : null;
@@ -13253,6 +13483,7 @@ export default function ProfilesClient({
 																	{(
 																		publicIds.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id)).length > 0 ||
 																		hasMetaOnlyCrd ||
+																		Boolean(scheduleAIssuerCrdDisplay) ||
 																		hasMetaSecFile ||
 																		pendingNewIdents.length > 0 ||
 																		meta.sic != null ||
@@ -13261,7 +13492,13 @@ export default function ProfilesClient({
 																		<ul className='p-section-card__list p-section-card__list--tight'>
 																			{hasMetaOnlyCrd && finraCrd ?
 																				<li key='meta-finra-crd'>
-																					<span className='p-sources__label'>CRD:</span> <strong>{finraCrd}</strong>
+																					<span className='p-sources__label'>FINRA CRD:</span> <strong>{finraCrd}</strong>
+																				</li>
+																			:	null}
+																			{scheduleAIssuerCrdDisplay ?
+																				<li key='meta-schedule-a-issuer-crd' title={scheduleAIssuerCrdLabel || undefined}>
+																					<span className='p-sources__label'>{scheduleAIssuerCrdLabel || 'FINRA CRD (issuer)'}:</span>{' '}
+																					<strong>{scheduleAIssuerCrdDisplay}</strong>
 																				</li>
 																			:	null}
 																			{displayBdSec ?
@@ -13964,12 +14201,13 @@ export default function ProfilesClient({
 
 													/** Pin BrokerCheck Direct Owners & Executive Officers at top when firm has BC cache. */
 													const bcDirectOwners = detail.profile.profileType === 'firm' ? detail.brokercheckDirectOwners || [] : [];
-													const directOwnerPinned: typeof filteredLinks = [];
+													type ConnItem = (typeof filteredLinks)[number];
+													type DirectOwnerPin = ConnItem & { bcPinKey: string };
+													const directOwnerPinned: DirectOwnerPin[] = [];
 													const directOwnerLinkIds = new Set<string>();
-													const directOwnerBcPositionByLinkId = new Map<string, string>();
+													const directOwnerBcPositionByPinKey = new Map<string, string>();
 													let unmatchedBcDirectOwners: typeof bcDirectOwners = [];
 													if (bcDirectOwners.length > 0) {
-														type ConnItem = (typeof filteredLinks)[number];
 														const byPeer = new Map<string, ConnItem[]>();
 														for (const item of filteredLinks) {
 															if (pendingLinkDelete.has(item.link.id)) continue;
@@ -13983,6 +14221,13 @@ export default function ProfilesClient({
 															const l = items[0]?.link;
 															if (!l) return '';
 															return (l.fromProfileId === detail.profile.id ? l.toName : l.fromName) || '';
+														};
+														const peerTypeOf = (items: ConnItem[]) => {
+															const l = items[0]?.link;
+															if (!l) return '';
+															return String(
+																(l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || '',
+															);
 														};
 														const rankOwnerLink = (item: ConnItem, position: string | null) => {
 															const rel = item.link.relationType;
@@ -14019,6 +14264,15 @@ export default function ProfilesClient({
 															}
 															if (!peerItems) {
 																for (const items of byPeer.values()) {
+																	const pType = peerTypeOf(items);
+																	// Entity Schedule A rows (no Individual CRD) match firm/structure peers only.
+																	// Person CRD rows that fall through to name match skip firm trusts
+																	// (avoids "Judith Schultz" ⊆ "Article 6th Trust … Judith Schultz TTEE").
+																	if (crd) {
+																		if (pType === 'firm' || pType === 'structure') continue;
+																	} else if (pType === 'person') {
+																		continue;
+																	}
 																	if (brokercheckOwnerNamesMatch(peerNameOf(items), owner.legalName)) {
 																		peerItems = items;
 																		break;
@@ -14029,16 +14283,36 @@ export default function ProfilesClient({
 															const best = [...peerItems].sort(
 																(a, b) => rankOwnerLink(a, owner.position) - rankOwnerLink(b, owner.position),
 															)[0];
-															if (!best || directOwnerLinkIds.has(best.link.id)) continue;
+															if (!best) continue;
 															// Already shown under Board Chairs — count as matched, do not duplicate or mark unlinked.
 															if (boardChairLinkIds.has(best.link.id)) {
 																matchedOwnerKeys.add(ownerKey);
 																continue;
 															}
+															const posNorm = String(owner.position || '')
+																.toUpperCase()
+																.replace(/\s+/g, ' ')
+																.trim();
+															if (directOwnerLinkIds.has(best.link.id)) {
+																// Same peer, distinct Schedule A / officer position (e.g. Kevin's two TRUSTEE-* rows).
+																matchedOwnerKeys.add(ownerKey);
+																if (!posNorm) continue;
+																const alreadySamePos = [...directOwnerBcPositionByPinKey.entries()].some(
+																	([k, v]) =>
+																		(k === best.link.id || k.startsWith(`${best.link.id}::`)) &&
+																		v.toUpperCase().replace(/\s+/g, ' ').trim() === posNorm,
+																);
+																if (alreadySamePos) continue;
+																const pinKey = `${best.link.id}::${posNorm}`;
+																directOwnerBcPositionByPinKey.set(pinKey, owner.position || posNorm);
+																directOwnerPinned.push({ ...best, bcPinKey: pinKey });
+																continue;
+															}
 															directOwnerLinkIds.add(best.link.id);
 															matchedOwnerKeys.add(ownerKey);
-															if (owner.position) directOwnerBcPositionByLinkId.set(best.link.id, owner.position);
-															directOwnerPinned.push(best);
+															const pinKey = best.link.id;
+															if (owner.position) directOwnerBcPositionByPinKey.set(pinKey, owner.position);
+															directOwnerPinned.push({ ...best, bcPinKey: pinKey });
 														}
 														unmatchedBcDirectOwners = bcDirectOwners.filter((owner) => {
 															const crd = String(owner.crdNumber || '').trim();
@@ -14337,7 +14611,9 @@ export default function ProfilesClient({
 																		:	'No connected profiles yet. Search an existing profile below to link it.'}
 																	</p>
 																:	(() => {
-																		const renderConnectedLinkRow = ({ link: l, connStatus }: (typeof filteredLinks)[number]) => {
+																		const renderConnectedLinkRow = (
+																			{ link: l, connStatus, bcPinKey }: ConnItem & { bcPinKey?: string },
+																		) => {
 																			const isOut = l.fromProfileId === detail.profile.id;
 																			const peerId = isOut ? l.toProfileId : l.fromProfileId;
 																			const peerName = isOut ? l.toName : l.fromName;
@@ -14361,7 +14637,9 @@ export default function ProfilesClient({
 																			const hasConnDateSpan = Boolean(formatDateSpan(spanStart, spanEnd, connIsCurrent, peerType === 'education'));
 																			const isBoardChairRow = boardChairLinkIds.has(l.id) || isBoardChairLink({ relationType: displayRelation, roleLabel: displayRole });
 																			const isDirectOwnerRow = directOwnerLinkIds.has(l.id);
-																			const bcOwnerPosition = directOwnerBcPositionByLinkId.get(l.id);
+																			const bcOwnerPosition =
+																				(bcPinKey ? directOwnerBcPositionByPinKey.get(bcPinKey) : undefined) ||
+																				directOwnerBcPositionByPinKey.get(l.id);
 																			const roleFromLink =
 																				displayRole && !/^(?:current|previous)\s+registration$/i.test(displayRole.trim()) ? displayRole.trim() : null;
 																			const roleClean = (isDirectOwnerRow && bcOwnerPosition ? bcOwnerPosition : roleFromLink) || null;
@@ -14386,7 +14664,7 @@ export default function ProfilesClient({
 																			};
 																			return (
 																				<div
-																					key={l.id}
+																					key={bcPinKey || l.id}
 																					className={`${markedRemove ? 'p-conn__card--removed ' : ''}${
 																						isBoardChairRow ? EMP_CARD_BOARD_CHAIR
 																						: isDirectOwnerRow ? EMP_CARD_DIRECT_OWNER

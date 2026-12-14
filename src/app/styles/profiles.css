@@ -830,6 +830,12 @@
 	color: var(--tone-rose-fg);
 }
 
+.p-crd-tag--amber {
+	border-color: var(--tone-amber-border);
+	background-color: var(--tone-amber-bg);
+	color: var(--tone-amber-fg);
+}
+
 .p-crd-tag--fact {
 	display: inline-flex;
 	align-items: baseline;

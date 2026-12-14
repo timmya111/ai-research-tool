@@ -543,6 +543,15 @@ export type FirmOwnershipGroupNode = {
 	endDate: string | null;
 	/** FINRA CRD from profile_identifiers (or CRD #N parsed from name for structure hubs). */
 	crd?: string | null;
+	/**
+	 * Display-only hub (e.g. Multi-Trust Schedule A Shareholders) — not a jumpable profile id.
+	 */
+	virtual?: boolean;
+	/**
+	 * Optional year/span label overriding startDate/endDate formatting
+	 * (e.g. `FINRA 1983– · Inc. 1976-07-13` when membership ≠ corporate formation).
+	 */
+	yearLabel?: string | null;
 	/** Nested owned_by children (depth-capped when building the group tree). */
 	children?: FirmOwnershipGroupNode[];
 };
@@ -557,9 +566,40 @@ export type FirmOwnershipGroup = {
 	currentProfileId: string;
 	root: FirmOwnershipGroupNode;
 	subsidiaries: FirmOwnershipGroupNode[];
+	/**
+	 * When true, `root` is a display label only and must not be treated as a jumpable profile id.
+	 * Prefer node-level `root.virtual` for new multi-trust equity hubs; this flag remains for older callers.
+	 */
+	rootIsVirtual?: boolean;
 };
 
 /** Endpoint (person or firm) on a derived sole-firm bridge. */
+export type IncludedTrustDownstreamOwnership = {
+	firmId: string;
+	firmSlug: string;
+	firmName: string;
+	firmCrd: string | null;
+	roleLabel: string | null;
+	startDate: string | null;
+	endDate: string | null;
+};
+
+/**
+ * Fiduciary include on a person profile: TRUSTEE_OF → firm/trust entity.
+ * Expanded at read time; never merges trust Names into the person.
+ */
+export type IncludedTrust = {
+	trustId: string;
+	trustSlug: string;
+	trustName: string;
+	entityKind: string | null;
+	roleLabel: string | null;
+	startDate: string | null;
+	endDate: string | null;
+	evidenceNote: string | null;
+	downstreamOwnership: IncludedTrustDownstreamOwnership[];
+};
+
 export type SoleFirmBridgeEndpoint = {
 	id: string;
 	slug: string;
@@ -716,6 +756,11 @@ export type ProfileDetail = {
 	 * Empty when the firm has no CRD or no cached firm report.
 	 */
 	brokercheckDirectOwners: BrokercheckDirectOwner[];
+	/**
+	 * Person-only: trusts administered via TRUSTEE_OF (fiduciary includes).
+	 * Distinct firm nodes — do not merge into Names or Ownership / Group.
+	 */
+	includedTrusts: IncludedTrust[];
 	counts: {
 		aliases: number;
 		identifiers: number;
@@ -728,6 +773,7 @@ export type ProfileDetail = {
 		sharedRegulatoryOfficers: number;
 		ownershipBridgePeople: number;
 		brokercheckDirectOwners: number;
+		includedTrusts: number;
 	};
 };
 
