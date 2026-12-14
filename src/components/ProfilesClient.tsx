@@ -6775,6 +6775,12 @@ export default function ProfilesClient({
 	const [enriching, setEnriching] = useState(false);
 	/** Profile id/slug whose background Research & Fill / Timeline job we keep polling after navigate. */
 	const [autoResearchWatchKey, setAutoResearchWatchKey] = useState<string | null>(null);
+	/**
+	 * Dashboard knob PROFILES_FOCUS_ON_ENRICH_COMPLETE (default on).
+	 * When Research & Fill / auto-research finishes, jump to that profile if you navigated away.
+	 */
+	const [focusOnEnrichComplete, setFocusOnEnrichComplete] = useState(true);
+	const focusOnEnrichCompleteRef = useRef(true);
 	const [lastEnrichReport, setLastEnrichReport] = useState<EnrichProfileReport | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -7770,6 +7776,7 @@ export default function ProfilesClient({
 	}
 
 	const jumpToProfileRef = useRef<(id: string) => void>(() => {});
+	focusOnEnrichCompleteRef.current = focusOnEnrichComplete;
 	const selectionMenuRef = useRef<HTMLDivElement | null>(null);
 	const [selectionMenu, setSelectionMenu] = useState<{
 		x: number;
@@ -8055,6 +8062,9 @@ export default function ProfilesClient({
 				await loadDetail(selectedId || detail.profile.slug || detail.profile.id);
 			}
 			const autoQueued = Boolean(createData?.autoResearch?.scheduled);
+			if (autoQueued) {
+				setAutoResearchWatchKey(created.slug || created.id);
+			}
 			setBanner(
 				`Created "${created.name}" (${TYPE_META[created.profileType]?.label || created.profileType})${linkedCurrent ? ' and linked to this profile' : ''}.${autoQueued ? ' Background research running…' : ''}`,
 			);
@@ -8442,6 +8452,36 @@ export default function ProfilesClient({
 		return () => clearTimeout(timer);
 	}, [selectedId, mainView, profileTab, loadTimeline, detail?.profile?.profileType]);
 
+	// Dashboard knob: focus finished Research & Fill / auto-research profiles.
+	useEffect(() => {
+		let cancelled = false;
+		const loadFocusKnob = async () => {
+			try {
+				const res = await fetch('/api/dashboard/knobs', { cache: 'no-store' });
+				const data = (await res.json().catch(() => null)) as {
+					ok?: boolean;
+					overrides?: Record<string, string>;
+				} | null;
+				if (cancelled || !data?.ok) return;
+				const raw = data.overrides?.PROFILES_FOCUS_ON_ENRICH_COMPLETE;
+				// Default on when unset (matches CONFIG_KNOBS defaultValue).
+				const on = raw == null || raw === '' || raw === '1' || String(raw).toLowerCase() === 'true';
+				setFocusOnEnrichComplete(on);
+			} catch {
+				/* keep previous / default */
+			}
+		};
+		void loadFocusKnob();
+		const onVis = () => {
+			if (document.visibilityState === 'visible') void loadFocusKnob();
+		};
+		document.addEventListener('visibilitychange', onVis);
+		return () => {
+			cancelled = true;
+			document.removeEventListener('visibilitychange', onVis);
+		};
+	}, []);
+
 	// Auto-refresh while background auto-research / Timeline build is queued or running.
 	// `autoResearchWatchKey` keeps polling even after navigating to another profile.
 	const autoResearchState = (detail?.profile?.metadata as { autoResearch?: { status?: string } } | undefined)?.autoResearch?.status;
@@ -8485,11 +8525,20 @@ export default function ProfilesClient({
 				}
 				clearInterval(timer);
 				setAutoResearchWatchKey(null);
+				const focusTarget = prof?.slug || prof?.id || key;
 				if (stillViewing && prof) {
 					setDetail(data as ProfileDetail);
 					await loadTimeline(prof.id || key, {
 						includeLinkedEvents: prof.profileType === 'historic_event' ? false : undefined,
 					});
+				} else if (focusOnEnrichCompleteRef.current && focusTarget) {
+					const label = String(prof?.name || '').trim();
+					jumpToProfileRef.current(focusTarget);
+					setBanner(
+						label ?
+							`Research finished — focused “${label}”.`
+						:	'Research finished — focused that profile.',
+					);
 				}
 				await loadList({ resetOffset: true });
 			} catch {
@@ -10245,6 +10294,11 @@ export default function ProfilesClient({
 			const profileName = detailOut?.profile?.name || detail?.profile?.name || 'Profile';
 			const rawSlug = String(detailOut?.profile?.slug || enrichKey);
 			const profilePath = `/profiles/${rawSlug.replace(/^([^:]+):/, '$1/')}`;
+			// Immediate enrich (no background auto-research): focus if you left the card.
+			if (!autoQueued && !stillOnTarget && focusOnEnrichCompleteRef.current) {
+				jumpToProfileRef.current(watchSlug || watchId || enrichKey);
+				setBanner(`${summaryMsg}${noteMsg} Focused “${profileName}”.`);
+			}
 			void notifyJobComplete({
 				title: autoQueued ? 'Enrichment started' : 'Enrichment complete',
 				body: `${profileName}: ${summaryMsg}${bgMsg}`,

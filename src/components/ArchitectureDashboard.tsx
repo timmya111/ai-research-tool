@@ -484,14 +484,14 @@ export default function ArchitectureDashboard() {
 				'ids-person',
 				'ids-securities',
 				'surface-profiles',
+				'enrich-timeline',
 				'sidecars',
 			]),
 	);
 	const [drafts, setDrafts] = useState<Record<string, string>>({});
 	const [savingEnv, setSavingEnv] = useState<string | null>(null);
 	const [knobMsg, setKnobMsg] = useState<string | null>(null);
-	const [hydrateBusy, setHydrateBusy] = useState<'warm' | 'flush' | 'unload' | 'stop' | 'start' | null>(null);
-	const [modelBusy, setModelBusy] = useState<string | null>(null);
+	const [hydrateBusy, setHydrateBusy] = useState<'warm' | 'flush' | null>(null);
 	const [hydrateMsg, setHydrateMsg] = useState<string | null>(null);
 
 	const load = useCallback(async (opts?: { showSpinner?: boolean }) => {
@@ -560,72 +560,47 @@ export default function ArchitectureDashboard() {
 	);
 
 	const runOllamaControl = useCallback(
-		async (
-			action: 'warm_core' | 'flush' | 'unload_model' | 'stop_server' | 'start_server',
-			opts?: { model?: string },
-		) => {
-			const model = String(opts?.model || '').trim();
-			if (action === 'unload_model') {
-				if (!model) {
-					setHydrateMsg('Model name required to unload');
-					return;
-				}
-				setModelBusy(model);
-				setHydrateBusy('unload');
-			} else if (action === 'stop_server') {
-				setHydrateBusy('stop');
-			} else if (action === 'start_server') {
-				setHydrateBusy('start');
-			} else {
-				setHydrateBusy(action === 'warm_core' ? 'warm' : 'flush');
-			}
+		async (action: 'warm_core' | 'flush') => {
+			setHydrateBusy(action === 'warm_core' ? 'warm' : 'flush');
 			setHydrateMsg(null);
 			try {
 				const res = await fetch('/api/ollama/control', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify(action === 'unload_model' ? { action, model } : { action }),
+					body: JSON.stringify({ action }),
 				});
 				const json = (await res.json()) as {
 					ok?: boolean;
 					error?: string;
-					stderr?: string;
 					results?: Array<{ model: string; ok: boolean; error?: string; loadDurationMs?: number }>;
 					flushed?: string[];
 					errors?: string[];
-					model?: string;
 				};
 				if (!res.ok || !json.ok) {
-					setHydrateMsg(json.error || json.stderr || `HTTP ${res.status}`);
+					setHydrateMsg(json.error || `HTTP ${res.status}`);
 				} else if (action === 'warm_core') {
 					const bits = (json.results || []).map(
 						(r) =>
 							`${r.model}${r.ok ? (r.loadDurationMs != null ? ` ${r.loadDurationMs}ms` : ' ok') : ` fail:${r.error || '?'}`}`,
 					);
 					setHydrateMsg(`Warm Core: ${bits.join(' · ') || 'done'}`);
-				} else if (action === 'flush') {
+				} else {
 					setHydrateMsg(
 						`Flush VRAM: ${(json.flushed || []).join(', ') || 'none'}${
 							json.errors?.length ? ` · errors: ${json.errors.join('; ')}` : ''
 						}`,
 					);
-				} else if (action === 'unload_model') {
-					setHydrateMsg(`Unloaded ${json.model || model}`);
-				} else if (action === 'stop_server') {
-					setHydrateMsg('Ollama stopped (ollama-user.service)');
-				} else if (action === 'start_server') {
-					setHydrateMsg('Ollama started (ollama-user.service)');
 				}
 				await load();
 			} catch (err: unknown) {
 				setHydrateMsg(err instanceof Error ? err.message : String(err));
 			} finally {
 				setHydrateBusy(null);
-				setModelBusy(null);
 			}
 		},
 		[load],
 	);
+
 	const onSaveKnob = useCallback(
 		async (env: string, explicit?: string) => {
 			const value = explicit ?? drafts[env];
@@ -1020,6 +995,67 @@ export default function ArchitectureDashboard() {
 							</div>
 						</section>
 
+						{/* Profiles UI prefs — top-level so toggles are easy to find */}
+						<section className={`dashboard-section ${PANEL_OUTLINE}`}>
+							<div className='dashboard-section__header'>
+								<h2 className='dashboard-section__title'>Profiles prefs</h2>
+								<span className='dashboard-section__meta'>/profiles runtime</span>
+							</div>
+							{knobMsg ? <p className={`dashboard-idle-notice ${NOTICE_STRIP}`}>{knobMsg}</p> : null}
+							<div className='dashboard-health-grid'>
+								{(() => {
+									const focusKnob = data.knobs.find((k) => k.env === 'PROFILES_FOCUS_ON_ENRICH_COMPLETE');
+									if (!focusKnob) {
+										return (
+											<div className={`dashboard-card ${INNER_SURFACE}`}>
+												<p className='dashboard-card__line--muted'>Focus-on-enrich knob not loaded.</p>
+											</div>
+										);
+									}
+									const draft =
+										drafts[focusKnob.env] ??
+										focusKnob.override ??
+										(focusKnob.effective === '1' || focusKnob.effective === 'true' ? '1' : '0');
+									const on = draft === '1' || draft === 'true' || draft === 'on' || draft === 'yes';
+									return (
+										<div className={`dashboard-card ${INNER_SURFACE}`}>
+											<div className='dashboard-card__head'>Focus after Research &amp; Fill</div>
+											<p className='dashboard-card__line--mt-muted'>{focusKnob.summary}</p>
+											<p className='dashboard-card__line--mt-muted'>{focusKnob.affects}</p>
+											<div className='dashboard-flow-knob__controls' style={{ marginTop: '0.75rem' }}>
+												<button
+													type='button'
+													className={`dashboard-flow-knob__toggle ${on ? PRIMARY_BTN : CONTROL_BTN}`}
+													disabled={savingEnv === focusKnob.env}
+													onClick={() => {
+														const next = on ? '0' : '1';
+														setDraft(focusKnob.env, next);
+														void onSaveKnob(focusKnob.env, next);
+													}}
+												>
+													{savingEnv === focusKnob.env ? '…' : on ? 'On' : 'Off'}
+												</button>
+												{focusKnob.override != null ? (
+													<button
+														type='button'
+														className={CONTROL_BTN}
+														disabled={savingEnv === focusKnob.env}
+														onClick={() => void onClearKnob(focusKnob.env)}
+														title='Clear override (back to default On)'
+													>
+														Reset
+													</button>
+												) : null}
+												<code className='dashboard-code-sm' style={{ marginLeft: '0.5rem' }}>
+													{focusKnob.env}
+												</code>
+											</div>
+										</div>
+									);
+								})()}
+							</div>
+						</section>
+
 						{/* Flow hierarchy (2/3) + Active work (1/3). */}
 						<section className='dashboard-arch-grid'>
 							<div className={`dashboard-section dashboard-arch-main ${PANEL_OUTLINE}`}>
@@ -1087,41 +1123,12 @@ export default function ArchitectureDashboard() {
 										<button
 											type='button'
 											className={CONTROL_BTN}
-											disabled={hydrateBusy != null || !data.live.activity.reachable}
+											disabled={hydrateBusy != null}
 											onClick={() => void runOllamaControl('flush')}
 											title='Unload all resident models (keep_alive 0)'
 										>
 											{hydrateBusy === 'flush' ? 'Flushing…' : 'Flush VRAM'}
 										</button>
-										{data.live.activity.reachable ? (
-											<button
-												type='button'
-												className={CONTROL_BTN}
-												disabled={hydrateBusy != null}
-												onClick={() => {
-													if (
-														typeof window !== 'undefined' &&
-														!window.confirm('Stop Ollama daemon (ollama-user.service)? Loaded models will drop.')
-													) {
-														return;
-													}
-													void runOllamaControl('stop_server');
-												}}
-												title='systemctl --user stop ollama-user.service'
-											>
-												{hydrateBusy === 'stop' ? 'Stopping…' : 'Stop Ollama'}
-											</button>
-										) : (
-											<button
-												type='button'
-												className={PRIMARY_BTN}
-												disabled={hydrateBusy != null}
-												onClick={() => void runOllamaControl('start_server')}
-												title='systemctl --user start ollama-user.service'
-											>
-												{hydrateBusy === 'start' ? 'Starting…' : 'Start Ollama'}
-											</button>
-										)}
 									</div>
 								</div>
 								{hydrateMsg ? <p className={`dashboard-idle-notice ${NOTICE_STRIP}`}>{hydrateMsg}</p> : null}
@@ -1202,26 +1209,13 @@ export default function ArchitectureDashboard() {
 																	: `expires ${expDate.toLocaleTimeString()}`;
 														}
 														return (
-															<li key={m.name} className={`dashboard-activity-item--compact dashboard-activity-item--model ${INNER_SURFACE}`}>
-																<div className='dashboard-activity-item__model-main'>
-																	<code>{m.name}</code>
-																	<span className='dashboard-activity-item__model-meta'>
-																		{m.sizeVramGb != null ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
-																		{m.sizeSystemGb != null ? ` · ${m.sizeSystemGb.toFixed(1)} GB RAM` : ''}
-																		{m.gpuPercent != null ? ` · GPU ${m.gpuPercent}%` : ''}
-																		{m.parameterSize ? ` · ${m.parameterSize}` : ''}
-																		{expLabel ? ` · ${expLabel}` : ''}
-																	</span>
-																</div>
-																<button
-																	type='button'
-																	className={`dashboard-model-unload ${CONTROL_BTN}`}
-																	disabled={hydrateBusy != null}
-																	onClick={() => void runOllamaControl('unload_model', { model: m.name })}
-																	title={`Unload ${m.name} from VRAM (keep_alive 0)`}
-																>
-																	{modelBusy === m.name ? 'Unloading…' : 'Unload'}
-																</button>
+															<li key={m.name} className={`dashboard-activity-item--compact ${INNER_SURFACE}`}>
+																<code>{m.name}</code>
+																{m.sizeVramGb != null ? ` · ${m.sizeVramGb.toFixed(1)} GB VRAM` : ''}
+																{m.sizeSystemGb != null ? ` · ${m.sizeSystemGb.toFixed(1)} GB RAM` : ''}
+																{m.gpuPercent != null ? ` · GPU ${m.gpuPercent}%` : ''}
+																{m.parameterSize ? ` · ${m.parameterSize}` : ''}
+																{expLabel ? ` · ${expLabel}` : ''}
 															</li>
 														);
 													})}

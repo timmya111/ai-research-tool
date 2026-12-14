@@ -230,6 +230,14 @@ function resolveKnobValue(env: string): { configured: string | null; effective: 
 				configured: envRaw('ALLOW_LOCAL_AI'),
 				effective: envRaw('ALLOW_LOCAL_AI') || '0',
 			};
+		case 'PROFILES_FOCUS_ON_ENRICH_COMPLETE': {
+			const flag = envRaw('PROFILES_FOCUS_ON_ENRICH_COMPLETE');
+			const on = flag == null || flag === '1' || flag.toLowerCase() === 'true';
+			return {
+				configured: flag,
+				effective: on ? '1' : '0',
+			};
+		}
 		default:
 			return { configured: envRaw(env), effective: envRaw(env) || '(unset)' };
 	}

@@ -35,6 +35,7 @@ export const EDITABLE_KNOB_ENVS = [
 	'FINRA_REDIS',
 	'FINRA_REDIS_URL',
 	'ALLOW_LOCAL_AI',
+	'PROFILES_FOCUS_ON_ENRICH_COMPLETE',
 ] as const;
 
 export type EditableKnobEnv = (typeof EDITABLE_KNOB_ENVS)[number];

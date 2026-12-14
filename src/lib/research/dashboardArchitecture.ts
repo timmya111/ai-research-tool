@@ -631,6 +631,7 @@ export const FLOW_NODES: FlowNode[] = [
 				detail:
 					'Entity cards, timeline, links, alignments, Sync & Align, Auto Research. Enrich joins the identifier layers above — securities path keys on CRD#.',
 				codePath: 'src/components/ProfilesClient.tsx → /api/profiles*',
+				knobs: ['PROFILES_FOCUS_ON_ENRICH_COMPLETE'],
 				tools: [
 					'search_profiles',
 					'get_profile_timeline',
@@ -682,9 +683,11 @@ export const FLOW_NODES: FlowNode[] = [
 						id: 'enrich-timeline',
 						lane: 'profiles',
 						title: 'Enrich 5 · Timeline sync',
-						detail: 'Validated milestones written during each enrich merge; summary timeline sync helpers.',
-						codePath: 'profiles/store.ts · syncSummaryTimeline.ts',
+						detail:
+							'Validated milestones written during each enrich merge; summary timeline sync helpers. When PROFILES_FOCUS_ON_ENRICH_COMPLETE is on, Profiles jumps to the card after Research & Fill / auto-research finishes.',
+						codePath: 'profiles/store.ts · syncSummaryTimeline.ts · ProfilesClient.tsx',
 						tools: ['get_profile_timeline', 'list_timeline_milestone_candidates', 'triage_timeline_milestone'],
+						knobs: ['PROFILES_FOCUS_ON_ENRICH_COMPLETE'],
 					},
 					{
 						id: 'align',
@@ -992,6 +995,13 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 		defaultValue: '0',
 		summary: 'Allow non-localhost hosts',
 		affects: 'Security gate for all research routes',
+		control: 'toggle',
+	},
+	{
+		env: 'PROFILES_FOCUS_ON_ENRICH_COMPLETE',
+		defaultValue: '1',
+		summary: 'Focus profile when Research & Fill / auto-research finishes',
+		affects: 'ProfilesClient jumps to the finished card (even if you navigated away)',
 		control: 'toggle',
 	},
 ];
