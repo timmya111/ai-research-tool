@@ -66,8 +66,8 @@ import {
 	upsertTimelineEntry,
 } from '@/lib/research/profiles/store';
 import {
-	appendOverviewTimelineBullet,
 	ensureSummaryTimelineNewestFirst,
+	mergeOverviewTimelineMilestones,
 	syncSummaryTimelineToEntries,
 } from '@/lib/research/profiles/syncSummaryTimeline';
 import {
@@ -3445,6 +3445,7 @@ export async function runAutoProfileResearchPipeline(
 		const latestBeforeUpgrade = getProfile(profileId);
 		const currentSum = String(latestBeforeUpgrade?.summary || '').trim();
 		const hasNarrativeTimelineHeading = /^##\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b/im.test(currentSum);
+		const alreadyTimelined = summaryAlreadyHasTimelinedView(currentSum);
 		const hasOnlyDeedsStub =
 			localDeeds.length > 0 &&
 			!hasNarrativeTimelineHeading &&
@@ -3459,40 +3460,17 @@ export async function runAutoProfileResearchPipeline(
 		// skip upgrade via summaryAlreadyHasTimelinedView, leaving no summary Timeline rail.
 		const firmNeedsTimelineSection =
 			isFirmOrNonprofit && !hasNarrativeTimelineHeading && extracted.milestones.length >= 1;
+		// Full Overview rewrite only when there is no existing Timeline content.
+		// If ## Timeline already has bullets, append new milestones below (never replace).
+		const milestoneFloor = localDeeds.length > 0 || !alreadyTimelined ? 1 : 2;
 		const needsSummaryUpgrade =
-			!hasNarrativeTimelineHeading &&
-			(extracted.milestones.length >= (localDeeds.length > 0 ? 1 : 2) ||
+			!alreadyTimelined &&
+			(extracted.milestones.length >= milestoneFloor ||
 				firmNeedsTimelineSection ||
-				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400))) &&
-			(hasOnlyDeedsStub ||
-				firmNeedsTimelineSection ||
-				currentSum.length < 260 ||
-				!summaryAlreadyHasTimelinedView(currentSum) ||
-				firmBoilerSummary);
+				hasOnlyDeedsStub ||
+				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400)));
 
-		// Append-only policy: once ## Timeline exists, never rewrite existing bullets —
-		// only append newly extracted milestones (fact-check/curated edits remain separate).
-		if (hasNarrativeTimelineHeading && latestBeforeUpgrade && extracted.milestones.length > 0) {
-			let nextSum = currentSum;
-			let appended = 0;
-			for (const m of extracted.milestones) {
-				const dateLabel = String(m.date || '').trim();
-				const claim = String(m.title || m.summary || '').replace(/\s+/g, ' ').trim();
-				if (!dateLabel || !claim) continue;
-				const r = appendOverviewTimelineBullet(nextSum, { dateLabel, claim: claim.slice(0, 400) });
-				if (r.changed) {
-					nextSum = r.summary;
-					appended += 1;
-				}
-			}
-			if (appended > 0) {
-				updateProfileFields(profileId, { summary: nextSum }, undefined, {
-					sourceCorpus: PIPELINE_CORPUS,
-				});
-				syncSummaryTimelineToEntries(profileId, { mirrorToRelated: false });
-				status.stages.summaryUpgraded = true;
-			}
-		} else if (needsSummaryUpgrade && latestBeforeUpgrade) {
+		if (needsSummaryUpgrade && latestBeforeUpgrade) {
 			// Preserve existing ## Land Deeds block (or build one from localDeeds) so deed tables & clickable links stay intact
 			const existingLandDeedsMatch = currentSum.match(/(##\s+Land Deeds\b[\s\S]*?)(?=\n##\s+|$)/i);
 			let preservedLandDeeds = existingLandDeedsMatch ? existingLandDeedsMatch[1]!.trim() : '';
@@ -3606,6 +3584,36 @@ export async function runAutoProfileResearchPipeline(
 			const refreshedForAddr = getProfileDetail(profileId);
 			if (refreshedForAddr) extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
 			status.stages.summaryUpgraded = true;
+		} else if (alreadyTimelined && extracted.milestones.length > 0 && latestBeforeUpgrade) {
+			// Existing Overview ## Timeline: merge net-new / richer bullets; keep unrelated text.
+			const mergeItems = extracted.milestones.map((m) => {
+				const title = String(m.title || '').trim();
+				const summaryText = String(m.summary || '').trim();
+				const claim =
+					title && summaryText && !summaryText.toLowerCase().includes(title.toLowerCase().slice(0, 24)) ?
+						`${title}: ${summaryText}`
+					:	summaryText || title;
+				return { dateLabel: String(m.date || '').trim(), claim: claim.slice(0, 400) };
+			});
+			const merged = mergeOverviewTimelineMilestones(currentSum, mergeItems);
+			if (merged.changed) {
+				updateProfileFields(profileId, {
+					summary: merged.summary,
+					metadata: {
+						overviewStyle: 'lead_plus_timeline_rail',
+						formatMode: 'dated_expressive',
+						overviewTimelineMergedAt: new Date().toISOString(),
+						overviewTimelineAppendedCount: merged.appended,
+						overviewTimelineUpgradedCount: merged.upgraded,
+					},
+				});
+				syncSummaryTimelineToEntries(profileId, { summary: merged.summary });
+				status.stages.summaryUpgraded = true;
+				status.stages.internetCrawl.milestonesAdded = Math.max(
+					Number(status.stages.internetCrawl.milestonesAdded || 0),
+					merged.appended + merged.upgraded,
+				);
+			}
 		}
 
 		// 5b. Fill missing start/end from upgraded summary + milestones; record recent activity

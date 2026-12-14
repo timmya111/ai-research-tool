@@ -4,7 +4,7 @@
  */
 
 import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/db';
-import { normalizeIsoDate } from '@/lib/research/profiles/normalize';
+import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
 import { upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { ProfileRelationType, ProfileType } from '@/lib/research/profiles/types';
 
@@ -153,14 +153,52 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
 	return out;
 }
 
+function existingEmploymentSpanSignature(profileId: string): string {
+	const db = getProfilesDb();
+	const rows = db
+		.prepare(
+			`SELECT dedupe_key
+       FROM timeline_entries
+       WHERE profile_id = ?
+         AND entry_kind = 'employment'
+         AND (
+           source_corpus = ?
+           OR metadata_json LIKE '%"kind":"employment_span"%'
+           OR metadata_json LIKE '%"kind": "employment_span"%'
+         )
+       ORDER BY dedupe_key`,
+		)
+		.all(profileId, SPAN_CORPUS) as Array<{ dedupe_key: string }>;
+	return rows.map((r) => String(r.dedupe_key || '')).join('\n');
+}
+
+function plannedSpanDedupeHint(
+	orgProfileId: string,
+	start: string,
+	end: string | null,
+	relationType: string,
+): string {
+	return ['employment-span', orgProfileId, start, end || 'present', relationType].join(':');
+}
+
+/** Must match upsertTimelineEntry dedupe_key hashing for employment spans. */
+function plannedSpanDedupeKey(profileId: string, start: string, dedupeHint: string): string {
+	return sha256Key([profileId, SPAN_CORPUS, start || 'nodate', dedupeHint]);
+}
+
 /**
  * Replace employment_span timeline rows for a person from their org links.
- * Idempotent: clears prior span rows for the profile, then upserts current ones.
+ * Skips the write transaction when planned spans already match existing rows
+ * (avoids multi-second SQLite locks on every Timeline tab open).
  */
-export function syncEmploymentSpansToTimeline(profileId: string): {
+export function syncEmploymentSpansToTimeline(
+	profileId: string,
+	opts?: { force?: boolean },
+): {
 	written: number;
 	skippedUndated: number;
 	cleared: number;
+	skippedUnchanged?: boolean;
 } {
 	const id = String(profileId || '').trim();
 	if (!id) return { written: 0, skippedUndated: 0, cleared: 0 };
@@ -172,6 +210,7 @@ export function syncEmploymentSpansToTimeline(profileId: string): {
 		start: string;
 		end: string | null;
 		isCurrent: boolean;
+		dedupeHint: string;
 	}> = [];
 
 	const seen = new Set<string>();
@@ -186,7 +225,29 @@ export function syncEmploymentSpansToTimeline(profileId: string): {
 		const key = `${row.orgProfileId}|${start}|${end || ''}|${row.relationType}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		spans.push({ row, start, end, isCurrent });
+		spans.push({
+			row,
+			start,
+			end,
+			isCurrent,
+			dedupeHint: plannedSpanDedupeHint(row.orgProfileId, start, end, row.relationType),
+		});
+	}
+
+	if (!opts?.force) {
+		const plannedSig = spans
+			.map((s) => plannedSpanDedupeKey(id, s.start, s.dedupeHint))
+			.sort()
+			.join('\n');
+		const existingSig = existingEmploymentSpanSignature(id);
+		if (plannedSig === existingSig) {
+			return {
+				written: spans.length,
+				skippedUndated,
+				cleared: 0,
+				skippedUnchanged: true,
+			};
+		}
 	}
 
 	let cleared = 0;
@@ -224,13 +285,6 @@ export function syncEmploymentSpansToTimeline(profileId: string): {
 				firmCrd,
 				role: span.row.roleLabel,
 			});
-			const dedupeHint = [
-				'employment-span',
-				span.row.orgProfileId,
-				span.start,
-				span.end || 'present',
-				span.row.relationType,
-			].join(':');
 
 			upsertTimelineEntry(
 				{
@@ -244,7 +298,7 @@ export function syncEmploymentSpansToTimeline(profileId: string): {
 					entryKind: 'employment',
 					sourceCorpus: SPAN_CORPUS,
 					geoLabel: location,
-					dedupeHint,
+					dedupeHint: span.dedupeHint,
 					metadata: {
 						kind: SPAN_KIND,
 						linkId: span.row.linkId,

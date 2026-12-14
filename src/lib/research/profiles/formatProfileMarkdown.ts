@@ -81,13 +81,14 @@ export function formatProfileDetailMarkdown(detail: ProfileDetail, opts?: { cano
 	const og = detail.ownershipGroup;
 	if (og?.subsidiaries?.length || (og && og.root?.id !== detail.profile.id)) {
 		lines.push('## Ownership / Group');
-		lines.push(`- **root:** ${og.root.name}${og.root.startDate ? ` (${og.root.startDate}–${og.root.endDate || ''})` : ''}`);
+		const ogCrd = (c: string | null | undefined) => (c ? ` (CRD #${c})` : '');
+		lines.push(`- **root:** ${og.root.name}${ogCrd(og.root.crd)}${og.root.startDate ? ` (${og.root.startDate}–${og.root.endDate || ''})` : ''}`);
 		const walk = (nodes: typeof og.subsidiaries, depth: number) => {
 			for (const n of nodes || []) {
 				const pad = '  '.repeat(depth);
 				const years =
 					n.startDate || n.endDate ? ` ${n.startDate || ''}–${n.endDate || ''}` : '';
-				lines.push(`${pad}- ${n.name}${years}${n.role ? ` — ${n.role}` : ''}`);
+				lines.push(`${pad}- ${n.name}${ogCrd(n.crd)}${years}${n.role ? ` — ${n.role}` : ''}`);
 				if (n.children?.length) walk(n.children, depth + 1);
 			}
 		};
@@ -110,21 +111,35 @@ export function formatProfileDetailMarkdown(detail: ProfileDetail, opts?: { cano
 	const bridges = detail.soleFirmBridges || [];
 	if (bridges.length) {
 		const isFirm = detail.profile.profileType === 'firm';
-		lines.push(isFirm ? `## Single-Node Bridges (${bridges.length})` : '## Sole Firm Bridge');
+		lines.push(
+			`## Rep & Officer Bridges (${bridges.length}) · Career overlap only — not corporate ownership`,
+		);
 		for (const b of bridges) {
-			const crd = b.person.crd ? ` (CRD #${b.person.crd})` : '';
+			const personCrd = b.person.crd ? ` (CRD #${b.person.crd})` : '';
+			const from = String(b.validFrom || '').trim();
+			const to = String(b.validTo || '').trim();
+			const tenure =
+				from && to ? `${from}–${to}`
+				: from ? `${from}–present`
+				: to ? `through ${to}`
+				: '';
 			if (isFirm) {
-				const other = b.firmA.id === detail.profile.id ? b.firmB : b.firmA;
+				const origin = b.firmA.id === detail.profile.id ? b.firmA : b.firmB;
+				const other = origin.id === b.firmA.id ? b.firmB : b.firmA;
+				const originCrd = origin.crd ? ` (CRD #${origin.crd})` : '';
 				const otherCrd = other.crd ? ` (CRD #${other.crd})` : '';
+				lines.push(`- ${origin.name}${originCrd} · Current`);
 				lines.push(
-					`- **[SOLE BRIDGE]** ${b.person.name}${crd} · ↔ ${other.name}${otherCrd} (1 shared node in current dataset)`,
+					`  - └─── **${b.person.name}**${personCrd} ───► ${other.name}${otherCrd}`,
 				);
+				lines.push(`    - Sole Bridge${tenure ? ` · ${tenure}` : ''}`);
 			} else {
 				const aCrd = b.firmA.crd ? ` (CRD #${b.firmA.crd})` : '';
 				const bCrd = b.firmB.crd ? ` (CRD #${b.firmB.crd})` : '';
 				lines.push(
-					`- **[SOLE BRIDGE]** ${b.person.name}${crd} · ${b.firmA.name}${aCrd} ↔ ${b.firmB.name}${bCrd} (1 shared node in current dataset)`,
+					`- ${b.firmA.name}${aCrd} ─── **${b.person.name}**${personCrd} ───► ${b.firmB.name}${bCrd}`,
 				);
+				lines.push(`  - Sole Bridge${tenure ? ` · ${tenure}` : ''}`);
 			}
 		}
 		lines.push('');

@@ -848,39 +848,13 @@ ${src.slice(0, 12000)}`,
 	}
 }
 
-/** Month name token for inline chronology date labels (Gemini / career pastes). */
-const INLINE_MONTH =
-	'(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
-
-/**
- * Date labels at the start of pasted chronology claims. Longer alternatives first so
- * ranges win over bare years. Covers Gemini career pastes such as
- * `1990 – 1994: …`, `June 2008 – July 2015: …`, `October 20, 2021 – Present: …`.
- */
-const INLINE_CLAIM_DATE_RE = new RegExp(
-	[
-		// Month Day, Year [– Month Day, Year|Present]
-		`${INLINE_MONTH}\\.?\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}(?:\\s*[–—-]\\s*(?:${INLINE_MONTH}\\.?\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}|present|Present))?`,
-		// Month Year – Month Year|Present
-		`${INLINE_MONTH}\\.?\\s+(?:1[6-9]|20)\\d{2}\\s*[–—-]\\s*(?:${INLINE_MONTH}\\.?\\s+(?:1[6-9]|20)\\d{2}|present|Present)`,
-		// Month Year (alone)
-		`${INLINE_MONTH}\\.?\\s+(?:1[6-9]|20)\\d{2}`,
-		// ISO day / month ranges
-		'(?:1[6-9]|20)\\d{2}-\\d{2}-\\d{2}(?:\\s*[–—-]\\s*(?:(?:1[6-9]|20)\\d{2}-\\d{2}-\\d{2}|present|Present))?',
-		'(?:1[6-9]|20)\\d{2}-\\d{2}(?:\\s*[–—-]\\s*(?:(?:1[6-9]|20)\\d{2}-\\d{2}|present|Present))?',
-		// Year – Year|Present (en/em/ASCII dash)
-		'(?:1[6-9]|20)\\d{2}\\s*[–—-]\\s*(?:(?:1[6-9]|20)\\d{2}|present|Present)',
-		// Bare year (separator required after; claim-boundary filtered below)
-		'(?:1[6-9]|20)\\d{2}',
-	].join('|'),
-	'gi',
-);
+const INLINE_CLAIM_DATE_RE =
+	/(January|February|March|April|May|June|July|August|September|October|November|December|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+(?:1[6-9]|20)\d{2}/gi;
 
 /**
  * Turn pasted prose chronologies like
  * `March 12, 2026 — Title (details)   August 7, 2024 — …`
- * or Gemini career spans `1990 – 1994: Completed…   1994 – 1999: Worked…`
- * into a `## Timeline` section with `- **DATE** — claim` bullets.
+ * into a `## Timeline` section with `* DATE: Title` bullets (details as following prose).
  * Skips matches already on dated bullet lines.
  */
 export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSummaryTimelineResult {
@@ -889,36 +863,22 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 		return { summary: src, changed: false, method: 'none', datedCount: 0, alreadySorted: true };
 	}
 
-	type Claim = { date: string; text: string; start: number; end: number };
+	type Claim = { date: string; title: string; detail: string; start: number; end: number };
 	const starts: Array<{ index: number; date: string; bodyStart: number }> = [];
-	// Colon is common in Gemini pastes (`1990 – 1994: …`). Do not use ASCII `-` alone as the
-	// claim separator — it collides with ISO `YYYY-MM-DD` / `YYYY-YYYY` date internals; ranges
-	// are consumed inside INLINE_CLAIM_DATE_RE, then the claim separator is : or an em/en dash.
-	const starter = new RegExp(`(${INLINE_CLAIM_DATE_RE.source})\\s*[:：—–]\\s*`, 'gi');
+	const starter = new RegExp(
+		`(${INLINE_CLAIM_DATE_RE.source})\\s*[—–-]\\s*`,
+		'gi',
+	);
 	let m: RegExpExecArray | null;
 	while ((m = starter.exec(src))) {
 		const absIndex = m.index;
 		const lineStart = src.lastIndexOf('\n', absIndex) + 1;
 		const prefix = src.slice(lineStart, absIndex);
 		// Already a markdown bullet / numbered chronology line — leave alone.
-		if (/^\s*(?:[-*•]|\d+[.)])\s+/.test(prefix) || /\*\*.*[:—–]/.test(prefix)) continue;
-		// Bare-year claims must start a claim boundary (line start, sentence end, or 2+ spaces)
-		// so mid-prose years like "in 1994 the firm…" do not promote.
-		const dateLabel = stripMd(m[1] || '').replace(/\s+/g, ' ').trim();
-		const isBareYear = /^(?:1[6-9]|20)\d{2}$/.test(dateLabel);
-		if (isBareYear) {
-			const before = absIndex === 0 ? '' : src.slice(Math.max(0, absIndex - 2), absIndex);
-			const atBoundary =
-				absIndex === 0 ||
-				/^\s*$/.test(prefix) ||
-				/\.\s*$/.test(prefix) ||
-				/\s{2}$/.test(before) ||
-				/[\n\r]$/.test(before);
-			if (!atBoundary) continue;
-		}
+		if (/^\s*(?:[-*•]|\d+[.)])\s+/.test(prefix) || /\*\*.*[—–:]/.test(prefix)) continue;
 		starts.push({
 			index: absIndex,
-			date: dateLabel,
+			date: stripMd(m[1] || '').replace(/\s+/g, ' ').trim(),
 			bodyStart: absIndex + m[0].length,
 		});
 	}
@@ -935,18 +895,25 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 		const stop = slice.search(/\n\s*\n|\n(?=\s*Sources\b|\s*#{1,3}\s+)/i);
 		if (stop >= 0) endLimit = cur.bodyStart + stop;
 		let body = src.slice(cur.bodyStart, endLimit).trim();
-		// Drop leftover bold closers from Gemini `**1990 – 1994:** body` shapes.
-		body = body.replace(/^\*+\s*/, '').replace(/\s+/g, ' ').trim();
-		// Trim a trailing sentence period only when the next claim butts against this one.
-		if (i + 1 < starts.length) {
-			body = body.replace(/[.\s]+$/g, '').trim();
+		// Trim trailing separators / whitespace left from the run.
+		body = body.replace(/\s+/g, ' ').trim();
+		if (!body) continue;
+		let title = body;
+		let detail = '';
+		const paren = body.match(/^(.+?)\s*\((.+)\)\s*$/);
+		if (paren && paren[1]!.length >= 8) {
+			title = paren[1]!.trim();
+			detail = paren[2]!.trim();
 		} else {
-			body = body.replace(/\s+/g, ' ').trim();
+			title = titleFromBody(body);
+			if (title.length < body.length) {
+				detail = body.slice(title.length).replace(/^[\s.:—–-]+/, '').trim();
+			}
 		}
-		if (!body || body.length < 3) continue;
 		claims.push({
 			date: cur.date,
-			text: body.slice(0, 2000),
+			title: title.slice(0, 160),
+			detail,
 			start: cur.index,
 			end: endLimit,
 		});
@@ -983,7 +950,8 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 
 	const bulletLines: string[] = [];
 	for (const c of best.claims) {
-		bulletLines.push(`- **${c.date}** — ${c.text}`);
+		const claimText = c.detail ? `${c.title} ${c.detail}`.replace(/\s+/g, ' ').trim() : c.title;
+		bulletLines.push(`- **${c.date}** — ${claimText}`);
 	}
 
 	const before = src.slice(0, best.start).replace(/\s+$/, '');
@@ -1073,9 +1041,7 @@ export function timelineNeedsPasteNormalize(summary: string): boolean {
 			const bullet = trimmed.match(BULLET_RE);
 			if (!bullet) continue;
 			const content = bullet[1]!.trim();
-			// Canonical overview bullets: `- **DATE** — claim` or `- **DATE**: claim`
-			// (colon outside bold is the Gemini/shareable form).
-			const canonical = /^\*\*[^*]+\*\*\s*(?:[—–]|:)\s*\S/.test(content);
+			const canonical = /^\*\*[^*]+\*\*\s*[—–]\s*\S/.test(content);
 			const looseDated = /^(?:\*\*)?(?:(?:1[6-9]|20)\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec))/i.test(
 				content,
 			);
@@ -1096,14 +1062,8 @@ export function timelineNeedsPasteNormalize(summary: string): boolean {
 /** Flexible date label (no markdown wrappers) at the start of a pasted chronology line. */
 const PASTE_DATE_LABEL_SRC =
 	'(' +
-	// Month Day, Year [– Month Day, Year|Present]
 	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?' +
 	'\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}' +
-	'(?:\\s*[–—-]\\s*(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2}|present|Present))?' +
-	// Month Year – Month Year|Present
-	'|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?' +
-	'\\s+(?:1[6-9]|20)\\d{2}\\s*[–—-]\\s*(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+(?:1[6-9]|20)\\d{2}|present|Present)' +
-	// Month Year
 	'|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?' +
 	'\\s+(?:1[6-9]|20)\\d{2}' +
 	'|(?:Spring|Summer|Fall|Autumn|Winter)\\s+(?:1[6-9]|20)\\d{2}' +
@@ -1424,7 +1384,7 @@ export function appendOverviewTimelineBullet(
 
 	const bullet = `- **${dateLabel}** — ${claim}`;
 	const src = String(summary || '');
-	const normKey = `${dateLabel.toLowerCase()}|${claim.toLowerCase()}`;
+	const normKey = `${dateLabel.toLowerCase()}|${normalizeClaimForMatch(claim)}`;
 
 	const lines = src.split(/\n/);
 	const spans = findTimelineSectionSpans(lines);
@@ -1437,16 +1397,13 @@ export function appendOverviewTimelineBullet(
 			const dated = matchDatedBullet(m[1]!.trim());
 			if (!dated) continue;
 			const existingDate = stripMd(dated[1] || '').replace(/\s+/g, ' ').trim().toLowerCase();
-			const existingClaim = stripMd(dated[2] || '').replace(/\s+/g, ' ').trim().toLowerCase();
-			if (`${existingDate}|${existingClaim}` === normKey) {
+			const existingClaim = stripMd(dated[2] || '').replace(/\s+/g, ' ').trim();
+			const existingNorm = normalizeClaimForMatch(existingClaim);
+			if (`${existingDate}|${existingNorm}` === normKey) {
 				return { summary: src, changed: false, reason: 'duplicate' };
 			}
-			// Also treat same date + high claim overlap as duplicate.
-			if (
-				existingDate === dateLabel.toLowerCase() &&
-				(existingClaim.includes(claim.toLowerCase().slice(0, 48)) ||
-					claim.toLowerCase().includes(existingClaim.slice(0, 48)))
-			) {
+			// Same date + high claim overlap → duplicate (caller may upgrade via merge helper).
+			if (existingDate === dateLabel.toLowerCase() && claimsOverlap(existingClaim, claim)) {
 				return { summary: src, changed: false, reason: 'duplicate' };
 			}
 		}
@@ -1471,4 +1428,154 @@ export function appendOverviewTimelineBullet(
 		? `${lead}\n\n## Timeline\n\n${bullet}\n`
 		: `## Timeline\n\n${bullet}\n`;
 	return { summary: next, changed: true, reason: 'created_section' };
+}
+
+export type MergeOverviewTimelineMilestone = {
+	dateLabel: string;
+	claim: string;
+};
+
+export type MergeOverviewTimelineResult = {
+	summary: string;
+	changed: boolean;
+	appended: number;
+	upgraded: number;
+	skipped: number;
+};
+
+function normalizeClaimForMatch(s: string): string {
+	return stripMd(String(s || ''))
+		.toLowerCase()
+		.replace(/\s+/g, ' ')
+		.replace(/[.\u2026]+$/g, '')
+		.trim();
+}
+
+function claimsOverlap(a: string, b: string): boolean {
+	const left = normalizeClaimForMatch(a);
+	const right = normalizeClaimForMatch(b);
+	if (!left || !right) return false;
+	if (left === right) return true;
+	const aHead = left.slice(0, Math.min(48, left.length));
+	const bHead = right.slice(0, Math.min(48, right.length));
+	if (!aHead || !bHead) return false;
+	return left.includes(bHead) || right.includes(aHead);
+}
+
+function claimIsRicher(incoming: string, existing: string): boolean {
+	const next = stripMd(String(incoming || '')).replace(/\s+/g, ' ').trim();
+	const prior = stripMd(String(existing || '')).replace(/\s+/g, ' ').trim();
+	const nextL = normalizeClaimForMatch(next);
+	const priorL = normalizeClaimForMatch(prior);
+	if (!nextL || nextL === priorL) return false;
+	if (next.length >= prior.length + 24) return true;
+	if (nextL.includes(priorL) && next.length > prior.length + 8) return true;
+	return false;
+}
+
+/**
+ * Merge dated milestones into Overview ## Timeline without rewriting unrelated
+ * bullets: append net-new events, upgrade same-date overlapping bullets when the
+ * incoming claim is clearly richer, then sort newest-first (deterministic only).
+ */
+export function mergeOverviewTimelineMilestones(
+	summary: string,
+	milestones: MergeOverviewTimelineMilestone[],
+): MergeOverviewTimelineResult {
+	let nextSum = String(summary || '');
+	let appended = 0;
+	let upgraded = 0;
+	let skipped = 0;
+
+	for (const raw of milestones) {
+		const dateLabel = stripMd(String(raw.dateLabel || '')).replace(/\s+/g, ' ').trim();
+		const claim = stripMd(String(raw.claim || ''))
+			.replace(/\s+/g, ' ')
+			.trim()
+			.slice(0, 400);
+		if (!dateLabel || !claim) {
+			skipped += 1;
+			continue;
+		}
+
+		const lines = nextSum.split(/\n/);
+		const spans = findTimelineSectionSpans(lines);
+		if (!spans.length) {
+			const created = appendOverviewTimelineBullet(nextSum, { dateLabel, claim });
+			if (created.changed) {
+				nextSum = created.summary;
+				appended += 1;
+			} else {
+				skipped += 1;
+			}
+			continue;
+		}
+
+		const span = spans[0]!;
+		const dateKey = dateLabel.toLowerCase();
+		let matchLine = -1;
+		let matchClaim = '';
+		let exactDup = false;
+
+		for (let i = span.bodyStart; i < span.bodyEnd; i++) {
+			const m = String(lines[i] || '')
+				.trim()
+				.match(BULLET_RE);
+			if (!m) continue;
+			const dated = matchDatedBullet(m[1]!.trim());
+			if (!dated) continue;
+			const existingDate = stripMd(dated[1] || '').replace(/\s+/g, ' ').trim().toLowerCase();
+			const existingClaim = stripMd(dated[2] || '').replace(/\s+/g, ' ').trim();
+			if (existingDate !== dateKey) continue;
+			if (normalizeClaimForMatch(existingClaim) === normalizeClaimForMatch(claim)) {
+				exactDup = true;
+				matchLine = i;
+				matchClaim = existingClaim;
+				break;
+			}
+			if (claimsOverlap(existingClaim, claim)) {
+				matchLine = i;
+				matchClaim = existingClaim;
+				break;
+			}
+		}
+
+		if (exactDup) {
+			skipped += 1;
+			continue;
+		}
+
+		if (matchLine >= 0) {
+			if (claimIsRicher(claim, matchClaim)) {
+				const nextLines = [...lines];
+				nextLines[matchLine] = `- **${dateLabel}** — ${claim}`;
+				nextSum = nextLines.join('\n');
+				upgraded += 1;
+			} else {
+				skipped += 1;
+			}
+			continue;
+		}
+
+		const inserted = appendOverviewTimelineBullet(nextSum, { dateLabel, claim });
+		if (inserted.changed) {
+			nextSum = inserted.summary;
+			appended += 1;
+		} else {
+			skipped += 1;
+		}
+	}
+
+	if (appended + upgraded > 0) {
+		const ordered = reorderSummaryTimelineNewestFirst(nextSum);
+		if (ordered.changed) nextSum = ordered.summary;
+	}
+
+	return {
+		summary: nextSum,
+		changed: appended + upgraded > 0,
+		appended,
+		upgraded,
+		skipped,
+	};
 }

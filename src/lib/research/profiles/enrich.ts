@@ -50,6 +50,8 @@ import {
 	setActiveProfileAudit,
 	withActiveProfileAuditAsync,
 } from '@/lib/research/profiles/auditContext';
+import { ensureCrdBaselineTimeline } from '@/lib/research/profiles/crdBaselineTimeline';
+import { ensureOverviewTimelineCompose } from '@/lib/research/profiles/overviewTimelineCompose';
 import {
 	addAlias,
 	addIdentifier,
@@ -2939,6 +2941,63 @@ export async function enrichProfile(
 		totalsAdded.links += o.countsAdded.links;
 		totalsAdded.timelineEntries += o.countsAdded.timelineEntries;
 		totalsAdded.notes += o.countsAdded.notes;
+	}
+
+	// CRD baseline: employment spans + ## Timeline from FINRA-dated signals (no Ollama).
+	try {
+		const hasCrd = Boolean(
+			(getProfileDetail(detail.profile.id)?.identifiers || []).some((i) => i.scheme === 'finra_crd'),
+		);
+		if (hasCrd) {
+			setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'crd-baseline-timeline' });
+			const baseline = ensureCrdBaselineTimeline(detail.profile.id);
+			if (baseline.summaryUpgraded || baseline.employmentSpansSynced > 0) {
+				fieldsSet.add('timeline');
+				if (baseline.summaryUpgraded) fieldsSet.add('summary');
+				totalsAdded.timelineEntries += baseline.milestonesUsed;
+				outcomes.push({
+					source: 'brokercheck',
+					status: 'merged',
+					fieldsUpdated: [
+						...(baseline.summaryUpgraded ? ['summary', 'timeline'] : ['timeline']),
+					],
+					countsAdded: {
+						...emptyCounts(),
+						timelineEntries: baseline.milestonesUsed,
+						employments: baseline.employmentSpansSynced,
+					},
+					note: `CRD baseline Timeline (${baseline.reason}): ${baseline.milestonesUsed} milestones, ${baseline.employmentSpansSynced} employment spans.`,
+				});
+				if (baseline.summaryUpgraded) validatedSources += 1;
+			}
+		}
+	} catch {
+		/* baseline is best-effort */
+	}
+
+	// If Overview still has no ## Timeline, compose from timeline_entries / dates
+	// (exams, land filings, start/end). Never replaces an existing Timeline section.
+	try {
+		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'overview-timeline-compose' });
+		const composed = ensureOverviewTimelineCompose(detail.profile.id);
+		if (composed.upgraded) {
+			fieldsSet.add('summary');
+			fieldsSet.add('timeline');
+			totalsAdded.timelineEntries += composed.milestoneCount;
+			outcomes.push({
+				source: 'knowledge',
+				status: 'merged',
+				fieldsUpdated: ['summary', 'timeline'],
+				countsAdded: {
+					...emptyCounts(),
+					timelineEntries: composed.milestoneCount,
+				},
+				note: `Overview ## Timeline composed from entries/dates (${composed.milestoneCount} milestones).`,
+			});
+			validatedSources += 1;
+		}
+	} catch {
+		/* compose is best-effort */
 	}
 
 	// Keep audit log bounded after each enrich (latest-N per field on this profile).

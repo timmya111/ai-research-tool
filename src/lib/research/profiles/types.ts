@@ -541,6 +541,8 @@ export type FirmOwnershipGroupNode = {
 	role: string | null;
 	startDate: string | null;
 	endDate: string | null;
+	/** FINRA CRD from profile_identifiers (or CRD #N parsed from name for structure hubs). */
+	crd?: string | null;
 	/** Nested owned_by children (depth-capped when building the group tree). */
 	children?: FirmOwnershipGroupNode[];
 };
@@ -576,6 +578,10 @@ export type SoleFirmBridge = {
 	firmA: SoleFirmBridgeEndpoint;
 	firmB: SoleFirmBridgeEndpoint;
 	viaRelationTypes: Array<'registered_at' | 'employed_by'>;
+	/** Earliest non-empty start_date on open registered_at/employed_by links in this pair. */
+	validFrom?: string | null;
+	/** End date when all pair links are closed; null while any open (no end_date) link remains. */
+	validTo?: string | null;
 };
 
 export type SoleBridgeOpts = {

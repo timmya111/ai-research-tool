@@ -4417,6 +4417,32 @@ function buildOwnershipGroup(
 	/** Cap off-path siblings only after climbing past the immediate parent (mega-groups like JPM). */
 	const OWNERSHIP_SIBLING_CAP = 8;
 
+	const crdCache = new Map<string, string | null>();
+	const crdFromName = (name: string | null | undefined): string | null => {
+		const m = String(name || '').match(/\bCRD\s*#\s*(\d{1,10})\b/i);
+		return m ? m[1] : null;
+	};
+	const crdForProfile = (id: string, name?: string | null, prefetched?: string | null): string | null => {
+		if (crdCache.has(id)) return crdCache.get(id)!;
+		let crd: string | null = null;
+		const pref = prefetched != null ? String(prefetched).trim() : '';
+		if (/^\d{1,10}$/.test(pref)) {
+			crd = pref;
+		} else {
+			const row = db
+				.prepare(
+					`SELECT value FROM profile_identifiers
+           WHERE profile_id = ? AND lower(scheme) = 'finra_crd'
+           LIMIT 1`,
+				)
+				.get(id) as { value?: string } | undefined;
+			const v = row?.value != null ? String(row.value).trim() : '';
+			crd = /^\d{1,10}$/.test(v) ? v : crdFromName(name);
+		}
+		crdCache.set(id, crd);
+		return crd;
+	};
+
 	const toSubNode = (
 		id: string,
 		name: string,
@@ -4424,12 +4450,14 @@ function buildOwnershipGroup(
 		startDate: string | null,
 		endDate: string | null,
 		children?: FirmOwnershipGroupNode[],
+		prefetchedCrd?: string | null,
 	): FirmOwnershipGroupNode => ({
 		id,
 		name,
 		role,
 		startDate,
 		endDate,
+		crd: crdForProfile(id, name, prefetchedCrd),
 		...(children && children.length ? { children } : {}),
 	});
 
@@ -4437,10 +4465,14 @@ function buildOwnershipGroup(
 		db
 			.prepare(
 				`SELECT fp.id AS id, fp.name AS name, fp.slug AS slug,
+              fp.profile_type AS profile_type,
               pl.role_label AS role_label,
               pl.start_date AS link_start_date,
               pl.end_date AS link_end_date,
-              pl.confidence AS confidence
+              pl.confidence AS confidence,
+              (SELECT pi.value FROM profile_identifiers pi
+                WHERE pi.profile_id = fp.id AND lower(pi.scheme) = 'finra_crd'
+                LIMIT 1) AS finra_crd
        FROM profile_links pl
        JOIN profiles fp ON fp.id = pl.from_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
@@ -4455,7 +4487,10 @@ function buildOwnershipGroup(
 		db
 			.prepare(
 				`SELECT tp.id AS id, tp.name AS name, tp.start_date AS start_date, tp.end_date AS end_date,
-              pl.role_label AS role_label, pl.end_date AS link_end_date, pl.confidence AS confidence
+              pl.role_label AS role_label, pl.end_date AS link_end_date, pl.confidence AS confidence,
+              (SELECT pi.value FROM profile_identifiers pi
+                WHERE pi.profile_id = tp.id AND lower(pi.scheme) = 'finra_crd'
+                LIMIT 1) AS finra_crd
        FROM profile_links pl
        JOIN profiles tp ON tp.id = pl.to_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.from_profile_id = ?
@@ -4546,8 +4581,13 @@ function buildOwnershipGroup(
 		const out: FirmOwnershipGroupNode[] = [];
 		for (const r of selected) {
 			const id = String(r.id);
-			if (seen.has(id)) continue;
-			seen.add(id);
+			const childType = String(r.profile_type || '');
+			// People may legitimately appear under multiple hubs (e.g. dual BD registrations).
+			// Keep global cycle prevention for firms/structures only.
+			if (childType !== 'person') {
+				if (seen.has(id)) continue;
+				seen.add(id);
+			}
 			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
 			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
 			// Severed / historical owned_by: may continue an ended-only chain, but never pull the
@@ -4572,6 +4612,7 @@ function buildOwnershipGroup(
 					linkStart,
 					linkEnd,
 					kids,
+					r.finra_crd != null ? String(r.finra_crd) : null,
 				),
 			);
 		}
@@ -4586,6 +4627,7 @@ function buildOwnershipGroup(
 			role: null,
 			startDate: profile.startDate,
 			endDate: profile.endDate,
+			crd: crdForProfile(profile.id, profile.name),
 		},
 		subsidiaries: [],
 	});
@@ -4601,6 +4643,7 @@ function buildOwnershipGroup(
 		endDate: string | null;
 		childId: string;
 		childRoleLabel: string | null;
+		finraCrd: string | null;
 	}> = [];
 	{
 		let cur = profile.id;
@@ -4621,6 +4664,7 @@ function buildOwnershipGroup(
 				endDate: pick.end_date != null ? String(pick.end_date) : null,
 				childId: cur,
 				childRoleLabel: pick.role_label != null ? String(pick.role_label) : null,
+				finraCrd: pick.finra_crd != null ? String(pick.finra_crd) : null,
 			});
 			cur = pid;
 		}
@@ -4636,6 +4680,7 @@ function buildOwnershipGroup(
 			role: null,
 			startDate: profile.startDate,
 			endDate: profile.endDate,
+			crd: crdForProfile(profile.id, profile.name),
 		};
 		const seen = new Set<string>([profile.id]);
 		const subsidiaries = nestChildren(profile.id, OWNERSHIP_NEST_DEPTH, seen, null, false, null, false);
@@ -4674,6 +4719,7 @@ function buildOwnershipGroup(
 		role: null,
 		startDate: ultimate.startDate,
 		endDate: ultimate.endDate,
+		crd: crdForProfile(ultimate.id, ultimate.name, ultimate.finraCrd),
 	};
 	const seen = new Set<string>([ultimate.id]);
 	const subsidiaries = nestChildren(
@@ -4745,7 +4791,7 @@ function buildOwnershipGroup(
 		);
 		for (let i = climbPath.length - 1; i > deepestIdx; i--) {
 			const a = climbPath[i]!;
-			chain = toSubNode(a.id, a.name, roleForChild(a.id), a.startDate, a.endDate, [chain]);
+			chain = toSubNode(a.id, a.name, roleForChild(a.id), a.startDate, a.endDate, [chain], a.finraCrd);
 		}
 		if (deepest) {
 			deepest.children = [...(deepest.children || []), chain].sort((a, b) =>

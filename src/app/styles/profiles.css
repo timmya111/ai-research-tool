@@ -956,7 +956,7 @@
 	border-color: rgba(14, 165, 233, 0.2);
 }
 
-/* Sole Firm Bridge / Single-Node Bridges (derived; distinct from inactive yellow) */
+/* Rep & Officer Bridges — compact origin → person → target path (derived; not ownership) */
 .p-enriched-card--bridge,
 .p-enriched-card--bridge *,
 .p-tree-box--bridge,
@@ -985,7 +985,7 @@
 }
 
 .p-bridge-badge--inline {
-	margin-right: 0.15rem;
+	margin-right: 0.35rem;
 	vertical-align: baseline;
 }
 
@@ -1002,12 +1002,106 @@
 }
 
 .p-tree-box__bridge-block + .p-tree-box__bridge-block {
-	margin-top: 0.25rem;
+	margin-top: 0.45rem;
 }
 
 .p-tree-box__bridge-line {
 	min-width: 0;
 	overflow-wrap: break-word;
+}
+
+.p-tree-box__bridge-origin {
+	opacity: 0.72;
+	color: rgba(233, 213, 255, 0.85);
+	font-size: var(--text-xs);
+}
+
+.p-tree-box__bridge-origin--pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	max-width: 100%;
+	border-radius: 999px;
+	border: 1px solid rgba(168, 85, 247, 0.28);
+	background-color: rgba(168, 85, 247, 0.08);
+	padding: 0.12rem 0.45rem 0.12rem 0.55rem;
+	opacity: 1;
+}
+
+.p-tree-box__bridge-origin-name {
+	min-width: 0;
+	overflow-wrap: break-word;
+	opacity: 0.78;
+	color: rgba(233, 213, 255, 0.88);
+}
+
+.p-bridge-current {
+	flex-shrink: 0;
+	border-radius: 999px;
+	border: 1px solid rgba(148, 163, 184, 0.45);
+	background-color: rgba(148, 163, 184, 0.16);
+	padding: 0.02rem 0.35rem;
+	font-size: var(--text-2xs);
+	font-weight: 600;
+	letter-spacing: 0.03em;
+	color: rgba(226, 232, 240, 0.9);
+	opacity: 0.85;
+}
+
+.p-tree-box__bridge-path {
+	margin-top: 0.1rem;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.15rem 0;
+}
+
+.p-tree-box__bridge-person {
+	font-weight: 600;
+	color: rgba(245, 243, 255, 0.98);
+}
+
+.p-tree-box__bridge-meta {
+	margin-top: 0.15rem;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.25rem;
+}
+
+.p-tree-box__bridge-via {
+	font-size: var(--text-2xs);
+	opacity: 0.75;
+	color: rgba(216, 180, 254, 0.95);
+}
+
+.p-tree-box__bridge-tenure {
+	font-size: var(--text-2xs);
+	opacity: 0.8;
+	color: rgba(196, 181, 253, 0.95);
+}
+
+.p-tree-box__bridge-tenure::before {
+	content: '·';
+	margin-right: 0.25rem;
+	opacity: 0.6;
+}
+
+.p-bridge-show-all {
+	display: inline-flex;
+	align-items: center;
+	margin-top: 0.45rem;
+	border: 1px solid rgba(168, 85, 247, 0.4);
+	border-radius: 0.35rem;
+	background: rgba(168, 85, 247, 0.12);
+	color: #e9d5ff;
+	padding: 0.2rem 0.55rem;
+	font: inherit;
+	font-size: var(--text-2xs);
+	cursor: pointer;
+}
+
+.p-bridge-show-all:hover {
+	background: rgba(168, 85, 247, 0.22);
 }
 
 .p-detail-card--bridge {
@@ -1090,6 +1184,13 @@
 
 .p-tree-box__years--inactive {
 	color: #71717a;
+}
+
+.p-tree-box__own-crd {
+	margin-left: 0.35rem;
+	vertical-align: middle;
+	font-size: 0.72em;
+	padding: 0.05rem 0.35rem;
 }
 
 .p-tree-box__own-years {

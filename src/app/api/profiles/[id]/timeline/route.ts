@@ -39,7 +39,10 @@ export async function GET(request: Request, context: Ctx) {
 
 	const key = decodeURIComponent(String(id || '').trim());
 	const profile = getProfile(key);
-	if (profile?.profileType === 'person') {
+	// Person employment→timeline sync is skip-if-unchanged; still avoid it on
+	// every poll unless the client asks (default on for first paint).
+	const syncEmployment = url.searchParams.get('syncEmployment') !== '0';
+	if (profile?.profileType === 'person' && syncEmployment) {
 		try {
 			syncEmploymentSpansToTimeline(profile.id);
 		} catch {

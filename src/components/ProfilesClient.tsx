@@ -734,7 +734,29 @@ const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'structure', 'pers
 const HISTORY_FILTER = 'history';
 const BOOKMARKS_FILTER = 'bookmarks';
 const HISTORY_STORAGE_KEY = 'profiles.viewHistory.v1';
+const TYPE_FILTER_STORAGE_KEY = 'profiles.typeFilter.v1';
 const HISTORY_LIMIT = 10_000;
+const TYPE_FILTER_ALLOWED = new Set<string>(['all', HISTORY_FILTER, BOOKMARKS_FILTER, 'actors', 'narratives', ...ALL_TYPES]);
+
+function readStoredTypeFilter(): string {
+	if (typeof window === 'undefined') return 'all';
+	try {
+		const raw = String(window.localStorage.getItem(TYPE_FILTER_STORAGE_KEY) || '').trim();
+		if (raw && TYPE_FILTER_ALLOWED.has(raw)) return raw;
+	} catch {
+		/* ignore */
+	}
+	return 'all';
+}
+
+function writeStoredTypeFilter(next: string) {
+	if (typeof window === 'undefined') return;
+	try {
+		window.localStorage.setItem(TYPE_FILTER_STORAGE_KEY, next);
+	} catch {
+		/* ignore quota */
+	}
+}
 
 type ViewHistoryEntry = {
 	id: string;
@@ -2425,7 +2447,42 @@ function soleBridgeCrdBit(crd: string | null | undefined): string {
 	return v ? ` (CRD #${v})` : '';
 }
 
-/** Plaintext Single-Node Bridges / Sole Firm Bridge for clipboard dossier copies. */
+/** ASCII Ownership / Group CRD chip companion. */
+function ownershipCrdBit(crd: string | null | undefined): string {
+	const v = String(crd || '').trim();
+	return v ? ` (CRD #${v})` : '';
+}
+
+/** Sky CRD pill for Ownership / Group tree rows. */
+function OwnershipCrdTag({ crd }: { crd: string | null | undefined }) {
+	const v = String(crd || '').trim();
+	if (!v) return null;
+	return (
+		<span className='p-crd-tag p-crd-tag--sky p-tree-box__own-crd' title={`FINRA CRD #${v}`}>
+			CRD {v}
+		</span>
+	);
+}
+
+function soleBridgeViaLabel(via: SoleFirmBridge['viaRelationTypes'] | undefined): string {
+	const parts = (via || []).map((v) =>
+		v === 'registered_at' ? 'Registered' : v === 'employed_by' ? 'Employed' : v,
+	);
+	return parts.length ? parts.join(' · ') : 'Career Overlap';
+}
+
+function soleBridgeTenureLabel(b: SoleFirmBridge): string {
+	const from = String(b.validFrom || '').trim();
+	const to = String(b.validTo || '').trim();
+	if (from && to) return `${from}–${to}`;
+	if (from) return `${from}–present`;
+	if (to) return `through ${to}`;
+	return '';
+}
+
+const SOLE_BRIDGE_VISIBLE_DEFAULT = 3;
+
+/** Plaintext Rep & Officer Bridges for clipboard dossier copies (origin → person → target). */
 function formatSoleBridgeAscii(
 	bridges: SoleFirmBridge[],
 	focus: 'firm' | 'person',
@@ -2434,33 +2491,34 @@ function formatSoleBridgeAscii(
 	if (!bridges.length) return '';
 	const n = bridges.length;
 	const lines: string[] = [
-		focus === 'firm' ? `Single-Node Bridges (${n} rep${n === 1 ? '' : 's'})` : 'Sole Firm Bridge',
+		`Rep & Officer Bridges (${n}) · Career overlap only — not corporate ownership`,
 	];
 	if (focus === 'person') {
-		bridges.forEach((b, i) => {
-			const last = i === bridges.length - 1;
-			const branch = last ? '└── ' : '├── ';
+		bridges.forEach((b) => {
+			const tenure = soleBridgeTenureLabel(b);
 			lines.push(
-				`${branch}[SOLE BRIDGE] ${b.person.name}${soleBridgeCrdBit(b.person.crd)} · Sole bridge connecting ${b.firmA.name} ↔ ${b.firmB.name} (1 shared node in current dataset)`,
+				`${b.firmA.name}${soleBridgeCrdBit(b.firmA.crd)} ─── ${b.person.name}${soleBridgeCrdBit(b.person.crd)} ───► ${b.firmB.name}${soleBridgeCrdBit(b.firmB.crd)}`,
 			);
-			const sub = last ? '    ' : '│   ';
-			lines.push(`${sub}├── ⇄ ${b.firmA.name}${soleBridgeCrdBit(b.firmA.crd)}`);
-			lines.push(`${sub}└── ⇄ ${b.firmB.name}${soleBridgeCrdBit(b.firmB.crd)}`);
+			lines.push(
+				`     [Sole Bridge · ${soleBridgeViaLabel(b.viaRelationTypes)}${tenure ? ` · ${tenure}` : ''}]`,
+			);
 		});
 		return lines.join('\n');
 	}
-	bridges.forEach((b, i) => {
-		const last = i === bridges.length - 1;
-		const branch = last ? '└── ' : '├── ';
-		const other =
-			focusFirmId && b.firmA.id === focusFirmId ? b.firmB
-			: focusFirmId && b.firmB.id === focusFirmId ? b.firmA
-			: b.firmB;
+	bridges.forEach((b) => {
+		const origin =
+			focusFirmId && b.firmA.id === focusFirmId ? b.firmA
+			: focusFirmId && b.firmB.id === focusFirmId ? b.firmB
+			: b.firmA;
+		const other = origin.id === b.firmA.id ? b.firmB : b.firmA;
+		const tenure = soleBridgeTenureLabel(b);
+		lines.push(`${origin.name}${soleBridgeCrdBit(origin.crd)} · Current`);
 		lines.push(
-			`${branch}[SOLE BRIDGE] ${b.person.name}${soleBridgeCrdBit(b.person.crd)} · Sole bridge connecting to ${other.name}${soleBridgeCrdBit(other.crd)} (1 shared node in current dataset)`,
+			`  └─── ${b.person.name}${soleBridgeCrdBit(b.person.crd)} ───► ${other.name}${soleBridgeCrdBit(other.crd)}`,
 		);
-		const sub = last ? '    ' : '│   ';
-		lines.push(`${sub}└── ⇄ ${other.name}${soleBridgeCrdBit(other.crd)}`);
+		lines.push(
+			`       [Sole Bridge · ${soleBridgeViaLabel(b.viaRelationTypes)}${tenure ? ` · ${tenure}` : ''}]`,
+		);
 	});
 	return lines.join('\n');
 }
@@ -2535,7 +2593,7 @@ function formatOwnershipGroupAscii(
 ): string {
 	const lines: string[] = ['Ownership / Group'];
 	const rootYears = formatTreeYearSpan(group.root.startDate, group.root.endDate);
-	lines.push(`${group.root.name}${rootYears ? ` (${rootYears})` : ''}`);
+	lines.push(`${group.root.name}${ownershipCrdBit(group.root.crd)}${rootYears ? ` (${rootYears})` : ''}`);
 	const officersFollow = sharedOfficers.length > 0;
 	const bridgesByAnchor = new Map<string, OwnershipBridgePerson[]>();
 	for (const b of bridgePeople) {
@@ -2550,7 +2608,7 @@ function formatOwnershipGroupAscii(
 		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
 		const role = peer.role ? ` · ${peer.role}` : '';
 		const yearBit = years ? ` (${years})` : '';
-		lines.push(`${prefix}${peer.name}${yearBit}${role}`);
+		lines.push(`${prefix}${peer.name}${ownershipCrdBit(peer.crd)}${yearBit}${role}`);
 		const kids = [...(peer.children || [])].sort(compareOwnershipPeers);
 		const anchored = bridgesByAnchor.get(peer.id) || [];
 		kids.forEach((child, i) => {
@@ -3101,6 +3159,7 @@ function FirmOwnershipTree({
 								{peer.name}
 							</button>
 						}
+						<OwnershipCrdTag crd={peer.crd} />
 						{years ?
 							<span
 								className={`p-tree-box__own-years ${inactive ? 'p-tree-box__own-years--inactive' : ''}`.trim()}
@@ -3145,6 +3204,7 @@ function FirmOwnershipTree({
 						{group.root.name}
 					</button>
 				}
+				<OwnershipCrdTag crd={group.root.crd} />
 				{rootYears ?
 					<span className={`p-tree-box__own-years p-tree-box__own-years--head ${rootInactive ? 'p-tree-box__own-years--inactive' : ''}`.trim()}>{rootYears}</span>
 				:	null}
@@ -3181,91 +3241,101 @@ function SoleFirmBridgesPanel({
 	focusFirmId?: string;
 	onJump: (id: string) => void;
 }): ReactNode {
+	const [showAll, setShowAll] = useState(false);
 	if (!bridges.length) return null;
-	const n = bridges.length;
-	const title =
-		focus === 'firm' ? `Single-Node Bridges (${n} rep${n === 1 ? '' : 's'})` : 'Sole Firm Bridge';
+
+	const total = bridges.length;
+	const overflow = total > SOLE_BRIDGE_VISIBLE_DEFAULT;
+	const visible =
+		showAll || !overflow ? bridges : bridges.slice(0, SOLE_BRIDGE_VISIBLE_DEFAULT);
 
 	return (
 		<div className='p-tree-box p-tree-box--bridge'>
-			<div className='p-tree-box__head'>
-				<span className='p-bridge-badge'>SOLE BRIDGE</span>
-				<span className='p-tree-box__bridge-title'>{title}</span>
-			</div>
-			<p className='p-tree-box__bridge-note'>1 shared node in current dataset · not ownership</p>
-			{bridges.map((b, i) => {
-				const last = i === bridges.length - 1;
-				const branch = last ? '└── ' : '├── ';
-				const sub = last ? '    ' : '│   ';
+			{visible.map((b) => {
+				const via = soleBridgeViaLabel(b.viaRelationTypes);
+				const tenure = soleBridgeTenureLabel(b);
 				if (focus === 'person') {
 					return (
 						<div key={b.bridgePairKey} className='p-tree-box__bridge-block'>
-							<div className='p-tree-box__row'>
-								<span className='p-tree-box__guide'>{branch}</span>
+							<div className='p-tree-box__row p-tree-box__bridge-path'>
 								<span className='p-tree-box__bridge-line'>
-									<span className='p-bridge-badge p-bridge-badge--inline'>SOLE BRIDGE</span>
-									{' '}
-									{b.person.name}
-									{soleBridgeCrdBit(b.person.crd)}
-									{' · '}
 									<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.firmA.id)}>
 										{b.firmA.name}
+										{soleBridgeCrdBit(b.firmA.crd)}
 									</button>
-									{' ↔ '}
+									{' ─── '}
+									<span className='p-tree-box__bridge-person'>
+										{b.person.name}
+										{soleBridgeCrdBit(b.person.crd)}
+									</span>
+									{' ───► '}
 									<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.firmB.id)}>
 										{b.firmB.name}
+										{soleBridgeCrdBit(b.firmB.crd)}
 									</button>
 								</span>
 							</div>
-							<div className='p-tree-box__row'>
-								<span className='p-tree-box__guide'>{sub}├── ⇄ </span>
-								<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.firmA.id)}>
-									{b.firmA.name}
-									{soleBridgeCrdBit(b.firmA.crd)}
-								</button>
-							</div>
-							<div className='p-tree-box__row'>
-								<span className='p-tree-box__guide'>{sub}└── ⇄ </span>
-								<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.firmB.id)}>
-									{b.firmB.name}
-									{soleBridgeCrdBit(b.firmB.crd)}
-								</button>
+							<div className='p-tree-box__row p-tree-box__bridge-meta'>
+								<span className='p-bridge-badge p-bridge-badge--inline'>Sole Bridge</span>
+								<span className='p-tree-box__bridge-via'>{via}</span>
+								{tenure ?
+									<span className='p-tree-box__bridge-tenure'>{tenure}</span>
+								:	null}
 							</div>
 						</div>
 					);
 				}
-				const other =
-					focusFirmId && b.firmA.id === focusFirmId ? b.firmB
-					: focusFirmId && b.firmB.id === focusFirmId ? b.firmA
-					: b.firmB;
+				const origin =
+					focusFirmId && b.firmA.id === focusFirmId ? b.firmA
+					: focusFirmId && b.firmB.id === focusFirmId ? b.firmB
+					: b.firmA;
+				const other = origin.id === b.firmA.id ? b.firmB : b.firmA;
 				return (
 					<div key={`${b.bridgePairKey}|${b.person.id}`} className='p-tree-box__bridge-block'>
 						<div className='p-tree-box__row'>
-							<span className='p-tree-box__guide'>{branch}</span>
+							<span className='p-tree-box__bridge-origin p-tree-box__bridge-origin--pill'>
+								<span className='p-tree-box__bridge-origin-name'>
+									{origin.name}
+									{soleBridgeCrdBit(origin.crd)}
+								</span>
+								<span className='p-bridge-current'>Current</span>
+							</span>
+						</div>
+						<div className='p-tree-box__row p-tree-box__bridge-path'>
+							<span className='p-tree-box__guide'>└─── </span>
 							<span className='p-tree-box__bridge-line'>
-								<span className='p-bridge-badge p-bridge-badge--inline'>SOLE BRIDGE</span>
-								{' '}
 								<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(b.person.id)}>
 									{b.person.name}
 									{soleBridgeCrdBit(b.person.crd)}
 								</button>
-								{' · ↔ '}
+								{' ───► '}
 								<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(other.id)}>
 									{other.name}
 									{soleBridgeCrdBit(other.crd)}
 								</button>
 							</span>
 						</div>
-						<div className='p-tree-box__row'>
-							<span className='p-tree-box__guide'>{sub}└── ⇄ </span>
-							<button type='button' className={PROFILE_PEER_JUMP_LINK_CLASS} onClick={() => onJump(other.id)}>
-								{other.name}
-								{soleBridgeCrdBit(other.crd)}
-							</button>
+						<div className='p-tree-box__row p-tree-box__bridge-meta'>
+							<span className='p-tree-box__guide'>     </span>
+							<span className='p-bridge-badge p-bridge-badge--inline'>Sole Bridge</span>
+							<span className='p-tree-box__bridge-via'>{via}</span>
+							{tenure ?
+								<span className='p-tree-box__bridge-tenure'>{tenure}</span>
+							:	null}
 						</div>
 					</div>
 				);
 			})}
+			{overflow ?
+				<button
+					type='button'
+					className='p-bridge-show-all'
+					onClick={() => setShowAll((v) => !v)}
+					aria-expanded={showAll}
+				>
+					{showAll ? 'Show fewer bridges' : `Show all ${total} bridges`}
+				</button>
+			:	null}
 		</div>
 	);
 }
@@ -6704,6 +6774,8 @@ export default function ProfilesClient({
 	/** Draft text in the header search box — does not hit the API until submitted. */
 	const [queryDraft, setQueryDraft] = useState('');
 	const [typeFilter, setTypeFilter] = useState<string>('all');
+	/** False until localStorage type tab is restored — avoids SSR/client empty-state text mismatch. */
+	const [typeFilterReady, setTypeFilterReady] = useState(false);
 	/** Events / narratives list: newest dated first by default. */
 	const [historicSort, setHistoricSort] = useState<'default' | 'newest'>('newest');
 	const [countryCode, setCountryCode] = useState<string>('');
@@ -6729,7 +6801,9 @@ export default function ProfilesClient({
 	const [detail, setDetail] = useState<ProfileDetail | null>(null);
 	const [loadingDetail, setLoadingDetail] = useState(false);
 	const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'alignments'>('overview');
-	const [pendingCategorySync, setPendingCategorySync] = useState(Boolean(initialProfileSlug));
+	// Do not force the profile-type tab on cold load / refresh — keep the stored filter (e.g. All Profiles).
+	// In-app jumpToProfile still sets pendingCategorySync when navigating between cards.
+	const [pendingCategorySync, setPendingCategorySync] = useState(false);
 	const skipNextPushRef = useRef(Boolean(initialProfileSlug));
 	/** Home control: after next list load, select the top (most recently updated) row. */
 	const preferSelectTopRef = useRef(false);
@@ -7068,7 +7142,7 @@ export default function ProfilesClient({
 			} else {
 				setMainView('profile');
 				if (parsed.profileSlug) {
-					setPendingCategorySync(true);
+					// Keep the current type tab (All Profiles, People, …) across refresh / back-forward.
 					setSelectedId(parsed.profileSlug);
 				} else {
 					setSelectedId(null);
@@ -7327,7 +7401,8 @@ export default function ProfilesClient({
 		try {
 			const params = new URLSearchParams();
 			params.set('detectGaps', '0');
-			params.set('limit', '2500');
+			// Cap payload — multi-hundred CRD employment rails were freezing tab switches.
+			params.set('limit', '400');
 			if (opts?.includeLinkedEvents === false) params.set('includeLinkedEvents', '0');
 			if (opts?.includeLinkedEvents === true) params.set('includeLinkedEvents', '1');
 			const res = await fetch(`/api/profiles/${encodeURIComponent(id)}/timeline?${params.toString()}`, {
@@ -8056,17 +8131,27 @@ export default function ProfilesClient({
 
 			setSelectionMenu(null);
 			await loadList();
+			const createdKey = created.slug || created.id;
+			const autoQueued = Boolean(createData?.autoResearch?.scheduled);
+			if (autoQueued) {
+				setAutoResearchWatchKey(createdKey);
+			}
 			if (openAfter) {
-				jumpToProfileRef.current(created.slug || created.id);
+				// Open now only when create is already complete; otherwise wait for research finish.
+				if (!autoQueued) {
+					jumpToProfileRef.current(createdKey);
+				}
 			} else if (detail?.profile?.id) {
 				await loadDetail(selectedId || detail.profile.slug || detail.profile.id);
 			}
-			const autoQueued = Boolean(createData?.autoResearch?.scheduled);
-			if (autoQueued) {
-				setAutoResearchWatchKey(created.slug || created.id);
-			}
 			setBanner(
-				`Created "${created.name}" (${TYPE_META[created.profileType]?.label || created.profileType})${linkedCurrent ? ' and linked to this profile' : ''}.${autoQueued ? ' Background research running…' : ''}`,
+				`Created "${created.name}" (${TYPE_META[created.profileType]?.label || created.profileType})${linkedCurrent ? ' and linked to this profile' : ''}.${
+					autoQueued ?
+						openAfter ?
+							' Background research running — will open this profile when it finishes…'
+						:	' Background research running…'
+					:	''
+				}`,
 			);
 		} catch (err: unknown) {
 			setSelActionError(err instanceof Error ? err.message : String(err));
@@ -8120,6 +8205,20 @@ export default function ProfilesClient({
 	useEffect(() => {
 		viewHistoryRef.current = viewHistory;
 	}, [viewHistory]);
+
+	// Restore type tab from localStorage after mount (SSR always starts at all).
+	useEffect(() => {
+		const stored = readStoredTypeFilter();
+		if (stored !== typeFilter) setTypeFilter(stored);
+		setTypeFilterReady(true);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only hydrate
+	}, []);
+
+	// Remember the type tab (All Profiles, People, …) across browser refresh.
+	useEffect(() => {
+		if (!typeFilterReady) return;
+		writeStoredTypeFilter(typeFilter);
+	}, [typeFilter, typeFilterReady]);
 
 	useEffect(() => {
 		const timer = setTimeout(() => {
@@ -8966,7 +9065,9 @@ export default function ProfilesClient({
 				});
 				return;
 			}
-			if (!res.ok || !data?.ok) throw new Error(data?.error || `Create failed (${res.status})`);
+			if (!res.ok || !data?.ok || !data?.profile?.id) throw new Error(data?.error || `Create failed (${res.status})`);
+			const created = data.profile as { id: string; slug?: string; name: string };
+			const createdKey = String(created.slug || created.id);
 			setShowCreate(false);
 			setDuplicateConflict(null);
 			setNewName('');
@@ -8977,15 +9078,23 @@ export default function ProfilesClient({
 			setNewEndDate('');
 			setNewEmployer('');
 			setNewEmployerRole('');
-			setSelectedId(String(data.profile.id));
-			setMainView('profile');
 			await loadList();
 			const syncedCount = Number(data?.timelineSync?.upsertedOwn || 0);
 			const autoQueued = Boolean(data?.autoResearch?.scheduled);
+			if (autoQueued) {
+				// Stay on the current card; jump when auto-research finishes (focus-on-enrich-complete).
+				setAutoResearchWatchKey(createdKey);
+			} else {
+				jumpToProfileRef.current(createdKey);
+			}
 			setBanner(
 				`${
-					syncedCount > 0 ? `Created profile "${data.profile.name}" with ${syncedCount} timeline milestones.` : `Created profile "${data.profile.name}".`
-				}${autoQueued ? ' Auto-validation, API/RSS check, web/PDF/data-layer crawl & entity discovery running in background…' : ''}`,
+					syncedCount > 0 ? `Created profile "${created.name}" with ${syncedCount} timeline milestones.` : `Created profile "${created.name}".`
+				}${
+					autoQueued ?
+						' Background research running — will open this profile when it finishes…'
+					:	''
+				}`,
 			);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -11520,13 +11629,14 @@ export default function ProfilesClient({
 									if (visibleProfiles.length === 0 && !loadingList) {
 										return (
 											<div className='p-sidebar__empty'>
-												{typeFilter === BOOKMARKS_FILTER ?
-													<>No bookmarks yet. Use the bookmark icon on a profile header to save it here.</>
-												: typeFilter === 'all' || typeFilter === HISTORY_FILTER ?
+												{/* Until typeFilterReady, always use the SSR-stable 'all' copy so localStorage restore cannot mismatch hydrate. */}
+												{!typeFilterReady || typeFilter === 'all' || typeFilter === HISTORY_FILTER ?
 													<>
 														No profiles yet. Open any profile to start viewing history (kept in this browser), or click{' '}
 														<strong>Sync &amp; Align All Data</strong> to populate from local corpora.
 													</>
+												: typeFilter === BOOKMARKS_FILTER ?
+													<>No bookmarks yet. Use the bookmark icon on a profile header to save it here.</>
 												:	<>
 														No profiles yet. Click <strong>Sync &amp; Align All Data</strong> above to populate from all local corpora.
 													</>
@@ -12117,6 +12227,11 @@ export default function ProfilesClient({
 													}
 
 													const headerCrd = resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers);
+													const structureNameCrd = (() => {
+														if (detail.profile.profileType !== 'structure') return null;
+														const m = String(detail.profile.name || '').match(/\bCRD\s*#\s*(\d{1,10})\b/i);
+														return m ? m[1] : null;
+													})();
 													const crdHeaderTags =
 														headerCrd && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
 															buildFinraCrdHeaderTags({
@@ -12124,6 +12239,14 @@ export default function ProfilesClient({
 																crd: headerCrd,
 																metadata: meta,
 															})
+														: structureNameCrd ?
+															[
+																{
+																	kind: 'crd' as const,
+																	label: `CRD ${structureNameCrd}`,
+																	className: 'p-crd-tag p-crd-tag--sky',
+																},
+															]
 														:	[];
 													const historicSourceTags =
 														detail.profile.profileType === 'historic_event' ?
@@ -12758,9 +12881,7 @@ export default function ProfilesClient({
 																			{soleFirmBridges.length > 0 ?
 																				<div className={`p-enriched-card p-enriched-card--full p-enriched-card--bridge ${enrichedDetailCardClass('soleFirmBridges')}`}>
 																					<div className='p-enriched-card__label'>
-																						{bridgeFocus === 'firm' ?
-																							`Single-Node Bridges (${soleFirmBridges.length})`
-																						:	'Sole Firm Bridge'}
+																						{`Rep & Officer Bridges (${soleFirmBridges.length}) · Career overlap only — not corporate ownership`}
 																					</div>
 																					<SoleFirmBridgesPanel
 																						bridges={soleFirmBridges}

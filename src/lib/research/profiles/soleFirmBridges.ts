@@ -42,6 +42,35 @@ function parseViaTypes(raw: string | null): Array<'registered_at' | 'employed_by
 	return out.length ? out : ['registered_at'];
 }
 
+/** Earliest start / open-or-latest end on registered_at|employed_by links for person ↔ firmA|firmB. */
+function bridgeTenure(
+	db: DatabaseSync,
+	personId: string,
+	firmAId: string,
+	firmBId: string,
+): { validFrom: string | null; validTo: string | null } {
+	const row = db
+		.prepare(
+			`
+SELECT
+  MIN(CASE WHEN start_date IS NOT NULL AND trim(start_date) != '' THEN start_date END) AS valid_from,
+  CASE
+    WHEN SUM(CASE WHEN end_date IS NULL OR trim(end_date) = '' THEN 1 ELSE 0 END) > 0 THEN NULL
+    ELSE MAX(CASE WHEN end_date IS NOT NULL AND trim(end_date) != '' THEN end_date END)
+  END AS valid_to
+FROM profile_links
+WHERE from_profile_id = ?
+  AND to_profile_id IN (?, ?)
+  AND relation_type IN ('registered_at', 'employed_by')
+			`,
+		)
+		.get(personId, firmAId, firmBId) as { valid_from: string | null; valid_to: string | null } | undefined;
+	return {
+		validFrom: row?.valid_from ? String(row.valid_from).trim() || null : null,
+		validTo: row?.valid_to ? String(row.valid_to).trim() || null : null,
+	};
+}
+
 function resolveOpts(opts?: SoleBridgeOpts): Required<Pick<SoleBridgeOpts, 'maxFirmDegree' | 'requireFirmCrd' | 'limit'>> {
 	return {
 		maxFirmDegree: Math.max(1, Number(opts?.maxFirmDegree ?? 80) || 80),
@@ -219,6 +248,7 @@ ORDER BY p.name COLLATE NOCASE ASC
 			crd: c.other_firm_crd,
 		});
 		const [sortedA, sortedB] = firmA.id < firmB.id ? [firmA, firmB] : [firmB, firmA];
+		const tenure = bridgeTenure(database, c.person_id, sortedA.id, sortedB.id);
 		out.push({
 			bridgePairKey: pairKey,
 			bridgeNodeCount: 1,
@@ -231,6 +261,8 @@ ORDER BY p.name COLLATE NOCASE ASC
 			firmA: sortedA,
 			firmB: sortedB,
 			viaRelationTypes: parseViaTypes(c.via_types),
+			validFrom: tenure.validFrom,
+			validTo: tenure.validTo,
 		});
 	}
 
@@ -301,6 +333,7 @@ WHERE p.id = ?
 	const a = endpoint({ id: f0.firm_id, slug: f0.firm_slug, name: f0.firm_name, crd: f0.firm_crd });
 	const b = endpoint({ id: f1.firm_id, slug: f1.firm_slug, name: f1.firm_name, crd: f1.firm_crd });
 	const [firmA, firmB] = a.id < b.id ? [a, b] : [b, a];
+	const tenure = bridgeTenure(database, person.id, firmA.id, firmB.id);
 
 	return [
 		{
@@ -315,6 +348,8 @@ WHERE p.id = ?
 			firmA,
 			firmB,
 			viaRelationTypes: via,
+			validFrom: tenure.validFrom,
+			validTo: tenure.validTo,
 		},
 	].slice(0, limit);
 }
@@ -336,46 +371,60 @@ function crdBit(crd: string | null | undefined): string {
 	return v ? ` (CRD #${v})` : '';
 }
 
+function viaLabel(via: SoleFirmBridge['viaRelationTypes'] | undefined): string {
+	const parts = (via || []).map((v) =>
+		v === 'registered_at' ? 'Registered' : v === 'employed_by' ? 'Employed' : v,
+	);
+	return parts.length ? parts.join(' · ') : 'Career Overlap';
+}
+
+function tenureBit(b: SoleFirmBridge): string {
+	const from = String(b.validFrom || '').trim();
+	const to = String(b.validTo || '').trim();
+	if (from && to) return `${from}–${to}`;
+	if (from) return `${from}–present`;
+	if (to) return `through ${to}`;
+	return '';
+}
+
 /**
- * Plaintext Single-Node Bridges block for dossiers / Markdown export.
- * focus=firm: person rows under the focus firm with ⇄ other firm.
- * focus=person: Firm A ↔ Firm B with the person as the sole bridge node.
+ * Plaintext Rep & Officer Bridges block for dossiers / Markdown export.
+ * Compact origin → person → target path (Option 1); each firm appears once.
  */
 export function formatSoleBridgeAscii(bridges: SoleFirmBridge[], focus: 'firm' | 'person', focusFirmId?: string): string {
 	if (!bridges.length) return '';
 	const n = bridges.length;
 	const lines: string[] = [
-		focus === 'firm' ?
-			`Single-Node Bridges (${n} rep${n === 1 ? '' : 's'})`
-		:	'Sole Firm Bridge',
+		`Rep & Officer Bridges (${n}) · Career overlap only — not corporate ownership`,
 	];
 
 	if (focus === 'person') {
-		bridges.forEach((b, i) => {
-			const last = i === bridges.length - 1;
-			const branch = last ? '└── ' : '├── ';
+		bridges.forEach((b) => {
+			const tenure = tenureBit(b);
 			lines.push(
-				`${branch}[SOLE BRIDGE] ${b.person.name}${crdBit(b.person.crd)} · Sole bridge connecting ${b.firmA.name} ↔ ${b.firmB.name} (1 shared node in current dataset)`,
+				`${b.firmA.name}${crdBit(b.firmA.crd)} ─── ${b.person.name}${crdBit(b.person.crd)} ───► ${b.firmB.name}${crdBit(b.firmB.crd)}`,
 			);
-			const sub = last ? '    ' : '│   ';
-			lines.push(`${sub}├── ⇄ ${b.firmA.name}${crdBit(b.firmA.crd)}`);
-			lines.push(`${sub}└── ⇄ ${b.firmB.name}${crdBit(b.firmB.crd)}`);
+			lines.push(
+				`     [Sole Bridge · ${viaLabel(b.viaRelationTypes)}${tenure ? ` · ${tenure}` : ''}]`,
+			);
 		});
 		return lines.join('\n');
 	}
 
-	bridges.forEach((b, i) => {
-		const last = i === bridges.length - 1;
-		const branch = last ? '└── ' : '├── ';
-		const other =
-			focusFirmId && b.firmA.id === focusFirmId ? b.firmB
-			: focusFirmId && b.firmB.id === focusFirmId ? b.firmA
-			: b.firmB;
+	bridges.forEach((b) => {
+		const origin =
+			focusFirmId && b.firmA.id === focusFirmId ? b.firmA
+			: focusFirmId && b.firmB.id === focusFirmId ? b.firmB
+			: b.firmA;
+		const other = origin.id === b.firmA.id ? b.firmB : b.firmA;
+		const tenure = tenureBit(b);
+		lines.push(`${origin.name}${crdBit(origin.crd)} · Current`);
 		lines.push(
-			`${branch}[SOLE BRIDGE] ${b.person.name}${crdBit(b.person.crd)} · Sole bridge connecting to ${other.name}${crdBit(other.crd)} (1 shared node in current dataset)`,
+			`  └─── ${b.person.name}${crdBit(b.person.crd)} ───► ${other.name}${crdBit(other.crd)}`,
 		);
-		const sub = last ? '    ' : '│   ';
-		lines.push(`${sub}└── ⇄ ${other.name}${crdBit(other.crd)}`);
+		lines.push(
+			`       [Sole Bridge · ${viaLabel(b.viaRelationTypes)}${tenure ? ` · ${tenure}` : ''}]`,
+		);
 	});
 	return lines.join('\n');
 }
