@@ -830,12 +830,6 @@
 	color: var(--tone-rose-fg);
 }
 
-.p-crd-tag--amber {
-	border-color: var(--tone-amber-border);
-	background-color: var(--tone-amber-bg);
-	color: var(--tone-amber-fg);
-}
-
 .p-crd-tag--fact {
 	display: inline-flex;
 	align-items: baseline;
@@ -1190,13 +1184,6 @@
 
 .p-tree-box__years--inactive {
 	color: #71717a;
-}
-
-.p-tree-box__own-crd {
-	margin-left: 0.35rem;
-	vertical-align: middle;
-	font-size: 0.72em;
-	padding: 0.05rem 0.35rem;
 }
 
 .p-tree-box__own-years {
@@ -3003,6 +2990,24 @@
 
 .p-row--inactive:hover {
 	background-color: rgba(113, 113, 122, 0.3);
+}
+
+/* Hydration finished (Research & Fill / auto-research / fill-all) — unread until click. */
+.p-sidebar__row.p-row--hydrated-unread {
+	background-color: rgba(139, 92, 246, 0.38);
+	box-shadow: inset 3px 0 0 #a855f7;
+	color: var(--app-fg);
+}
+
+.p-sidebar__row.p-row--hydrated-unread:hover {
+	background-color: rgba(139, 92, 246, 0.5);
+}
+
+.p-sidebar__row.p-row--hydrated-unread.p-row--current-active,
+.p-sidebar__row.p-row--hydrated-unread.p-row--inactive-active {
+	/* Keep violet unread tint even while selected via auto-focus; click clears the class. */
+	background-color: rgba(139, 92, 246, 0.45);
+	box-shadow: inset 3px 0 0 #a855f7;
 }
 
 .p-sidebar__badge-row {

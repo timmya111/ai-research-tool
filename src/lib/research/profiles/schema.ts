@@ -57,14 +57,8 @@ CREATE TABLE IF NOT EXISTS profile_locations (
   role TEXT NOT NULL DEFAULT 'associated',
   source_corpus TEXT,
   confirmed INTEGER NOT NULL DEFAULT 0,
-  source_scheme TEXT,
-  norm_key TEXT,
-  valid_from TEXT,
-  valid_to TEXT,
   UNIQUE (profile_id, geo_key, role)
 );
-CREATE INDEX IF NOT EXISTS idx_loc_norm ON profile_locations(norm_key);
-CREATE INDEX IF NOT EXISTS idx_loc_scheme ON profile_locations(source_scheme);
 
 CREATE TABLE IF NOT EXISTS source_records (
   id TEXT PRIMARY KEY,
@@ -285,7 +279,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
   value TEXT NOT NULL
 );`);
 	// Additive tables: create even when schema_meta version already matches
-	// so a partial deploy cannot leave hosts without bookmarks support.
+	// so a partial deploy cannot leave hosts without bookmarks / events support.
 	db.exec(`
 CREATE TABLE IF NOT EXISTS profile_bookmarks (
   profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
@@ -294,38 +288,18 @@ CREATE TABLE IF NOT EXISTS profile_bookmarks (
 );
 CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON profile_bookmarks(created_at DESC);
 `);
-
-	// Always ensure additive location columns (safe on every open).
-	const locCols = db.prepare(`PRAGMA table_info(profile_locations)`).all() as Array<{ name?: string }>;
-	const locColNames = new Set(locCols.map((c) => String(c.name || '')));
-	if (locColNames.size > 0) {
-		if (!locColNames.has('confirmed')) {
-			db.exec(`ALTER TABLE profile_locations ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`);
-		}
-		if (!locColNames.has('source_scheme')) {
-			db.exec(`ALTER TABLE profile_locations ADD COLUMN source_scheme TEXT`);
-		}
-		if (!locColNames.has('norm_key')) {
-			db.exec(`ALTER TABLE profile_locations ADD COLUMN norm_key TEXT`);
-		}
-		if (!locColNames.has('valid_from')) {
-			db.exec(`ALTER TABLE profile_locations ADD COLUMN valid_from TEXT`);
-		}
-		if (!locColNames.has('valid_to')) {
-			db.exec(`ALTER TABLE profile_locations ADD COLUMN valid_to TEXT`);
-		}
-		db.exec(`CREATE INDEX IF NOT EXISTS idx_loc_norm ON profile_locations(norm_key)`);
-		db.exec(`CREATE INDEX IF NOT EXISTS idx_loc_scheme ON profile_locations(source_scheme)`);
-		db.exec(`CREATE INDEX IF NOT EXISTS idx_loc_profile_role_confirmed ON profile_locations(profile_id, role, confirmed)`);
-	}
-
-	// Ownership / alignment hot paths (1M+ profiles): composite link + identifier indexes.
-	db.exec(`CREATE INDEX IF NOT EXISTS idx_links_from_rel ON profile_links(from_profile_id, relation_type)`);
-	db.exec(`CREATE INDEX IF NOT EXISTS idx_links_to_rel ON profile_links(to_profile_id, relation_type)`);
-	db.exec(`CREATE INDEX IF NOT EXISTS idx_links_from_rel_end ON profile_links(from_profile_id, relation_type, end_date)`);
-	db.exec(`CREATE INDEX IF NOT EXISTS idx_links_to_rel_end ON profile_links(to_profile_id, relation_type, end_date)`);
-	db.exec(`CREATE INDEX IF NOT EXISTS idx_ident_scheme_val_profile ON profile_identifiers(scheme, value)`);
-
+	db.exec(`
+CREATE TABLE IF NOT EXISTS profile_events (
+  event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_slug TEXT NOT NULL,
+  profile_id TEXT,
+  event_type TEXT NOT NULL,
+  version_hash TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_profile_events_id ON profile_events(event_id);
+CREATE INDEX IF NOT EXISTS idx_profile_events_slug_id ON profile_events(entity_slug, event_id);
+`);
 	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
 		| { value?: string }
 		| undefined;
@@ -339,6 +313,12 @@ CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON profile_bookmarks(created_at
 	} catch (error: unknown) {
 		const msg = error instanceof Error ? error.message : String(error);
 		if (!/already exists/i.test(msg)) throw error;
+	}
+
+	const locCols = db.prepare(`PRAGMA table_info(profile_locations)`).all() as Array<{ name?: string }>;
+	const locColNames = new Set(locCols.map((c) => String(c.name || '')));
+	if (!locColNames.has('confirmed')) {
+		db.exec(`ALTER TABLE profile_locations ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`);
 	}
 
 	// Never FTS-rebuild on open: that scans aliases and can lock a 12 GiB host.

@@ -14,6 +14,10 @@ import {
 } from '@/lib/research/profiles/countries';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import {
+	emitProfileEvent,
+	versionHashFromProfile,
+} from '@/lib/research/profiles/profileEvents';
+import {
 	defaultConfidenceForRelation,
 	relationPriority,
 } from '@/lib/research/profiles/edgeWeights';
@@ -28,7 +32,6 @@ import {
 } from '@/lib/research/profiles/ownershipBridgePeople';
 import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
 import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
-import { listIncludedTrustsForPerson } from '@/lib/research/profiles/includedTrusts';
 import {
 	detectFirmActiveFinraOrHoldingScope,
 	detectFirmActiveHoldingStatus,
@@ -1268,7 +1271,18 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 		>;
 		// Ownership linking runs on create (and after identifier attach / chat upsert),
 		// not on every firm update — FINRA sync would otherwise re-scan on each touch.
-		return rowToProfile(updated);
+		const updatedProfile = rowToProfile(updated);
+		emitProfileEvent(
+			{
+				entitySlug: updatedProfile.slug,
+				profileId: updatedProfile.id,
+				eventType: 'UPDATED',
+				versionHash: versionHashFromProfile(updatedProfile),
+				createdAt: now,
+			},
+			db,
+		);
+		return updatedProfile;
 	}
 
 	const id = crypto.randomUUID();
@@ -1335,6 +1349,16 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 			/* ownership linking is best-effort */
 		}
 	}
+	emitProfileEvent(
+		{
+			entitySlug: createdProfile.slug,
+			profileId: createdProfile.id,
+			eventType: 'CREATED',
+			versionHash: versionHashFromProfile(createdProfile),
+			createdAt: now,
+		},
+		db,
+	);
 	// New row — drop cached header totals so /profiles stats tick immediately.
 	if (!dbOverride) invalidateProfileStatsCache();
 	return createdProfile;
@@ -1733,7 +1757,20 @@ export function updateProfileFields(
 		}
 	}
 
-	return getProfile(current.id, db);
+	const out = getProfile(current.id, db);
+	if (out) {
+		emitProfileEvent(
+			{
+				entitySlug: out.slug,
+				profileId: out.id,
+				eventType: 'UPDATED',
+				versionHash: versionHashFromProfile(out),
+				createdAt: now,
+			},
+			db,
+		);
+	}
+	return out;
 }
 
 export function deleteProfile(idOrSlug: string): boolean {
@@ -2871,6 +2908,27 @@ export function upsertProfileLink(
 		now,
 		now,
 	);
+	// New edges only — updates of existing links stay quiet to limit outbox flood.
+	try {
+		const slugRows = db
+			.prepare(`SELECT id, slug FROM profiles WHERE id IN (?, ?)`)
+			.all(input.fromProfileId, input.toProfileId) as Array<{ id?: string; slug?: string }>;
+		for (const row of slugRows) {
+			const slug = String(row.slug || '').trim();
+			if (!slug) continue;
+			emitProfileEvent(
+				{
+					entitySlug: slug,
+					profileId: String(row.id || '') || null,
+					eventType: 'EDGE_ADDED',
+					createdAt: now,
+				},
+				db,
+			);
+		}
+	} catch {
+		/* non-fatal */
+	}
 	return id;
 }
 
@@ -3106,12 +3164,12 @@ export function touchProfilesForUserAction(
 	const now = atIso || new Date().toISOString();
 	const ids = [...new Set(profileIds.map((id) => String(id || '').trim()).filter(Boolean))];
 	if (!ids.length) return;
-	const select = db.prepare('SELECT metadata_json FROM profiles WHERE id = ?');
+	const select = db.prepare('SELECT metadata_json, slug FROM profiles WHERE id = ?');
 	const update = db.prepare(
 		`UPDATE profiles SET metadata_json = ?, updated_at = ? WHERE id = ?`,
 	);
 	for (const pid of ids) {
-		const row = select.get(pid) as { metadata_json?: string } | undefined;
+		const row = select.get(pid) as { metadata_json?: string; slug?: string } | undefined;
 		if (!row) continue;
 		let meta: Record<string, unknown> = {};
 		try {
@@ -3121,6 +3179,19 @@ export function touchProfilesForUserAction(
 		}
 		meta.userTouchedAt = now;
 		update.run(JSON.stringify(meta), now, pid);
+		const slug = String(row.slug || '').trim();
+		if (slug) {
+			emitProfileEvent(
+				{
+					entitySlug: slug,
+					profileId: pid,
+					eventType: 'TOUCHED',
+					versionHash: `${now}|touch`,
+					createdAt: now,
+				},
+				db,
+			);
+		}
 	}
 }
 
@@ -3964,28 +4035,6 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			if (!EMPLOYMENT_RELS.has(l.relationType)) continue;
 
 			const roleStr = l.roleLabel || '';
-			// Schedule A equity / pure trustee-of-trust capacity is ownership, not a job title.
-			// Keeping these in employmentHistory merges them into the person header (e.g. GST trust names).
-			if (
-				l.relationType === 'business_tie' &&
-				/SCHEDULE_A_|PERSONAL_STAKE|LEXICAL_COLLISION|Land deed:/i.test(roleStr)
-			) {
-				continue;
-			}
-			const isPureTrusteeCapacity =
-				/^(?:CO-)?TRUSTEE(?:_OF)?$/i.test(roleStr.trim()) ||
-				/^TRUSTEE[-_]/i.test(roleStr.trim()) ||
-				(/TRUSTEE/i.test(roleStr) &&
-					/\b(?:GST\s+)?(?:EXEMPT\s+)?TRUST\b|\bTTEE\b|\bU\/D\b|\bU\/A\/D\b|\bUW\b/i.test(roleStr) &&
-					!/\b(?:CEO|CFO|COO|CCO|CRO|FINOP|PRESIDENT|CHAIRMAN|\bCHAIR\b|DIRECTOR|\bVP\b|VICE PRESIDENT|OFFICER|MANAGING MEMBER|PARTNER|SECRETARY|TREASURER|PRINCIPAL)\b/i.test(
-						roleStr,
-					));
-			if (
-				isPureTrusteeCapacity &&
-				(l.relationType === 'employed_by' || l.relationType === 'business_tie' || l.relationType === 'affiliated_with')
-			) {
-				continue;
-			}
 			const noteStr = l.evidenceNote || '';
 			let isCurrent: boolean | null = null;
 			if (
@@ -4366,8 +4415,6 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		profile.profileType === 'person' || profile.profileType === 'firm' ?
 			listSoleBridgesForProfile(profile.id, profile.profileType, undefined, db)
 		:	[];
-	const includedTrusts =
-		profile.profileType === 'person' ? listIncludedTrustsForPerson(profile.id, undefined, db) : [];
 	const sharedRegulatoryOfficers: SharedRegulatoryOfficer[] =
 		profile.profileType === 'firm' ? listSharedRegulatoryOfficersForFirm(profile.id, undefined, db) : [];
 	const ownershipBridgePeople: OwnershipBridgePerson[] =
@@ -4401,7 +4448,6 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		sharedRegulatoryOfficers,
 		ownershipBridgePeople,
 		brokercheckDirectOwners,
-		includedTrusts,
 		counts: {
 			aliases: aliases.length,
 			identifiers: identifiers.length,
@@ -4414,7 +4460,6 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			sharedRegulatoryOfficers: sharedRegulatoryOfficers.length,
 			ownershipBridgePeople: ownershipBridgePeople.length,
 			brokercheckDirectOwners: brokercheckDirectOwners.length,
-			includedTrusts: includedTrusts.length,
 		},
 	};
 }
@@ -4444,46 +4489,6 @@ function buildOwnershipGroup(
 	/** Cap off-path siblings only after climbing past the immediate parent (mega-groups like JPM). */
 	const OWNERSHIP_SIBLING_CAP = 8;
 
-	const crdCache = new Map<string, string | null>();
-	const crdFromName = (name: string | null | undefined): string | null => {
-		const m = String(name || '').match(/\bCRD\s*#\s*(\d{1,10})\b/i);
-		return m ? m[1] : null;
-	};
-	const crdForProfile = (id: string, name?: string | null, prefetched?: string | null): string | null => {
-		if (crdCache.has(id)) return crdCache.get(id)!;
-		let crd: string | null = null;
-		const pref = prefetched != null ? String(prefetched).trim() : '';
-		if (/^\d{1,10}$/.test(pref)) {
-			crd = pref;
-		} else {
-			const row = db
-				.prepare(
-					`SELECT value FROM profile_identifiers
-           WHERE profile_id = ? AND lower(scheme) = 'finra_crd'
-           LIMIT 1`,
-				)
-				.get(id) as { value?: string } | undefined;
-			const v = row?.value != null ? String(row.value).trim() : '';
-			if (/^\d{1,10}$/.test(v)) {
-				crd = v;
-			} else {
-				const metaRow = db
-					.prepare(`SELECT metadata_json FROM profiles WHERE id = ?`)
-					.get(id) as { metadata_json?: string } | undefined;
-				let metaCrd = '';
-				try {
-					const meta = JSON.parse(String(metaRow?.metadata_json || '{}') || '{}') as Record<string, unknown>;
-					metaCrd = String(meta.ownershipDisplayCrd || meta.finraCrd || '').trim();
-				} catch {
-					metaCrd = '';
-				}
-				crd = /^\d{1,10}$/.test(metaCrd) ? metaCrd : crdFromName(name);
-			}
-		}
-		crdCache.set(id, crd);
-		return crd;
-	};
-
 	const toSubNode = (
 		id: string,
 		name: string,
@@ -4491,14 +4496,12 @@ function buildOwnershipGroup(
 		startDate: string | null,
 		endDate: string | null,
 		children?: FirmOwnershipGroupNode[],
-		prefetchedCrd?: string | null,
 	): FirmOwnershipGroupNode => ({
 		id,
 		name,
 		role,
 		startDate,
 		endDate,
-		crd: crdForProfile(id, name, prefetchedCrd),
 		...(children && children.length ? { children } : {}),
 	});
 
@@ -4506,14 +4509,10 @@ function buildOwnershipGroup(
 		db
 			.prepare(
 				`SELECT fp.id AS id, fp.name AS name, fp.slug AS slug,
-              fp.profile_type AS profile_type,
               pl.role_label AS role_label,
               pl.start_date AS link_start_date,
               pl.end_date AS link_end_date,
-              pl.confidence AS confidence,
-              (SELECT pi.value FROM profile_identifiers pi
-                WHERE pi.profile_id = fp.id AND lower(pi.scheme) = 'finra_crd'
-                LIMIT 1) AS finra_crd
+              pl.confidence AS confidence
        FROM profile_links pl
        JOIN profiles fp ON fp.id = pl.from_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
@@ -4528,10 +4527,7 @@ function buildOwnershipGroup(
 		db
 			.prepare(
 				`SELECT tp.id AS id, tp.name AS name, tp.start_date AS start_date, tp.end_date AS end_date,
-              pl.role_label AS role_label, pl.end_date AS link_end_date, pl.confidence AS confidence,
-              (SELECT pi.value FROM profile_identifiers pi
-                WHERE pi.profile_id = tp.id AND lower(pi.scheme) = 'finra_crd'
-                LIMIT 1) AS finra_crd
+              pl.role_label AS role_label, pl.end_date AS link_end_date, pl.confidence AS confidence
        FROM profile_links pl
        JOIN profiles tp ON tp.id = pl.to_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.from_profile_id = ?
@@ -4622,13 +4618,8 @@ function buildOwnershipGroup(
 		const out: FirmOwnershipGroupNode[] = [];
 		for (const r of selected) {
 			const id = String(r.id);
-			const childType = String(r.profile_type || '');
-			// People may legitimately appear under multiple hubs (e.g. dual BD registrations).
-			// Keep global cycle prevention for firms/structures only.
-			if (childType !== 'person') {
-				if (seen.has(id)) continue;
-				seen.add(id);
-			}
+			if (seen.has(id)) continue;
+			seen.add(id);
 			const linkStart = r.link_start_date != null ? String(r.link_start_date) : null;
 			const linkEnd = r.link_end_date != null ? String(r.link_end_date) : null;
 			// Severed / historical owned_by: may continue an ended-only chain, but never pull the
@@ -4653,7 +4644,6 @@ function buildOwnershipGroup(
 					linkStart,
 					linkEnd,
 					kids,
-					r.finra_crd != null ? String(r.finra_crd) : null,
 				),
 			);
 		}
@@ -4668,98 +4658,11 @@ function buildOwnershipGroup(
 			role: null,
 			startDate: profile.startDate,
 			endDate: profile.endDate,
-			crd: crdForProfile(profile.id, profile.name),
 		},
 		subsidiaries: [],
 	});
 
 	const childRows = loadDirectChildren(profile.id);
-
-	// Multi-parent Schedule A shareholders (peer trusts / entities with no common HoldCo):
-	// On the OpCo's own card, root at the firm and group all Schedule A trusts under one
-	// equity hub so Shared Regulatory can sit as a sibling branch (not under a single trust).
-	{
-		const openParents = loadCurrentParents(profile.id).filter(
-			(p) => p.link_end_date == null || String(p.link_end_date) === '',
-		);
-		const scheduleAParents = openParents.filter((p) =>
-			/SCHEDULE_A_SHAREHOLDER/i.test(String(p.role_label || '')),
-		);
-		if (scheduleAParents.length >= 2) {
-			const tierRank = (role: string): number => {
-				const r = role.toUpperCase();
-				if (/75_TO_100|WHOLLY|100/.test(r)) return 0;
-				if (/50_TO_75/.test(r)) return 1;
-				if (/25_TO_50/.test(r)) return 2;
-				if (/10_TO_25/.test(r)) return 3;
-				if (/5_TO_10/.test(r)) return 4;
-				if (/UNDER_5|LESS_THAN_5/.test(r)) return 5;
-				return 6;
-			};
-			const sorted = [...scheduleAParents].sort((a, b) => {
-				const d = tierRank(String(a.role_label || '')) - tierRank(String(b.role_label || ''));
-				if (d !== 0) return d;
-				return String(a.name).localeCompare(String(b.name));
-			});
-			const trustNodes: FirmOwnershipGroupNode[] = sorted.map((p) =>
-				toSubNode(
-					String(p.id),
-					String(p.name),
-					p.role_label != null ? String(p.role_label) : null,
-					p.start_date != null ? String(p.start_date) : null,
-					null,
-					undefined,
-					p.finra_crd != null ? String(p.finra_crd) : null,
-				),
-			);
-			const equityHub: FirmOwnershipGroupNode = {
-				id: `multi-parent-ownership:${profile.id}`,
-				name: `Multi-Trust Schedule A Shareholders (${sorted.length})`,
-				role: 'Equity Ownership',
-				startDate: null,
-				endDate: null,
-				crd: null,
-				virtual: true,
-				children: trustNodes,
-			};
-			const seen = new Set<string>([profile.id, ...sorted.map((p) => String(p.id))]);
-			// Any true operating subsidiaries of the OpCo sit beside the equity hub.
-			const operatingKids = nestChildren(
-				profile.id,
-				OWNERSHIP_NEST_DEPTH,
-				seen,
-				null,
-				false,
-				null,
-				false,
-			);
-			const meta = (profile.metadata || {}) as Record<string, unknown>;
-			const formedRaw = String(meta.finraFormedDate || meta.formedDate || '').trim();
-			const formedDay = /^\d{4}-\d{2}-\d{2}/.test(formedRaw) ? formedRaw.slice(0, 10) : '';
-			const formedYear = formedDay.slice(0, 4) || (formedRaw.match(/^(\d{4})/) || [])[1] || '';
-			const finraYear = profile.startDate ? String(profile.startDate).slice(0, 4) : '';
-			let rootYearLabel: string | null = null;
-			if (formedYear && finraYear && formedYear !== finraYear) {
-				rootYearLabel = `FINRA ${finraYear}– · Inc. ${formedDay || formedYear}`;
-			} else if (formedDay && !finraYear) {
-				rootYearLabel = `Inc. ${formedDay}`;
-			}
-			return {
-				currentProfileId: profile.id,
-				root: {
-					id: profile.id,
-					name: profile.name,
-					role: null,
-					startDate: profile.startDate,
-					endDate: profile.endDate,
-					crd: crdForProfile(profile.id, profile.name),
-					...(rootYearLabel ? { yearLabel: rootYearLabel } : {}),
-				},
-				subsidiaries: [equityHub, ...operatingKids],
-				rootIsVirtual: false,
-			};
-		}
-	}
 
 	// Climb owned_by parents to the ultimate root (prefer current / non-ended links).
 	/** Climb entries are parents; childRoleLabel is the focused-side child's owned_by role toward that parent. */
@@ -4770,7 +4673,6 @@ function buildOwnershipGroup(
 		endDate: string | null;
 		childId: string;
 		childRoleLabel: string | null;
-		finraCrd: string | null;
 	}> = [];
 	{
 		let cur = profile.id;
@@ -4791,7 +4693,6 @@ function buildOwnershipGroup(
 				endDate: pick.end_date != null ? String(pick.end_date) : null,
 				childId: cur,
 				childRoleLabel: pick.role_label != null ? String(pick.role_label) : null,
-				finraCrd: pick.finra_crd != null ? String(pick.finra_crd) : null,
 			});
 			cur = pid;
 		}
@@ -4807,7 +4708,6 @@ function buildOwnershipGroup(
 			role: null,
 			startDate: profile.startDate,
 			endDate: profile.endDate,
-			crd: crdForProfile(profile.id, profile.name),
 		};
 		const seen = new Set<string>([profile.id]);
 		const subsidiaries = nestChildren(profile.id, OWNERSHIP_NEST_DEPTH, seen, null, false, null, false);
@@ -4846,7 +4746,6 @@ function buildOwnershipGroup(
 		role: null,
 		startDate: ultimate.startDate,
 		endDate: ultimate.endDate,
-		crd: crdForProfile(ultimate.id, ultimate.name, ultimate.finraCrd),
 	};
 	const seen = new Set<string>([ultimate.id]);
 	const subsidiaries = nestChildren(
@@ -4918,7 +4817,7 @@ function buildOwnershipGroup(
 		);
 		for (let i = climbPath.length - 1; i > deepestIdx; i--) {
 			const a = climbPath[i]!;
-			chain = toSubNode(a.id, a.name, roleForChild(a.id), a.startDate, a.endDate, [chain], a.finraCrd);
+			chain = toSubNode(a.id, a.name, roleForChild(a.id), a.startDate, a.endDate, [chain]);
 		}
 		if (deepest) {
 			deepest.children = [...(deepest.children || []), chain].sort((a, b) =>

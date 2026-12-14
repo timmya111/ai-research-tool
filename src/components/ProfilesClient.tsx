@@ -6903,9 +6903,13 @@ export default function ProfilesClient({
 	const [selectedId, setSelectedId] = useState<string | null>(initialProfileSlug || null);
 	const selectedIdRef = useRef<string | null>(initialProfileSlug || null);
 	selectedIdRef.current = selectedId;
+	const detailSlugRef = useRef<string | null>(null);
+	const detailIdRef = useRef<string | null>(null);
 	const statsLoadedRef = useRef(false);
 	statsLoadedRef.current = Boolean(stats);
 	const listAbortRef = useRef<AbortController | null>(null);
+	/** Background left-list polls — aborted when a user-facing loadList starts. */
+	const quietListAbortRef = useRef<AbortController | null>(null);
 	const detailAbortRef = useRef<AbortController | null>(null);
 	const timelineAbortRef = useRef<AbortController | null>(null);
 	/** CRDs already offered to /api/profiles/finra-sync this session (avoid loops on Redis stubs). */
@@ -6965,6 +6969,96 @@ export default function ProfilesClient({
 	/** Profile id/slug whose background Research & Fill / Timeline job we keep polling after navigate. */
 	const [autoResearchWatchKey, setAutoResearchWatchKey] = useState<string | null>(null);
 	/**
+	 * Left-card purple highlight + hydration-flow queue:
+	 * while Research & Fill / enrich / auto-research runs, the left column shows ONLY
+	 * completed hydrated cards (purple) until clicked. Outside that flow, normal list.
+	 */
+	const [hydratedUnreadKeys, setHydratedUnreadKeys] = useState<Set<string>>(() => new Set());
+	const [hydrationFinishedProfiles, setHydrationFinishedProfiles] = useState<Profile[]>([]);
+	const inHydrationFlowRef = useRef(false);
+	const fetchHydrationFinishedCard = useCallback(async (key: string) => {
+		const idOrSlug = String(key || '').trim();
+		if (!idOrSlug) return;
+		try {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(idOrSlug)}`, { cache: 'no-store' });
+			const data = await res.json().catch(() => null);
+			if (!res.ok || !data?.ok || !data.profile) return;
+			const p = data.profile as ProfileDetail['profile'];
+			const idents = Array.isArray(data.identifiers) ? data.identifiers : [];
+			const locs = Array.isArray(data.locations) ? data.locations : [];
+			const finraCrd = resolveProfileFinraCrd(p.profileType, p.metadata, idents);
+			const primaryLocation =
+				p.primaryLocation ||
+				locs.find((l: { role?: string; raw?: string }) => l.role === 'hq' || l.role === 'residence')?.raw ||
+				locs[0]?.raw ||
+				null;
+			const card: Profile = {
+				id: p.id,
+				slug: p.slug,
+				profileType: p.profileType,
+				name: p.name,
+				normalizedName: p.normalizedName,
+				status: p.status,
+				summary: String(p.summary || ''),
+				startDate: p.startDate,
+				endDate: p.endDate,
+				metadata: (p.metadata || {}) as Record<string, unknown>,
+				createdAt: p.createdAt,
+				updatedAt: p.updatedAt,
+				primaryLocation: primaryLocation ? String(primaryLocation) : null,
+				countryCodes: p.countryCodes,
+				alternateNames: p.alternateNames,
+				finraCrd: finraCrd || null,
+			};
+			setHydrationFinishedProfiles((prev) => {
+				const without = prev.filter((x) => x.id !== card.id && x.slug !== card.slug);
+				return [card, ...without];
+			});
+		} catch {
+			/* non-fatal */
+		}
+	}, []);
+	const markHydratedUnread = useCallback(
+		(keys: Array<string | null | undefined>) => {
+			const add = [...new Set(keys.map((k) => String(k || '').trim()).filter(Boolean))];
+			if (!add.length) return;
+			setHydratedUnreadKeys((prev) => {
+				let changed = false;
+				const next = new Set(prev);
+				for (const k of add) {
+					if (!next.has(k)) {
+						next.add(k);
+						changed = true;
+					}
+				}
+				return changed ? next : prev;
+			});
+			for (const k of add) void fetchHydrationFinishedCard(k);
+		},
+		[fetchHydrationFinishedCard],
+	);
+	const clearHydratedUnread = useCallback((keys: Array<string | null | undefined>) => {
+		const drop = keys.map((k) => String(k || '').trim()).filter(Boolean);
+		if (!drop.length) return;
+		setHydratedUnreadKeys((prev) => {
+			if (!prev.size) return prev;
+			let changed = false;
+			const next = new Set(prev);
+			for (const k of drop) {
+				if (next.delete(k)) changed = true;
+			}
+			return changed ? next : prev;
+		});
+		setHydrationFinishedProfiles((prev) => {
+			if (!prev.length) return prev;
+			const dropSet = new Set(drop);
+			const next = prev.filter((p) => !dropSet.has(p.id) && !dropSet.has(p.slug));
+			return next.length === prev.length ? prev : next;
+		});
+	}, []);
+	const prevFillAllSlugRef = useRef<string | null>(null);
+	const wasInHydrationFlowRef = useRef(false);
+	/**
 	 * Dashboard knob PROFILES_FOCUS_ON_ENRICH_COMPLETE (default on).
 	 * When Research & Fill / auto-research finishes, jump to that profile if you navigated away.
 	 */
@@ -7001,6 +7095,9 @@ export default function ProfilesClient({
 	const [profileEditing, setProfileEditing] = useState(false);
 	const profileEditingRef = useRef(false);
 	profileEditingRef.current = profileEditing;
+	/** Background worker updated the open profile while Edit was open / hydration locked. */
+	const [remoteUpdateAvailable, setRemoteUpdateAvailable] = useState(false);
+	const [profileEventsSseConnected, setProfileEventsSseConnected] = useState(false);
 	const [detailBookmarked, setDetailBookmarked] = useState(false);
 	const [bookmarkBusy, setBookmarkBusy] = useState(false);
 	const [bookmarkFlashed, setBookmarkFlashed] = useState(false);
@@ -7293,12 +7390,21 @@ export default function ProfilesClient({
 	}, [refreshHistNav]);
 
 	const loadList = useCallback(
-		async (opts?: { resetOffset?: boolean }) => {
-			listAbortRef.current?.abort();
+		async (opts?: { resetOffset?: boolean; quiet?: boolean }) => {
+			const quiet = Boolean(opts?.quiet);
 			const controller = new AbortController();
-			listAbortRef.current = controller;
-			setLoadingList(true);
-			setError(null);
+			if (quiet) {
+				// Skip while a user-facing list load is in flight.
+				if (listAbortRef.current) return;
+				quietListAbortRef.current?.abort();
+				quietListAbortRef.current = controller;
+			} else {
+				listAbortRef.current?.abort();
+				quietListAbortRef.current?.abort();
+				listAbortRef.current = controller;
+				setLoadingList(true);
+				setError(null);
+			}
 			try {
 				const shouldResetOffset =
 					Boolean(opts?.resetOffset) &&
@@ -7343,7 +7449,7 @@ export default function ProfilesClient({
 				if (typeFilter === 'all' || typeFilter === HISTORY_FILTER) {
 					const PAGE = 60;
 					const entries = filterViewHistoryEntries(viewHistoryRef.current, query, countryCode);
-					const need = offset + PAGE;
+					const need = effectiveOffset + PAGE;
 					const apiLimit = Math.min(1000, Math.max(200, need + entries.length + 40));
 
 					const params = new URLSearchParams();
@@ -7364,9 +7470,12 @@ export default function ProfilesClient({
 					if (data.stats) setStats(data.stats as ProfileStats);
 
 					const merged = mergeHistoryAndRecentByRecency(entries, apiList);
-					const page = merged.slice(offset, offset + PAGE);
+					const page = merged.slice(effectiveOffset, effectiveOffset + PAGE);
 					setProfiles(page);
 					setTotalProfiles(Math.max(apiTotal, merged.length));
+
+					// Quiet polls never steal selection / Home focus.
+					if (quiet) return;
 
 					const pathProfile =
 						typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
@@ -7412,6 +7521,7 @@ export default function ProfilesClient({
 				setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
 				setTotalProfiles(Number(data.total || 0));
 				if (data.stats) setStats(data.stats as ProfileStats);
+				if (quiet) return;
 				const pathProfile = typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
 				const list = Array.isArray(data.profiles) ? data.profiles : [];
 				if (preferSelectTopRef.current && list.length > 0) {
@@ -7437,9 +7547,14 @@ export default function ProfilesClient({
 				}
 			} catch (e: unknown) {
 				if (e instanceof Error && e.name === 'AbortError') return;
-				setError(e instanceof Error ? e.message : String(e));
+				if (!quiet) setError(e instanceof Error ? e.message : String(e));
 			} finally {
-				if (listAbortRef.current === controller) setLoadingList(false);
+				if (quiet) {
+					if (quietListAbortRef.current === controller) quietListAbortRef.current = null;
+				} else if (listAbortRef.current === controller) {
+					listAbortRef.current = null;
+					setLoadingList(false);
+				}
 			}
 		},
 		[query, typeFilter, historicSort, countryCode, offset, homeNonce],
@@ -7459,11 +7574,12 @@ export default function ProfilesClient({
 	}, []);
 
 	const loadDetail = useCallback(
-		async (id: string) => {
+		async (id: string, opts?: { quiet?: boolean }) => {
+			const quiet = Boolean(opts?.quiet);
 			detailAbortRef.current?.abort();
 			const controller = new AbortController();
 			detailAbortRef.current = controller;
-			setLoadingDetail(true);
+			if (!quiet) setLoadingDetail(true);
 			try {
 				const res = await fetch(`/api/profiles/${encodeURIComponent(id)}`, {
 					cache: 'no-store',
@@ -7473,16 +7589,22 @@ export default function ProfilesClient({
 				if (!res.ok || !data?.ok) {
 					// Soft-journalism / removed cards 404 — leave the dead URL.
 					if (res.status === 404) {
-						setDetail(null);
-						setSelectedId(null);
-						setError(null);
-						skipNextPushRef.current = false;
-						syncUrl({ profile: null, view: 'profile' }, 'replace');
+						if (!quiet) {
+							setDetail(null);
+							setSelectedId(null);
+							setError(null);
+							skipNextPushRef.current = false;
+							syncUrl({ profile: null, view: 'profile' }, 'replace');
+						}
 						return;
 					}
 					throw new Error(data?.error || `Failed (${res.status})`);
 				}
 				const loaded = data as ProfileDetail;
+				// Quiet SSE refresh: never clobber an in-progress Edit/Apply.
+				if (quiet && (profileEditingRef.current || savingCoreRef.current)) {
+					return;
+				}
 				setDetail(loaded);
 				// Do not clobber an in-progress Edit/Apply — background reloads (disclosures,
 				// auto-research) used to flip editing off mid-session and strand the UI.
@@ -7494,15 +7616,16 @@ export default function ProfilesClient({
 					setConnLinkDrafts([]);
 					setPendingNewIdents([]);
 				}
+				if (quiet) return;
 				// Keep URL canonicalized to the readable slug (e.g. /profiles?profile=person:alex-karp)
 				const mode = skipNextPushRef.current ? 'replace' : 'push';
 				skipNextPushRef.current = false;
 				syncUrl({ profile: loaded.profile.slug, view: 'profile' }, mode);
 			} catch (e: unknown) {
 				if (e instanceof Error && e.name === 'AbortError') return;
-				setError(e instanceof Error ? e.message : String(e));
+				if (!quiet) setError(e instanceof Error ? e.message : String(e));
 			} finally {
-				if (detailAbortRef.current === controller) setLoadingDetail(false);
+				if (!quiet && detailAbortRef.current === controller) setLoadingDetail(false);
 			}
 		},
 		[syncUrl],
@@ -8371,6 +8494,143 @@ export default function ProfilesClient({
 		};
 	}, []);
 
+	/**
+	 * Fallback quiet left-panel refresh. Primary path is profile_events SSE;
+	 * keep a slow poll when SSE is down or as a safety net.
+	 */
+	useEffect(() => {
+		if (mainView !== 'profile') return;
+		let cancelled = false;
+		const refreshLeft = () => {
+			if (cancelled) return;
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			void loadList({ quiet: true });
+		};
+		const ms = profileEventsSseConnected ? 60_000 : 12_000;
+		const interval = window.setInterval(refreshLeft, ms);
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') refreshLeft();
+		};
+		document.addEventListener('visibilitychange', onVisible);
+		return () => {
+			cancelled = true;
+			window.clearInterval(interval);
+			document.removeEventListener('visibilitychange', onVisible);
+		};
+	}, [mainView, loadList, profileEventsSseConnected]);
+
+	/**
+	 * Event-driven invalidation: tail profile_events via SSE so Ollama / fill-all
+	 * writes float into the left list (and open profile) without a hard reload.
+	 */
+	useEffect(() => {
+		if (mainView !== 'profile') {
+			setProfileEventsSseConnected(false);
+			return;
+		}
+		if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+
+		let closed = false;
+		let listDebounce: number | null = null;
+		let detailDebounce: number | null = null;
+		let es: EventSource | null = null;
+		let lastEventId = 0;
+		const pendingSlugs = new Set<string>();
+
+		const flushList = () => {
+			listDebounce = null;
+			pendingSlugs.clear();
+			void loadList({ quiet: true });
+		};
+
+		const open = () => {
+			if (closed) return;
+			const q = lastEventId > 0 ? `?after=${lastEventId}` : '';
+			es = new EventSource(`/api/profiles/events/stream${q}`);
+			es.addEventListener('ready', () => {
+				if (!closed) setProfileEventsSseConnected(true);
+			});
+			es.addEventListener('profile', (ev) => {
+				if (closed) return;
+				try {
+					const data = JSON.parse(String((ev as MessageEvent).data || '{}')) as {
+						eventId?: number;
+						slug?: string;
+						eventType?: string;
+					};
+					const eventId = Number(data.eventId || 0);
+					if (eventId > lastEventId) lastEventId = eventId;
+					const slug = String(data.slug || '').trim();
+					if (slug) pendingSlugs.add(slug);
+
+					if (listDebounce != null) window.clearTimeout(listDebounce);
+					listDebounce = window.setTimeout(flushList, 2500);
+
+					const matchesOpen =
+						Boolean(slug) &&
+						(slug === selectedIdRef.current ||
+							slug === detailSlugRef.current ||
+							slug === detailIdRef.current);
+					if (!matchesOpen) return;
+
+					if (profileEditingRef.current || savingCoreRef.current) {
+						setRemoteUpdateAvailable(true);
+						return;
+					}
+					if (detailDebounce != null) window.clearTimeout(detailDebounce);
+					detailDebounce = window.setTimeout(() => {
+						detailDebounce = null;
+						const key = selectedIdRef.current;
+						if (!key) return;
+						if (profileEditingRef.current || savingCoreRef.current) {
+							setRemoteUpdateAvailable(true);
+							return;
+						}
+						void loadDetail(key, { quiet: true });
+						setRemoteUpdateAvailable(false);
+					}, 800);
+				} catch {
+					/* ignore malformed */
+				}
+			});
+			es.onerror = () => {
+				setProfileEventsSseConnected(false);
+				try {
+					es?.close();
+				} catch {
+					/* ignore */
+				}
+				es = null;
+				if (closed) return;
+				window.setTimeout(open, 4000);
+			};
+		};
+
+		open();
+		return () => {
+			closed = true;
+			setProfileEventsSseConnected(false);
+			if (listDebounce != null) window.clearTimeout(listDebounce);
+			if (detailDebounce != null) window.clearTimeout(detailDebounce);
+			try {
+				es?.close();
+			} catch {
+				/* ignore */
+			}
+		};
+	}, [mainView, loadList, loadDetail]);
+
+	// Keep open-profile identity refs fresh for SSE route matching.
+	useEffect(() => {
+		detailSlugRef.current = detail?.profile?.slug || null;
+		detailIdRef.current = detail?.profile?.id || null;
+	}, [detail?.profile?.slug, detail?.profile?.id]);
+
+	// Clear remote-update pill when navigating to another card.
+	useEffect(() => {
+		setRemoteUpdateAvailable(false);
+	}, [selectedId]);
+
 	// When viewing history changes, refresh All Profiles / History (recency-merged list).
 	useEffect(() => {
 		if (typeFilter !== 'all' && typeFilter !== HISTORY_FILTER) return;
@@ -8403,6 +8663,19 @@ export default function ProfilesClient({
 			window.clearInterval(id);
 		};
 	}, []);
+
+	// Fill-all: when the worker leaves a slug, that profile finished hydrating — purple queue card.
+	useEffect(() => {
+		const prev = prevFillAllSlugRef.current;
+		const cur = researchFillAllCurrentSlug;
+		if (prev && prev !== cur) {
+			markHydratedUnread([prev]);
+		}
+		if (prev && !researchFillAllRunning && !cur) {
+			markHydratedUnread([prev]);
+		}
+		prevFillAllSlugRef.current = cur;
+	}, [researchFillAllCurrentSlug, researchFillAllRunning, markHydratedUnread]);
 
 	// Bookmark count for the gear menu (and keep Bookmarks list in sync after toggles via handleToggleBookmark).
 	useEffect(() => {
@@ -8736,6 +9009,25 @@ export default function ProfilesClient({
 	const profileHydrationLocked = Boolean(
 		enriching || openAutoResearchBusy || fillAllOnOpenProfile,
 	);
+	/** Gear fill-all / enrich / watched auto-research — left column is completed purple cards only. */
+	const inHydrationFlow = Boolean(
+		researchFillAllRunning ||
+			researchFillAllStarting ||
+			enriching ||
+			autoResearchWatchKey ||
+			openAutoResearchBusy,
+	);
+	inHydrationFlowRef.current = inHydrationFlow;
+
+	// Leave hydration flow → restore the normal left list.
+	useEffect(() => {
+		const was = wasInHydrationFlowRef.current;
+		wasInHydrationFlowRef.current = inHydrationFlow;
+		if (was && !inHydrationFlow && mainView === 'profile') {
+			void loadList({ resetOffset: true });
+		}
+	}, [inHydrationFlow, mainView, loadList]);
+
 	useEffect(() => {
 		const openSt = String(autoResearchState || '').toLowerCase();
 		const openKey =
@@ -8777,6 +9069,10 @@ export default function ProfilesClient({
 				clearInterval(timer);
 				setAutoResearchWatchKey(null);
 				const focusTarget = prof?.slug || prof?.id || key;
+				// Purple left-card until the user clicks it (auto-focus does not clear).
+				if (nextStatus === 'completed' || nextStatus === 'failed' || !nextStatus) {
+					markHydratedUnread([focusTarget, prof?.slug, prof?.id, key]);
+				}
 				if (stillViewing && prof) {
 					setDetail(data as ProfileDetail);
 					await loadTimeline(prof.id || key, {
@@ -8808,6 +9104,7 @@ export default function ProfilesClient({
 		selectedId,
 		loadTimeline,
 		loadList,
+		markHydratedUnread,
 	]);
 
 	// Resolve ## Related profiles / ## Linked ... / ## See also bullets into clickable in-app profile links.
@@ -9762,6 +10059,7 @@ export default function ProfilesClient({
 
 			setDetail(latest);
 			setProfileEditing(false);
+			setRemoteUpdateAvailable(false);
 			setPendingDeleteIdentIds([]);
 			setConnLinkDrafts([]);
 			setPendingNewIdents([]);
@@ -10638,6 +10936,10 @@ export default function ProfilesClient({
 			const profileName = detailOut?.profile?.name || detail?.profile?.name || 'Profile';
 			const rawSlug = String(detailOut?.profile?.slug || enrichKey);
 			const profilePath = `/profiles/${rawSlug.replace(/^([^:]+):/, '$1/')}`;
+			// Immediate enrich finished (no background queue): purple until click.
+			if (!autoQueued) {
+				markHydratedUnread([watchSlug, watchId, enrichKey, detailOut?.profile?.slug, detailOut?.profile?.id]);
+			}
 			// Immediate enrich (no background auto-research): focus if you left the card.
 			if (!autoQueued && !stillOnTarget && focusOnEnrichCompleteRef.current) {
 				jumpToProfileRef.current(watchSlug || watchId || enrichKey);
@@ -11173,6 +11475,30 @@ export default function ProfilesClient({
 					<div className='p-banner'>
 						<span>{banner}</span>
 						<button type='button' onClick={() => setBanner(null)} className='p-banner__close'>
+							✕
+						</button>
+					</div>
+				:	null}
+
+				{remoteUpdateAvailable && detail ?
+					<div className='p-banner' role='status'>
+						<span>Profile updated in the background — Refresh to load the new data.</span>
+						<button
+							type='button'
+							className='p-btn p-btn--xs p-btn--accent'
+							onClick={() => {
+								const key = selectedId || detail.profile.slug || detail.profile.id;
+								setRemoteUpdateAvailable(false);
+								void loadDetail(key);
+								if (profileTab === 'timeline') {
+									void loadTimeline(key, {
+										includeLinkedEvents: detail.profile.profileType === 'historic_event' ? false : undefined,
+									});
+								}
+							}}>
+							Refresh
+						</button>
+						<button type='button' onClick={() => setRemoteUpdateAvailable(false)} className='p-banner__close'>
 							✕
 						</button>
 					</div>
@@ -11880,7 +12206,16 @@ export default function ProfilesClient({
 												};
 											})()
 										:	null;
-									const visibleProfiles = pinnedDetailItem ? [pinnedDetailItem, ...profiles] : profiles;
+									// Purple completed-hydration cards stay pinned at the top; rest of the list as usual.
+									const baseList = pinnedDetailItem ? [pinnedDetailItem, ...profiles] : profiles;
+									const purpleTop = hydrationFinishedProfiles;
+									const purpleKeys = new Set(
+										purpleTop.flatMap((p) => [p.id, p.slug].filter(Boolean) as string[]),
+									);
+									const restList = baseList.filter(
+										(p) => !purpleKeys.has(p.id) && !purpleKeys.has(p.slug),
+									);
+									const visibleProfiles = [...purpleTop, ...restList];
 
 									if (visibleProfiles.length === 0 && !loadingList) {
 										return (
@@ -11911,6 +12246,8 @@ export default function ProfilesClient({
 												:	CURRENT_ACTOR_ROW
 											: active ? INACTIVE_ROW_ACTIVE
 											: 'p-row--inactive';
+										const hydratedUnread =
+											hydratedUnreadKeys.has(p.id) || hydratedUnreadKeys.has(p.slug);
 										const badgeTone =
 											p.profileType === 'firm' ? firmTypeBadgeClass(p)
 											: current ? CURRENT_ACTOR_BADGE
@@ -11921,12 +12258,14 @@ export default function ProfilesClient({
 												key={p.id}
 												ref={active ? selectedRowRef : undefined}
 												type='button'
+												title={hydratedUnread ? 'Hydration finished — click to open' : undefined}
 												onClick={() => {
+													clearHydratedUnread([p.id, p.slug]);
 													setSelectedId(p.slug || p.id);
 													setLastEnrichReport(null);
 													setTimelineFocusTitle(null);
 												}}
-												className={`p-sidebar__row ${rowTone}`}>
+												className={`p-sidebar__row ${rowTone}${hydratedUnread ? ' p-row--hydrated-unread' : ''}`.trim()}>
 												{typeFilter === 'all' ||
 												typeFilter === 'actors' ||
 												typeFilter === HISTORY_FILTER ||
