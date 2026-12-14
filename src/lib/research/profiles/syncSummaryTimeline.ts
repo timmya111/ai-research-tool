@@ -1458,8 +1458,27 @@ function claimsOverlap(a: string, b: string): boolean {
 	if (left === right) return true;
 	const aHead = left.slice(0, Math.min(48, left.length));
 	const bHead = right.slice(0, Math.min(48, right.length));
-	if (!aHead || !bHead) return false;
-	return left.includes(bHead) || right.includes(aHead);
+	if (aHead && bHead && (left.includes(bHead) || right.includes(aHead))) return true;
+	// Same-event paraphrase guard: shared distinctive tokens (Administrador, peptides, BORME…).
+	const stop = new Set([
+		'the', 'and', 'for', 'with', 'from', 'into', 'that', 'this', 'was', 'were', 'are', 'is',
+		'of', 'in', 'on', 'to', 'a', 'an', 'as', 'by', 'or', 'at', 'after', 'before', 'between',
+		'following', 'including', 'stated', 'record', 'date', 'start',
+	]);
+	const tokens = (s: string) =>
+		new Set(
+			s
+				.split(/[^a-z0-9áéíóúñü]+/i)
+				.map((w) => w.toLowerCase())
+				.filter((w) => w.length >= 5 && !stop.has(w)),
+		);
+	const ta = tokens(left);
+	const tb = tokens(right);
+	if (!ta.size || !tb.size) return false;
+	let shared = 0;
+	for (const w of ta) if (tb.has(w)) shared += 1;
+	const minSize = Math.min(ta.size, tb.size);
+	return shared >= 2 && shared / minSize >= 0.34;
 }
 
 function claimIsRicher(incoming: string, existing: string): boolean {
@@ -1470,6 +1489,32 @@ function claimIsRicher(incoming: string, existing: string): boolean {
 	if (!nextL || nextL === priorL) return false;
 	if (next.length >= prior.length + 24) return true;
 	if (nextL.includes(priorL) && next.length > prior.length + 8) return true;
+	return false;
+}
+
+/** True when date labels refer to the same event window (exact, shared year, or one range contains the other). */
+function timelineDatesCompatible(a: string, b: string): boolean {
+	const left = stripMd(String(a || '')).replace(/\s+/g, ' ').trim().toLowerCase();
+	const right = stripMd(String(b || '')).replace(/\s+/g, ' ').trim().toLowerCase();
+	if (!left || !right) return false;
+	if (left === right) return true;
+	const yearsA = left.match(/\b(?:1[6-9]|20)\d{2}\b/g) || [];
+	const yearsB = right.match(/\b(?:1[6-9]|20)\d{2}\b/g) || [];
+	if (!yearsA.length || !yearsB.length) return false;
+	// Exact ISO day match already handled by equality; allow year-only vs full date / range.
+	if (yearsA.length === 1 && yearsB.length === 1 && yearsA[0] === yearsB[0]) {
+		const dayA = /^\d{4}-\d{2}-\d{2}$/.test(left);
+		const dayB = /^\d{4}-\d{2}-\d{2}$/.test(right);
+		// Two different full days in the same year are distinct events.
+		if (dayA && dayB && left !== right) return false;
+		return true;
+	}
+	// Ranges like 2012–2013 vs 2013
+	const setA = new Set(yearsA);
+	const setB = new Set(yearsB);
+	for (const y of setA) {
+		if (setB.has(y)) return true;
+	}
 	return false;
 }
 
@@ -1526,7 +1571,7 @@ export function mergeOverviewTimelineMilestones(
 			if (!dated) continue;
 			const existingDate = stripMd(dated[1] || '').replace(/\s+/g, ' ').trim().toLowerCase();
 			const existingClaim = stripMd(dated[2] || '').replace(/\s+/g, ' ').trim();
-			if (existingDate !== dateKey) continue;
+			if (!timelineDatesCompatible(existingDate, dateKey)) continue;
 			if (normalizeClaimForMatch(existingClaim) === normalizeClaimForMatch(claim)) {
 				exactDup = true;
 				matchLine = i;

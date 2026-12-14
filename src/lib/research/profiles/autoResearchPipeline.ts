@@ -3444,7 +3444,7 @@ export async function runAutoProfileResearchPipeline(
 		// and do NOT clobber an already user-curated narrative timeline).
 		const latestBeforeUpgrade = getProfile(profileId);
 		const currentSum = String(latestBeforeUpgrade?.summary || '').trim();
-		const hasNarrativeTimelineHeading = /^##\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b/im.test(currentSum);
+		const hasNarrativeTimelineHeading = /^#{1,3}\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b/im.test(currentSum);
 		const alreadyTimelined = summaryAlreadyHasTimelinedView(currentSum);
 		const hasOnlyDeedsStub =
 			localDeeds.length > 0 &&
@@ -3465,6 +3465,7 @@ export async function runAutoProfileResearchPipeline(
 		const milestoneFloor = localDeeds.length > 0 || !alreadyTimelined ? 1 : 2;
 		const needsSummaryUpgrade =
 			!alreadyTimelined &&
+			!hasNarrativeTimelineHeading &&
 			(extracted.milestones.length >= milestoneFloor ||
 				firmNeedsTimelineSection ||
 				hasOnlyDeedsStub ||
@@ -3584,7 +3585,7 @@ export async function runAutoProfileResearchPipeline(
 			const refreshedForAddr = getProfileDetail(profileId);
 			if (refreshedForAddr) extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
 			status.stages.summaryUpgraded = true;
-		} else if (alreadyTimelined && extracted.milestones.length > 0 && latestBeforeUpgrade) {
+		} else if ((alreadyTimelined || hasNarrativeTimelineHeading) && extracted.milestones.length > 0 && latestBeforeUpgrade) {
 			// Existing Overview ## Timeline: merge net-new / richer bullets; keep unrelated text.
 			const mergeItems = extracted.milestones.map((m) => {
 				const title = String(m.title || '').trim();

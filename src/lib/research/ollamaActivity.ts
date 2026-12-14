@@ -323,6 +323,14 @@ const KNOWN_MONITORS: Array<{
 		itemKey: 'lastProfile',
 		defaultStep: 'Filling thin profiles (Wiki/BrokerCheck + Timeline)',
 	},
+	{
+		id: 'research-fill-all-ollama',
+		label: 'Research & Fill All Details',
+		fileName: 'research-fill-all-ollama.json',
+		totalKey: 'total',
+		itemKey: 'currentItem',
+		defaultStep: 'Research & Fill all profiles (newest first)',
+	},
 ];
 
 function humanizeMonitorId(id: string): string {

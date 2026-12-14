@@ -17,7 +17,8 @@ export type OverviewTimelineComposeResult = {
 };
 
 function hasTimelineHeading(summary: string): boolean {
-	return /^##\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b/im.test(String(summary || ''));
+	// Match ## or ### Timeline — curated pastes often use h3; never treat h3 as missing.
+	return /^#{1,3}\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b/im.test(String(summary || ''));
 }
 
 function isJunk(text: string): boolean {
@@ -49,7 +50,7 @@ function isoDate(raw: string | null | undefined): string | null {
 function extractLead(summary: string, name: string): string {
 	const src = String(summary || '').trim();
 	if (!src) return `${name}.`;
-	const cut = src.search(/^##\s+/m);
+	const cut = src.search(/^#{1,3}\s+/m);
 	const head = (cut > 0 ? src.slice(0, cut) : src).trim();
 	const parts = head.split(/(?<=[.!?])\s+/).filter((p) => p.length > 20);
 	let lead = parts.slice(0, 3).join(' ');
@@ -215,7 +216,7 @@ export function ensureOverviewTimelineCompose(
 	// When upgrading land detail, only rewrite rails that are land-composed / land-looking.
 	if (hasTimelineHeading(summary) && opts?.upgradeLandDetail && !opts?.force) {
 		const mode = String(meta.overviewTimelineComposedMode || '');
-		const tl = summary.split(/^##\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b.*$/im)[1] || '';
+		const tl = summary.split(/^#{1,3}\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b.*$/im)[1] || '';
 		const bullets = tl.split(/\n/).filter((ln) => /^-\s+\*\*/.test(ln));
 		const landish = bullets.filter((ln) =>
 			/\b(?:DEED|RELEASE|FILING|LIEN|County)\b/i.test(ln) &&

@@ -1,0 +1,483 @@
+/**
+ * After Apply / enrich: extract named profiles from summary content,
+ * match or create thin stubs, then queue Research & Fill for each peer.
+ */
+import { runAutoProfileResearchPipeline } from '@/lib/research/profiles/autoResearchPipeline';
+import { enrichProfile } from '@/lib/research/profiles/enrich';
+import { makeProfileSlug, normalizeText } from '@/lib/research/profiles/normalize';
+import {
+	findExistingOrgByNameOrAlias,
+	findExistingProfileDuplicate,
+	getProfile,
+	getProfileDetail,
+	upsertProfile,
+	upsertProfileLink,
+} from '@/lib/research/profiles/store';
+import type { ProfileType } from '@/lib/research/profiles/types';
+
+export type MentionCandidate = {
+	name: string;
+	profileType: ProfileType;
+	slugHint?: string | null;
+	source: 'slug' | 'bold' | 'legal_entity' | 'title_case';
+};
+
+export type MentionResolveResult = {
+	name: string;
+	profileType: ProfileType;
+	action: 'matched' | 'created' | 'skipped_self' | 'skipped_ambiguous' | 'skipped_invalid';
+	profileId: string | null;
+	slug: string | null;
+};
+
+export type FanOutMentionResearchResult = {
+	subjectId: string;
+	subjectSlug: string | null;
+	candidates: number;
+	resolved: MentionResolveResult[];
+	peerIdsQueued: string[];
+	errors: string[];
+};
+
+const STOP_BOLD = new Set(
+	[
+		'timeline',
+		'education',
+		'career',
+		'overview',
+		'sources',
+		'research notes',
+		'career highlights',
+		'additional background',
+		'touchpoints',
+		'legal',
+		'note',
+		'notes',
+		'phone',
+		'web',
+		'email',
+		'address',
+		'registered address',
+		'corporate timeline',
+		'company identifiers',
+		'official company identifiers',
+		'graph modeling note',
+		'present',
+		'formerly',
+		'aka',
+		'née',
+		'nee',
+	].map((s) => s.toLowerCase()),
+);
+
+const SLUG_RE = /\b((?:firm|person|government|structure|nonprofit|education|region|historic_event|medical_hospital):[a-z0-9][a-z0-9-]{1,120})\b/gi;
+
+const LEGAL_ENTITY_RE =
+	/\b([A-Z][A-Za-z0-9&.'''\-]+(?:\s+[A-Z][A-Za-z0-9&.'''\-]+){0,7}\s+(?:Inc\.?|LLC|L\.?L\.?C\.?|Corp\.?|Corporation|Company|Co\.|Ltd\.?|L\.?P\.?|LLP|Holdings|Technologies|Group|Partners|Management|S\.?A\.?|S\.?L\.?|GmbH|AG|N\.?V\.?|PLC|P\.?C\.?))\b/g;
+
+function guessTypeFromName(name: string, slugHint?: string | null): ProfileType {
+	const slugType = slugHint?.split(':')[0];
+	if (
+		slugType === 'firm' ||
+		slugType === 'person' ||
+		slugType === 'government' ||
+		slugType === 'structure' ||
+		slugType === 'nonprofit' ||
+		slugType === 'education' ||
+		slugType === 'region' ||
+		slugType === 'historic_event' ||
+		slugType === 'medical_hospital'
+	) {
+		return slugType;
+	}
+	if (/\b(?:Ministry|Ministerio|Department|Council of Ministers|Republic of|United States|Agency|Bureau|Commission|Authority|Embassy)\b/i.test(name)) {
+		return 'government';
+	}
+	if (/\b(?:University|College|Institute|School of)\b/i.test(name)) return 'education';
+	if (/\b(?:Hospital|Medical Center|Clinic)\b/i.test(name)) return 'medical_hospital';
+	if (
+		/\b(?:Inc\.?|LLC|L\.?L\.?C\.?|Corp\.?|Corporation|Company|Co\.|Ltd\.?|Holdings|Technologies|Group|Partners|S\.?A\.?|S\.?L\.?|GmbH|PLC)\b/i.test(
+			name,
+		)
+	) {
+		return 'firm';
+	}
+	// Two–four Capitalized tokens, no digits → person (Unicode letters OK)
+	const tokens = name.trim().split(/\s+/);
+	if (
+		tokens.length >= 2 &&
+		tokens.length <= 5 &&
+		tokens.every(
+			(t) =>
+				/^[\p{Lu}][\p{L}'''\-]+$/u.test(t) ||
+				/^(?:[\p{Lu}]\.)$/u.test(t) ||
+				/^(?:de|del|da|di|van|von|la|le|y)$/i.test(t),
+		) &&
+		!/\d/.test(name) &&
+		!/\b(?:Inc|LLC|Corp|Ltd|Company|Group|Holdings|S\.?A\.?|S\.?L\.?)\b/i.test(name)
+	) {
+		return 'person';
+	}
+	return 'firm';
+}
+
+function cleanMentionName(raw: string): string {
+	let s = String(raw || '')
+		.replace(/[*_`#]+/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	// Trim trailing punctuation except legal-suffix dots (Inc. / S.A. / S.L. / Ltd.)
+	s = s.replace(/^[,;:\-–—\s]+/, '');
+	if (!/\b(?:Inc|Ltd|Corp|Co|S\.?\s*A|S\.?\s*L|L\.?\s*L\.?\s*C|GmbH|PLC)\.?$/i.test(s)) {
+		s = s.replace(/[,;:\-–—.\s]+$/u, '');
+	} else {
+		s = s.replace(/[,;:\-–—\s]+$/u, '');
+	}
+	return s.trim();
+}
+
+function isValidMentionName(name: string): boolean {
+	if (!name || name.length < 3 || name.length > 90) return false;
+	if (STOP_BOLD.has(name.toLowerCase())) return false;
+	if (/^\d{4}([-\/]\d{2}){0,2}$/.test(name)) return false;
+	if (/^(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/i.test(name)) {
+		return false;
+	}
+	if (/^(?:a|an|the|and|of|or|to|for|from|with|by)\b/i.test(name)) return false;
+	if (/^https?:\/\//i.test(name)) return false;
+	// Avoid pure labels like "CIF / NIF"
+	if (/^[A-Z]{2,6}(?:\s*\/\s*[A-Z]{2,6})+$/.test(name)) return false;
+	// National IDs / tax codes / bare CRDs (e.g. B50595743, 7824576)
+	if (/^[A-Z]?\d{5,12}[A-Z]?$/i.test(name.replace(/\s+/g, ''))) return false;
+	if (/^(?:CIF|NIF|CRD|CIK|EIN|CNAE|ISO)\b/i.test(name)) return false;
+	// Street addresses / plants — not profile names
+	if (
+		/\b(?:Calle|Street|Avenue|Avda\.?|Road|Rd\.?|Boulevard|Blvd\.?|Polígono|Poligono|Nave|Suite|Floor|Zip|Postal)\b/i.test(
+			name,
+		) ||
+		/\b\d{5}\b/.test(name) ||
+		/\b(?:Spain|Zaragoza|Madrid|Havana|La Muela)\b/i.test(name) && /,/.test(name)
+	) {
+		return false;
+	}
+	// Too many commas / address-like
+	if ((name.match(/,/g) || []).length >= 2) return false;
+	const words = name.split(/\s+/).filter(Boolean);
+	if (words.length > 10) return false;
+	return true;
+}
+
+/** Extract profile-worthy names from applied summary / edit content. */
+export function extractMentionCandidatesFromContent(
+	content: string,
+	opts?: { max?: number },
+): MentionCandidate[] {
+	const text = String(content || '');
+	if (!text.trim()) return [];
+	const max = Math.max(1, Math.min(40, opts?.max ?? 15));
+	const out: MentionCandidate[] = [];
+	const seen = new Set<string>();
+
+	const push = (raw: string, source: MentionCandidate['source'], slugHint?: string | null) => {
+		const name = cleanMentionName(raw);
+		if (!isValidMentionName(name)) return;
+		const key = normalizeText(name);
+		if (!key || seen.has(key)) return;
+		seen.add(key);
+		out.push({
+			name,
+			profileType: guessTypeFromName(name, slugHint),
+			slugHint: slugHint || null,
+			source,
+		});
+	};
+
+	for (const m of text.matchAll(SLUG_RE)) {
+		const slug = m[1]!.toLowerCase();
+		const bare = slug.split(':').slice(1).join(':').replace(/-/g, ' ');
+		// Prefer resolving by slug later; keep a readable name from slug tail
+		const pretty = bare.replace(/\b\w/g, (c) => c.toUpperCase());
+		push(pretty, 'slug', slug);
+	}
+
+	for (const m of text.matchAll(/\*\*([^*]{2,100}?)\*\*/g)) {
+		const inner = m[1]!.trim();
+		// Skip dated bullets / label: value
+		if (/^\d{4}/.test(inner)) continue;
+		if (/:\s*$/.test(inner)) continue;
+		if (/^[A-Z0-9 _\-\/]{2,40}$/.test(inner) && !/[a-z]/.test(inner) && inner.includes(' ')) {
+			// ALL CAPS multi-word might be org acronym expansion — allow if 2+ tokens
+		}
+		push(inner, 'bold');
+	}
+
+	for (const m of text.matchAll(LEGAL_ENTITY_RE)) {
+		push(m[1]!, 'legal_entity');
+	}
+
+	return out.slice(0, max);
+}
+
+function resolveOrCreateMention(
+	candidate: MentionCandidate,
+	subjectId: string,
+	opts: { createMissing: boolean },
+): MentionResolveResult {
+	const base: MentionResolveResult = {
+		name: candidate.name,
+		profileType: candidate.profileType,
+		action: 'skipped_invalid',
+		profileId: null,
+		slug: null,
+	};
+	if (!isValidMentionName(candidate.name)) return base;
+	if (normalizeText(candidate.name) === normalizeText(getProfile(subjectId)?.name || '')) {
+		return { ...base, action: 'skipped_self' };
+	}
+
+	try {
+		if (candidate.slugHint) {
+			const bySlug = getProfile(candidate.slugHint);
+			if (bySlug && bySlug.id !== subjectId) {
+				return {
+					...base,
+					action: 'matched',
+					profileId: bySlug.id,
+					slug: bySlug.slug,
+				};
+			}
+		}
+
+		const expectedSlug = makeProfileSlug(candidate.profileType, candidate.name);
+		const byExpected = getProfile(expectedSlug);
+		if (byExpected && byExpected.id !== subjectId) {
+			return {
+				...base,
+				action: 'matched',
+				profileId: byExpected.id,
+				slug: byExpected.slug,
+			};
+		}
+
+		const dup = findExistingProfileDuplicate({
+			name: candidate.name,
+			profileType: candidate.profileType,
+			excludeProfileId: subjectId,
+		});
+		if (dup?.profile && dup.profile.id !== subjectId) {
+			return {
+				...base,
+				action: 'matched',
+				profileId: dup.profile.id,
+				slug: dup.profile.slug,
+			};
+		}
+
+		if (candidate.profileType !== 'person' && candidate.profileType !== 'historic_event') {
+			const org = findExistingOrgByNameOrAlias(candidate.name, candidate.profileType);
+			if (org && org.id !== subjectId) {
+				return {
+					...base,
+					action: 'matched',
+					profileId: org.id,
+					slug: org.slug,
+				};
+			}
+		}
+
+		if (!opts.createMissing) {
+			return { ...base, action: 'skipped_ambiguous' };
+		}
+
+		const created = upsertProfile({
+			name: candidate.name,
+			profileType: candidate.profileType,
+			summary: `Thin stub created from mention in a related profile Apply. Awaiting Research & Fill.`,
+			sourceCorpus: 'apply-mention-fanout',
+			metadata: {
+				createdFromMention: true,
+				mentionSource: candidate.source,
+				thinStub: true,
+			},
+			skipDuplicateCheck: false,
+		});
+		if (created.id === subjectId) {
+			return { ...base, action: 'skipped_self', profileId: created.id, slug: created.slug };
+		}
+		return {
+			...base,
+			action: 'created',
+			profileId: created.id,
+			slug: created.slug,
+		};
+	} catch (e) {
+		console.warn('[apply-mention] resolve failed', candidate.name, e);
+		return { ...base, action: 'skipped_ambiguous' };
+	}
+}
+
+async function researchFillOne(profileId: string): Promise<void> {
+	try {
+		await enrichProfile(profileId, {
+			includeWikipedia: true,
+			includeBrokercheck: true,
+			includeKnowledge: true,
+			includeBryanUcc: false,
+			includeFreeOrgEnrich: true,
+		});
+	} catch (e) {
+		console.warn('[apply-mention] enrich failed', profileId, e);
+	}
+	try {
+		await runAutoProfileResearchPipeline(profileId, {
+			trigger: 'manual',
+			force: true,
+			skipLocalEnrich: true,
+		});
+	} catch (e) {
+		console.warn('[apply-mention] autoResearch failed', profileId, e);
+	}
+}
+
+/**
+ * Match/create mention stubs from content and run Research & Fill serially for each peer.
+ * Caller should already have scheduled (or completed) subject Research & Fill.
+ */
+export async function fanOutMentionResearchFill(
+	subjectId: string,
+	opts?: {
+		content?: string | null;
+		createMissing?: boolean;
+		maxMentions?: number;
+		linkMentions?: boolean;
+		runPeerResearch?: boolean;
+	},
+): Promise<FanOutMentionResearchResult> {
+	const subject = getProfileDetail(subjectId);
+	const errors: string[] = [];
+	if (!subject) {
+		return {
+			subjectId,
+			subjectSlug: null,
+			candidates: 0,
+			resolved: [],
+			peerIdsQueued: [],
+			errors: ['Subject profile not found'],
+		};
+	}
+	const content = opts?.content ?? subject.profile.summary ?? '';
+	const createMissing = opts?.createMissing !== false;
+	const candidates = extractMentionCandidatesFromContent(content, {
+		max: opts?.maxMentions ?? 15,
+	});
+	const resolved: MentionResolveResult[] = [];
+	const peerIds: string[] = [];
+	const seenPeer = new Set<string>([subjectId]);
+
+	for (const c of candidates) {
+		const res = resolveOrCreateMention(c, subjectId, { createMissing });
+		resolved.push(res);
+		if ((res.action === 'matched' || res.action === 'created') && res.profileId) {
+			if (seenPeer.has(res.profileId)) continue;
+			seenPeer.add(res.profileId);
+			peerIds.push(res.profileId);
+			if (opts?.linkMentions !== false) {
+				try {
+					upsertProfileLink({
+						fromProfileId: res.profileId,
+						toProfileId: subjectId,
+						relationType: 'mentioned_in',
+						roleLabel: 'MENTIONED_IN_SUMMARY',
+						evidenceNote: `Named in summary of ${subject.profile.name}`,
+						sourceCorpus: 'apply-mention-fanout',
+					});
+				} catch (e) {
+					errors.push(
+						`link ${res.slug || res.name}: ${e instanceof Error ? e.message : String(e)}`,
+					);
+				}
+			}
+		}
+	}
+
+	if (opts?.runPeerResearch !== false) {
+		for (const peerId of peerIds) {
+			try {
+				await researchFillOne(peerId);
+			} catch (e) {
+				errors.push(`research ${peerId}: ${e instanceof Error ? e.message : String(e)}`);
+			}
+		}
+	}
+
+	return {
+		subjectId,
+		subjectSlug: subject.profile.slug,
+		candidates: candidates.length,
+		resolved,
+		peerIdsQueued: peerIds,
+		errors,
+	};
+}
+
+/** Resolve mentions only (no peer R&F) — for enrich response preview. */
+export function resolveMentionsFromContent(
+	subjectId: string,
+	content: string,
+	opts?: { createMissing?: boolean; maxMentions?: number; linkMentions?: boolean },
+): FanOutMentionResearchResult {
+	const subject = getProfileDetail(subjectId);
+	if (!subject) {
+		return {
+			subjectId,
+			subjectSlug: null,
+			candidates: 0,
+			resolved: [],
+			peerIdsQueued: [],
+			errors: ['Subject profile not found'],
+		};
+	}
+	const createMissing = opts?.createMissing !== false;
+	const candidates = extractMentionCandidatesFromContent(content, {
+		max: opts?.maxMentions ?? 15,
+	});
+	const resolved: MentionResolveResult[] = [];
+	const peerIds: string[] = [];
+	const seenPeer = new Set<string>([subjectId]);
+	const errors: string[] = [];
+
+	for (const c of candidates) {
+		const res = resolveOrCreateMention(c, subjectId, { createMissing });
+		resolved.push(res);
+		if ((res.action === 'matched' || res.action === 'created') && res.profileId) {
+			if (seenPeer.has(res.profileId)) continue;
+			seenPeer.add(res.profileId);
+			peerIds.push(res.profileId);
+			if (opts?.linkMentions !== false) {
+				try {
+					upsertProfileLink({
+						fromProfileId: res.profileId,
+						toProfileId: subjectId,
+						relationType: 'mentioned_in',
+						roleLabel: 'MENTIONED_IN_SUMMARY',
+						evidenceNote: `Named in summary of ${subject.profile.name}`,
+						sourceCorpus: 'apply-mention-fanout',
+					});
+				} catch (e) {
+					errors.push(
+						`link ${res.slug || res.name}: ${e instanceof Error ? e.message : String(e)}`,
+					);
+				}
+			}
+		}
+	}
+
+	return {
+		subjectId,
+		subjectSlug: subject.profile.slug,
+		candidates: candidates.length,
+		resolved,
+		peerIdsQueued: peerIds,
+		errors,
+	};
+}

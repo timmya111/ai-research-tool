@@ -135,9 +135,9 @@ export function startOllamaActivity(input: {
 	const id = input.id || `${input.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 	const now = new Date().toISOString();
 	// Sync & Align is a singleton strip entry — drop leftovers from crashed/OOM runs.
-	if (input.kind === 'profiles_sync') {
+	if (input.kind === 'profiles_sync' || input.kind === 'research_fill_all') {
 		for (const [existingId, task] of [...store.tasks.entries()]) {
-			if (task.kind === 'profiles_sync' && existingId !== id) {
+			if (task.kind === input.kind && existingId !== id) {
 				store.tasks.delete(existingId);
 			}
 		}

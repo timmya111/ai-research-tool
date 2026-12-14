@@ -6958,6 +6958,9 @@ export default function ProfilesClient({
 
 	// Sync, Enrich & Create states
 	const [syncing, setSyncing] = useState(false);
+	const [researchFillAllStarting, setResearchFillAllStarting] = useState(false);
+	const [researchFillAllRunning, setResearchFillAllRunning] = useState(false);
+	const [researchFillAllCurrentSlug, setResearchFillAllCurrentSlug] = useState<string | null>(null);
 	const [enriching, setEnriching] = useState(false);
 	/** Profile id/slug whose background Research & Fill / Timeline job we keep polling after navigate. */
 	const [autoResearchWatchKey, setAutoResearchWatchKey] = useState<string | null>(null);
@@ -8377,6 +8380,30 @@ export default function ProfilesClient({
 		return () => clearTimeout(timer);
 	}, [viewHistory, typeFilter, loadList]);
 
+	// research-fill-all status poll (gear label + hydration lock for open profile)
+	useEffect(() => {
+		let cancelled = false;
+		const tick = async () => {
+			try {
+				const res = await fetch('/api/profiles/research-fill-all?t=' + Date.now(), { cache: 'no-store' });
+				const data = await res.json().catch(() => null);
+				if (cancelled || !data?.ok) return;
+				setResearchFillAllRunning(Boolean(data.running));
+				setResearchFillAllCurrentSlug(
+					data.running && data.lastSlug ? String(data.lastSlug) : null,
+				);
+			} catch {
+				/* ignore */
+			}
+		};
+		void tick();
+		const id = window.setInterval(() => void tick(), 4000);
+		return () => {
+			cancelled = true;
+			window.clearInterval(id);
+		};
+	}, []);
+
 	// Bookmark count for the gear menu (and keep Bookmarks list in sync after toggles via handleToggleBookmark).
 	useEffect(() => {
 		let cancelled = false;
@@ -8696,6 +8723,19 @@ export default function ProfilesClient({
 	// Auto-refresh while background auto-research / Timeline build is queued or running.
 	// `autoResearchWatchKey` keeps polling even after navigating to another profile.
 	const autoResearchState = (detail?.profile?.metadata as { autoResearch?: { status?: string } } | undefined)?.autoResearch?.status;
+	const openProfileSlug = detail?.profile?.slug || selectedId || null;
+	const openAutoResearchBusy = ['queued', 'running'].includes(
+		String(autoResearchState || '').toLowerCase(),
+	);
+	const fillAllOnOpenProfile =
+		Boolean(researchFillAllRunning) &&
+		Boolean(openProfileSlug) &&
+		Boolean(researchFillAllCurrentSlug) &&
+		(researchFillAllCurrentSlug === openProfileSlug ||
+			researchFillAllCurrentSlug === detail?.profile?.id);
+	const profileHydrationLocked = Boolean(
+		enriching || openAutoResearchBusy || fillAllOnOpenProfile,
+	);
 	useEffect(() => {
 		const openSt = String(autoResearchState || '').toLowerCase();
 		const openKey =
@@ -9054,6 +9094,34 @@ export default function ProfilesClient({
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setSyncing(false);
+		}
+	}
+
+	async function handleResearchFillAll() {
+		if (researchFillAllStarting || researchFillAllRunning) return;
+		setResearchFillAllStarting(true);
+		setError(null);
+		try {
+			const res = await fetch('/api/profiles/research-fill-all', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'start' }),
+			});
+			const data = await res.json().catch(() => null);
+			if (!res.ok || !data?.ok) {
+				setError(data?.error || `Research & Fill all failed (${res.status})`);
+				return;
+			}
+			setResearchFillAllRunning(true);
+			setBanner(
+				data.alreadyRunning
+					? 'Research & Fill all details is already running (newest first). Stop from the Ollama strip.'
+					: 'Research & Fill all details started — newest profiles first, continuous crawl. Stop anytime from the Ollama strip.',
+			);
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setResearchFillAllStarting(false);
 		}
 	}
 
@@ -9725,6 +9793,59 @@ export default function ProfilesClient({
 			} else {
 				setBanner(`Applied profile edits.${skippedTitleNote}`);
 			}
+			// Kick Research & Fill for this page + named profiles in the applied content.
+			void (async () => {
+				const rfKey = latest.profile.slug || latest.profile.id;
+				setAutoResearchWatchKey(rfKey);
+				setEnriching(true);
+				try {
+					const rfRes = await fetch(`/api/profiles/${encodeURIComponent(rfKey)}/enrich`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						keepalive: true,
+						body: JSON.stringify({
+							includeWikipedia: true,
+							includeBrokercheck: true,
+							includeKnowledge: true,
+							includeFreeOrgEnrich: true,
+							includeFullFlow: true,
+							includeLegalDocs: true,
+							fanOutMentionsFromSummary: true,
+							createMissingMentions: true,
+						}),
+					});
+					const rfData = await rfRes.json().catch(() => null);
+					if (rfRes.ok && rfData?.ok) {
+						const peers = Array.isArray(rfData?.mentionFanOut?.peerIdsQueued)
+							? rfData.mentionFanOut.peerIdsQueued.length
+							: 0;
+						const created = Array.isArray(rfData?.mentionFanOut?.resolved)
+							? rfData.mentionFanOut.resolved.filter((r: { action?: string }) => r.action === 'created').length
+							: 0;
+						const matched = Array.isArray(rfData?.mentionFanOut?.resolved)
+							? rfData.mentionFanOut.resolved.filter((r: { action?: string }) => r.action === 'matched').length
+							: 0;
+						if (rfData.detail?.profile) {
+							const still =
+								selectedId === rfKey ||
+								selectedId === rfData.detail.profile.slug ||
+								selectedId === rfData.detail.profile.id;
+							if (still) setDetail(rfData.detail as ProfileDetail);
+						}
+						setBanner(
+							`Applied profile edits. Research & Fill started for this page${
+								peers > 0
+									? ` and ${peers} named profile${peers === 1 ? '' : 's'} (${matched} matched, ${created} created)`
+									: ''
+							}.`,
+						);
+					}
+				} catch {
+					/* non-fatal — Apply already succeeded */
+				} finally {
+					setEnriching(false);
+				}
+			})();
 			const refreshKey = latest.profile.slug || latest.profile.id;
 			const refreshType = latest.profile.profileType;
 			const shouldReloadTimeline = summaryChanged;
@@ -10471,6 +10592,8 @@ export default function ProfilesClient({
 					includeFreeOrgEnrich: true,
 					includeFullFlow: true,
 					includeLegalDocs: true,
+					fanOutMentionsFromSummary: true,
+					createMissingMentions: true,
 				}),
 			});
 			const data = await res.json();
@@ -10708,10 +10831,15 @@ export default function ProfilesClient({
 						</button>
 						<button
 							type='button'
-							title='Refresh list, stats, and open profile'
+							title='Refresh list, stats, and open profile (Ctrl+click: hard reload browser)'
 							aria-label='Refresh'
-							disabled={loadingList || loadingDetail}
-							onClick={() => {
+							aria-busy={loadingList || loadingDetail}
+							onClick={(e) => {
+								if (e.ctrlKey || e.metaKey) {
+									window.location.reload();
+									return;
+								}
+								if (loadingList || loadingDetail) return;
 								void (async () => {
 									try {
 										const statsRes = await fetch('/api/profiles?statsOnly=1', { cache: 'no-store' });
@@ -11001,7 +11129,7 @@ export default function ProfilesClient({
 										<button
 											type='button'
 											role='menuitem'
-											disabled={syncing}
+											disabled={syncing || researchFillAllStarting}
 											onClick={() => {
 												setShowChromeMenu(false);
 												void handleSync('full');
@@ -11009,6 +11137,22 @@ export default function ProfilesClient({
 											className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
 											{syncing ? 'Syncing & Aligning…' : 'Sync & Align All Data'}
 										</button>
+									<button
+										type='button'
+										role='menuitem'
+										disabled={researchFillAllStarting || researchFillAllRunning}
+										title='Crawl every profile newest-first with full Research & Fill (non-blocking; stop from the Ollama strip)'
+										onClick={() => {
+											setShowChromeMenu(false);
+											void handleResearchFillAll();
+										}}
+										className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
+										{researchFillAllRunning
+											? 'Research & Fill all details (running…)'
+											: researchFillAllStarting
+												? 'Starting Research & Fill all…'
+												: 'Research & Fill all details'}
+									</button>
 										<div className='p-chrome-menu__font'>
 											<AppFontPicker variant='panel' scope='profile-detail' className='p-chrome-menu__font-picker' />
 										</div>
@@ -11905,8 +12049,13 @@ export default function ProfilesClient({
 														<>
 															<button
 																type='button'
-																disabled={savingCore || deletingProfile || !nameDraft.trim()}
+																disabled={savingCore || deletingProfile || profileHydrationLocked || !nameDraft.trim()}
 																onClick={() => void handleApplyProfileEdit()}
+												title={
+													profileHydrationLocked
+														? 'Apply disabled while Research & Fill / Ollama hydration is running on this profile'
+														: undefined
+												}
 																className='p-btn p-detail-head__btn p-btn--emerald'>
 																{savingCore ? 'Applying…' : 'Apply'}
 															</button>
@@ -11933,10 +12082,14 @@ export default function ProfilesClient({
 													:	<>
 															<button
 																type='button'
-																disabled={savingCore || deletingProfile}
+																disabled={savingCore || deletingProfile || profileHydrationLocked}
 																onClick={beginProfileEdit}
 																className='p-btn p-detail-head__btn'
-																title='Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'>
+																title={
+													profileHydrationLocked
+														? 'Edit disabled while Research & Fill / Ollama hydration is running on this profile'
+														: 'Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'
+												}>
 																{savingCore ? 'Applying…' : 'Edit'}
 															</button>
 															<button

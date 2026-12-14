@@ -8,6 +8,10 @@ import {
 	runAutoProfileResearchPipeline,
 	type AutoResearchStatus,
 } from '@/lib/research/profiles/autoResearchPipeline';
+import {
+	fanOutMentionResearchFill,
+	resolveMentionsFromContent,
+} from '@/lib/research/profiles/applyMentionResearchFill';
 import { resolveEntityStartEndDates } from '@/lib/research/profiles/dateResolver';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import {
@@ -134,8 +138,19 @@ export async function POST(request: Request, context: Ctx) {
 			report.profileType !== 'historic_event' &&
 			report.profileType !== 'region' &&
 			report.profileType !== 'structure';
+		const fanOutMentions =
+			body.fanOutMentionsFromSummary === true ||
+			body.fanOutMentionsFromSummary === 1 ||
+			body.fanOutMentionsFromSummary === '1' ||
+			body.fanOutMentionsFromSummary === 'true';
+		const createMissingMentions =
+			body.createMissingMentions !== false &&
+			body.createMissingMentions !== 0 &&
+			body.createMissingMentions !== '0' &&
+			body.createMissingMentions !== 'false';
 
 		let autoResearch: AutoResearchStatus | { scheduled: true; status: 'queued' } | null = null;
+		let mentionFanOutPreview: ReturnType<typeof resolveMentionsFromContent> | null = null;
 		if (scheduleFullFlow) {
 			const beforeBg = getProfileDetail(profileId);
 			const queuedAt = new Date().toISOString();
@@ -191,6 +206,32 @@ export async function POST(request: Request, context: Ctx) {
 				/* best-effort queue stamp */
 			}
 			autoResearch = { scheduled: true, status: 'queued' };
+			if (fanOutMentions) {
+				try {
+					const detailNow = getProfileDetail(profileId);
+					const content = String(detailNow?.profile.summary || '');
+					mentionFanOutPreview = resolveMentionsFromContent(profileId, content, {
+						createMissing: createMissingMentions,
+						maxMentions: 15,
+						linkMentions: true,
+					});
+					report.outcomes.push({
+						source: 'internet_crawl',
+						status: 'merged',
+						fieldsUpdated: [],
+						countsAdded: emptyOutcomeCounts(),
+						note: `Mention fan-out: ${mentionFanOutPreview.peerIdsQueued.length} peer(s) queued (${mentionFanOutPreview.resolved.filter((r) => r.action === 'created').length} created, ${mentionFanOutPreview.resolved.filter((r) => r.action === 'matched').length} matched).`,
+					});
+				} catch (e: unknown) {
+					report.outcomes.push({
+						source: 'internet_crawl',
+						status: 'error',
+						fieldsUpdated: [],
+						countsAdded: emptyOutcomeCounts(),
+						note: `Mention fan-out preview failed: ${e instanceof Error ? e.message : String(e)}`,
+					});
+				}
+			}
 			report.outcomes.push({
 				source: 'internet_crawl',
 				status: 'not_found',
@@ -227,6 +268,28 @@ export async function POST(request: Request, context: Ctx) {
 						profileId,
 						e instanceof Error ? e.message : String(e),
 					);
+				}
+				if (fanOutMentions) {
+					try {
+						console.info('[enrich] mention fan-out peers', profileId, mentionFanOutPreview?.peerIdsQueued?.length || 0);
+						const fan = await fanOutMentionResearchFill(profileId, {
+							createMissing: createMissingMentions,
+							maxMentions: 15,
+							linkMentions: true,
+							runPeerResearch: true,
+						});
+						console.info(
+							'[enrich] mention fan-out done',
+							profileId,
+							`peers=${fan.peerIdsQueued.length} created=${fan.resolved.filter((r) => r.action === 'created').length}`,
+						);
+					} catch (e: unknown) {
+						console.error(
+							'[enrich] mention fan-out failed',
+							profileId,
+							e instanceof Error ? e.message : String(e),
+						);
+					}
 				}
 				if (!scheduleLegalDocs) return;
 				try {
@@ -308,7 +371,7 @@ export async function POST(request: Request, context: Ctx) {
 			/* notifications are best-effort */
 		}
 		return NextResponse.json(
-			{ ok: true, report, autoResearch, detail },
+			{ ok: true, report, autoResearch, mentionFanOut: mentionFanOutPreview, detail },
 			{ headers: { 'Cache-Control': 'no-store' } },
 		);
 	} catch (error: unknown) {

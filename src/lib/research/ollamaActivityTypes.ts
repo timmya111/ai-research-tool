@@ -1,6 +1,6 @@
 export type OllamaActivityTask = {
 	id: string;
-	kind: 'chat' | 'auto_research' | 'identity_verify' | 'timeline_sync' | 'ollama_call' | 'profiles_sync';
+	kind: 'chat' | 'auto_research' | 'identity_verify' | 'timeline_sync' | 'ollama_call' | 'profiles_sync' | 'research_fill_all';
 	title: string;
 	step: string;
 	stepNumber: number | null;

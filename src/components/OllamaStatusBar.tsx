@@ -165,6 +165,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	/** Wall-clock of last successful apply — Idle strip ticks so freezes are obvious. */
 	const [appliedAt, setAppliedAt] = useState<number | null>(null);
 	const [nowTick, setNowTick] = useState(() => Date.now());
+	const [stoppingFillAll, setStoppingFillAll] = useState(false);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -357,6 +358,15 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	const totalActive = chunks.length;
 	const activeChunk = chunks[chunkIdx % chunks.length] || chunks[0];
 	const primaryModel = snap.loadedModels[0]?.name;
+	const showFillAllStop =
+		snap.inAppTasks.some((task) => task.kind === 'research_fill_all') ||
+		snap.workers.some(
+			(w) =>
+				w.alive &&
+				(w.id === 'research-fill-all-ollama' ||
+					/research.?fill.?all/i.test(w.label) ||
+					/research.?fill.?all/i.test(w.id)),
+		);
 
 	return (
 		<Shell tone='sky' className={className}>
@@ -381,6 +391,29 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				<span className='ollama-status-bar__pager'>
 					{((chunkIdx % totalActive) + 1).toLocaleString()}/{totalActive.toLocaleString()}
 				</span>
+			:	null}
+			{showFillAllStop ?
+				<button
+					type='button'
+					className='ollama-status-bar__stop'
+					disabled={stoppingFillAll}
+					title='Stop Research & Fill all details crawl'
+					aria-label='Stop Research & Fill all details'
+					onClick={() => {
+						if (stoppingFillAll) return;
+						setStoppingFillAll(true);
+						void fetch('/api/profiles/research-fill-all', {
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({ action: 'stop' }),
+						})
+							.catch(() => null)
+							.finally(() => {
+								window.setTimeout(() => setStoppingFillAll(false), 1500);
+							});
+					}}>
+					{stoppingFillAll ? 'Stopping…' : 'Stop'}
+				</button>
 			:	null}
 		</Shell>
 	);
