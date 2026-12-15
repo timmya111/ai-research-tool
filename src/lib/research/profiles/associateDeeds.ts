@@ -103,6 +103,9 @@ type DeedLinkMeta = {
 function isSafeDeedPartyKey(norm: string): boolean {
 	if (!norm || norm.length < 4) return false;
 	if (DEED_GENERIC_NAME_SKIP.has(norm)) return false;
+	// OKCR index truncation ("32 more…") — never a party name
+	if (/\b\d+\s*more\b/i.test(norm)) return false;
+	if (/^\d+$/.test(norm)) return false;
 	// Require single-word party names to be at least 6 chars so short acronyms/words never collide
 	if (!norm.includes(' ') && norm.length < 6) return false;
 	return true;
@@ -247,8 +250,13 @@ function parseParties(rawText: string): Array<{ role: string; name: string }> {
 		if (!raw || raw === '—' || raw === '-') continue;
 		// Split multi-party fields on ; or /
 		for (const part of raw.split(/[;/|]/)) {
-			const name = part.replace(/\s+/g, ' ').trim();
+			// Drop OKCR "N more…" truncation markers before treating text as a name.
+			const name = part
+				.replace(/\b\d+\s*more\s*[.…]*\s*/gi, ' ')
+				.replace(/\s+/g, ' ')
+				.trim();
 			if (name.length < 3) continue;
+			if (/^\d+\s*more\b/i.test(part.trim())) continue;
 			out.push({ role, name });
 		}
 	}

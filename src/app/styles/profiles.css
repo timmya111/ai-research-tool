@@ -5354,16 +5354,69 @@
 	border-color: rgba(56, 189, 248, 0.5);
 }
 
+/* Match Timeline-tab deed cards (same chrome as .p-tl-point--matched / --summary-pinned).
+   Avoid `border:` shorthand — it would override those modifiers' border-left accents. */
 .p-summary-tl-deed {
 	margin: 0.15rem 0 0.35rem;
-	padding: 0.35rem 0.45rem 0.45rem;
 	border-radius: var(--radius-sm);
-	border: 1px solid var(--app-border-subtle);
-	background: rgba(0, 0, 0, 0.16);
+	border-left: 2px solid rgba(249, 115, 22, 0.75);
+	background-color: rgba(249, 115, 22, 0.06);
+	padding: 0.25rem 0.5rem;
+}
+
+.p-summary-tl-deed.p-tl-point--matched {
+	border-left-color: rgba(249, 115, 22, 0.75);
+	background-color: rgba(249, 115, 22, 0.06);
+}
+
+.p-summary-tl-deed.p-tl-point--summary-pinned {
+	border-left-color: rgba(56, 189, 248, 0.55);
+	background-color: rgba(56, 189, 248, 0.06);
 }
 
 .p-summary-rail__entries--multi .p-summary-tl-deed {
 	margin-top: 0.35rem;
+}
+
+.p-summary-tl-deed__legal {
+	opacity: 0.9;
+}
+
+.p-summary-tl-deed__legal-label {
+	font-size: var(--text-3xs);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	opacity: 0.7;
+	margin-right: 0.25rem;
+}
+
+.p-summary-tl-deed__legal-sep {
+	opacity: 0.55;
+}
+
+.p-summary-tl-deed__parcel {
+	color: var(--tone-sky-strong);
+	text-decoration: underline;
+	text-decoration-color: rgba(125, 211, 252, 0.45);
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+
+.p-summary-tl-deed__parcel:hover {
+	color: var(--tone-sky-fg);
+	text-decoration-color: rgba(186, 230, 253, 0.75);
+}
+
+.p-summary-tl-deed__book {
+	font-family: var(--font-mono);
+	font-size: var(--text-xs);
+	opacity: 0.9;
+}
+
+.p-summary-tl-deed__legal-note {
+	font-size: var(--text-3xs);
+	opacity: 0.55;
+	margin-left: 0.15rem;
 }
 
 .p-tl-point__summary {

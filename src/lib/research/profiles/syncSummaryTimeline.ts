@@ -1377,7 +1377,7 @@ export function appendOverviewTimelineBullet(
 	const claim = stripMd(String(input.claim || ''))
 		.replace(/\s+/g, ' ')
 		.trim()
-		.slice(0, 400);
+		.slice(0, 700);
 	if (!dateLabel || !claim) {
 		return { summary: String(summary || ''), changed: false, reason: 'empty' };
 	}

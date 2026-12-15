@@ -57,9 +57,34 @@ export type DeedCopartyLightReport = {
 	skipped: number;
 };
 
+/**
+ * OKCR results-table party fields often end with "32 more…" / "3 more..." when
+ * the index truncates the grantor/grantee list. Never treat that as a name.
+ */
+function stripOkcrMoreTruncation(raw: string): string {
+	return String(raw || '')
+		.replace(/\b\d+\s*more\s*[.…]*\s*/gi, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+function isOkcrMoreTruncationParty(raw: string): boolean {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s) return true;
+	// Whole field is only "32 more…" / "3 more..."
+	if (/^\d+\s*more\s*[.…]*$/i.test(s)) return true;
+	// After stripping the truncation marker, nothing usable remains
+	if (!stripOkcrMoreTruncation(s)) return true;
+	// Leading "32 more… JEROME" — truncation ate the real list; leftover fragment is unsafe
+	if (/^\d+\s*more\s*[.…]/i.test(s)) return true;
+	return false;
+}
+
 function isSafeParty(norm: string): boolean {
 	if (!norm || norm.length < 3) return false;
 	if (GENERIC.has(norm)) return false;
+	if (/\b\d+\s*more\b/i.test(norm)) return false;
+	if (/^\d+$/.test(norm)) return false;
 	const toks = norm.split(' ').filter(Boolean);
 	if (toks.length === 1 && toks[0]!.length < 5) return false;
 	return true;
@@ -293,11 +318,13 @@ function splitConcatenatedFirmNames(raw: string): string[] {
 
 /** Person-list split first, then firm-entity split on each piece. */
 function splitPartyNames(raw: string): string[] {
+	const stripped = stripOkcrMoreTruncation(raw);
+	if (!stripped || isOkcrMoreTruncationParty(raw)) return [];
 	const out: string[] = [];
-	for (const personOrChunk of splitLastCommaFirstPartyList(raw)) {
+	for (const personOrChunk of splitLastCommaFirstPartyList(stripped)) {
 		for (const name of splitConcatenatedFirmNames(personOrChunk)) {
-			const cleaned = name.replace(/\s+/g, ' ').trim();
-			if (cleaned) out.push(cleaned);
+			const cleaned = stripOkcrMoreTruncation(name);
+			if (cleaned && !isOkcrMoreTruncationParty(cleaned)) out.push(cleaned);
 		}
 	}
 	return out;
@@ -315,6 +342,7 @@ function parsePartiesFromText(text: string): Array<{ role: string; name: string 
 			.map((s) => s.trim())
 			.filter(Boolean);
 		for (const chunk of rawChunks) {
+			if (isOkcrMoreTruncationParty(chunk)) continue;
 			for (const name of splitPartyNames(chunk)) {
 				const cleaned = name.replace(/\s+/g, ' ').trim();
 				const display = isFirmish(cleaned) ? cleaned : formatPersonNameFirstLast(cleaned) || cleaned;
@@ -373,20 +401,23 @@ function ensureStub(
 	db: DatabaseSync,
 	rawName: string,
 ): { id: string; slug: string; created: boolean } | null {
-	const norm = normalizeText(rawName);
+	if (isOkcrMoreTruncationParty(rawName)) return null;
+	const cleanedRaw = stripOkcrMoreTruncation(rawName);
+	if (!cleanedRaw) return null;
+	const norm = normalizeText(cleanedRaw);
 	if (!isSafeParty(norm)) return null;
 	const existing = findByNormName(db, norm);
 	if (existing) return { id: existing.id, slug: existing.slug, created: false };
 
-	const firm = isFirmish(rawName);
-	const slug = slugify(firm ? 'firm' : 'person', rawName);
+	const firm = isFirmish(cleanedRaw);
+	const slug = slugify(firm ? 'firm' : 'person', cleanedRaw);
 	const bySlug = db.prepare(`SELECT id, slug FROM profiles WHERE slug = ?`).get(slug) as
 		| { id: string; slug: string }
 		| undefined;
 	if (bySlug) return { id: bySlug.id, slug: bySlug.slug, created: false };
 
 	const id = crypto.randomUUID();
-	const displayRaw = String(rawName).replace(/\s+/g, ' ').trim();
+	const displayRaw = cleanedRaw.replace(/\s+/g, ' ').trim();
 	const display = firm ? displayRaw : formatPersonNameFirstLast(displayRaw) || displayRaw;
 	const summary = firm
 		? `**${display}** — land-records counterparty stub (${CORPUS}).`

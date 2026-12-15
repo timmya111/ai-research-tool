@@ -290,16 +290,200 @@ export function buildStrongProfileNameIndex(opts?: { limit?: number }): Map<stri
 	return index;
 }
 
-function formatPinClaim(input: {
+/** Pull Legal: land description from a filing summary body. */
+export function extractDeedLegal(summary: string): string {
+	const m = String(summary || '').match(/^Legal:\s*(.+)$/im);
+	const legal = String(m?.[1] || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!legal || /^unknown$/i.test(legal) || /^long description$/i.test(legal) || /^see instrument$/i.test(legal)) {
+		return '';
+	}
+	return legal.slice(0, 240);
+}
+
+/** Book / Pages from a filing summary (shown when Legal is absent on the recorder index). */
+export function extractDeedBookPages(summary: string): string {
+	const book =
+		String(summary || '').match(/^Book:\s*(.+)$/im)?.[1]?.trim() ||
+		String(summary || '').match(/\bBook\s+(\d[\d\s-]*)/i)?.[1]?.trim() ||
+		'';
+	const pages =
+		String(summary || '').match(/^Pages:\s*(.+)$/im)?.[1]?.trim() ||
+		String(summary || '').match(/\bPages?\s+(\d[\d\s-]*)/i)?.[1]?.trim() ||
+		'';
+	const bookClean = book.replace(/,?\s*Pages?\s+.*/i, '').replace(/\s+/g, ' ').trim();
+	const pagesClean = pages.replace(/\s+/g, ' ').trim();
+	if (bookClean && pagesClean) return `Book ${bookClean}, Pages ${pagesClean}`;
+	if (bookClean) return `Book ${bookClean}`;
+	if (pagesClean) return `Pages ${pagesClean}`;
+	return '';
+}
+
+const US_STATE_ABBR_TO_NAME: Record<string, string> = {
+	AL: 'Alabama',
+	AK: 'Alaska',
+	AZ: 'Arizona',
+	AR: 'Arkansas',
+	CA: 'California',
+	CO: 'Colorado',
+	CT: 'Connecticut',
+	DE: 'Delaware',
+	FL: 'Florida',
+	GA: 'Georgia',
+	HI: 'Hawaii',
+	ID: 'Idaho',
+	IL: 'Illinois',
+	IN: 'Indiana',
+	IA: 'Iowa',
+	KS: 'Kansas',
+	KY: 'Kentucky',
+	LA: 'Louisiana',
+	ME: 'Maine',
+	MD: 'Maryland',
+	MA: 'Massachusetts',
+	MI: 'Michigan',
+	MN: 'Minnesota',
+	MS: 'Mississippi',
+	MO: 'Missouri',
+	MT: 'Montana',
+	NE: 'Nebraska',
+	NV: 'Nevada',
+	NH: 'New Hampshire',
+	NJ: 'New Jersey',
+	NM: 'New Mexico',
+	NY: 'New York',
+	NC: 'North Carolina',
+	ND: 'North Dakota',
+	OH: 'Ohio',
+	OK: 'Oklahoma',
+	OR: 'Oregon',
+	PA: 'Pennsylvania',
+	RI: 'Rhode Island',
+	SC: 'South Carolina',
+	SD: 'South Dakota',
+	TN: 'Tennessee',
+	TX: 'Texas',
+	UT: 'Utah',
+	VT: 'Vermont',
+	VA: 'Virginia',
+	WA: 'Washington',
+	WV: 'West Virginia',
+	WI: 'Wisconsin',
+	WY: 'Wyoming',
+	DC: 'District of Columbia',
+};
+
+/** Expand OK/TX/… to full state names for deed place labels. */
+export function expandUsStateName(raw: string | null | undefined): string {
+	const s = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return '';
+	const upper = s.toUpperCase();
+	if (US_STATE_ABBR_TO_NAME[upper]) return US_STATE_ABBR_TO_NAME[upper]!;
+	// Already a full name (or close) — title-case lightly if all-caps
+	if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*$/.test(s)) return s;
+	const fromAbbr = US_STATE_ABBR_TO_NAME[s.replace(/\./g, '').toUpperCase()];
+	if (fromAbbr) return fromAbbr;
+	return s;
+}
+
+/** County label from title/summary/meta for pin + Maps query. */
+export function extractDeedCounty(
+	title: string,
+	summary: string,
+	metaCounty?: string | null,
+	geoLabel?: string | null,
+): string {
+	const fromMeta = String(metaCounty || '').trim();
+	if (fromMeta) return fromMeta.replace(/,\s*[A-Z]{2}$/i, '').trim();
+	const fromGeo = String(geoLabel || '').match(/^([^,]+County)\b/i)?.[1]?.trim();
+	if (fromGeo) return fromGeo;
+	return (
+		String(title || '').match(/(?:^|·\s*)([^·:]+\sCounty)\s*:/i)?.[1]?.trim() ||
+		String(title || '').match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s+County)\b/)?.[1] ||
+		String(summary || '').match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s+County)\b/)?.[1] ||
+		''
+	);
+}
+
+/**
+ * State for a filing — prefers geo_label ("Beckham County, Oklahoma" / "Dallas County, TX"),
+ * then County: … Oklahoma lines, then OKCR default Oklahoma when county is present.
+ */
+export function extractDeedState(
+	title: string,
+	summary: string,
+	opts?: { geoLabel?: string | null; metaState?: string | null; county?: string | null },
+): string {
+	const fromMeta = expandUsStateName(opts?.metaState);
+	if (fromMeta) return fromMeta;
+	const geo = String(opts?.geoLabel || '').trim();
+	if (geo) {
+		const afterComma = geo.match(/,\s*([^,]+)\s*$/)?.[1]?.trim();
+		const expanded = expandUsStateName(afterComma);
+		if (expanded) return expanded;
+	}
+	const fromTitleState =
+		String(title || '').match(/,\s*([A-Z]{2})\b/)?.[1] ||
+		String(title || '').match(/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\b/i)?.[1];
+	if (fromTitleState) return expandUsStateName(fromTitleState);
+	const fromSummaryCountyLine = String(summary || '').match(/^County:\s*.+?,\s*([^,\n]+)\s*$/im)?.[1]?.trim();
+	if (fromSummaryCountyLine) return expandUsStateName(fromSummaryCountyLine);
+	const fromSummaryState = String(summary || '').match(/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\b/i)?.[1];
+	if (fromSummaryState) return expandUsStateName(fromSummaryState);
+	// OKCountyRecords instruments are Oklahoma unless geo says otherwise
+	if (opts?.county && /\bI-\d{4}-\d+\b/i.test(`${title}\n${summary}`)) return 'Oklahoma';
+	return '';
+}
+
+/** "Oklahoma · Beckham County" place prefix for deed titles / pins. */
+export function formatDeedPlacePrefix(state: string, county: string): string {
+	const st = expandUsStateName(state);
+	const co = String(county || '')
+		.replace(/,\s*[A-Za-z]{2}$/i, '')
+		.trim();
+	if (st && co) return `${st} · ${co}`;
+	if (co) return co;
+	if (st) return st;
+	return '';
+}
+
+/**
+ * Expand PLSS / keep subdivision text for a Maps search query.
+ * Example: S32 T10N R22W → Section 32 Township 10 North Range 22 West
+ */
+export function landLegalMapsQuery(legal: string, county: string, state = 'Oklahoma'): string | null {
+	const raw = String(legal || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!raw) return null;
+	let expanded = raw;
+	expanded = expanded.replace(
+		/\bS(?:ec(?:tion)?)?\.?\s*(\d{1,2})\s+T(?:wp|ownship)?\.?\s*(\d{1,2})\s*([NnSs])\s+R(?:ange)?\.?\s*(\d{1,2})\s*([EeWw])\b/gi,
+		(_m, sec, twp, ns, rng, ew) =>
+			`Section ${sec} Township ${twp} ${/n/i.test(ns) ? 'North' : 'South'} Range ${rng} ${/e/i.test(ew) ? 'East' : 'West'}`,
+	);
+	const place = [expanded, county || null, expandUsStateName(state) || state || null].filter(Boolean).join(', ');
+	return place.length >= 8 ? place : null;
+}
+
+export function formatPinClaim(input: {
 	title: string;
 	summary: string;
 	eventDate: string | null;
 	matchedName?: string | null;
-}): { dateLabel: string; claim: string } {
-	const metaCounty =
-		String(input.title || '').match(/·\s*([^:]+\sCounty)\s*:/i)?.[1]?.trim() ||
-		String(input.summary || '').match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s+County)\b/)?.[1] ||
-		'';
+	metaCounty?: string | null;
+	metaState?: string | null;
+	geoLabel?: string | null;
+}): { dateLabel: string; claim: string; legal: string; county: string; state: string; mapQuery: string | null } {
+	const metaCounty = extractDeedCounty(input.title, input.summary, input.metaCounty, input.geoLabel);
+	const state = extractDeedState(input.title, input.summary, {
+		geoLabel: input.geoLabel,
+		metaState: input.metaState,
+		county: metaCounty,
+	});
 	const docType =
 		String(input.summary || '').match(/^Type:\s*(.+)$/im)?.[1]?.trim() ||
 		String(input.title || '').match(/:\s*(.+?)\s+I-\d{4}-/i)?.[1]?.trim() ||
@@ -313,10 +497,19 @@ function formatPinClaim(input: {
 		grantor || grantee ?
 			`${grantor || '—'} → ${grantee || '—'}`
 		:	stripMd(input.title).slice(0, 160);
+	const legal = extractDeedLegal(input.summary);
+	const bookPages = extractDeedBookPages(input.summary);
 	const matchBit = input.matchedName ? ` · matched **${stripMd(input.matchedName)}**` : '';
 	const instBit = instrument ? ` (\`${instrument}\`)` : '';
-	const countyBit = metaCounty ? `${metaCounty} · ` : '';
-	const claim = `${countyBit}${docType}${instBit}${matchBit}: ${parties}`.replace(/\s+/g, ' ').trim().slice(0, 400);
+	const place = formatDeedPlacePrefix(state, metaCounty);
+	const placeBit = place ? `${place} · ` : '';
+	const legalBit = legal ? ` · Legal: ${legal}` : '';
+	// Recorder index often omits Legal on judgments / tax liens — still show Book/Pages.
+	const bookBit = !legal && bookPages ? ` · ${bookPages}` : '';
+	const claim = `${placeBit}${docType}${instBit}${matchBit}: ${parties}${legalBit}${bookBit}`
+		.replace(/\s+/g, ' ')
+		.trim()
+		.slice(0, 700);
 
 	let dateLabel = input.eventDate || '';
 	if (/^\d{4}-\d{2}-\d{2}$/.test(dateLabel)) {
@@ -340,7 +533,14 @@ function formatPinClaim(input: {
 	} else if (!dateLabel) {
 		dateLabel = 'Undated';
 	}
-	return { dateLabel, claim };
+	return {
+		dateLabel,
+		claim,
+		legal,
+		county: metaCounty,
+		state,
+		mapQuery: landLegalMapsQuery(legal, metaCounty, state || 'Oklahoma'),
+	};
 }
 
 function removeOverviewTimelineBullet(
@@ -391,7 +591,8 @@ function loadTimelineEntry(entryId: string) {
 			`
       SELECT id, profile_id AS profileId, event_date AS eventDate, title, summary,
              angle, metadata_json AS metadataJson, dedupe_key AS dedupeKey,
-             source_corpus AS sourceCorpus, source_record_id AS sourceRecordId
+             source_corpus AS sourceCorpus, source_record_id AS sourceRecordId,
+             geo_label AS geoLabel
       FROM timeline_entries WHERE id = ?
     `,
 		)
@@ -407,6 +608,7 @@ function loadTimelineEntry(entryId: string) {
 				dedupeKey: string;
 				sourceCorpus: string;
 				sourceRecordId: string | null;
+				geoLabel: string | null;
 		  }
 		| undefined;
 }
@@ -429,7 +631,6 @@ export function replaceLandDeedsWithTimelinePointer(
 		'## Land Deeds',
 		'',
 		`Oklahoma county recorder filings (${countBit}, via OKCountyRecords) live on the **Timeline** tab.`,
-		`Pin any filing from Timeline to add it here under ## Timeline. Filings whose grantor/grantee match a strong existing profile are promoted automatically.`,
 		'',
 	].join('\n');
 
@@ -471,6 +672,9 @@ export function pinTimelineEntryToSummary(
 		summary: entry.summary,
 		eventDate: entry.eventDate,
 		matchedName: matched?.name || (typeof prevMeta.matchedProfileName === 'string' ? prevMeta.matchedProfileName : null),
+		metaCounty: typeof prevMeta.county === 'string' ? prevMeta.county : null,
+		metaState: typeof prevMeta.state === 'string' ? prevMeta.state : null,
+		geoLabel: entry.geoLabel,
 	});
 
 	if (opts.dryRun) {
@@ -689,6 +893,137 @@ export function autoPromoteMatchedDeedsToSummary(
 		skippedAlready,
 		strongIndexSize: index.size,
 		samples,
+	};
+}
+
+/** Drop instructional Land Deeds / pin helper lines from an existing overview summary. */
+export function stripLandDeedsHelperBlurb(summary: string): { summary: string; changed: boolean } {
+	const src = String(summary || '');
+	const next = src
+		.replace(
+			/\nPin any filing from(?: the)? Timeline(?: tab)?[^\n]*(?:\nFilings whose grantor\/grantee match a strong existing profile are promoted automatically\.)?/gi,
+			'\n',
+		)
+		.replace(
+			/\nFilings whose grantor\/grantee match a strong existing profile are promoted automatically\.\n?/gi,
+			'\n',
+		)
+		.replace(
+			/\nNotable land filings appear here[^\n]*\n?/gi,
+			'\n',
+		)
+		.replace(
+			/\s*Shared filings with[^\n.]*are pinned below\./gi,
+			'',
+		)
+		.replace(/\n{3,}/g, '\n\n');
+	const trimmed = next.trim() + (next.trim() ? '\n' : '');
+	return { summary: trimmed, changed: trimmed !== src.trim() + (src.trim() ? '\n' : '') };
+}
+
+/**
+ * Rebuild Overview ## Timeline bullets for summaryPinned land filings
+ * with full type / parties / Legal (and Map query metadata).
+ */
+export function refreshPinnedDeedClaims(profileIdOrSlug: string): {
+	ok: boolean;
+	rewritten: number;
+	helperStripped: boolean;
+	reason?: string;
+} {
+	const profile = getProfile(profileIdOrSlug);
+	if (!profile) return { ok: false, rewritten: 0, helperStripped: false, reason: 'profile_not_found' };
+
+	const db = getProfilesDb();
+	const rows = db
+		.prepare(
+			`
+      SELECT id, title, summary, event_date AS eventDate, metadata_json AS metadataJson,
+             geo_label AS geoLabel
+      FROM timeline_entries
+      WHERE profile_id = ?
+        AND json_extract(metadata_json, '$.summaryPinned') = 1
+      ORDER BY event_date DESC, id
+    `,
+		)
+		.all(profile.id) as Array<{
+		id: string;
+		title: string;
+		summary: string;
+		eventDate: string | null;
+		metadataJson: string;
+		geoLabel: string | null;
+	}>;
+
+	let summary = profile.summary || '';
+	const stripped = stripLandDeedsHelperBlurb(summary);
+	summary = stripped.summary;
+	let rewritten = 0;
+
+	for (const row of rows) {
+		const meta = safeJsonParse<Record<string, unknown>>(row.metadataJson, {});
+		const matchedName =
+			typeof meta.matchedProfileName === 'string' ? meta.matchedProfileName : null;
+		const { dateLabel, claim, state } = formatPinClaim({
+			title: row.title,
+			summary: row.summary,
+			eventDate: row.eventDate,
+			matchedName,
+			metaCounty: typeof meta.county === 'string' ? meta.county : null,
+			metaState: typeof meta.state === 'string' ? meta.state : null,
+			geoLabel: row.geoLabel,
+		});
+		const instrument =
+			String(row.title || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
+			String(row.summary || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
+			'';
+
+		const removed = removeOverviewTimelineBullet(summary, {
+			dateLabel,
+			claim,
+			instrument: instrument || undefined,
+		});
+		summary = removed.summary;
+		const appended = appendOverviewTimelineBullet(summary, { dateLabel, claim });
+		summary = appended.summary;
+		if (removed.changed || appended.changed || claim !== meta.summaryPinClaim) {
+			rewritten += 1;
+			const county = extractDeedCounty(
+				row.title,
+				row.summary,
+				typeof meta.county === 'string' ? meta.county : null,
+				row.geoLabel,
+			);
+			writeEntryMetadata(row.id, {
+				...meta,
+				summaryPinned: true,
+				summaryPinClaim: claim,
+				summaryPinDateLabel: dateLabel,
+				summaryPinInstrument: instrument || null,
+				summaryPinLegal: extractDeedLegal(row.summary) || null,
+				summaryPinState: state || null,
+				summaryPinMapQuery: landLegalMapsQuery(extractDeedLegal(row.summary), county, state || 'Oklahoma'),
+			});
+		}
+	}
+
+	const ordered = reorderSummaryTimelineNewestFirst(summary);
+	summary = ordered.summary;
+	const changed = summary.trim() !== String(profile.summary || '').trim() || rewritten > 0 || stripped.changed;
+	if (changed) {
+		updateProfileFields(profile.id, { summary });
+		try {
+			syncSummaryTimelineToEntries(profile.id, { summary, mirrorToRelated: false });
+		} catch {
+			/* best-effort */
+		}
+	}
+
+	return {
+		ok: true,
+		rewritten,
+		helperStripped: stripped.changed,
+		reason: changed ? 'refreshed' : 'unchanged',
 	};
 }
 

@@ -4296,6 +4296,7 @@ function isHighlightableTimelineEntry(entry: { angle?: string | null; entryKind?
 }
 
 type LandDeedBatchFields = {
+	state: string;
 	county: string;
 	docType: string;
 	side: 'Grantor' | 'Grantee' | 'Party';
@@ -4305,10 +4306,112 @@ type LandDeedBatchFields = {
 	grantee: string;
 };
 
+const US_STATE_ABBR_TO_NAME_CLIENT: Record<string, string> = {
+	AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado',
+	CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho',
+	IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana',
+	ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi',
+	MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey',
+	NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma',
+	OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota',
+	TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington',
+	WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming', DC: 'District of Columbia',
+};
+
+function expandUsStateNameClient(raw: string | null | undefined): string {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s) return '';
+	const upper = s.toUpperCase();
+	if (US_STATE_ABBR_TO_NAME_CLIENT[upper]) return US_STATE_ABBR_TO_NAME_CLIENT[upper]!;
+	if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*$/.test(s)) return s;
+	return US_STATE_ABBR_TO_NAME_CLIENT[s.replace(/\./g, '').toUpperCase()] || s;
+}
+
+/** Pull state from geo_label ("Dallas County, TX") or metadata for deed place labels. */
+function deedStateFromEntry(entry: {
+	title?: string | null;
+	summary?: string | null;
+	geoLabel?: string | null;
+	metadata?: Record<string, unknown> | null;
+}): string {
+	const meta = (entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : {}) as Record<string, unknown>;
+	if (typeof meta.state === 'string' && meta.state.trim()) return expandUsStateNameClient(meta.state);
+	const geo = String(entry.geoLabel || meta.geoLabel || '').trim();
+	if (geo) {
+		const afterComma = geo.match(/,\s*([^,]+)\s*$/)?.[1]?.trim();
+		const expanded = expandUsStateNameClient(afterComma);
+		if (expanded) return expanded;
+	}
+	const blob = `${entry.title || ''}\n${entry.summary || ''}`;
+	const named = blob.match(/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\b/i)?.[1];
+	if (named) return expandUsStateNameClient(named);
+	if (/\bI-\d{4}-\d+\b/i.test(blob)) return 'Oklahoma';
+	return '';
+}
+
+function formatDeedPlacePrefixClient(state: string, county: string): string {
+	const st = expandUsStateNameClient(state);
+	const co = String(county || '')
+		.replace(/,\s*[A-Za-z]{2}$/i, '')
+		.trim();
+	if (st && co) return `${st} · ${co}`;
+	if (co) return co;
+	if (st) return st;
+	return '';
+}
+
+/** Ensure land_records timeline titles lead with State · County. */
+function formatLandDeedDisplayTitle(entry: {
+	angle?: string | null;
+	title?: string | null;
+	summary?: string | null;
+	geoLabel?: string | null;
+	metadata?: Record<string, unknown> | null;
+}, fallbackTitle: string): string {
+	if (String(entry.angle || '').toLowerCase() !== 'land_records') return fallbackTitle;
+	const title = String(fallbackTitle || entry.title || '').trim();
+	if (!title) return title;
+	const meta = (entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : {}) as Record<string, unknown>;
+	const county =
+		String(meta.county || '')
+			.replace(/,\s*[A-Za-z]{2}$/i, '')
+			.trim() ||
+		(title.match(/(?:^|·\s*)([^·:]+\sCounty)\b/i)?.[1] || '').trim() ||
+		(title.match(/^([^:]+County)\s*:/i)?.[1] || '').trim();
+	const state = deedStateFromEntry(entry);
+	const place = formatDeedPlacePrefixClient(state, county);
+	if (!place) return title;
+	const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	// Already has "Oklahoma · Beckham County" (exact place prefix)
+	if (new RegExp(`^${esc(place)}\\b`, 'i').test(title)) return title;
+	// "Beckham County: …" or "Beckham County · …"
+	if (county && new RegExp(`^${esc(county)}\\b`, 'i').test(title)) {
+		return title.replace(new RegExp(`^${esc(county)}`), place);
+	}
+	// "State of Oklahoma · Beckham County: …" / "Oklahoma · Beckham County: …"
+	// → normalize leading party/state + county into geographic "Oklahoma · Beckham County"
+	if (county && state) {
+		const leadingStateCounty = new RegExp(
+			`^(?:State\\s+of\\s+)?${esc(state)}\\s*[·•]\\s*${esc(county)}\\b`,
+			'i',
+		);
+		if (leadingStateCounty.test(title)) {
+			return title.replace(leadingStateCounty, place);
+		}
+		// Any other "… · Beckham County" → insert state immediately before county
+		const beforeCounty = new RegExp(`(^|[·•]\\s*)${esc(county)}\\b`, 'i');
+		if (beforeCounty.test(title) && !new RegExp(`${esc(state)}\\s*[·•]\\s*${esc(county)}\\b`, 'i').test(title)) {
+			return title.replace(beforeCounty, `$1${place}`);
+		}
+	}
+	return `${place} · ${title}`;
+}
+
 function parseLandDeedBatchFields(entry: {
 	angle?: string | null;
 	title?: string | null;
 	summary?: string | null;
+	geoLabel?: string | null;
 	metadata?: Record<string, unknown> | null;
 }): LandDeedBatchFields | null {
 	if (String(entry.angle || '').toLowerCase() !== 'land_records') return null;
@@ -4320,6 +4423,7 @@ function parseLandDeedBatchFields(entry: {
 		(title.match(/·\s*([^:]+\sCounty)\s*:/i)?.[1] || '').trim() ||
 		(title.match(/^([^:]+County)\s*:/i)?.[1] || '').trim() ||
 		'County';
+	const state = deedStateFromEntry(entry);
 	const docType =
 		String(meta.docType || '').trim() ||
 		(summary.match(/^Type:\s*(.+)$/im)?.[1] || '').trim() ||
@@ -4341,11 +4445,11 @@ function parseLandDeedBatchFields(entry: {
 	else if (/grantee/i.test(role) && !/grantor/i.test(role)) side = 'Grantee';
 	else if (grantorU.includes('STATE OF OKLAHOMA') && !granteeU.includes('STATE OF OKLAHOMA')) side = 'Grantor';
 	else if (granteeU.includes('STATE OF OKLAHOMA')) side = 'Grantee';
-	return { county, docType, side, instrument, instNum, grantor, grantee };
+	return { state, county, docType, side, instrument, instNum, grantor, grantee };
 }
 
 function landDeedBatchKey(fields: LandDeedBatchFields): string {
-	return `${fields.county}|${fields.docType}|${fields.side}`.toLowerCase();
+	return `${fields.state}|${fields.county}|${fields.docType}|${fields.side}`.toLowerCase();
 }
 
 const LAND_DEED_ORG_HINT_RE =
@@ -4632,7 +4736,8 @@ function buildLandDeedBatchModel(
 
 	const n = parsed.length;
 	const typeLabel = pluralLandDeedType(docType, n);
-	const head = `${county} · ${typeLabel} (${n} filing${n === 1 ? '' : 's'})`;
+	const place = formatDeedPlacePrefixClient(first.state, county) || county;
+	const head = `${place} · ${typeLabel} (${n} filing${n === 1 ? '' : 's'})`;
 	const meta = `**${side}:** State of Oklahoma${rangeBit}`;
 	return { head, meta, varyHeader, rows };
 }
@@ -5468,8 +5573,71 @@ function SummaryMarkdown({
 	);
 }
 
+type SummaryLandDeedPresentation = {
+	title: string;
+	summary: string;
+	instrument: string | null;
+	legal: string | null;
+	bookPages: string | null;
+	county: string | null;
+	state: string | null;
+	mapQuery: string | null;
+};
+
+/** Expand PLSS shorthand for Maps search (mirrors deedSummaryPins.landLegalMapsQuery). */
+function landLegalMapsQueryClient(
+	legal: string,
+	county: string | null,
+	state: string | null = 'Oklahoma',
+): string | null {
+	const raw = String(legal || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!raw) return null;
+	const expanded = raw.replace(
+		/\bS(?:ec(?:tion)?)?\.?\s*(\d{1,2})\s+T(?:wp|ownship)?\.?\s*(\d{1,2})\s*([NnSs])\s+R(?:ange)?\.?\s*(\d{1,2})\s*([EeWw])\b/gi,
+		(_m, sec, twp, ns, rng, ew) =>
+			`Section ${sec} Township ${twp} ${/n/i.test(ns) ? 'North' : 'South'} Range ${rng} ${/e/i.test(ew) ? 'East' : 'West'}`,
+	);
+	const st = expandUsStateNameClient(state) || 'Oklahoma';
+	const place = [expanded, county || null, st].filter(Boolean).join(', ');
+	return place.length >= 8 ? place : null;
+}
+
+/** Split a Legal line into individually mappable PLSS / lot parcels. */
+function splitDeedLegalParcels(legal: string): string[] {
+	const text = String(legal || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!text) return [];
+	PLSS_LAND_AREA_RE.lastIndex = 0;
+	const hits: string[] = [];
+	let m: RegExpExecArray | null;
+	while ((m = PLSS_LAND_AREA_RE.exec(text))) {
+		const hit = m[0].replace(/\s+/g, ' ').trim();
+		if (hit) hits.push(hit);
+		if (hits.length > 24) break;
+	}
+	return hits.length ? hits : [text];
+}
+
+/**
+ * Deeds only: open Google Maps in a named app popup (same chrome as AI Chat).
+ * Uses a same-origin `/maps-popup?…&engine=google` bounce so the named window
+ * can be reused; the shell then navigates to google.com/maps (parcel/plot view).
+ */
+function openDeedParcelGoogleMapsPopup(query: string): void {
+	const q = String(query || '').trim();
+	if (!q) return;
+	openAppPopup(
+		`/maps-popup?q=${encodeURIComponent(q)}&engine=google`,
+		'deed-land-map',
+		{ width: 1100, height: 800, scrollbars: true },
+	);
+}
+
 /** Parse Overview ## Timeline deed bullets into Timeline-tab-like title + body. */
-function parseSummaryLandDeedPresentation(text: string): { title: string; summary: string; instrument: string | null } | null {
+function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresentation | null {
 	const raw = String(text || '')
 		.replace(/\*\*/g, '')
 		.replace(/\s+/g, ' ')
@@ -5480,34 +5648,91 @@ function parseSummaryLandDeedPresentation(text: string): { title: string; summar
 	}
 	const instrument = raw.match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() || null;
 	// Strip leading date labels already shown by the rail chip.
-	const withoutDate = raw
+	let withoutDate = raw
 		.replace(
 			/^(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+)?(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?\s*[—–:\-]\s*/i,
 			'',
 		)
 		.trim();
+	const legalMatch = withoutDate.match(/\s*[·•]\s*Legal:\s*(.+)$/i);
+	const legal = legalMatch ? legalMatch[1]!.trim() : null;
+	if (legalMatch) withoutDate = withoutDate.slice(0, legalMatch.index).trim();
+	const bookMatch = withoutDate.match(/\s*[·•]\s*(Book\s+\d[\d\s\-]*(?:,\s*Pages?\s+[\d\s\-]+)?)\s*$/i);
+	const bookPages = bookMatch ? bookMatch[1]!.replace(/\s+/g, ' ').trim() : null;
+	if (bookMatch) withoutDate = withoutDate.slice(0, bookMatch.index).trim();
+	// Prefer "Oklahoma · Beckham County" / "Texas · Dallas County" place prefix.
+	const placePrefix = withoutDate.match(
+		/^((?:Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|District of Columbia)\s*[·•]\s*[^·:]+\sCounty)\b/i,
+	)?.[1]?.trim() || null;
+	const stateFromPrefix = placePrefix
+		? expandUsStateNameClient(placePrefix.split(/\s*[·•]\s*/)[0])
+		: '';
+	const county =
+		(placePrefix ? placePrefix.split(/\s*[·•]\s*/).slice(1).join(' · ').trim() : '') ||
+		withoutDate.match(/^([^·:]+?\sCounty)\b/i)?.[1]?.trim() ||
+		withoutDate.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s+County)\b/)?.[1] ||
+		null;
+	const state =
+		stateFromPrefix ||
+		expandUsStateNameClient(
+			withoutDate.match(
+				/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado|Alabama|Alaska|Arizona|Florida|Georgia|Louisiana|Missouri|Nebraska|Nevada|North Carolina|South Carolina|Tennessee|Virginia|Washington|Wyoming)\b/i,
+			)?.[1],
+		) ||
+		(instrument || county ? 'Oklahoma' : '') ||
+		null;
+
+	const finish = (title: string, summaryBody: string): SummaryLandDeedPresentation => {
+		// Parties may still carry a trailing Book/Pages bit before Legal was stripped.
+		let summary = summaryBody;
+		let book = bookPages;
+		if (!book) {
+			const embedded = summary.match(/\s*[·•]\s*(Book\s+\d[\d\s\-]*(?:,\s*Pages?\s+[\d\s\-]+)?)\s*$/i);
+			if (embedded) {
+				book = embedded[1]!.replace(/\s+/g, ' ').trim();
+				summary = summary.slice(0, embedded.index).trim();
+			}
+		}
+		let displayTitle = title;
+		const place = formatDeedPlacePrefixClient(state || '', county || '');
+		const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		if (place && !new RegExp(`^${esc(place)}\\b`, 'i').test(displayTitle)) {
+			if (county && new RegExp(`^${esc(county)}\\b`, 'i').test(displayTitle)) {
+				displayTitle = displayTitle.replace(new RegExp(`^${esc(county)}`), place);
+			} else if (!placePrefix) {
+				displayTitle = `${place} · ${displayTitle}`;
+			}
+		}
+		return {
+			title: displayTitle,
+			summary,
+			instrument,
+			legal,
+			bookPages: book,
+			county,
+			state: state || null,
+			mapQuery: legal ? landLegalMapsQueryClient(legal, county, state) : null,
+		};
+	};
+
 	const arrow = withoutDate.match(/^(.+?):\s*(.+?\s*→\s*.+)$/);
 	if (arrow) {
-		return { title: arrow[1]!.trim(), summary: arrow[2]!.trim(), instrument };
+		return finish(arrow[1]!.trim(), arrow[2]!.trim());
 	}
 	const matched = withoutDate.match(/^(.+?)\s*[·•]\s*matched\s+(.+?):\s*(.+)$/i);
 	if (matched) {
-		return {
-			title: `${matched[1]!.trim()} · matched ${matched[2]!.trim()}`,
-			summary: matched[3]!.trim(),
-			instrument,
-		};
+		return finish(`${matched[1]!.trim()} · matched ${matched[2]!.trim()}`, matched[3]!.trim());
 	}
 	const countyInst = withoutDate.match(/^(.+?County)\s*:\s*(.+)$/i);
 	if (countyInst) {
-		return { title: withoutDate, summary: '', instrument };
+		return finish(withoutDate, '');
 	}
 	if (instrument || /→/.test(withoutDate)) {
 		const parts = withoutDate.split(/\s*[—–]\s+/);
 		if (parts.length >= 2) {
-			return { title: parts[0]!.trim(), summary: parts.slice(1).join(' — ').trim(), instrument };
+			return finish(parts[0]!.trim(), parts.slice(1).join(' — ').trim());
 		}
-		return { title: withoutDate, summary: '', instrument };
+		return finish(withoutDate, '');
 	}
 	return null;
 }
@@ -5519,6 +5744,7 @@ function TimelineEntryMarkdown({ text, className }: { text: string; className?: 
 	const isMatchedRow = isDeedOrFilingLine && textMatchesActiveProfile(body || text, highlightMatcher);
 	const deed = isDeedOrFilingLine ? parseSummaryLandDeedPresentation(body || text) : null;
 	if (deed) {
+		const legalParcels = deed.legal ? splitDeedLegalParcels(deed.legal) : [];
 		return (
 			<div
 				className={[
@@ -5547,6 +5773,45 @@ function TimelineEntryMarkdown({ text, className }: { text: string; className?: 
 						{isDeedOrFilingLine ?
 							<HighlightProfileText text={deed.summary} />
 						:	deed.summary}
+					</p>
+				:	null}
+				{legalParcels.length ?
+					<p className='p-tl-point__summary p-summary-tl-deed__legal'>
+						<span className='p-summary-tl-deed__legal-label'>Legal</span>{' '}
+						{legalParcels.map((parcel, i) => {
+							const mapState = deed.state || 'Oklahoma';
+							const mapQuery =
+								landLegalMapsQueryClient(parcel, deed.county, mapState) ||
+								`${parcel}${deed.county ? `, ${deed.county}` : ''}, ${mapState}`;
+							const href = `https://www.google.com/maps?q=${encodeURIComponent(mapQuery)}&z=${GOOGLE_MAPS_DEFAULT_ZOOM}`;
+							return (
+								<span key={`${parcel}-${i}`}>
+									{i > 0 ?
+										<span className='p-summary-tl-deed__legal-sep'> · </span>
+									:	null}
+									<a
+										href={href}
+										target='_blank'
+										rel='noopener noreferrer'
+										title={`Google Maps: ${mapQuery}`}
+										className='p-summary-tl-deed__parcel'
+										onClick={(event) => {
+											if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+											event.preventDefault();
+											event.stopPropagation();
+											openDeedParcelGoogleMapsPopup(mapQuery);
+										}}>
+										{parcel}
+									</a>
+								</span>
+							);
+						})}
+					</p>
+				: deed.bookPages ?
+					<p className='p-tl-point__summary p-summary-tl-deed__legal'>
+						<span className='p-summary-tl-deed__legal-label'>Record</span>{' '}
+						<span className='p-summary-tl-deed__book'>{deed.bookPages}</span>
+						<span className='p-summary-tl-deed__legal-note'> · no parcel on recorder index</span>
 					</p>
 				:	null}
 				{citation ?
@@ -16944,7 +17209,10 @@ export default function ProfilesClient({
 																		summary: entry.summary,
 																		sourceCorpus: entry.sourceCorpus,
 																	});
-																	const displayTitle = display.title || entry.title || '';
+																	const displayTitle = formatLandDeedDisplayTitle(
+																		entry,
+																		display.title || entry.title || '',
+																	);
 																	const displaySummary = display.summary || '';
 																	const current = isCurrentArticle(displayTitle) || isCurrentArticle(entry.title || '');
 																	const jumpKey =

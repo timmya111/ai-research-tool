@@ -25,7 +25,13 @@ export type MentionCandidate = {
 export type MentionResolveResult = {
 	name: string;
 	profileType: ProfileType;
-	action: 'matched' | 'created' | 'skipped_self' | 'skipped_ambiguous' | 'skipped_invalid';
+	action:
+		| 'matched'
+		| 'created'
+		| 'skipped_self'
+		| 'skipped_ambiguous'
+		| 'skipped_invalid'
+		| 'skipped_definition';
 	profileId: string | null;
 	slug: string | null;
 };
@@ -136,9 +142,48 @@ function cleanMentionName(raw: string): string {
 	return s.trim();
 }
 
+/**
+ * True for dictionary / category / case-type phrases that should never become
+ * firm (or other) profiles — e.g. "non-Indians against Indian victims".
+ * Real orgs with Inc/LLC/Agency/etc. are allowed through.
+ */
+export function looksLikeDefinitionOrCategoryPhrase(name: string): boolean {
+	const n = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!n) return false;
+	if (
+		/\b(?:Inc\.?|LLC|L\.?L\.?C\.?|Corp\.?|Corporation|Company|Co\.|Ltd\.?|L\.?P\.?|LLP|Holdings|Technologies|Group|Partners|Management|University|College|Hospital|Clinic|Foundation|Association|Society|Agency|Bureau|Commission|Authority|Department|Ministry|Embassy|Bank|Trust|PLC|GmbH|S\.?A\.?|S\.?L\.?|N\.?V\.?)\b/i.test(
+			n,
+		)
+	) {
+		return false;
+	}
+	// Relational / adversarial category phrasing ("X against Y", "X versus Y")
+	if (/\b(?:against|versus|vs\.?)\b/i.test(n)) return true;
+	// Demographic / victimology style "non-X …" without an org suffix
+	if (
+		/^non[- ]/i.test(n) &&
+		/\b(?:indian|native|victim|victims|citizen|citizens|resident|residents|member|members|person|people|individual|individuals)\b/i.test(
+			n,
+		)
+	) {
+		return true;
+	}
+	// Short phrases dense with function words → definitional language, not a proper name
+	const functionHits =
+		n
+			.toLowerCase()
+			.match(
+				/\b(?:against|versus|vs|between|among|within|without|during|before|after|under|over|from|with|for|and|or|the|a|an|of|to|by|as|into|onto|upon|toward|towards)\b/g,
+			) || [];
+	const tokens = n.split(/\s+/).filter(Boolean);
+	if (tokens.length >= 3 && functionHits.length >= 2) return true;
+	return false;
+}
+
 function isValidMentionName(name: string): boolean {
 	if (!name || name.length < 3 || name.length > 90) return false;
 	if (STOP_BOLD.has(name.toLowerCase())) return false;
+	if (looksLikeDefinitionOrCategoryPhrase(name)) return false;
 	if (/^\d{4}([-\/]\d{2}){0,2}$/.test(name)) return false;
 	if (/^(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/i.test(name)) {
 		return false;
@@ -230,6 +275,9 @@ function resolveOrCreateMention(
 		profileId: null,
 		slug: null,
 	};
+	if (looksLikeDefinitionOrCategoryPhrase(candidate.name)) {
+		return { ...base, action: 'skipped_definition' };
+	}
 	if (!isValidMentionName(candidate.name)) return base;
 	if (normalizeText(candidate.name) === normalizeText(getProfile(subjectId)?.name || '')) {
 		return { ...base, action: 'skipped_self' };

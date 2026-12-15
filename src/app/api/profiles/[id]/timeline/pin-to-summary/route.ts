@@ -3,6 +3,7 @@ import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
 import {
 	autoPromoteMatchedDeedsToSummary,
 	pinTimelineEntryToSummary,
+	refreshPinnedDeedClaims,
 	unpinTimelineEntryFromSummary,
 } from '@/lib/research/profiles/deedSummaryPins';
 import { getProfile, touchProfilesForUserAction } from '@/lib/research/profiles/store';
@@ -20,6 +21,7 @@ type Ctx = { params: Promise<{ id: string }> };
  * Body:
  *   { entryId, action?: 'pin' | 'unpin' }
  *   { action: 'auto_promote', limit?: number, dryRun?: boolean }
+ *   { action: 'refresh_pins' } — rebuild Summary Timeline bullets with Legal + drop helper blurb
  */
 export async function POST(request: Request, context: Ctx) {
 	const blocked = rejectUnlessLocalKnowledge(request);
@@ -42,6 +44,14 @@ export async function POST(request: Request, context: Ctx) {
 	const action = String(body.action || 'pin').trim().toLowerCase();
 
 	try {
+		if (action === 'refresh_pins') {
+			const result = refreshPinnedDeedClaims(profile.id);
+			if (result.ok && (result.rewritten > 0 || result.helperStripped)) {
+				touchProfilesForUserAction([profile.id]);
+			}
+			return NextResponse.json({ ok: true, action, profileId: profile.id, ...result });
+		}
+
 		if (action === 'auto_promote') {
 			const result = autoPromoteMatchedDeedsToSummary(profile.id, {
 				limit: body.limit != null ? Number(body.limit) : undefined,

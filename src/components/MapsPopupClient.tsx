@@ -38,12 +38,29 @@ function osmEmbedUrl(lat: number, lon: number, zoomDelta = 0.35): string {
 export default function MapsPopupClient() {
 	const searchParams = useSearchParams();
 	const query = String(searchParams.get('q') || '').trim();
+	const engine = String(searchParams.get('engine') || '').trim().toLowerCase();
 	const parsed = useMemo(() => (query ? parseCoordQuery(query) : null), [query]);
 	const [resolved, setResolved] = useState<Coord | null>(parsed);
 	const [geocodeError, setGeocodeError] = useState<string | null>(null);
 	const [geocoding, setGeocoding] = useState(false);
 
+	const fullMapsUrl = useMemo(() => {
+		if (!query) return null;
+		if (parsed) {
+			return `https://www.google.com/maps/place/${parsed.lat},${parsed.lon}/@${parsed.lat},${parsed.lon},9z`;
+		}
+		return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=9`;
+	}, [query, parsed]);
+
+	// Deed parcels: same-origin popup shell (named-window reuse like AI Chat), then
+	// navigate this window to Google Maps so the actual plot/parcel can render.
 	useEffect(() => {
+		if (engine !== 'google' || !fullMapsUrl) return;
+		window.location.replace(fullMapsUrl);
+	}, [engine, fullMapsUrl]);
+
+	useEffect(() => {
+		if (engine === 'google') return;
 		setResolved(parsed);
 		setGeocodeError(null);
 		if (!query || parsed) return;
@@ -122,15 +139,7 @@ export default function MapsPopupClient() {
 		})();
 
 		return () => ac.abort();
-	}, [query, parsed]);
-
-	const fullMapsUrl = useMemo(() => {
-		if (!query) return null;
-		if (parsed) {
-			return `https://www.google.com/maps/place/${parsed.lat},${parsed.lon}/@${parsed.lat},${parsed.lon},9z`;
-		}
-		return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=9`;
-	}, [query, parsed]);
+	}, [query, parsed, engine]);
 
 	const embedUrl = useMemo(() => {
 		if (!resolved) return null;
@@ -141,6 +150,14 @@ export default function MapsPopupClient() {
 		return (
 			<main className='maps-popup-fallback'>
 				<p className='maps-popup-fallback__text'>Missing place query. Close this window and open Maps from a profile again.</p>
+			</main>
+		);
+	}
+
+	if (engine === 'google') {
+		return (
+			<main className='maps-popup-fallback'>
+				<p className='maps-popup-fallback__text'>Opening Google Maps…</p>
 			</main>
 		);
 	}
@@ -157,7 +174,7 @@ export default function MapsPopupClient() {
 						target='_blank'
 						rel='noopener noreferrer'
 						className='maps-popup__open-link'>
-						Map ↗
+						Map
 					</a>
 				:	null}
 			</header>
@@ -174,8 +191,8 @@ export default function MapsPopupClient() {
 					<p className='maps-popup-fallback__text'>
 						{geocoding ? 'Locating place…'
 						: geocodeError ?
-							`${geocodeError} Use “Map ↗” above.`
-						:	'Map preview unavailable. Use “Map ↗” above.'}
+							`${geocodeError} Use “Map” above.`
+						:	'Map preview unavailable. Use “Map” above.'}
 					</p>
 				</main>
 			}
