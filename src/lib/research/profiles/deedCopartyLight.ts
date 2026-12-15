@@ -82,10 +82,132 @@ function slugify(prefix: 'firm' | 'person', name: string): string {
 }
 
 
+function isDeedGenerationalToken(tok: string): boolean {
+	return /^(?:JR\.?|SR\.?|II|III|IV)$/i.test(String(tok || '').trim());
+}
+
+function isDeedMiddleInitial(tok: string): boolean {
+	const t = String(tok || '').trim();
+	return /^[A-Za-z]\.?$/.test(t) && t.replace(/\./g, '').length === 1;
+}
+
+/**
+ * Parse space-separated LAST [GEN] GIVEN… tokens into one or more "LAST, GIVEN" people.
+ * Tries 2 given names before 1 so "HAROLD DEAN" / "FAITH FANNIN" stay together when the
+ * remainder still parses (e.g. COOKSEY III HAROLD DEAN COOKSEY LISA MARIE).
+ * A 2-given take is skipped when the second given is a repeated surname token
+ * (stops "MASTON MARK CAMPBELL" from eating the next CAMPBELL person).
+ */
+function parseNoCommaLastFirstTokens(
+	toks: string[],
+	repeatedSurnames?: Set<string>,
+): string[] | null {
+	if (!toks.length) return [];
+	if (toks.length === 1) return null;
+	const repeated =
+		repeatedSurnames ||
+		(() => {
+			const freq = new Map<string, number>();
+			for (const t of toks) {
+				const k = t.toUpperCase();
+				if (k.replace(/\./g, '').length < 3) continue;
+				if (isDeedGenerationalToken(t) || isDeedMiddleInitial(t)) continue;
+				freq.set(k, (freq.get(k) || 0) + 1);
+			}
+			return new Set([...freq.entries()].filter(([, n]) => n >= 2).map(([k]) => k));
+		})();
+
+	for (const givenCount of [2, 1] as const) {
+		let i = 0;
+		const last = toks[i++];
+		if (!last || last.replace(/\./g, '').length < 2) continue;
+		let gen: string | null = null;
+		if (i < toks.length && isDeedGenerationalToken(toks[i]!)) {
+			gen = toks[i++]!;
+		}
+		if (i + givenCount > toks.length) continue;
+		// Don't let a repeated surname be swallowed as a second given name.
+		if (
+			givenCount === 2 &&
+			repeated.has(String(toks[i + 1] || '').toUpperCase())
+		) {
+			continue;
+		}
+		const givens: string[] = [];
+		let ok = true;
+		for (let g = 0; g < givenCount; g++) {
+			const t = toks[i]!;
+			if (isDeedGenerationalToken(t) || isDeedMiddleInitial(t) || t.replace(/\./g, '').length < 2) {
+				ok = false;
+				break;
+			}
+			givens.push(t);
+			i += 1;
+		}
+		if (!ok) continue;
+		while (i < toks.length && isDeedMiddleInitial(toks[i]!)) {
+			givens.push(toks[i++]!);
+		}
+		const rest = parseNoCommaLastFirstTokens(toks.slice(i), repeated);
+		if (!rest) continue;
+		const lastBit = gen ? `${last} ${gen}` : last;
+		return [`${lastBit}, ${givens.join(' ')}`.replace(/\s+/g, ' ').trim(), ...rest];
+	}
+
+	// Single person consuming the remainder.
+	let i = 0;
+	const last = toks[i++];
+	if (!last || last.replace(/\./g, '').length < 2) return null;
+	let gen: string | null = null;
+	if (i < toks.length && isDeedGenerationalToken(toks[i]!)) {
+		gen = toks[i++]!;
+	}
+	if (i >= toks.length) return null;
+	const givens = toks.slice(i);
+	if (!givens.length || givens.every((t) => isDeedGenerationalToken(t))) return null;
+	const lastBit = gen ? `${last} ${gen}` : last;
+	return [`${lastBit}, ${givens.join(' ')}`.replace(/\s+/g, ' ').trim()];
+}
+
+/**
+ * No-comma recorder lists: "CAMPBELL JANIE L MASTON MARK CAMPBELL JESSIE L"
+ * or "COOKSEY III HAROLD DEAN COOKSEY LISA MARIE". Emit LAST, FIRST [MIDDLE]
+ * units so formatPersonNameFirstLast can title-case them.
+ */
+function splitNoCommaLastFirstPartyList(raw: string): string[] {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s || s.includes(',')) return s ? [s] : [];
+	// Husband/wife glue on deeds.
+	const etChunks = s
+		.split(/\s+ET\s+(?:UX|VIR|AL)\b\.?\s+/i)
+		.map((c) => c.trim())
+		.filter(Boolean);
+	const out: string[] = [];
+	for (const chunk of etChunks) {
+		const toks = chunk.split(/\s+/).filter(Boolean);
+		const parsed = parseNoCommaLastFirstTokens(toks);
+		if (parsed && parsed.length >= 2) {
+			const covered = normalizeText(parsed.join(' ')).length;
+			const full = normalizeText(chunk).length;
+			if (full > 0 && covered / full >= 0.75) {
+				out.push(...parsed);
+				continue;
+			}
+		}
+		if (parsed && parsed.length === 1 && etChunks.length >= 2) {
+			out.push(parsed[0]!);
+			continue;
+		}
+		out.push(chunk);
+	}
+	return out;
+}
+
 /**
  * County deed grantor/grantee lines often concatenate multiple LAST, FIRST people
  * without semicolons: "MARTIN, ASSUNTA MARTIN, AUGUSTINE" or
  * "COOK, ALFRED DALE COOK, APRIL DAWN". Split into LAST, FIRST(+middle) pairs.
+ * Also handles no-comma lists: "CAMPBELL JANIE L MASTON MARK CAMPBELL JESSIE L".
  */
 function splitLastCommaFirstPartyList(raw: string): string[] {
 	const s = String(raw || '').replace(/\s+/g, ' ').trim();
@@ -98,7 +220,7 @@ function splitLastCommaFirstPartyList(raw: string): string[] {
 	const out: string[] = [];
 	for (const chunk of chunks) {
 		if (!chunk.includes(',')) {
-			out.push(chunk);
+			out.push(...splitNoCommaLastFirstPartyList(chunk));
 			continue;
 		}
 		const pairRe =
