@@ -8,7 +8,7 @@
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDb } from '@/lib/research/profiles/db';
-import { normalizeText } from '@/lib/research/profiles/normalize';
+import { formatPersonNameFirstLast, normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import {
 	getProfile,
@@ -81,6 +81,106 @@ function slugify(prefix: 'firm' | 'person', name: string): string {
 	);
 }
 
+
+/**
+ * County deed grantor/grantee lines often concatenate multiple LAST, FIRST people
+ * without semicolons: "MARTIN, ASSUNTA MARTIN, AUGUSTINE" or
+ * "COOK, ALFRED DALE COOK, APRIL DAWN". Split into LAST, FIRST(+middle) pairs.
+ */
+function splitLastCommaFirstPartyList(raw: string): string[] {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s) return [];
+	// Also split explicit multi-party separators first.
+	const chunks = s
+		.split(/\s*(?:;|\/|&+|\band\b)\s+/i)
+		.map((c) => c.trim())
+		.filter(Boolean);
+	const out: string[] = [];
+	for (const chunk of chunks) {
+		if (!chunk.includes(',')) {
+			out.push(chunk);
+			continue;
+		}
+		const pairRe =
+			/([A-Za-z][A-Za-z'’.-]*),\s*([A-Za-z][A-Za-z'’.]*?(?:\s+[A-Za-z][A-Za-z'’.]*){0,3}?)(?=\s+[A-Za-z][A-Za-z'’.-]*,|$)/g;
+		const pairs: string[] = [];
+		let m: RegExpExecArray | null;
+		pairRe.lastIndex = 0;
+		while ((m = pairRe.exec(chunk))) {
+			pairs.push(`${m[1]}, ${m[2]}`.replace(/\s+/g, ' ').trim());
+		}
+		if (pairs.length >= 2) {
+			const covered = normalizeText(pairs.join(' ')).length;
+			const full = normalizeText(chunk).length;
+			if (full > 0 && covered / full >= 0.75) {
+				out.push(...pairs);
+				continue;
+			}
+		}
+		out.push(chunk);
+	}
+	return out;
+}
+
+/** Firm entity terminators used to detect glued multi-firm party strings. */
+const FIRM_ENTITY_END_RE =
+	/\b(?:l\.?l\.?c\.?|inc\.?|corp\.?|corporation|company|co\.|bank(?:\s+n\.?\s*a\.?)?|trust|association|partners|l\.?p\.?|ltd\.?|holdings|realty|title|mortgage|credit\s+union|national\s+association)\b/gi;
+
+/**
+ * Deed lines also concatenate firms without separators:
+ * "LANDMARK BANK SIMMONS BANK" or
+ * "JAN FUGETT WINTERS HOUSING NUMBER 2, LLC JAN FUGETT … NUMBER 3, LLC".
+ * Split after each firm-entity terminator when another firm name follows.
+ */
+function splitConcatenatedFirmNames(raw: string): string[] {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s) return [];
+	FIRM_ENTITY_END_RE.lastIndex = 0;
+	const ends = [...s.matchAll(FIRM_ENTITY_END_RE)];
+	if (ends.length < 2) return [s];
+
+	const parts: string[] = [];
+	let start = 0;
+	for (let i = 0; i < ends.length; i++) {
+		const end = ends[i]!;
+		const endPos = (end.index ?? 0) + end[0].length;
+		const rest = s.slice(endPos).replace(/^[\s,;\/&]+/, '').trim();
+		const moreFollows = rest.length >= 3 && /^[A-Za-z0-9]/.test(rest);
+		if (moreFollows || i < ends.length - 1) {
+			const part = s
+				.slice(start, endPos)
+				.replace(/^[\s,;\/&]+|[\s,;\/&]+$/g, '')
+				.trim();
+			if (part) parts.push(part);
+			start = endPos;
+		}
+	}
+	const last = s
+		.slice(start)
+		.replace(/^[\s,;\/&]+|[\s,;\/&]+$/g, '')
+		.trim();
+	if (last) parts.push(last);
+
+	if (parts.length >= 2) {
+		const covered = normalizeText(parts.join(' ')).length;
+		const full = normalizeText(s).length;
+		if (full > 0 && covered / full >= 0.7) return parts;
+	}
+	return [s];
+}
+
+/** Person-list split first, then firm-entity split on each piece. */
+function splitPartyNames(raw: string): string[] {
+	const out: string[] = [];
+	for (const personOrChunk of splitLastCommaFirstPartyList(raw)) {
+		for (const name of splitConcatenatedFirmNames(personOrChunk)) {
+			const cleaned = name.replace(/\s+/g, ' ').trim();
+			if (cleaned) out.push(cleaned);
+		}
+	}
+	return out;
+}
+
 function parsePartiesFromText(text: string): Array<{ role: string; name: string }> {
 	const out: Array<{ role: string; name: string }> = [];
 	const seen = new Set<string>();
@@ -88,21 +188,26 @@ function parsePartiesFromText(text: string): Array<{ role: string; name: string 
 	let m: RegExpExecArray | null;
 	while ((m = PARTY_LINE_RE.exec(String(text || '')))) {
 		const role = m[1] || 'Party';
-		const raw = String(m[2] || '')
+		const rawChunks = String(m[2] || '')
 			.split(/[;/]/)
 			.map((s) => s.trim())
 			.filter(Boolean);
-		for (const name of raw) {
-			const norm = normalizeText(name);
-			if (!isSafeParty(norm)) continue;
-			const key = `${role.toLowerCase()}|${norm}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			out.push({ role, name: name.replace(/\s+/g, ' ').trim() });
+		for (const chunk of rawChunks) {
+			for (const name of splitPartyNames(chunk)) {
+				const cleaned = name.replace(/\s+/g, ' ').trim();
+				const display = isFirmish(cleaned) ? cleaned : formatPersonNameFirstLast(cleaned) || cleaned;
+				const norm = normalizeText(display);
+				if (!isSafeParty(norm)) continue;
+				const key = `${role.toLowerCase()}|${norm}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				out.push({ role, name: display });
+			}
 		}
 	}
 	return out;
 }
+
 
 function extractInstruments(blob: string): string[] {
 	const out: string[] = [];
@@ -159,7 +264,8 @@ function ensureStub(
 	if (bySlug) return { id: bySlug.id, slug: bySlug.slug, created: false };
 
 	const id = crypto.randomUUID();
-	const display = String(rawName).replace(/\s+/g, ' ').trim();
+	const displayRaw = String(rawName).replace(/\s+/g, ' ').trim();
+	const display = firm ? displayRaw : formatPersonNameFirstLast(displayRaw) || displayRaw;
 	const summary = firm
 		? `**${display}** — land-records counterparty stub (${CORPUS}).`
 		: `${display} — named party on county deed filings (${CORPUS}). Thin stub pending identity confirm.`;

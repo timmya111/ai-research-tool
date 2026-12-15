@@ -37,6 +37,7 @@ import {
 	normalizeText,
 	parseAddressParts,
 	sha256Key,
+	splitPersonNameAndTitle,
 } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
@@ -1215,8 +1216,10 @@ function applyValidatedWikipediaEnrichment(
 				if (!row) continue;
 				const people = (row.links.length ? row.links : row.items).slice(0, 4);
 				for (const pRaw of people) {
-					const clean = pRaw.replace(/\([^)]*\)/g, '').trim();
-					if (clean.length < 4 || clean.length > 60 || !clean.includes(' ')) continue;
+					const { name: personName, title: personTitle } = splitPersonNameAndTitle(pRaw);
+					const clean = personName.trim();
+					// Skip title-only rows ("CEO", "Senior Vice President") — not people.
+					if (!clean || clean.length < 4 || clean.length > 60 || !clean.includes(' ')) continue;
 					if (/^(chairman|ceo|president|director|executive|founder)/i.test(clean)) continue;
 					const personProf = upsertProfile(
 						{
@@ -1226,12 +1229,15 @@ function applyValidatedWikipediaEnrichment(
 						},
 						tx,
 					);
+					const roleLabel = k.startsWith('founder')
+						? 'Founder'
+						: personTitle || 'Key executive';
 					upsertProfileLink(
 						{
 							fromProfileId: personProf.id,
 							toProfileId: profileId,
 							relationType: 'affiliated_with',
-							roleLabel: k.startsWith('founder') ? 'Founder' : 'Key executive',
+							roleLabel,
 							status: 'verified',
 							confidence: 0.9,
 							angle: 'corporate',

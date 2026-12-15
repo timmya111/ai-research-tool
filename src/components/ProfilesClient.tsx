@@ -3003,7 +3003,164 @@ function formatDirectOwnersCopyAscii(detail: ProfileDetail): string {
 	return lines.join('\n');
 }
 
-function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): string {
+function formatLocationsCopyAscii(detail: ProfileDetail): string {
+	const locs = detail.locations || [];
+	if (!locs.length) return '';
+	const lines: string[] = [`Locations (${locs.length})`];
+	const seen = new Set<string>();
+	for (const loc of locs) {
+		const raw = String(loc.raw || '').trim();
+		const city = String(loc.city || '').trim();
+		const state = String(loc.state || '').trim();
+		const role = String(loc.role || '').trim();
+		const label = raw || [city, state].filter(Boolean).join(', ');
+		if (!label) continue;
+		const key = `${role}|${label}`.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		const bits = [`- ${label}`];
+		if (role) bits.push(role);
+		if (loc.confirmed) bits.push('CONFIRMED');
+		lines.push(bits.join(' · '));
+	}
+	return lines.length > 1 ? lines.join('\n') : '';
+}
+
+function formatConnectedProfilesCopyAscii(detail: ProfileDetail): string {
+	const links = detail.links || [];
+	if (!links.length) return '';
+	const focusId = detail.profile.id;
+	const lines: string[] = [`Connected Profiles (${links.length})`];
+	const sorted = [...links].sort((a, b) => {
+		const ar = String(a.relationType || '');
+		const br = String(b.relationType || '');
+		if (ar !== br) return ar.localeCompare(br);
+		return dossierCopyPeerName(a, focusId).localeCompare(dossierCopyPeerName(b, focusId));
+	});
+	for (const l of sorted) {
+		const outbound = l.fromProfileId === focusId;
+		const peerName = dossierCopyPeerName(l, focusId);
+		const peerType = String((outbound ? l.toType : l.fromType) || '').trim();
+		const rel = String(l.relationType || 'linked').trim();
+		const role = String(l.roleLabel || '').trim();
+		const span = formatDateSpan(l.startDate, l.endDate, !l.endDate);
+		const note = scrubEvidenceNoteSourceTags(l.evidenceNote || '').trim();
+		const head = `- ${peerName}${dossierCopyPeerCrd(l)}${peerType ? ` [${peerType}]` : ''}`;
+		const bits = [head, outbound ? `→ ${rel}` : `← ${rel}`];
+		if (role) bits.push(role);
+		if (span) bits.push(span);
+		lines.push(bits.join(' · '));
+		if (note) lines.push(`  ${note}`);
+	}
+	return lines.join('\n');
+}
+
+/** Timeline milestones for dossier copy — skip bulk land-deed noise; cap length for clipboard. */
+function formatTimelineMilestonesCopyAscii(
+	detail: ProfileDetail,
+	loadedEntries: TimelineEntry[] | null | undefined,
+): string {
+	const total = Number(detail.counts?.timelineEntries || 0);
+	const pool = (loadedEntries && loadedEntries.length ? loadedEntries : detail.recentTimeline || []) as TimelineEntry[];
+	if (!pool.length && total <= 0) return '';
+
+	const isLand = (e: TimelineEntry) => String(e.angle || '').toLowerCase() === 'land_records';
+	const isMilestone = (e: TimelineEntry) => {
+		const kind = String(e.entryKind || '').toLowerCase();
+		const angle = String(e.angle || '').toLowerCase();
+		const corpus = String(e.sourceCorpus || '').toLowerCase();
+		if (isLand(e)) return false;
+		if (kind === 'milestone' || kind === 'employment' || kind === 'funding') return true;
+		if (['corporate', 'financial', 'regulatory_finra', 'policy', 'academic_research', 'defense_dod'].includes(angle)) {
+			return true;
+		}
+		if (/curated|hierarchy|refine|overview-milestones|bhc|charter|massey/.test(corpus)) return true;
+		return false;
+	};
+
+	const milestones = pool.filter(isMilestone);
+	const otherNonLand = pool.filter((e) => !isLand(e) && !isMilestone(e));
+	const landTotalInPool = pool.filter(isLand).length;
+	// Only sample deeds when the card is not deed-dominated (keeps Gemini/clipboard dumps readable).
+	const landSample =
+		landTotalInPool > 0 && landTotalInPool < 40 && milestones.length + otherNonLand.length < 10 ?
+			pool.filter(isLand).slice(0, 10)
+		:	[];
+
+	const MAX_MILESTONES = 80;
+	const MAX_OTHER = 40;
+	const picked = [
+		...milestones.slice(0, MAX_MILESTONES),
+		...otherNonLand.slice(0, MAX_OTHER),
+		...landSample,
+	];
+
+	const lines: string[] = [
+		`Timeline (${total || pool.length} total` +
+			(loadedEntries && loadedEntries.length ? `; ${loadedEntries.length} loaded` : `; ${detail.recentTimeline?.length || 0} recent`) +
+			')',
+	];
+	if (!picked.length) {
+		lines.push('- (no non-deed milestones in loaded/recent timeline)');
+		if (total > 0) lines.push(`- Land / deed-heavy rows omitted from clipboard (${total.toLocaleString()} timeline entries on card).`);
+		return lines.join('\n');
+	}
+
+	const byDate = new Map<string, TimelineEntry[]>();
+	for (const e of picked) {
+		const d = String(e.eventDate || '').trim() || 'Undated';
+		const list = byDate.get(d) || [];
+		list.push(e);
+		byDate.set(d, list);
+	}
+	const dates = [...byDate.keys()].sort((a, b) => {
+		if (a === 'Undated') return 1;
+		if (b === 'Undated') return -1;
+		return b.localeCompare(a);
+	});
+	for (const d of dates) {
+		lines.push(d);
+		for (const e of byDate.get(d) || []) {
+			const title = String(e.title || '').trim() || '(untitled)';
+			const summary = String(e.summary || '').trim().replace(/\s+/g, ' ');
+			const angle = String(e.angle || '').trim();
+			const kind = String(e.entryKind || '').trim();
+			const tag = [kind, angle].filter(Boolean).join('/');
+			lines.push(`- ${title}${tag ? ` [${tag}]` : ''}`);
+			if (summary && summary !== title) {
+				lines.push(`  ${summary.slice(0, 400)}${summary.length > 400 ? '…' : ''}`);
+			}
+		}
+	}
+	if (total > picked.length || landTotalInPool > landSample.length) {
+		lines.push(
+			`- … omitted ${Math.max(0, total - picked.length).toLocaleString()} additional timeline rows (mostly land deeds / bulk filings) from clipboard dump.`,
+		);
+	}
+	return lines.join('\n');
+}
+
+function formatEmploymentHistoryCopyAscii(detail: ProfileDetail): string {
+	const rows = detail.employmentHistory || [];
+	if (!rows.length) return '';
+	const lines: string[] = [`Employment History (${rows.length})`];
+	for (const e of rows) {
+		const org = String(e.orgName || '').trim() || 'Unknown org';
+		const role = String(e.role || '').trim();
+		const span = formatDateSpan(e.startDate, e.endDate, e.isCurrent ?? !e.endDate);
+		const bits = [`- ${org}`];
+		if (role) bits.push(role);
+		if (span) bits.push(span);
+		lines.push(bits.join(' · '));
+	}
+	return lines.join('\n');
+}
+
+function buildProfileDossierCopyText(
+	detail: ProfileDetail,
+	pageUrl: string,
+	opts?: { timelineEntries?: TimelineEntry[] | null },
+): string {
 	const p = detail.profile;
 	const names = [
 		p.name,
@@ -3022,15 +3179,23 @@ function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): st
 		if (!scheme || !value) continue;
 		// Wikipedia "list of federal agencies" pages are corpus provenance, not the entity URL.
 		if (scheme.toLowerCase() === 'url' && isGenericAgencyListUrl(value)) continue;
-		const line = `${scheme}: ${value}`;
+		// Promote bank regulatory source_id prefixes to readable ID lines.
+		const promoted = scheme.toLowerCase() === 'source_id' ? bankRegulatoryDisplayFromSourceId(value) : null;
+		const line = promoted ? `${promoted.label}: ${promoted.value}` : `${scheme}: ${value}`;
 		const key = line.toLowerCase();
 		if (seenId.has(key)) continue;
 		seenId.add(key);
 		idLines.push(line);
 	}
 
+	const typeLabel = TYPE_META[p.profileType]?.label || p.profileType;
+	const life = formatDateSpan(p.startDate, p.endDate, !p.endDate);
+	const headerBits = [typeLabel, p.status || null, life].filter(Boolean);
+
 	const blocks: string[] = [
 		pageUrl,
+		'',
+		`${p.name}${headerBits.length ? ` (${headerBits.join(' · ')})` : ''}`,
 		'',
 		'Names',
 		...uniqueNames.map((n) => `- ${n}`),
@@ -3038,6 +3203,14 @@ function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): st
 		'IDs',
 		...idLines.map((n) => `- ${n}`),
 	];
+
+	const locsAscii = formatLocationsCopyAscii(detail);
+	if (locsAscii) blocks.push('', locsAscii);
+
+	const summary = String(p.summary || '').trim();
+	if (summary) {
+		blocks.push('', 'Overview / Summary', summary);
+	}
 
 	// Family peers (person↔person family_or_associate), same filter as the dossier card.
 	const familyPeers = (detail.links || [])
@@ -3076,7 +3249,8 @@ function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): st
 		:	null;
 	if (ownershipGroup) {
 		blocks.push('', formatOwnershipGroupAscii(ownershipGroup, sharedOfficers, ownershipBridgePeople));
-	} else if (familyPeers.length > 0) {
+	}
+	if (familyPeers.length > 0) {
 		blocks.push(
 			'',
 			formatFamilyGroupAscii(familyPeers, {
@@ -3098,6 +3272,20 @@ function buildProfileDossierCopyText(detail: ProfileDetail, pageUrl: string): st
 	if (bridges.length > 0) {
 		const focus = p.profileType === 'firm' ? 'firm' : 'person';
 		blocks.push('', formatSoleBridgeAscii(bridges, focus, focus === 'firm' ? p.id : undefined));
+	}
+
+	const empAscii = formatEmploymentHistoryCopyAscii(detail);
+	if (empAscii) blocks.push('', empAscii);
+
+	const connectedAscii = formatConnectedProfilesCopyAscii(detail);
+	if (connectedAscii) blocks.push('', connectedAscii);
+
+	const timelineAscii = formatTimelineMilestonesCopyAscii(detail, opts?.timelineEntries);
+	if (timelineAscii) blocks.push('', timelineAscii);
+
+	const cats = detail.categoryTags || [];
+	if (cats.length) {
+		blocks.push('', 'Category Tags', ...cats.map((c) => `- ${TYPE_META[c]?.label || c}`));
 	}
 
 	return blocks.join('\n').trim() + '\n';
@@ -7916,10 +8104,13 @@ export default function ProfilesClient({
 			});
 			const data = await res.json();
 			if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
-			setTimeline(data as ProfileTimelineResult);
+			const result = data as ProfileTimelineResult;
+			setTimeline(result);
+			return result;
 		} catch (e: unknown) {
-			if (e instanceof Error && e.name === 'AbortError') return;
+			if (e instanceof Error && e.name === 'AbortError') return null;
 			setError(e instanceof Error ? e.message : String(e));
+			return null;
 		} finally {
 			if (timelineAbortRef.current === controller) setLoadingTimeline(false);
 		}
@@ -8221,10 +8412,22 @@ export default function ProfilesClient({
 		}
 	}
 
-	function handleCopyProfileDossier() {
+	async function handleCopyProfileDossier() {
 		if (!detail) return;
 		const pageUrl = profileDossierCopyPageUrl(detail.profile.slug);
-		const text = buildProfileDossierCopyText(detail, pageUrl);
+		// Prefer a loaded Timeline tab dump when available; otherwise pull once so milestones land in the clipboard.
+		let loadedEntries = timeline?.entries || null;
+		if (!loadedEntries?.length && detail.counts.timelineEntries > 0) {
+			try {
+				const tl = await loadTimeline(detail.profile.id || detail.profile.slug, {
+					includeLinkedEvents: detail.profile.profileType === 'historic_event',
+				});
+				if (tl?.entries?.length) loadedEntries = tl.entries;
+			} catch {
+				/* best effort — fall back to recentTimeline inside builder */
+			}
+		}
+		const text = buildProfileDossierCopyText(detail, pageUrl, { timelineEntries: loadedEntries });
 		const markCopied = () => {
 			// Clear first so rapid re-clicks restart the highlight animation.
 			setProfileDossierCopied(false);
@@ -8235,7 +8438,32 @@ export default function ProfilesClient({
 				}, 1200);
 			});
 		};
+		const downloadFallback = (reason: string) => {
+			try {
+				const slugBit = String(detail.profile.slug || detail.profile.id || 'profile')
+					.replace(/[^a-zA-Z0-9:_-]+/g, '-')
+					.slice(0, 80);
+				const filename = `${slugBit}-dossier.txt`;
+				const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+				const href = URL.createObjectURL(blob);
+				const a = document.createElement('a');
+				a.href = href;
+				a.download = filename;
+				document.body.appendChild(a);
+				a.click();
+				document.body.removeChild(a);
+				URL.revokeObjectURL(href);
+				setBanner(`Downloaded ${filename} (${reason}).`);
+			} catch (e: unknown) {
+				setError(e instanceof Error ? e.message : 'Dossier download failed');
+			}
+		};
 		markCopied();
+		// Very large dossiers can exceed clipboard quotas — download instead.
+		if (text.length > 900_000) {
+			downloadFallback('clipboard size limit');
+			return;
+		}
 		const fallbackCopy = () => {
 			const ta = document.createElement('textarea');
 			ta.value = text;
@@ -8248,7 +8476,7 @@ export default function ProfilesClient({
 				const ok = document.execCommand('copy');
 				if (!ok) throw new Error('Clipboard copy failed');
 			} catch (e: unknown) {
-				setError(e instanceof Error ? e.message : 'Clipboard copy failed');
+				downloadFallback(e instanceof Error ? e.message : 'clipboard copy failed');
 			} finally {
 				document.body.removeChild(ta);
 			}
@@ -12777,13 +13005,13 @@ export default function ProfilesClient({
 												<div className='p-detail-head__actions-right'>
 													<button
 														type='button'
-														onClick={handleCopyProfileDossier}
+														onClick={() => void handleCopyProfileDossier()}
 														title={
 															profileDossierCopied ?
-																'Copied profile dossier'
-															:	'Copy URL, names, IDs, Ownership / Group, Board Chairs, and Direct Owners & Executive Officers'
+																'Copied full profile dossier'
+															:	'Copy full profile dossier: URL, names, IDs, locations, summary, Ownership / Family, leadership, connected profiles, and timeline milestones'
 														}
-														aria-label={profileDossierCopied ? 'Copied profile dossier' : 'Copy profile dossier'}
+														aria-label={profileDossierCopied ? 'Copied full profile dossier' : 'Copy full profile dossier'}
 														className={`p-btn p-detail-head__icon-btn ${profileDossierCopied ? 'p-detail-head__icon-btn--copied' : ''}`.trim()}>
 														<svg
 															className='icon-sm'

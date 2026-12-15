@@ -886,6 +886,66 @@ export function formatPersonNameFirstLast(raw: string): string {
 	return formatted.replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * Employment / board titles that Wikipedia "key people" and similar sources often
+ * append to a person string ("David Rainbolt, chairman"). These belong on the
+ * employment/affiliation edge, never in the person profile name.
+ */
+const PERSON_EMPLOYMENT_TITLE_RE =
+	/^(?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ceo\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|vice\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|executive\s+vice\s+president(?:,\s*[\w\-]+(?:\s+[\w\-]+){0,6})?)$/i;
+
+const PERSON_NAME_TITLE_SPLIT_RE =
+	/^(.+?)(?:\s*[,:]\s*|\s+[—–\-]\s+|\s+)((?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo)(?:\s+[\w\-./]+(?:\s+[\w\-./]+){0,6})?)\s*$/i;
+
+function titleCaseEmploymentTitle(title: string): string {
+	const t = String(title || '').replace(/\s+/g, ' ').trim();
+	if (!t) return t;
+	const upper = t.toUpperCase();
+	if (/^(CEO|CFO|COO|CTO|EVP|SVP)$/i.test(t)) return upper;
+	if (/^EVP\s+AND\s+COO$/i.test(t)) return 'EVP and COO';
+	return t
+		.split(' ')
+		.map((tok) => {
+			if (/^(CEO|CFO|COO|CTO|EVP|SVP|AND)$/i.test(tok)) {
+				return /^and$/i.test(tok) ? 'and' : tok.toUpperCase();
+			}
+			return `${tok[0]!.toUpperCase()}${tok.slice(1).toLowerCase()}`;
+		})
+		.join(' ');
+}
+
+/**
+ * Split "David Rainbolt, chairman" / "Ayman Antoun CEO" into a clean person name
+ * plus an employment title for the link roleLabel. Title-only strings return
+ * name="" so callers can skip creating a person stub.
+ */
+export function splitPersonNameAndTitle(raw: string): { name: string; title: string | null } {
+	let cleaned = String(raw || '')
+		.replace(/\([^)]*$/g, '') // truncated "(executive vice president…"
+		.replace(/\([^)]*\)/g, '')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/[,\s:]+$/g, '');
+	if (!cleaned) return { name: '', title: null };
+
+	if (PERSON_EMPLOYMENT_TITLE_RE.test(cleaned)) {
+		return { name: '', title: titleCaseEmploymentTitle(cleaned) };
+	}
+
+	const m = cleaned.match(PERSON_NAME_TITLE_SPLIT_RE);
+	if (!m) return { name: cleaned, title: null };
+
+	const name = String(m[1] || '')
+		.replace(/[,\s:]+$/g, '')
+		.trim();
+	const titleRaw = String(m[2] || '').trim();
+	if (!name || name.split(/\s+/).filter(Boolean).length < 2) {
+		return { name: cleaned, title: null };
+	}
+	// Avoid stripping generational suffixes mistaken as titles (none in the title set today).
+	return { name, title: titleCaseEmploymentTitle(titleRaw) };
+}
+
 /** Internal route/slug strings — never show in Names / alias UI lists. */
 const INTERNAL_PROFILE_SLUG_ALIAS_RE = /^(firm|person|location|structure|instrument):/i;
 
