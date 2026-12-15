@@ -400,17 +400,48 @@ export function associateDeedsToProfiles(
 			matchedParties.push({ profileId, role: party.role, name: party.name });
 			if (opts.dryRun) continue;
 
+			const countyLabel = String(county || doc.project_name || 'County').trim();
+			const typeLabel = String(docType || '').trim() || 'Filing';
+			const instLabel = String(instrument || '').trim();
+			const title = `${party.name} · ${countyLabel}: ${typeLabel}${instLabel ? ` ${instLabel}` : ''} (${party.role})`.slice(
+				0,
+				400,
+			);
+			const summaryParts = [
+				`${party.name} — ${party.role}`,
+				grantors || grantees
+					? `Grantor: ${grantors || '—'} → Grantee: ${grantees || '—'}`
+					: null,
+				typeLabel ? `Type: ${typeLabel}` : null,
+				recordedRaw ? `Recorded: ${recordedRaw}` : null,
+				book && pages ? `Book ${book}, Pages ${pages}` : book ? `Book ${book}` : null,
+				legal ? `Legal: ${legal}` : null,
+				doc.url ? `Detail: ${doc.url}` : null,
+			].filter(Boolean);
+			const summary = summaryParts.join('\n').slice(0, 2000);
+
 			withSqliteBusyRetry(() =>
 				upsertTimelineEntry(
 					{
 						profileId,
 						entryKind: 'observation',
-						title: `${doc.project_name}: ${instrument} (${party.role})`,
-						summary: `${party.role}: ${party.name}. Exact name match on county deed / land record.`,
+						title,
+						summary,
 						eventDate: recordedIso || (recordedRaw ? recordedRaw.slice(0, 10) : null),
 						angle: 'land_records',
+						geoLabel: /county/i.test(countyLabel) ? `${countyLabel}, Oklahoma` : countyLabel,
 						sourceCorpus: 'knowledge-sqlite',
 						dedupeHint: `deed:${doc.id}:${party.role}:${norm}`,
+						confidence: 0.9,
+						metadata: {
+							knowledgeDocumentId: doc.id,
+							partyRole: party.role,
+							partyName: party.name,
+							instrument: instLabel || undefined,
+							docType: typeLabel,
+							county: countyLabel,
+							detailUrl: doc.url || undefined,
+						},
 					},
 					pdb,
 				),

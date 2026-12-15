@@ -181,6 +181,16 @@ export function finishOllamaActivity(id: string): void {
 	persistToDisk(store);
 }
 
+/** Drop every in-app activity row (Stop on the status strip). */
+export function clearAllOllamaActivities(): number {
+	const store = getStore();
+	mergeDiskTasks(store);
+	const n = store.tasks.size;
+	store.tasks.clear();
+	persistToDisk(store);
+	return n;
+}
+
 export function listOllamaInAppTasks(): OllamaActivityTask[] {
 	const store = getStore();
 	mergeDiskTasks(store);

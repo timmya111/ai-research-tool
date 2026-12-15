@@ -4295,6 +4295,387 @@ function isHighlightableTimelineEntry(entry: { angle?: string | null; entryKind?
 	return isStructuredRecordText(`${title} ${summary}`);
 }
 
+type LandDeedBatchFields = {
+	county: string;
+	docType: string;
+	side: 'Grantor' | 'Grantee' | 'Party';
+	instrument: string;
+	instNum: number | null;
+	grantor: string;
+	grantee: string;
+};
+
+function parseLandDeedBatchFields(entry: {
+	angle?: string | null;
+	title?: string | null;
+	summary?: string | null;
+	metadata?: Record<string, unknown> | null;
+}): LandDeedBatchFields | null {
+	if (String(entry.angle || '').toLowerCase() !== 'land_records') return null;
+	const title = String(entry.title || '');
+	const summary = String(entry.summary || '');
+	const meta = (entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : {}) as Record<string, unknown>;
+	const county =
+		String(meta.county || '').trim() ||
+		(title.match(/·\s*([^:]+\sCounty)\s*:/i)?.[1] || '').trim() ||
+		(title.match(/^([^:]+County)\s*:/i)?.[1] || '').trim() ||
+		'County';
+	const docType =
+		String(meta.docType || '').trim() ||
+		(summary.match(/^Type:\s*(.+)$/im)?.[1] || '').trim() ||
+		(title.match(/:\s*(.+?)\s+I-\d{4}-/i)?.[1] || '').trim() ||
+		'Filing';
+	const role = String(meta.partyRole || '');
+	const arrow = summary.match(/Grantor:\s*(.+?)\s*→\s*Grantee:\s*(.+)/i);
+	const grantor = (arrow?.[1] || summary.match(/^Grantor:\s*(.+)$/im)?.[1] || '').trim();
+	const grantee = (arrow?.[2] || summary.match(/^Grantee:\s*(.+)$/im)?.[1] || '').trim();
+	const instrument =
+		String(meta.instrument || '').trim().toUpperCase() ||
+		(title.match(/\b(I-\d{4}-\d+)\b/i)?.[1] || summary.match(/\b(I-\d{4}-\d+)\b/i)?.[1] || '').toUpperCase();
+	const instNumMatch = instrument.match(/^I-\d{4}-(\d+)$/i);
+	const instNum = instNumMatch ? Number(instNumMatch[1]) : null;
+	const grantorU = grantor.toUpperCase();
+	const granteeU = grantee.toUpperCase();
+	let side: LandDeedBatchFields['side'] = 'Party';
+	if (/grantor/i.test(role) && !/grantee/i.test(role)) side = 'Grantor';
+	else if (/grantee/i.test(role) && !/grantor/i.test(role)) side = 'Grantee';
+	else if (grantorU.includes('STATE OF OKLAHOMA') && !granteeU.includes('STATE OF OKLAHOMA')) side = 'Grantor';
+	else if (granteeU.includes('STATE OF OKLAHOMA')) side = 'Grantee';
+	return { county, docType, side, instrument, instNum, grantor, grantee };
+}
+
+function landDeedBatchKey(fields: LandDeedBatchFields): string {
+	return `${fields.county}|${fields.docType}|${fields.side}`.toLowerCase();
+}
+
+const LAND_DEED_ORG_HINT_RE =
+	/\b(?:LLC|L\.?L\.?C\.?|INC|INCORPORATED|CORP|CORPORATION|LTD|LP|LLP|PLLC|TRUST|BANK|N\.?A\.?|AGENCY|AUTHORITY|DEPARTMENT|COMMISSION|COUNTY|CITY|TOWN|SOCIETY|ASSOCIATION|ASSOC|CHURCH|MINISTRY|MINISTRIES|FOUNDATION|HOLDINGS|PROPERTIES|PROPERTY|ENTERPRISES|SERVICES?|GROUP|PARTNERS|PARTNERSHIP|FARM|RANCH|ESTATE|HOA|DBA|PLUS)\b/i;
+
+const LAND_DEED_TRUNC_EXPAND: Record<string, string> = {
+	AROU: 'AROUND',
+	EVERYTHIN: 'EVERYTHING',
+	SOCIET: 'SOCIETY',
+	SERVIC: 'SERVICE',
+	COMPAN: 'COMPANY',
+	ASSOCIATIO: 'ASSOCIATION',
+	ASSOCIATI: 'ASSOCIATION',
+	PROPERTIE: 'PROPERTIES',
+	ENTERPRISE: 'ENTERPRISES',
+	MANAGEMEN: 'MANAGEMENT',
+	DEVELOPMEN: 'DEVELOPMENT',
+};
+
+function landDeedTitleTok(t: string): string {
+	if (/^(II|III|IV|V)$/i.test(t)) return t.toUpperCase();
+	if (/^(JR|SR)\.?$/i.test(t)) return `${t[0]!.toUpperCase()}${t.slice(1, 2).toLowerCase()}.`;
+	if (/^[A-Za-z]\.?$/.test(t)) return `${t[0]!.toUpperCase()}.`;
+	if (/^(LLC|INC|LP|LLP|PLLC|NA|DBA|AKA|FKA|HOA|USA|OK)$/i.test(t)) return t.toUpperCase().replace(/\./g, '');
+	if (/^(OF|AND|THE|FOR|TO)$/i.test(t)) return t.toLowerCase();
+	if (t.includes('-')) return t.split('-').map(landDeedTitleTok).join('-');
+	if (/^Mc[a-z]{2,}$/i.test(t)) return `Mc${t[2]!.toUpperCase()}${t.slice(3).toLowerCase()}`;
+	return `${t[0]!.toUpperCase()}${t.slice(1).toLowerCase()}`;
+}
+
+function formatLandDeedPersonTokens(tokens: string[]): string {
+	const toks = tokens.filter(Boolean);
+	if (!toks.length) return '';
+	const suffixes = new Set(['JR', 'SR', 'II', 'III', 'IV', 'V', 'JR.', 'SR.']);
+	let suffix = '';
+	if (toks.length >= 2) {
+		const lastTok = toks[toks.length - 1]!.toUpperCase();
+		if (suffixes.has(lastTok) || suffixes.has(lastTok.replace(/\.$/, '') + '.')) {
+			suffix = landDeedTitleTok(toks.pop()!);
+		}
+	}
+	if (toks.length === 1) return landDeedTitleTok(toks[0]!);
+	const last = landDeedTitleTok(toks[0]!);
+	const given = toks.slice(1).map(landDeedTitleTok).join(' ');
+	return suffix ? `${last}, ${given} ${suffix}` : `${last}, ${given}`;
+}
+
+function formatLandDeedPartyLabel(raw: string): string {
+	const parsed = parseLandDeedParty(raw);
+	return parsed.labels.join('; ') || '—';
+}
+
+type LandDeedPartyParsed = {
+	labels: string[];
+	displayMd: string;
+	isOrg: boolean;
+	entityKind: string;
+	personCount: number;
+	normKeys: string[];
+	truncNote: string | null;
+};
+
+function parseLandDeedParty(raw: string): LandDeedPartyParsed {
+	const empty: LandDeedPartyParsed = {
+		labels: [],
+		displayMd: '—',
+		isOrg: false,
+		entityKind: '—',
+		personCount: 0,
+		normKeys: [],
+		truncNote: null,
+	};
+	let s = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s || s === '—' || s === '-' || /^UNKNOWN$/i.test(s)) return empty;
+	if (/state of oklahoma/i.test(s) && !/[;,]/.test(s) && s.split(/\s+/).length <= 6) {
+		return {
+			labels: ['State of Oklahoma'],
+			displayMd: '**State of Oklahoma**',
+			isOrg: true,
+			entityKind: 'Firm',
+			personCount: 0,
+			normKeys: ['state of oklahoma'],
+			truncNote: null,
+		};
+	}
+
+	let truncNote: string | null = null;
+	const expandToks = (toks: string[]) => {
+		if (!toks.length) return toks;
+		const last = toks[toks.length - 1]!.toUpperCase().replace(/\.$/, '');
+		const expanded = LAND_DEED_TRUNC_EXPAND[last];
+		if (expanded) {
+			truncNote = `Raw index truncated "${landDeedTitleTok(last)}" → "${landDeedTitleTok(expanded)}"`;
+			return [...toks.slice(0, -1), expanded];
+		}
+		return toks;
+	};
+
+	const suffixes = new Set(['JR', 'SR', 'II', 'III', 'IV', 'V', 'JR.', 'SR.']);
+	let people: string[] = [];
+	let isOrg = LAND_DEED_ORG_HINT_RE.test(s) || /\b(?:RULES|EVERYTHING|SOCIETY|AID|CANNABIS|PLUMBING)\b/i.test(s);
+
+	if (s.includes(',') && !LAND_DEED_ORG_HINT_RE.test(s)) {
+		for (const part of s.split(/\s*;\s*/)) {
+			const p = part.trim();
+			if (!p) continue;
+			if (p.includes(',')) {
+				const [left, right = ''] = p.split(',', 2);
+				people.push(formatLandDeedPersonTokens([left!.trim(), ...right.trim().split(/\s+/).filter(Boolean)]));
+			} else {
+				const sub = parseLandDeedParty(p);
+				people.push(...sub.labels);
+			}
+		}
+	} else if (isOrg || (!/^[A-Z0-9 .'\-/&]+$/.test(s) && s.includes(','))) {
+		let toks = expandToks(s.replace(/\//g, ' ').split(/\s+/).filter(Boolean));
+		const label = toks
+			.map((t) => (t.length === 1 && /[A-Za-z]/.test(t) ? `${t.toUpperCase()}.` : landDeedTitleTok(t)))
+			.join(' ');
+		people = [label];
+		isOrg = true;
+	} else if (/^[A-Z0-9 .'\-/&]+$/.test(s)) {
+		let toks = expandToks(s.replace(/\//g, ' ').split(/\s+/).filter(Boolean));
+		if (isOrg) {
+			people = [
+				toks.map((t) => (t.length === 1 && /[A-Za-z]/.test(t) ? `${t.toUpperCase()}.` : landDeedTitleTok(t))).join(' '),
+			];
+		} else {
+			const seenSurnames = new Set<string>();
+			let flipped = false;
+			let i = 0;
+			while (i < toks.length) {
+				if (i + 1 >= toks.length) {
+					people.push(landDeedTitleTok(toks[i]!));
+					break;
+				}
+				const a = toks[i]!;
+				const b = toks[i + 1]!;
+				if ((seenSurnames.has(b.toUpperCase()) && !seenSurnames.has(a.toUpperCase())) || (flipped && !seenSurnames.has(a.toUpperCase()))) {
+					people.push(formatLandDeedPersonTokens([b, a]));
+					seenSurnames.add(b.toUpperCase());
+					flipped = true;
+					i += 2;
+					continue;
+				}
+				let j = i + 2;
+				const chunk = [a, b];
+				if (j < toks.length && (toks[j]!.length <= 2 || suffixes.has(toks[j]!.toUpperCase()))) {
+					chunk.push(toks[j]!);
+					j += 1;
+					if (j < toks.length && suffixes.has(toks[j]!.toUpperCase())) {
+						chunk.push(toks[j]!);
+						j += 1;
+					}
+				} else if (j + 1 < toks.length && toks[j + 1]!.toUpperCase() === a.toUpperCase() && toks[j]!.length > 2 && !suffixes.has(toks[j]!.toUpperCase())) {
+					// leave next first-name for FIRST LAST flip
+				} else if (j < toks.length && j + 1 >= toks.length) {
+					chunk.push(toks[j]!);
+					j += 1;
+				}
+				people.push(formatLandDeedPersonTokens(chunk));
+				seenSurnames.add(a.toUpperCase());
+				i = j;
+			}
+		}
+	} else {
+		people = s
+			.split(/\s*;\s*/)
+			.map((p) => p.trim())
+			.filter(Boolean);
+	}
+
+	// Dedupe alias subsets
+	if (people.length > 1) {
+		const norms = people.map((p) => new Set(p.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean)));
+		const keep = people.map(() => true);
+		for (let i = 0; i < people.length; i++) {
+			if (!keep[i]) continue;
+			for (let j = 0; j < people.length; j++) {
+				if (i === j || !keep[j]) continue;
+				const a = norms[i]!;
+				const b = norms[j]!;
+				const subset = [...a].every((t) => b.has(t));
+				if (subset && (a.size < b.size || (a.size === b.size && people[i]!.length < people[j]!.length))) {
+					if (!/\*?\(alias:/i.test(people[j]!)) {
+						people[j] = `${people[j]} *(alias: ${people[i]})*`;
+					}
+					keep[i] = false;
+					break;
+				}
+			}
+		}
+		people = people.filter((_, idx) => keep[idx]);
+	}
+
+	if (!people.length) return empty;
+	const org = isOrg;
+	const entityKind = org ? 'Firm' : people.length >= 2 ? 'Person (Joint)' : 'Person';
+	const displayParts = people.map((p) => {
+		const m = p.match(/^(.*?)(\s*\*\(alias:.*\)\*)\s*$/);
+		if (m) return `**${m[1]!.trim()}**${m[2]}`;
+		if (org && truncNote) return `**${p}** *(DBA / Entity)*`;
+		return `**${p}**`;
+	});
+	const normKeys = people.map((p) =>
+		p
+			.replace(/\*\(alias:.*?\)\*/gi, ' ')
+			.toLowerCase()
+			.replace(/[^a-z0-9\s]/g, ' ')
+			.split(/\s+/)
+			.filter(Boolean)
+			.join(' '),
+	);
+	return {
+		labels: people,
+		displayMd: displayParts.join('; '),
+		isOrg: org,
+		entityKind,
+		personCount: org ? 0 : people.length,
+		normKeys: normKeys.filter(Boolean),
+		truncNote,
+	};
+}
+
+function pluralLandDeedType(docType: string, n: number): string {
+	const t = (docType || 'Filing').trim();
+	if (n === 1) return t;
+	if (/lien$/i.test(t)) return `${t}s`;
+	if (/y$/i.test(t) && !/ey$/i.test(t)) return `${t.slice(0, -1)}ies`;
+	if (!/s$/i.test(t)) return `${t}s`;
+	return t;
+}
+
+type LandDeedBatchRow = {
+	instrument: string;
+	partyDisplay: string;
+	entryId?: string;
+};
+
+function buildLandDeedBatchModel(
+	entries: Array<{
+		id?: string;
+		angle?: string | null;
+		title?: string | null;
+		summary?: string | null;
+		metadata?: Record<string, unknown> | null;
+	}>,
+): {
+	head: string;
+	meta: string;
+	varyHeader: string;
+	rows: LandDeedBatchRow[];
+} | null {
+	const parsed = entries
+		.map((e) => ({ entry: e, fields: parseLandDeedBatchFields(e) }))
+		.filter((x): x is { entry: (typeof entries)[number]; fields: LandDeedBatchFields } => Boolean(x.fields));
+	if (parsed.length < 2) return null;
+	const first = parsed[0]!.fields;
+	const side = first.side;
+	const docType = first.docType;
+	const county = first.county;
+	const varyHeader = side === 'Grantor' ? 'Grantee(s)' : 'Grantor(s)';
+	const rows: LandDeedBatchRow[] = parsed.map(({ entry, fields }) => {
+		const raw = side === 'Grantor' ? fields.grantee : fields.grantor;
+		return {
+			instrument: fields.instrument || '—',
+			partyDisplay: formatLandDeedPartyLabel(raw),
+			entryId: entry.id,
+		};
+	});
+
+	const nums = parsed.map((p) => p.fields.instNum).filter((n): n is number => n != null);
+	const insts = parsed.map((p) => p.fields.instrument).filter(Boolean);
+	let rangeBit = '';
+	if (nums.length >= 2 && nums.every((n, i) => n === nums[0]! + i)) {
+		rangeBit = ` · **Instrument range:** \`${insts[0]}\` – \`${insts[insts.length - 1]}\``;
+	} else if (insts.length >= 2) {
+		rangeBit = ` · **Instruments:** \`${insts[0]}\` … \`${insts[insts.length - 1]}\``;
+	} else if (insts.length === 1) {
+		rangeBit = ` · **Instrument:** \`${insts[0]}\``;
+	}
+
+	const n = parsed.length;
+	const typeLabel = pluralLandDeedType(docType, n);
+	const head = `${county} · ${typeLabel} (${n} filing${n === 1 ? '' : 's'})`;
+	const meta = `**${side}:** State of Oklahoma${rangeBit}`;
+	return { head, meta, varyHeader, rows };
+}
+
+/** Partition same-date timeline entries into land-deed batches + leftover singles. */
+function partitionLandDeedBatches<T extends { angle?: string | null; title?: string | null; summary?: string | null; metadata?: Record<string, unknown> | null; id?: string }>(
+	entries: T[],
+	minBatch = 2,
+): Array<{ kind: 'batch'; key: string; entries: T[] } | { kind: 'single'; entry: T }> {
+	const out: Array<{ kind: 'batch'; key: string; entries: T[] } | { kind: 'single'; entry: T }> = [];
+	const buckets = new Map<string, T[]>();
+	const order: string[] = [];
+	const singles: T[] = [];
+	for (const entry of entries) {
+		const fields = parseLandDeedBatchFields(entry);
+		if (!fields) {
+			singles.push(entry);
+			continue;
+		}
+		const key = landDeedBatchKey(fields);
+		if (!buckets.has(key)) {
+			buckets.set(key, []);
+			order.push(key);
+		}
+		buckets.get(key)!.push(entry);
+	}
+	for (const key of order) {
+		const list = buckets.get(key) || [];
+		list.sort((a, b) => {
+			const fa = parseLandDeedBatchFields(a);
+			const fb = parseLandDeedBatchFields(b);
+			const na = fa?.instNum;
+			const nb = fb?.instNum;
+			if (na != null && nb != null && na !== nb) return na - nb;
+			return String(fa?.instrument || '').localeCompare(String(fb?.instrument || ''));
+		});
+		if (list.length >= minBatch) out.push({ kind: 'batch', key, entries: list });
+		else singles.push(...list);
+	}
+	for (const entry of singles) out.push({ kind: 'single', entry });
+	return out;
+}
+
 /** Section-Township-Range PLSS tracts + Subdivision/Block/Lot legal land descriptions (including comma/hyphen/& lot lists, e.g. "SOUTH BENTLEY ADDITION L1, 2, 3, 4, 5, 6, 7, 8, 9 & 10", "KEOTA B36 L1,2,3,4,9,10,11,12", "ALL OF LOTS 4-6 AND PART OF LOT 7 BLK 51 TALIHINA"). */
 const PLSS_QTR_SRC = '(?:NE4?|NW4?|SE4?|SW4?|N2|S2|E2|W2|ne4?|nw4?|se4?|sw4?|n2|s2|e2|w2)';
 const PLSS_LAND_AREA_SRC = `\\b(?:(?:[Pp][Tt]\\.?\\s+)?(?:[Ss]\\d{1,2}\\s+[Tt]\\d{1,2}[NnSs]?\\s+[Rr]\\d{1,2}[EeWw]?(?:\\s+(?:${PLSS_QTR_SRC}|L\\d+|Partial|partial|Part|part)){0,6}|${PLSS_QTR_SRC}(?:\\s+${PLSS_QTR_SRC}){0,3}\\s+[Ss]\\d{1,2}\\s+[Tt]\\d{1,2}[NnSs]?\\s+[Rr]\\d{1,2}[EeWw]?|${PLSS_QTR_SRC}(?:[-\\s]+${PLSS_QTR_SRC}){0,3}\\s+[Ss][Ee][Cc]\\.?\\s+\\d{1,2}-\\d{1,2}[NnSs]?-\\d{1,2}[EeWw]?))\\b`;
@@ -5087,11 +5468,93 @@ function SummaryMarkdown({
 	);
 }
 
+/** Parse Overview ## Timeline deed bullets into Timeline-tab-like title + body. */
+function parseSummaryLandDeedPresentation(text: string): { title: string; summary: string; instrument: string | null } | null {
+	const raw = String(text || '')
+		.replace(/\*\*/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!raw) return null;
+	if (!/\bI-\d{4}-\d+\b/i.test(raw) && !/\b(?:grantor|grantee|warranty deed|tax lien|quit claim|mortgage|waiver of lien)\b/i.test(raw)) {
+		return null;
+	}
+	const instrument = raw.match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() || null;
+	// Strip leading date labels already shown by the rail chip.
+	const withoutDate = raw
+		.replace(
+			/^(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+)?(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?\s*[—–:\-]\s*/i,
+			'',
+		)
+		.trim();
+	const arrow = withoutDate.match(/^(.+?):\s*(.+?\s*→\s*.+)$/);
+	if (arrow) {
+		return { title: arrow[1]!.trim(), summary: arrow[2]!.trim(), instrument };
+	}
+	const matched = withoutDate.match(/^(.+?)\s*[·•]\s*matched\s+(.+?):\s*(.+)$/i);
+	if (matched) {
+		return {
+			title: `${matched[1]!.trim()} · matched ${matched[2]!.trim()}`,
+			summary: matched[3]!.trim(),
+			instrument,
+		};
+	}
+	const countyInst = withoutDate.match(/^(.+?County)\s*:\s*(.+)$/i);
+	if (countyInst) {
+		return { title: withoutDate, summary: '', instrument };
+	}
+	if (instrument || /→/.test(withoutDate)) {
+		const parts = withoutDate.split(/\s*[—–]\s+/);
+		if (parts.length >= 2) {
+			return { title: parts[0]!.trim(), summary: parts.slice(1).join(' — ').trim(), instrument };
+		}
+		return { title: withoutDate, summary: '', instrument };
+	}
+	return null;
+}
+
 function TimelineEntryMarkdown({ text, className }: { text: string; className?: string }) {
 	const highlightMatcher = useContext(ProfileHighlightContext);
 	const { body, citation } = splitTrailingResearchDriveCitation(text);
 	const isDeedOrFilingLine = isStructuredRecordText(body || text);
 	const isMatchedRow = isDeedOrFilingLine && textMatchesActiveProfile(body || text, highlightMatcher);
+	const deed = isDeedOrFilingLine ? parseSummaryLandDeedPresentation(body || text) : null;
+	if (deed) {
+		return (
+			<div
+				className={[
+					'p-tl-point',
+					'p-summary-tl-deed',
+					isMatchedRow ? 'p-tl-point--matched' : '',
+					className || '',
+				]
+					.filter(Boolean)
+					.join(' ')}>
+				<div className='p-tl-point__head'>
+					<div className='p-tl-point__title'>
+						{isDeedOrFilingLine ?
+							<HighlightProfileText text={deed.title} />
+						:	deed.title}
+					</div>
+					<span className='p-tl-point__tag p-tl-point__tag--filing'>Land deed</span>
+					{deed.instrument ?
+						<span className='p-tl-point__pill p-tl-point__pill--summary-pin'>
+							<code>{deed.instrument}</code>
+						</span>
+					:	null}
+				</div>
+				{deed.summary ?
+					<p className='p-tl-point__summary'>
+						{isDeedOrFilingLine ?
+							<HighlightProfileText text={deed.summary} />
+						:	deed.summary}
+					</p>
+				:	null}
+				{citation ?
+					<div className='p-tl-entry__cite'>{citation}</div>
+				:	null}
+			</div>
+		);
+	}
 	return (
 		<div className={isMatchedRow ? `${className ? `${className} ` : ''}p-tl-entry--matched` : className}>
 			{body ?
@@ -5355,7 +5818,8 @@ type SummaryBlock =
 	| { kind: 'disclaimer'; text: string }
 	| { kind: 'citation'; text: string };
 
-const OVERVIEW_PRIORITY_SECTION_RE = /^(timeline|chronolog|milestones?|key dates|history|linked region|dual-node|see also|related)\b/i;
+const OVERVIEW_PRIORITY_SECTION_RE =
+	/^(timeline|chronolog|milestones?|key dates|history|land deeds?|linked region|dual-node|see also|related)\b/i;
 
 function isOverviewTimelineHeading(text: string | null | undefined): boolean {
 	return /^(timeline|chronolog|milestones?|key dates|history)\b/i.test(String(text || '').trim());
@@ -5416,6 +5880,7 @@ function consolidateOverviewTimelines(items: SummaryBlock[]): SummaryBlock[] {
 			for (const entry of b.entries) pushEntry(entry);
 		}
 	}
+	mergedEntries.sort((a, b) => summaryYearSortKey(b.date) - summaryYearSortKey(a.date));
 
 	const afterMerge: SummaryBlock[] = [];
 	for (let i = 0; i < items.length; i++) {
@@ -6849,10 +7314,14 @@ function ProfileSummaryText({
 			const prev = renderItems[renderItems.length - 1];
 			if (prev && prev.kind === 'timeline') {
 				prev.entries.push(...b.entries);
+				prev.entries.sort((a, b2) => summaryYearSortKey(b2.date) - summaryYearSortKey(a.date));
 				i += 1;
 				continue;
 			}
-			renderItems.push({ kind: 'timeline', entries: [...b.entries] });
+			renderItems.push({
+				kind: 'timeline',
+				entries: [...b.entries].sort((a, b2) => summaryYearSortKey(b2.date) - summaryYearSortKey(a.date)),
+			});
 			i += 1;
 			continue;
 		}
@@ -6895,7 +7364,10 @@ function ProfileSummaryText({
 					seen.add(dedupeKey);
 					appended.push(e);
 				}
-				withExtras.push({ kind: 'timeline', entries: [...block.entries, ...appended] });
+				const combined = [...block.entries, ...appended].sort(
+					(a, b2) => summaryYearSortKey(b2.date) - summaryYearSortKey(a.date),
+				);
+				withExtras.push({ kind: 'timeline', entries: combined });
 				merged = true;
 				continue;
 			}
@@ -6903,7 +7375,10 @@ function ProfileSummaryText({
 		}
 		if (!merged) {
 			withExtras.push({ kind: 'heading', text: 'Timeline', level: 2 });
-			withExtras.push({ kind: 'timeline', entries: [...extras] });
+			withExtras.push({
+				kind: 'timeline',
+				entries: [...extras].sort((a, b2) => summaryYearSortKey(b2.date) - summaryYearSortKey(a.date)),
+			});
 		}
 		promoted = promoteOverviewTimeline(withExtras);
 	}
@@ -6925,7 +7400,7 @@ function ProfileSummaryText({
 	const h2Count = sections.length;
 	const collapseCatalogs = h2Count >= 5;
 
-	const renderBlock = (block: SummaryBlock, idx: string, opts?: { geometricsSection?: boolean }): ReactNode => {
+	const renderBlock = (block: SummaryBlock, idx: string, opts?: { geometricsSection?: boolean; landDeedsSection?: boolean }): ReactNode => {
 		if (block.kind === 'heading') {
 			const isSub = (block.level ?? 2) >= 3;
 			const geoClass = geometricsHeadingClass(block.text);
@@ -6984,10 +7459,25 @@ function ProfileSummaryText({
 			const isGeometricsTable =
 				Boolean(opts?.geometricsSection) ||
 				/^(?:metric|theme|geology|magnetic|aquifer|minerals?|lidar|wmm)$/i.test(h0);
+			const headerBlob = block.headers.map((h) => String(h || '').replace(/\*\*|__|\*|`/g, '')).join(' ');
+			const isLandDeedBatchTable =
+				Boolean(opts?.landDeedsSection) ||
+				(/instrument/i.test(h0) && /grantor|grantee/i.test(headerBlob) && block.rows.length >= 2);
 			return (
-				<div key={`tbl-${idx}`} className='overview-summary-panel__table-wrap'>
+				<div
+					key={`tbl-${idx}`}
+					className={[
+						'overview-summary-panel__table-wrap',
+						isLandDeedBatchTable ? 'overview-summary-panel__table-wrap--land-deeds' : '',
+					]
+						.filter(Boolean)
+						.join(' ')}>
 					<table
-						className={['overview-summary-panel__table', isGeometricsTable ? 'overview-summary-panel__table--geometrics' : '']
+						className={[
+							'overview-summary-panel__table',
+							isGeometricsTable ? 'overview-summary-panel__table--geometrics' : '',
+							isLandDeedBatchTable ? 'overview-summary-panel__table--land-deeds' : '',
+						]
 							.filter(Boolean)
 							.join(' ')}>
 						{block.headers.some(Boolean) ?
@@ -7106,13 +7596,15 @@ function ProfileSummaryText({
 				{sections.map((section, sIdx) => {
 					const title = section.heading.text;
 					const geometricsSection = isGeophysicalSectionTitle(title);
+					const landDeedsSection = /^land\s*deeds?\b/i.test(String(title || '').trim());
 					const keepOpen =
 						!collapseCatalogs ||
 						OVERVIEW_PRIORITY_SECTION_RE.test(title) ||
 						geometricsSection ||
+						landDeedsSection ||
 						section.body.some((b) => b.kind === 'timeline');
 					const bodyNodes = section.body.map((block, bIdx) =>
-						renderBlock(block, `s${sIdx}-${bIdx}`, { geometricsSection }),
+						renderBlock(block, `s${sIdx}-${bIdx}`, { geometricsSection, landDeedsSection }),
 					);
 					if (keepOpen) {
 						return (
@@ -7121,10 +7613,11 @@ function ProfileSummaryText({
 								className={[
 									'overview-summary-panel__section',
 									geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
+									landDeedsSection ? 'overview-summary-panel__section--land-deeds' : '',
 								]
 									.filter(Boolean)
 									.join(' ')}>
-								{renderBlock(section.heading, `sh-${sIdx}`, { geometricsSection })}
+								{renderBlock(section.heading, `sh-${sIdx}`, { geometricsSection, landDeedsSection })}
 								{bodyNodes}
 							</div>
 						);
@@ -7135,6 +7628,7 @@ function ProfileSummaryText({
 							className={[
 								'overview-summary-panel__details',
 								geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
+								landDeedsSection ? 'overview-summary-panel__section--land-deeds' : '',
 							]
 								.filter(Boolean)
 								.join(' ')}>
@@ -8094,10 +8588,14 @@ export default function ProfilesClient({
 		try {
 			const params = new URLSearchParams();
 			params.set('detectGaps', '0');
-			// Cap payload — multi-hundred CRD employment rails were freezing tab switches.
-			params.set('limit', '400');
+			params.set('fillFromKnowledge', '0');
+			// Cap payload — multi-hundred CRD employment rails / deed-heavy cards were freezing tab switches.
+			// Deed-dominated cards (e.g. State of Oklahoma) still need room for recent filings + pins.
+			params.set('limit', '800');
 			if (opts?.includeLinkedEvents === false) params.set('includeLinkedEvents', '0');
 			if (opts?.includeLinkedEvents === true) params.set('includeLinkedEvents', '1');
+			// Default off for actor cards with huge Connected Profiles graphs (government hubs).
+			if (opts?.includeLinkedEvents == null) params.set('includeLinkedEvents', '0');
 			const res = await fetch(`/api/profiles/${encodeURIComponent(id)}/timeline?${params.toString()}`, {
 				cache: 'no-store',
 				signal: controller.signal,
@@ -10767,6 +11265,32 @@ export default function ProfilesClient({
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setSavingObs(false);
+		}
+	}
+
+	async function handlePinTimelineToSummary(entryId: string, currentlyPinned: boolean) {
+		if (!selectedId || !entryId) return;
+		setError(null);
+		try {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(selectedId)}/timeline/pin-to-summary`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					entryId,
+					action: currentlyPinned ? 'unpin' : 'pin',
+				}),
+			});
+			const data = await res.json();
+			if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
+			await loadTimeline(selectedId);
+			await loadDetail(selectedId);
+			setBanner(
+				currentlyPinned ?
+					'Removed from summary Timeline.'
+				:	'Added to summary Timeline.',
+			);
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : String(e));
 		}
 	}
 
@@ -16176,7 +16700,11 @@ export default function ProfilesClient({
 																	return (
 																		<div className='p-tl-stack'>
 																			{years.map((year) => {
-																				const yearEntries = byYear.get(year) || [];
+																				const yearEntries = [...(byYear.get(year) || [])].sort((a, b) => {
+																					const da = resolveSummaryTimelineDate(a.eventDate, sourceDate);
+																					const db = resolveSummaryTimelineDate(b.eventDate, sourceDate);
+																					return summaryYearSortKey(db) - summaryYearSortKey(da);
+																				});
 																				const dateGroups: Array<{
 																					key: string;
 																					label: string | null;
@@ -16433,6 +16961,16 @@ export default function ProfilesClient({
 																	const highlightEntry = isHighlightableTimelineEntry(entry, displayTitle, displaySummary);
 																	const isMatchedDeedOrFirm =
 																		highlightEntry && (entry.angle === 'land_records' || textMatchesActiveProfile(`${displayTitle} ${displaySummary}`, profileHighlightMatcher));
+																	const summaryPinned = Boolean(entry.metadata?.summaryPinned);
+																	const matchedPeerName =
+																		typeof entry.metadata?.matchedProfileName === 'string' ? String(entry.metadata.matchedProfileName) : null;
+																	const canPinToSummary =
+																		Boolean(entry.id) &&
+																		!entry.originProfileId &&
+																		(entry.angle === 'land_records' ||
+																			entry.entryKind === 'filing' ||
+																			entry.entryKind === 'observation' ||
+																			entry.entryKind === 'event');
 																	return (
 																		<div
 																			key={entry.id}
@@ -16441,6 +16979,7 @@ export default function ProfilesClient({
 																				focusMatch ? 'p-tl-point--focus'
 																				: current ? 'p-tl-point--current'
 																				: isEmpSpan ? 'p-tl-point--emp'
+																				: summaryPinned ? 'p-tl-point--summary-pinned'
 																				: isMatchedDeedOrFirm ? 'p-tl-point--matched'
 																				: undefined
 																			}>
@@ -16477,10 +17016,30 @@ export default function ProfilesClient({
 																				{display.isResearchDrive ?
 																					<span className='p-tl-point__tag p-tl-point__tag--rd'>Research Drive</span>
 																				:	null}
+																				{summaryPinned ?
+																					<span
+																						className='p-tl-point__pill p-tl-point__pill--summary-pin'
+																						title={matchedPeerName ? `Matched ${matchedPeerName}` : 'In overview Timeline'}>
+																						In summary{matchedPeerName ? ` · ${matchedPeerName}` : ''}
+																					</span>
+																				:	null}
 																				{focusMatch ?
 																					<span className='p-tl-point__pill p-tl-point__pill--focus'>Jumped here</span>
 																				: current ?
 																					<span className='p-tl-point__pill p-tl-point__pill--current'>This event</span>
+																				:	null}
+																				{canPinToSummary ?
+																					<button
+																						type='button'
+																						className='p-tl-point__pin-btn'
+																						title={
+																							summaryPinned ?
+																								'Remove this filing from the overview Summary Timeline'
+																							:	'Add this filing to the overview Summary Timeline'
+																						}
+																						onClick={() => void handlePinTimelineToSummary(entry.id, summaryPinned)}>
+																						{summaryPinned ? 'Unpin from summary' : 'Add to summary'}
+																					</button>
 																				:	null}
 																				{showInlineMeta && entry.geoLabel ?
 																					<span className='p-tl-span__meta'>📍 {entry.geoLabel}</span>

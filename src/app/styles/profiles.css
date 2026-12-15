@@ -1546,10 +1546,103 @@
 	background-color: rgba(0, 0, 0, 0.2);
 }
 
+.overview-summary-panel__table-wrap--land-deeds {
+	max-height: min(28rem, 55vh);
+	overflow: auto;
+	margin: 0.35rem 0 0.85rem;
+}
+
+.overview-summary-panel__section--land-deeds .overview-summary-panel__h3 {
+	margin-top: 1rem;
+}
+
 .overview-summary-panel__table {
 	width: 100%;
 	border-collapse: collapse;
 	text-align: left;
+}
+
+.overview-summary-panel__table--land-deeds {
+	font-size: 0.82rem;
+}
+
+.overview-summary-panel__table--land-deeds .overview-summary-panel__thead-row th {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background-color: rgba(15, 23, 42, 0.96);
+}
+
+.overview-summary-panel__table--land-deeds .overview-summary-panel__th:first-child,
+.overview-summary-panel__table--land-deeds td:first-child {
+	width: 9.5rem;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+.p-tl-entries--land-batches {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+}
+
+.p-tl-land-batch {
+	margin: 0.15rem 0 0.55rem;
+	padding: 0.45rem 0.55rem 0.55rem;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--app-border-subtle);
+	background: rgba(0, 0, 0, 0.18);
+}
+
+.p-tl-land-batch__head {
+	font-size: 0.86rem;
+	font-weight: 600;
+	color: rgba(255, 255, 255, 0.95);
+	margin-bottom: 0.2rem;
+}
+
+.p-tl-land-batch__meta {
+	font-size: 0.78rem;
+	color: rgba(255, 255, 255, 0.72);
+	margin-bottom: 0.4rem;
+}
+
+.p-tl-land-batch__table-wrap {
+	max-height: min(22rem, 45vh);
+	overflow: auto;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--app-border-subtle);
+}
+
+.p-tl-land-batch__table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.8rem;
+	text-align: left;
+}
+
+.p-tl-land-batch__table th {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: rgba(15, 23, 42, 0.96);
+	padding: 0.3rem 0.5rem;
+	text-transform: uppercase;
+	font-size: 0.68rem;
+	letter-spacing: 0.03em;
+	border-bottom: 1px solid var(--app-border-subtle);
+}
+
+.p-tl-land-batch__table td {
+	padding: 0.28rem 0.5rem;
+	vertical-align: top;
+	border-top: 1px solid var(--app-border-subtle);
+}
+
+.p-tl-land-batch__table td:first-child {
+	width: 9.5rem;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
 }
 
 .overview-summary-panel__thead-row {
@@ -5231,6 +5324,46 @@
 }
 .p-tl-point__pill--current {
 	background-color: var(--app-accent);
+}
+
+.p-tl-point__pill--summary-pin {
+	background-color: rgba(56, 189, 248, 0.22);
+	border: 1px solid rgba(56, 189, 248, 0.45);
+	color: rgba(186, 230, 253, 0.95);
+}
+
+.p-tl-point--summary-pinned {
+	border-left: 2px solid rgba(56, 189, 248, 0.55);
+	padding-left: 0.45rem;
+}
+
+.p-tl-point__pin-btn {
+	appearance: none;
+	border: 1px solid rgba(255, 255, 255, 0.22);
+	background: rgba(255, 255, 255, 0.06);
+	color: rgba(255, 255, 255, 0.88);
+	border-radius: var(--radius-full);
+	padding: 0.1rem 0.45rem;
+	font-size: var(--text-3xs);
+	cursor: pointer;
+	line-height: 1.3;
+}
+
+.p-tl-point__pin-btn:hover {
+	background: rgba(56, 189, 248, 0.18);
+	border-color: rgba(56, 189, 248, 0.5);
+}
+
+.p-summary-tl-deed {
+	margin: 0.15rem 0 0.35rem;
+	padding: 0.35rem 0.45rem 0.45rem;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--app-border-subtle);
+	background: rgba(0, 0, 0, 0.16);
+}
+
+.p-summary-rail__entries--multi .p-summary-tl-deed {
+	margin-top: 0.35rem;
 }
 
 .p-tl-point__summary {

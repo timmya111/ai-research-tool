@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+	clearAllOllamaActivities as clearAllOllamaActivitiesStore,
 	finishOllamaActivity as finishOllamaActivityStore,
 	listOllamaInAppTasks,
 	startOllamaActivity as startOllamaActivityStore,
@@ -45,6 +46,154 @@ export function updateOllamaActivity(
 export function finishOllamaActivity(id: string): void {
 	finishOllamaActivityStore(id);
 	invalidateActivitySnapshotCache();
+}
+
+export function clearAllOllamaActivities(): number {
+	const n = clearAllOllamaActivitiesStore();
+	invalidateActivitySnapshotCache();
+	return n;
+}
+
+function signalPid(pid: number, signal: NodeJS.Signals): boolean {
+	if (!Number.isInteger(pid) || pid <= 1) return false;
+	// Never signal our own process tree root by accident.
+	if (pid === process.pid || pid === process.ppid) return false;
+	try {
+		process.kill(pid, signal);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function markMonitorStopped(fileName: string): void {
+	const fullPath = path.join(os.tmpdir(), 'ai-research-ollama-monitors', fileName);
+	try {
+		if (!fs.existsSync(fullPath)) return;
+		const raw = JSON.parse(fs.readFileSync(fullPath, 'utf8')) as Record<string, unknown>;
+		fs.writeFileSync(
+			fullPath,
+			JSON.stringify(
+				{
+					...raw,
+					state: 'stopped',
+					currentStep: 'Stopped by user',
+					currentItem: null,
+					updatedAt: new Date().toISOString(),
+				},
+				null,
+				2,
+			),
+		);
+	} catch {
+		/* ignore */
+	}
+}
+
+function requestResearchFillAllStopFile(): void {
+	try {
+		const lrbt =
+			process.env.LRBT || path.join(os.homedir(), '.grok/long-running-background-tasks');
+		fs.mkdirSync(lrbt, { recursive: true });
+		fs.writeFileSync(path.join(lrbt, 'research_fill_all.STOP'), new Date().toISOString());
+		const statePath = path.join(lrbt, 'research_fill_all.state.json');
+		let st: Record<string, unknown> = {};
+		try {
+			if (fs.existsSync(statePath)) {
+				st = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+			}
+		} catch {
+			st = {};
+		}
+		fs.writeFileSync(
+			statePath,
+			JSON.stringify(
+				{
+					...st,
+					state: 'stopped',
+					stopRequested: true,
+					finishedAt: new Date().toISOString(),
+					updatedAt: new Date().toISOString(),
+				},
+				null,
+				2,
+			),
+		);
+	} catch {
+		/* ignore */
+	}
+}
+
+/**
+ * Status-strip Stop: clear in-app tasks, write fill-all STOP, and SIGTERM/SIGKILL
+ * alive worker PIDs from `/tmp/ai-research-ollama-monitors`.
+ */
+export function stopAllOllamaWork(): {
+	ok: true;
+	clearedTasks: number;
+	signaledPids: number[];
+	killedPids: number[];
+} {
+	requestResearchFillAllStopFile();
+	const clearedTasks = clearAllOllamaActivities();
+	const workers = listBackgroundWorkers();
+	const signaledPids: number[] = [];
+	const killedPids: number[] = [];
+	const self = new Set([process.pid, process.ppid].filter((n) => Number.isInteger(n) && n > 0));
+
+	for (const w of workers) {
+		const pid = typeof w.pid === 'number' ? w.pid : Number(w.pid);
+		if (!w.alive || !Number.isInteger(pid) || pid <= 1 || self.has(pid)) continue;
+		if (signalPid(pid, 'SIGTERM')) signaledPids.push(pid);
+		const fileName =
+			KNOWN_MONITORS.find((k) => k.id === w.id)?.fileName ||
+			(w.id.endsWith('-ollama') || w.id.endsWith('_ollama') ? `${w.id}.json` : `${w.id}-ollama.json`);
+		markMonitorStopped(fileName);
+	}
+
+	if (signaledPids.length > 0) {
+		try {
+			execFileSync('sleep', ['0.8'], { stdio: 'ignore' });
+		} catch {
+			/* ignore */
+		}
+		for (const pid of signaledPids) {
+			if (!isPidAlive(pid)) continue;
+			if (signalPid(pid, 'SIGKILL')) killedPids.push(pid);
+		}
+	}
+
+	// Also try LRBT fill-all pidfile if the monitor was already cleared.
+	try {
+		const lrbt =
+			process.env.LRBT || path.join(os.homedir(), '.grok/long-running-background-tasks');
+		const pidfile = path.join(lrbt, 'research_fill_all.pid');
+		if (fs.existsSync(pidfile)) {
+			const pid = Number(fs.readFileSync(pidfile, 'utf8').trim());
+			if (isPidAlive(pid) && !self.has(pid)) {
+				if (!signaledPids.includes(pid) && signalPid(pid, 'SIGTERM')) signaledPids.push(pid);
+				try {
+					execFileSync('sleep', ['0.5'], { stdio: 'ignore' });
+				} catch {
+					/* ignore */
+				}
+				if (isPidAlive(pid) && signalPid(pid, 'SIGKILL') && !killedPids.includes(pid)) {
+					killedPids.push(pid);
+				}
+			}
+			try {
+				fs.unlinkSync(pidfile);
+			} catch {
+				/* ignore */
+			}
+		}
+	} catch {
+		/* ignore */
+	}
+
+	markMonitorStopped('research-fill-all-ollama.json');
+	invalidateActivitySnapshotCache();
+	return { ok: true, clearedTasks, signaledPids, killedPids };
 }
 
 const execFileAsync = promisify(execFile);
