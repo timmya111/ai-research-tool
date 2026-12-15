@@ -125,8 +125,15 @@ function seedThinOwnerSummary(
 	const summary = String(p.summary || '').trim();
 	if (summary.length >= 40) return false;
 	const pos = String(position || 'Direct Owner / Executive Officer').replace(/\s+/g, ' ').trim();
-	const crdBit = ownerCrd ? `; Individual CRD# ${ownerCrd}` : '';
-	const next = `**${pos}** at ${firmName} (FINRA Direct Owner / Executive Officer${crdBit}).`;
+	// Firm peers: never seed "**OWNER** at X" as the Overview lead — that becomes the whole
+	// firm card when dated_expressive upgrades keep the stub. Use affiliate prose instead.
+	let next: string;
+	if (p.profileType === 'firm') {
+		next = `${p.name} is listed on FINRA Form BD Schedule A of ${firmName} as ${pos}.`;
+	} else {
+		const crdBit = ownerCrd ? `; Individual CRD# ${ownerCrd}` : '';
+		next = `${p.name} — ${pos} at ${firmName} (FINRA Direct Owner / Executive Officer${crdBit}).`;
+	}
 	updateProfileFields(ownerProfileId, { summary: next });
 	return true;
 }

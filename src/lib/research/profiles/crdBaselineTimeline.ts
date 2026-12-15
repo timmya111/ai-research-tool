@@ -10,6 +10,12 @@ import {
 	mergeOverviewTimelineMilestones,
 	syncSummaryTimelineToEntries,
 } from '@/lib/research/profiles/syncSummaryTimeline';
+import {
+	isScheduleARoleLead,
+	sanitizeLeadText,
+	sanitizeMilestoneClaim,
+	stripNestedOverviewMarkup,
+} from '@/lib/research/profiles/claimSanitize';
 
 const MAX_BULLETS = 18;
 const MAX_LAND_BULLETS = 6;
@@ -42,7 +48,8 @@ function extractLead(summary: string): string {
 	const src = String(summary || '').trim();
 	if (!src) return '';
 	const cut = src.search(/^##\s+/m);
-	const head = (cut > 0 ? src.slice(0, cut) : src).trim();
+	const head = stripNestedOverviewMarkup(cut > 0 ? src.slice(0, cut) : src);
+	if (isScheduleARoleLead(head)) return '';
 	const parts = head.split(/(?<=[.!?])\s+/).filter((p) => p.length > 20);
 	let lead = parts.slice(0, 3).join(' ');
 	if (lead.length > 700) lead = `${lead.slice(0, 697)}…`;
@@ -278,7 +285,7 @@ function buildPersonLead(
 
 function buildFirmLead(name: string, crd: string, meta: Record<string, unknown>, summary: string): string {
 	const existing = extractLead(summary);
-	if (existing.length >= 40) return existing;
+	if (existing.length >= 40) return sanitizeLeadText(existing, name);
 	const bc = meta.finraBcScope ? String(meta.finraBcScope) : null;
 	const approved = meta.finraApprovedDate ? String(meta.finraApprovedDate).slice(0, 10) : null;
 	const parts = [
@@ -531,8 +538,13 @@ export function ensureCrdBaselineTimeline(
 				: extractLead(summary) || buildPersonLead(profile.name, crd, meta, employment)
 			: buildFirmLead(profile.name, crd, meta, summary);
 
-	const bullets = milestones.map((m) => `- **${m.date}** — ${m.text}`);
-	const nextSummary = replaceOrAppendTimeline(summary, lead, bullets, {
+	const bullets = milestones
+		.map((m) => {
+			const text = sanitizeMilestoneClaim(m.text, 400);
+			return text ? `- **${m.date}** — ${text}` : null;
+		})
+		.filter((line): line is string => Boolean(line));
+	const nextSummary = replaceOrAppendTimeline(summary, sanitizeLeadText(lead, profile.name), bullets, {
 		includeLandSources: landUsed > 0,
 	});
 

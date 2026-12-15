@@ -815,8 +815,17 @@ function applyValidatedWikipediaEnrichment(
 			? normalizeIsoDate(article.infobox.dissolved.text).date
 			: null;
 
-	const nextStartDate = detail.profile.startDate || article.birthDate || foundedDate || null;
-	const nextEndDate = detail.profile.endDate || article.deathDate || defunctDate || null;
+	// birthDate/deathDate are person-schema fields; firms/gov use founded/defunct only.
+	const nextStartDate =
+		detail.profile.startDate ||
+		(profileType === 'person' ? article.birthDate : null) ||
+		foundedDate ||
+		null;
+	const nextEndDate =
+		detail.profile.endDate ||
+		(profileType === 'person' ? article.deathDate : null) ||
+		defunctDate ||
+		null;
 	const existingTrim = detail.profile.summary.trim();
 	const LEGAL_PRESERVE_RE =
 		/\b(?:law|laws|statute|statutes|treaty|treaties|compact|doctrine|ordinance|case\s+no\.|lawsuit|litigation|settlement\s+agreement)\b|\b(?:act\s+of\s+\d{4}|[A-Z][A-Za-z0-9&'’ -]{1,60}\s+Act(?:\s*\([^)]+\))?)\b|\b[A-Z][A-Za-z0-9.&'’ -]{1,60}\s+(?:v\.|vs\.?|versus)\s+[A-Z][A-Za-z0-9.&'’ -]{1,60}\b/i;
@@ -1346,8 +1355,9 @@ function applyValidatedWikipediaEnrichment(
 			if (counts.links > 0) fieldsUpdated.push('links');
 		}
 
-		// Timeline entries (birth/founding, death/defunct, career milestones)
-		if (article.birthDate) {
+		// Timeline entries (birth/founding, death/defunct, career milestones).
+		// Gate Born:/Died: to person profiles — org articles sometimes mis-parse founded years as bday.
+		if (profileType === 'person' && article.birthDate) {
 			upsertTimelineEntry(
 				{
 					profileId,
@@ -1369,7 +1379,7 @@ function applyValidatedWikipediaEnrichment(
 				{
 					profileId,
 					eventDate: foundedDate,
-					title: `Founded: ${article.title}`,
+					title: `Founded / established (${article.title})`,
 					summary: article.infobox.founded?.text || article.leadSummary.slice(0, 240),
 					angle: 'corporate',
 					entryKind: 'milestone',
@@ -1380,9 +1390,26 @@ function applyValidatedWikipediaEnrichment(
 				tx,
 			);
 			counts.timelineEntries += 1;
+		} else if (profileType !== 'person' && article.birthDate) {
+			// Mis-tagged org "birth" → founding milestone (never "Born:").
+			upsertTimelineEntry(
+				{
+					profileId,
+					eventDate: article.birthDate,
+					title: `Founded / established (${article.title})`,
+					summary: article.infobox.born?.text || article.leadSummary.slice(0, 240),
+					angle: 'corporate',
+					entryKind: 'milestone',
+					sourceCorpus: 'wikipedia-local',
+					sourceRecordId: srId,
+					dedupeHint: 'wiki:founded-from-birthdate',
+				},
+				tx,
+			);
+			counts.timelineEntries += 1;
 		}
 
-		if (article.deathDate) {
+		if (profileType === 'person' && article.deathDate) {
 			upsertTimelineEntry(
 				{
 					profileId,
@@ -1394,6 +1421,25 @@ function applyValidatedWikipediaEnrichment(
 					sourceCorpus: 'wikipedia-local',
 					sourceRecordId: srId,
 					dedupeHint: 'wiki:died',
+				},
+				tx,
+			);
+			counts.timelineEntries += 1;
+		} else if (profileType !== 'person' && defunctDate) {
+			upsertTimelineEntry(
+				{
+					profileId,
+					eventDate: defunctDate,
+					title: `Dissolved / merged / ended (${article.title})`,
+					summary:
+						article.infobox.defunct?.text ||
+						article.infobox.dissolved?.text ||
+						'',
+					angle: 'corporate',
+					entryKind: 'milestone',
+					sourceCorpus: 'wikipedia-local',
+					sourceRecordId: srId,
+					dedupeHint: 'wiki:defunct',
 				},
 				tx,
 			);

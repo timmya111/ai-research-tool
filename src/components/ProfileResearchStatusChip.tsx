@@ -35,9 +35,14 @@ function taskMatchesSlug(task: OllamaActivityTask, slug: string): boolean {
 	return target === slug || target.endsWith(`:${slug.split(':').pop()}`);
 }
 
+function holdKey(status: string, error: string | null | undefined, startedAt: string | null | undefined): string {
+	return `${status}|${String(error || '').slice(0, 80)}|${startedAt || ''}`;
+}
+
 /**
  * Dossier-header status for the open profile's research / link-creation job.
  * The global OllamaStatusBar continues to show host-wide activity.
+ * Completed / failed holds are dismissible with × and stay closed until a new run.
  */
 export default function ProfileResearchStatusChip({
 	profileSlug,
@@ -50,10 +55,21 @@ export default function ProfileResearchStatusChip({
 }) {
 	const [task, setTask] = useState<OllamaActivityTask | null>(null);
 	const [nowTick, setNowTick] = useState(() => Date.now());
-	const [holdFinished, setHoldFinished] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+	const [holdFinished, setHoldFinished] = useState<{
+		tone: 'ok' | 'err';
+		text: string;
+		key: string;
+	} | null>(null);
+	const [dismissedKey, setDismissedKey] = useState<string | null>(null);
 
 	const autoStatus = String(autoResearch?.status || '').toLowerCase();
 	const autoActive = autoStatus === 'running' || autoStatus === 'queued';
+
+	useEffect(() => {
+		// New profile → clear dismiss so a fresh failure can show.
+		setDismissedKey(null);
+		setHoldFinished(null);
+	}, [profileSlug]);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -110,15 +126,24 @@ export default function ProfileResearchStatusChip({
 	// Brief hold after pipeline finishes so the header doesn't vanish mid-glance.
 	useEffect(() => {
 		if (autoStatus === 'completed') {
-			setHoldFinished({ tone: 'ok', text: 'Research complete · links & timeline updated' });
+			const key = holdKey('completed', null, autoResearch?.startedAt);
+			if (dismissedKey === key) return undefined;
+			setHoldFinished({
+				tone: 'ok',
+				text: 'Research complete · links & timeline updated',
+				key,
+			});
 			const t = window.setTimeout(() => setHoldFinished(null), 10_000);
 			return () => window.clearTimeout(t);
 		}
 		if (autoStatus === 'failed') {
 			const err = String(autoResearch?.error || '').trim();
+			const key = holdKey('failed', err, autoResearch?.startedAt);
+			if (dismissedKey === key) return undefined;
 			setHoldFinished({
 				tone: 'err',
 				text: err ? `Research failed · ${err.slice(0, 120)}` : 'Research failed',
+				key,
 			});
 			const t = window.setTimeout(() => setHoldFinished(null), 12_000);
 			return () => window.clearTimeout(t);
@@ -126,9 +151,13 @@ export default function ProfileResearchStatusChip({
 		// Keep the completed/failed hold visible even if the client enriching flag
 		// has not cleared yet (legal-docs stage still draining the enrich POST).
 		if (autoStatus === 'completed' || autoStatus === 'failed') return undefined;
-		if (autoActive || enriching || task) setHoldFinished(null);
+		if (autoActive || enriching || task) {
+			setHoldFinished(null);
+			// New run clears prior dismiss so the next outcome can show.
+			if (autoActive) setDismissedKey(null);
+		}
 		return undefined;
-	}, [autoStatus, autoResearch?.error, autoActive, enriching, task]);
+	}, [autoStatus, autoResearch?.error, autoResearch?.startedAt, autoActive, enriching, task, dismissedKey]);
 
 	const liveText = useMemo(() => {
 		void nowTick;
@@ -169,13 +198,16 @@ export default function ProfileResearchStatusChip({
 		return null;
 	}, [task, enriching, autoActive, autoResearch, autoStatus, nowTick]);
 
-	const showText = liveText || holdFinished?.text;
+	const showHold = holdFinished && dismissedKey !== holdFinished.key ? holdFinished : null;
+	const showText = liveText || showHold?.text;
 	if (!showText) return null;
 
 	const tone =
-		holdFinished?.tone === 'err' ? 'rose'
-		: holdFinished?.tone === 'ok' && !liveText ? 'emerald'
+		showHold?.tone === 'err' && !liveText ? 'rose'
+		: showHold?.tone === 'ok' && !liveText ? 'emerald'
 		: 'sky';
+
+	const dismissible = Boolean(showHold && !liveText);
 
 	return (
 		<div
@@ -188,6 +220,40 @@ export default function ProfileResearchStatusChip({
 			:	<span className='p-detail-head__research-status-dot' aria-hidden='true' />}
 			<span className='p-detail-head__research-status-label'>This profile</span>
 			<span className='p-detail-head__research-status-msg'>{showText}</span>
+			{dismissible ?
+				<button
+					type='button'
+					className='p-detail-head__research-status-close'
+					aria-label='Dismiss research status'
+					title='Dismiss'
+					onClick={() => {
+						const key = holdFinished?.key || null;
+						if (key) setDismissedKey(key);
+						setHoldFinished(null);
+						// Persist dismiss for failed holds so reload does not resurrect the banner.
+						if (holdFinished?.tone === 'err' && profileSlug) {
+							void fetch(`/api/profiles/${encodeURIComponent(profileSlug)}`, {
+								method: 'PATCH',
+								headers: { 'Content-Type': 'application/json' },
+								body: JSON.stringify({
+									userTouch: true,
+									metadata: {
+										autoResearch: {
+											status: 'dismissed',
+											error: null,
+											dismissedAt: new Date().toISOString(),
+											dismissedReason: 'user-dismiss-chip',
+										},
+									},
+								}),
+							}).catch(() => {
+								/* best-effort */
+							});
+						}
+					}}>
+					×
+				</button>
+			:	null}
 		</div>
 	);
 }

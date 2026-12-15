@@ -5,6 +5,13 @@
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { getProfileDetail, updateProfileFields } from '@/lib/research/profiles/store';
 import { syncSummaryTimelineToEntries } from '@/lib/research/profiles/syncSummaryTimeline';
+import {
+	isJunkMilestoneClaim,
+	isScheduleARoleLead,
+	sanitizeLeadText,
+	sanitizeMilestoneClaim,
+	stripNestedOverviewMarkup,
+} from '@/lib/research/profiles/claimSanitize';
 
 const MAX_BULLETS = 14;
 
@@ -26,6 +33,8 @@ function isJunk(text: string): boolean {
 	if (t.length < 12) return true;
 	if (/Affidavit|OKCR filing|Instrument:\s*I-\d|Screenshot/i.test(t)) return true;
 	if (/^Born:/i.test(t)) return true;
+	if (isJunkMilestoneClaim(t)) return true;
+	if (/#{1,3}\s+(?:Timeline|Sources)\b|Current Profile Summary\s*:/i.test(t)) return true;
 	return false;
 }
 
@@ -51,11 +60,12 @@ function extractLead(summary: string, name: string): string {
 	const src = String(summary || '').trim();
 	if (!src) return `${name}.`;
 	const cut = src.search(/^#{1,3}\s+/m);
-	const head = (cut > 0 ? src.slice(0, cut) : src).trim();
+	const head = stripNestedOverviewMarkup(cut > 0 ? src.slice(0, cut) : src);
+	if (isScheduleARoleLead(head)) return `${name}.`;
 	const parts = head.split(/(?<=[.!?])\s+/).filter((p) => p.length > 20);
 	let lead = parts.slice(0, 3).join(' ');
 	if (lead.length > 700) lead = `${lead.slice(0, 697)}…`;
-	return lead || head.slice(0, 400) || `${name}.`;
+	return sanitizeLeadText(lead || head.slice(0, 400) || `${name}.`, name);
 }
 
 /** Timeline-tab-grade land bullet: title + Grantor/Grantee + Legal when present. */
@@ -120,13 +130,16 @@ function loadMilestones(profileId: string, name: string, summary: string, startD
 		if (land) {
 			text = formatLandMilestoneText(title, String(r.summary || ''), String(r.geo_label || ''));
 		} else {
-			const body = String(r.summary || '').trim();
-			if (body && body.length > 20 && !title.toLowerCase().includes(body.slice(0, 24).toLowerCase())) {
-				text = title ? `${title}: ${body}` : body;
+			const body = sanitizeMilestoneClaim(String(r.summary || ''), 240);
+			const cleanTitle = sanitizeMilestoneClaim(title, 160);
+			if (body && body.length > 20 && cleanTitle && !cleanTitle.toLowerCase().includes(body.slice(0, 24).toLowerCase())) {
+				text = `${cleanTitle}: ${body}`;
+			} else {
+				text = body || cleanTitle || title;
 			}
-			text = text.slice(0, 240);
+			text = sanitizeMilestoneClaim(text, 240);
 		}
-		if (isJunk(text)) continue;
+		if (!text || isJunk(text)) continue;
 		out.push({ date, text, land });
 	}
 

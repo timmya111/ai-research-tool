@@ -1,0 +1,117 @@
+/**
+ * Guards for county land-deed coparty edges:
+ * - Keep deed `business_tie`s out of Employment History
+ * - Block Oklahoma County–style multi-instrument fan-out in syncExistingLandDeedLinks
+ * - Collapse truncated OCR bank party tokens (e.g. STANLEY PRIVATE BANK NA)
+ */
+
+/** Soft cap: a single deed document should not pairwise-link dozens of unrelated parties. */
+export const MAX_DEED_COPARTY_CLIQUE = 12;
+
+export function isLandDeedBusinessTie(input: {
+	relationType: string;
+	roleLabel?: string | null;
+	sourceCorpus?: string | null;
+	angle?: string | null;
+}): boolean {
+	if (input.relationType !== 'business_tie') return false;
+	if (/^Land deed\b/i.test(String(input.roleLabel || ''))) return true;
+	if (String(input.angle || '') === 'land_records') return true;
+	const corpus = String(input.sourceCorpus || '');
+	return (
+		corpus === 'fill-all-deed-coparty' ||
+		corpus === 'land-deed-associate' ||
+		corpus.startsWith('land-deed')
+	);
+}
+
+/**
+ * Extract a stable instrument id from a deed title/summary.
+ * Returns null for generic buckets like "Oklahoma County: Instrument" with no number —
+ * those must not cross-link profiles (MSPBNA OK County fan-out root cause).
+ */
+export function extractDeedInstrumentId(
+	title: string,
+	summary?: string | null,
+): string | null {
+	const blob = `${String(title || '')}\n${String(summary || '')}`;
+	const okcr = blob.match(/\bI-\d{4}-\d{5,}\b/i);
+	if (okcr) return okcr[0]!.toUpperCase();
+	// TX Tyler / PublicSearch style instrument numbers (8–14 digits, often YYYY…)
+	const labeled = blob.match(
+		/\b(?:Instrument|Doc(?:ument)?(?:\s*(?:No\.?|#))?|Inst(?:\.|rument)?(?:\s*#)?|File\s*#?)\s*[:#]?\s*([A-Z0-9-]{6,})\b/i,
+	);
+	if (labeled) {
+		const v = labeled[1]!.replace(/[^\dA-Za-z-]/g, '');
+		if (/\d{6,}/.test(v)) return v.toUpperCase();
+	}
+	const longDigit = blob.match(/\b(20\d{2}\d{6,14})\b/);
+	if (longDigit) return longDigit[1]!;
+	const midDigit = blob.match(/\b(\d{8,14})\b/);
+	if (midDigit) return midDigit[1]!;
+	return null;
+}
+
+/** True when the title/summary lacks a usable instrument id (unsafe for multi-profile grouping). */
+export function isWeakDeedDocKey(title: string, summary?: string | null): boolean {
+	return !extractDeedInstrumentId(title, summary);
+}
+
+/**
+ * Evidence for a land-deed edge must name the bank/person being linked when the
+ * evidence is a county instrument dump. Used to refuse Oklahoma Tax Commission–
+ * style boilerplate edges that never mention the profile.
+ */
+export function evidenceNamesDeedParty(
+	evidence: string,
+	partyNeedles: string[],
+): boolean {
+	const upper = String(evidence || '').toUpperCase();
+	if (!upper.trim()) return false;
+	for (const raw of partyNeedles) {
+		const n = String(raw || '')
+			.trim()
+			.toUpperCase()
+			.replace(/\s+/g, ' ');
+		if (n.length < 4) continue;
+		if (upper.includes(n)) return true;
+		// Allow NA / N.A. / National Association variants for bank names
+		const compact = n
+			.replace(/\bN\.?\s*A\.?\b/g, 'NA')
+			.replace(/\bNATIONAL ASSOCIATION\b/g, 'NA')
+			.replace(/[.,]/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (compact.length >= 4 && upper.replace(/\bN\.?\s*A\.?\b/g, 'NA').includes(compact)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Drop truncated OCR bank tokens when the full bank name is already on the same
+ * instrument (e.g. "STANLEY PRIVATE BANK NA" beside "MORGAN STANLEY PRIVATE BANK NA").
+ */
+export function collapseTruncatedDeedPartyNames<T extends { name: string }>(
+	parties: T[],
+): T[] {
+	if (parties.length < 2) return parties;
+	const norms = parties.map((p) =>
+		String(p.name || '')
+			.toUpperCase()
+			.replace(/[.,]/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim(),
+	);
+	const hasFullMorganPrivate = norms.some((n) =>
+		/\bMORGAN\s+STANLEY\s+PRIVATE\s+BANK\b/.test(n),
+	);
+	if (!hasFullMorganPrivate) return parties;
+	return parties.filter((p, i) => {
+		const n = norms[i]!;
+		// Truncation that dropped leading "MORGAN "
+		if (/^STANLEY\s+PRIVATE\s+BANK(\s+NA|\s+N\.?\s*A\.?)?$/.test(n)) return false;
+		return true;
+	});
+}

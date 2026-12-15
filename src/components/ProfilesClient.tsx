@@ -12343,6 +12343,25 @@ export default function ProfilesClient({
 		}
 	}, [detail, profileTab]);
 
+	// Brand → charter roll-up CTA uses a hard navigation + sessionStorage tab hint.
+	useEffect(() => {
+		if (typeof window === 'undefined' || !detail) return;
+		let hint: string | null = null;
+		try {
+			hint = sessionStorage.getItem('art.profileTab');
+			if (hint) sessionStorage.removeItem('art.profileTab');
+		} catch {
+			hint = null;
+		}
+		if (hint === 'timeline' && detail.counts.timelineEntries > 0) {
+			setProfileTab('timeline');
+		} else if (hint === 'overview') {
+			setProfileTab('overview');
+		} else if (hint === 'alignments' && detail.counts.alignments > 0) {
+			setProfileTab('alignments');
+		}
+	}, [detail?.profile?.id]);
+
 	const jumpToProfile = useCallback(
 		(
 			id: string,
@@ -12352,6 +12371,8 @@ export default function ProfilesClient({
 				label?: string | null;
 			},
 		) => {
+			const dest = String(id || '').trim();
+			if (!dest) return;
 			setPendingCategorySync(true);
 			setQuery('');
 			setQueryDraft('');
@@ -12359,18 +12380,22 @@ export default function ProfilesClient({
 			setCountryQuery('');
 			setCountryMenuOpen(false);
 			setOffset(0);
-			setSelectedId(id);
+			setSelectedId(dest);
 			setLastEnrichReport(null);
 			setMainView('profile');
 			setProfileTab(opts?.tab || 'overview');
 			setTimelineFocusTitle(opts?.focusTimelineTitle?.trim() || null);
+			// Push the destination URL immediately so Back/Forward and hard refresh match the jump
+			// (loadDetail also syncs after fetch; skip duplicate push when that lands).
+			skipNextPushRef.current = true;
+			syncUrl({ profile: dest, view: 'profile' }, 'push');
 			const destLabel = String(opts?.label || '').trim();
 			const fromTitle = String(opts?.focusTimelineTitle || '').trim();
 			if (destLabel || fromTitle) {
-				setBanner(fromTitle ? `Opened ${destLabel || id} · jumped from “${fromTitle}”.` : `Opened ${destLabel || id}.`);
+				setBanner(fromTitle ? `Opened ${destLabel || dest} · jumped from “${fromTitle}”.` : `Opened ${destLabel || dest}.`);
 			}
 		},
-		[],
+		[syncUrl],
 	);
 
 	useEffect(() => {
@@ -14646,6 +14671,68 @@ export default function ProfilesClient({
 												</div>
 											</div>
 										:	null}
+
+										{(() => {
+											// Brand / DBA cards: roll-up CTA to the legal charter's deeds & filings.
+											const meId = detail.profile.id;
+											const dbaCharter = (detail.links || []).find(
+												(l) =>
+													l.fromProfileId === meId &&
+													l.relationType === 'affiliated_with' &&
+													String(l.roleLabel || '').toUpperCase() === 'DBA_OF' &&
+													l.toProfileId,
+											);
+											if (!dbaCharter) return null;
+											const charterSlug = String(dbaCharter.toSlug || dbaCharter.toProfileId || '').trim();
+											const charterName = dbaCharter.toName || 'legal charter';
+											if (!charterSlug) return null;
+											const openCharter = (tab: 'overview' | 'timeline') => {
+												// Prefer a hard path navigation for this CTA — soft jumps can race with the
+												// still-mounted brand detail while the heavy N.A. ownership payload loads.
+												if (typeof window !== 'undefined') {
+													const href = profileSlugToHref(charterSlug);
+													try {
+														sessionStorage.setItem(
+															'art.profileTab',
+															tab === 'timeline' ? 'timeline' : 'overview',
+														);
+													} catch {
+														/* ignore */
+													}
+													window.location.assign(href);
+													return;
+												}
+												jumpToProfile(charterSlug, { tab, label: charterName });
+											};
+											// Header strip = navigation only. Do not restated legal-status copy here when
+											// Ownership / Group already labels the leaf "DBA / trade name" (distinct from
+											// wholly-owned subsidiaries). Add a secondary Ownership note only if the tree
+											// ever renders the brand identically to a subsidiary.
+											return (
+												<div className='p-dba-rollup' role='status'>
+													<div className='p-dba-rollup__body'>
+														<span className='p-dba-rollup__badge'>Part of</span>
+														<p className='p-dba-rollup__msg'>
+															Part of <strong>{charterName}</strong> — View legal entity
+														</p>
+													</div>
+													<div className='p-dba-rollup__actions'>
+														<button
+															type='button'
+															className='p-dba-rollup__btn'
+															onClick={() => openCharter('overview')}>
+															View legal entity
+														</button>
+														<button
+															type='button'
+															className='p-dba-rollup__btn p-dba-rollup__btn--ghost'
+															onClick={() => openCharter('timeline')}>
+															Charter Timeline
+														</button>
+													</div>
+												</div>
+											);
+										})()}
 
 										{/* Tabs — omit zero-count Timeline / Alignments */}
 										<div className='p-tabs'>

@@ -85,6 +85,10 @@ function isSafeParty(norm: string): boolean {
 	if (GENERIC.has(norm)) return false;
 	if (/\b\d+\s*more\b/i.test(norm)) return false;
 	if (/^\d+$/.test(norm)) return false;
+	// Fragment tokens from bad LAST,FIRST / title splits ("of university", "ozarks the", "systems inc")
+	if (/^(of|the|and|for|inc|llc|lp|corp|co|systems|registration|electronic|mortgage)\b/i.test(norm)) {
+		if (norm.split(' ').length <= 2) return false;
+	}
 	const toks = norm.split(' ').filter(Boolean);
 	if (toks.length === 1 && toks[0]!.length < 5) return false;
 	return true;
@@ -94,6 +98,72 @@ function isFirmish(name: string): boolean {
 	return /\b(llc|l\.l\.c|inc|corp|company|bank|trust|association|partners|lp|ltd|holdings|realty|title|mortgage|credit union|national association)\b/i.test(
 		name,
 	);
+}
+
+/**
+ * Known institutional legal names that contain commas — protect before LAST,FIRST splitting.
+ * Example: "MORTGAGE ELECTRONIC REGISTRATION SYSTEMS, INC." must not become
+ * "MORTGAGE, ELECTRONIC REGISTRATION" + "SYSTEMS, INC".
+ */
+const PROTECTED_FIRM_NAMES: Array<{ re: RegExp; canonical: string }> = [
+	{
+		re: /\bmortgage\s*,?\s*electronic\s+registration(?:\s+systems)?(?:\s*,?\s*inc\.?)?/i,
+		canonical: 'MORTGAGE ELECTRONIC REGISTRATION SYSTEMS, INC.',
+	},
+	{
+		re: /\bmers\b/i,
+		canonical: 'MORTGAGE ELECTRONIC REGISTRATION SYSTEMS, INC.',
+	},
+	{
+		// Consumer DBA + short index / Manhattan predecessor forms → OCC national bank charter.
+		re: /\b(?:(?:jp\s*morgan\s+|jpmorgan\s+)?chase\s+bank|chase\s+manhattan(?:\s+bank)?|chase\s+national(?:\s+bank)?)(?:\s*,?\s*n\.?\s*a\.?|\s*,?\s*national\s+association)?\b/i,
+		canonical: 'JPMORGAN CHASE BANK, N.A.',
+	},
+	{
+		re: /\bcapital\s+one(?:\s*,?\s*n\.?\s*a\.?)?\b/i,
+		canonical: 'CAPITAL ONE, N.A.',
+	},
+	{
+		re: /\bselene\s+finance(?:\s+lp)?\b/i,
+		canonical: 'SELENE FINANCE LP',
+	},
+	{
+		re: /\buniversity\s+of\s+the\s+ozarks\b/i,
+		canonical: 'THE UNIVERSITY OF THE OZARKS',
+	},
+];
+
+/** Pull protected firm names out of a raw party string; return firms + residual text. */
+function extractProtectedFirms(raw: string): { firms: string[]; residual: string } {
+	let residual = String(raw || '').replace(/\s+/g, ' ').trim();
+	const firms: string[] = [];
+	for (const { re, canonical } of PROTECTED_FIRM_NAMES) {
+		if (re.test(residual)) {
+			firms.push(canonical);
+			residual = residual.replace(re, ' ').replace(/\s+/g, ' ').trim();
+		}
+	}
+	// Firm + "LAST, FIRST" glued without delimiter: "JPMORGAN CHASE BANK HUGHES, RICHARD RAY"
+	const glued = residual.match(
+		/^(.+?\b(?:bank|llc|l\.?p\.?|inc\.?|corp\.?|company|finance|mortgage|na|n\.a\.?))\s+([A-Z][A-Za-z'’.-]+,\s*[A-Z].+)$/i,
+	);
+	if (glued) {
+		const firmPart = glued[1]!.replace(/\s+/g, ' ').trim();
+		const personPart = glued[2]!.replace(/\s+/g, ' ').trim();
+		if (isFirmish(firmPart) && personPart.includes(',')) {
+			firms.push(firmPart);
+			residual = personPart;
+		}
+	}
+	// Borrower glued through lender: "Larry Dustin Capital One Keeler"
+	const midLender = residual.match(
+		/^([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z][A-Za-z'’.-]*){0,2})\s+(Capital\s+One|Chase\s+Bank|JPMorgan(?:\s+Chase)?(?:\s+Bank)?|Bank\s+of\s+America|Wells\s+Fargo|Citibank|MidFirst\s+Bank|Arvest\s+Bank)\s+([A-Za-z][A-Za-z'’.-]+)$/i,
+	);
+	if (midLender) {
+		firms.push(midLender[2]!.replace(/\s+/g, ' ').trim());
+		residual = `${midLender[1]} ${midLender[3]}`.replace(/\s+/g, ' ').trim();
+	}
+	return { firms, residual: residual.replace(/^[\s,;\/&]+|[\s,;\/&]+$/g, '').trim() };
 }
 
 function slugify(prefix: 'firm' | 'person', name: string): string {
@@ -320,11 +390,17 @@ function splitConcatenatedFirmNames(raw: string): string[] {
 function splitPartyNames(raw: string): string[] {
 	const stripped = stripOkcrMoreTruncation(raw);
 	if (!stripped || isOkcrMoreTruncationParty(raw)) return [];
-	const out: string[] = [];
-	for (const personOrChunk of splitLastCommaFirstPartyList(stripped)) {
+	const { firms, residual } = extractProtectedFirms(stripped);
+	const out: string[] = [...firms];
+	if (!residual) return out;
+	for (const personOrChunk of splitLastCommaFirstPartyList(residual)) {
 		for (const name of splitConcatenatedFirmNames(personOrChunk)) {
 			const cleaned = stripOkcrMoreTruncation(name);
-			if (cleaned && !isOkcrMoreTruncationParty(cleaned)) out.push(cleaned);
+			if (cleaned && !isOkcrMoreTruncationParty(cleaned) && isSafeParty(normalizeText(cleaned))) {
+				out.push(cleaned);
+			} else if (cleaned && isFirmish(cleaned)) {
+				out.push(cleaned);
+			}
 		}
 	}
 	return out;

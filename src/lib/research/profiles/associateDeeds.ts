@@ -8,7 +8,19 @@
  */
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import {
+	CHASE_BANK_BRAND_SLUG,
+	JPMORGAN_CHASE_BANK_NA_SLUG,
+	isChaseNaDeedPartyName,
+	preferChaseNaAmongHits,
+} from '@/lib/research/profiles/chaseBankDeedCanon';
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import {
+	MAX_DEED_COPARTY_CLIQUE,
+	collapseTruncatedDeedPartyNames,
+	extractDeedInstrumentId,
+	isWeakDeedDocKey,
+} from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { upsertProfileLink, upsertTimelineEntry } from '@/lib/research/profiles/store';
@@ -260,19 +272,48 @@ function parseParties(rawText: string): Array<{ role: string; name: string }> {
 			out.push({ role, name });
 		}
 	}
-	return out;
+	// Collapse OCR truncations (STANLEY PRIVATE BANK NA next to MORGAN STANLEY …)
+	return collapseTruncatedDeedPartyNames(out);
 }
 
-function buildNameIndex(db: DatabaseSync): Map<string, string[]> {
+function buildNameIndex(db: DatabaseSync): {
+	nameIndex: Map<string, string[]>;
+	slugById: Map<string, string>;
+} {
 	const map = new Map<string, string[]>();
+	const slugById = new Map<string, string>();
 	const structureOrRegionIds = new Set<string>();
+	/** Brand DBA cards (e.g. firm:chase-bank) — deed parties roll to the legal charter. */
+	const deedBrandSkipIds = new Set<string>();
 	for (const row of db
-		.prepare(`SELECT id FROM profiles WHERE profile_type IN ('structure', 'region')`)
-		.all() as Array<{ id: string }>) {
+		.prepare(`SELECT id, slug FROM profiles WHERE profile_type IN ('structure', 'region')`)
+		.all() as Array<{ id: string; slug: string }>) {
 		structureOrRegionIds.add(String(row.id));
+		slugById.set(String(row.id), String(row.slug || ''));
 	}
+	for (const row of db
+		.prepare(`SELECT id, slug FROM profiles`)
+		.all() as Array<{ id: string; slug: string }>) {
+		slugById.set(String(row.id), String(row.slug || ''));
+	}
+	for (const row of db
+		.prepare(
+			`SELECT pl.from_profile_id AS id
+       FROM profile_links pl
+       WHERE pl.relation_type = 'affiliated_with'
+         AND upper(coalesce(pl.role_label, '')) = 'DBA_OF'`,
+		)
+		.all() as Array<{ id: string }>) {
+		deedBrandSkipIds.add(String(row.id));
+	}
+	// Also skip known Chase brand slug even if DBA_OF link missing.
+	for (const [id, slug] of slugById) {
+		if (slug === CHASE_BANK_BRAND_SLUG) deedBrandSkipIds.add(id);
+	}
+
 	const push = (norm: string, profileId: string) => {
 		if (!isSafeDeedPartyKey(norm)) return;
+		if (deedBrandSkipIds.has(profileId)) return;
 		if (structureOrRegionIds.has(profileId) && !mayIndexStructureOrRegionDeedKey(norm)) return;
 		const list = map.get(norm) || [];
 		if (!list.includes(profileId)) list.push(profileId);
@@ -285,6 +326,7 @@ function buildNameIndex(db: DatabaseSync): Map<string, string[]> {
 	}
 	// Strict name keys: canonical name aliases + under-title other names (+ former/legal).
 	// Re-normalize raw `alias` so stale normalized_alias rows still match party lines.
+	// Include `dba` so N.A. "Chase Bank" / "Chase" aliases match county index strings.
 	for (const row of db
 		.prepare(
 			`SELECT profile_id AS id, alias, normalized_alias AS n, alias_kind AS kind
@@ -293,12 +335,44 @@ function buildNameIndex(db: DatabaseSync): Map<string, string[]> {
 		.all() as Array<{ id: string; alias: string; n: string; kind: string | null }>) {
 		const kind = String(row.kind || 'name').trim().toLowerCase() || 'name';
 		if (DEED_MATCH_ALIAS_EXCLUDE.has(kind)) continue;
-		if (row.kind != null && row.kind !== '' && !DEED_MATCH_ALIAS_KINDS.has(kind)) continue;
+		const allow =
+			DEED_MATCH_ALIAS_KINDS.has(kind) ||
+			kind === 'dba' ||
+			row.kind == null ||
+			row.kind === '';
+		if (!allow) continue;
 		const profileId = String(row.id);
 		push(String(row.n || ''), profileId);
 		push(normalizeText(row.alias || ''), profileId);
 	}
-	return map;
+
+	// Ensure N.A. charter is reachable for every Chase DBA party norm even if aliases lag.
+	let naId: string | null = null;
+	for (const [id, slug] of slugById) {
+		if (slug === JPMORGAN_CHASE_BANK_NA_SLUG) {
+			naId = id;
+			break;
+		}
+	}
+	if (naId) {
+		for (const raw of [
+			'Chase Bank',
+			'CHASE BANK',
+			'Chase',
+			'Chase Manhattan Bank',
+			'CHASE MANHATTAN BANK',
+			'Chase National Bank',
+			'JPMorgan Chase Bank',
+			'JPMORGAN CHASE BANK',
+			'JP MORGAN CHASE BANK',
+			'JPMorgan Chase Bank, National Association',
+			'JPMorgan Chase Bank, N.A.',
+		]) {
+			if (isChaseNaDeedPartyName(raw)) push(normalizeText(raw), naId);
+		}
+	}
+
+	return { nameIndex: map, slugById };
 }
 
 /**
@@ -324,7 +398,7 @@ export function associateDeedsToProfiles(
 
 	const kdb = new DatabaseSync(knowledgePath, { readOnly: true });
 	const pdb = getProfilesDb();
-	const nameIndex = buildNameIndex(pdb);
+	const { nameIndex, slugById } = buildNameIndex(pdb);
 
 	const limit = Math.max(1, Math.min(opts.limit || 5000, 500_000));
 	const params: Array<string | number> = [];
@@ -393,8 +467,9 @@ export function associateDeedsToProfiles(
 				report.unmatchedParties += 1;
 				continue;
 			}
-			const hits = nameIndex.get(norm);
-			if (!hits?.length) {
+			let hits = nameIndex.get(norm) || [];
+			hits = preferChaseNaAmongHits(party.name, hits, slugById);
+			if (!hits.length) {
 				report.unmatchedParties += 1;
 				continue;
 			}
@@ -631,7 +706,7 @@ export function associateTylerJsonlToProfiles(
 	if (!root || !fs.existsSync(root)) return report;
 
 	const pdb = getProfilesDb();
-	const nameIndex = buildNameIndex(pdb);
+	const { nameIndex, slugById } = buildNameIndex(pdb);
 	const county = String(opts.countyLabel || 'Tyler County').trim() || 'Tyler County';
 	const state = normalizeStateCode(opts.stateCode);
 	const stateSlug = state.toLowerCase();
@@ -703,8 +778,9 @@ export function associateTylerJsonlToProfiles(
 						report.unmatchedParties += 1;
 						continue;
 					}
-					const hits = nameIndex.get(norm);
-					if (!hits?.length) {
+					let hits = nameIndex.get(norm) || [];
+					hits = preferChaseNaAmongHits(party.name, hits, slugById);
+					if (!hits.length) {
 						report.unmatchedParties += 1;
 						continue;
 					}
@@ -771,12 +847,16 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 	summaryDeedBulletsScanned: number;
 	pairsLinked: number;
 	skippedGenericMatches: number;
+	skippedWeakDocKeys: number;
+	skippedOversizedCliques: number;
 } {
 	const pdb = getProfilesDb();
-	const nameIndex = buildNameIndex(pdb);
+	const { nameIndex, slugById } = buildNameIndex(pdb);
 	let timelineDeedsGrouped = 0;
 	let summaryDeedBulletsScanned = 0;
 	let skippedGenericMatches = 0;
+	let skippedWeakDocKeys = 0;
+	let skippedOversizedCliques = 0;
 
 	type PairAgg = {
 		firstId: string;
@@ -892,7 +972,14 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 			skippedGenericMatches += 1;
 			continue;
 		}
-		const docKey = `${r.source_corpus}|${baseTitle}|${r.event_date || ''}`;
+		// Require a real instrument id — generic "Oklahoma County: Instrument" buckets
+		// previously pairwise-linked hundreds of unrelated co-parties onto MSPBNA.
+		const instrumentId = extractDeedInstrumentId(baseTitle, r.summary);
+		if (!instrumentId || isWeakDeedDocKey(baseTitle, r.summary)) {
+			skippedWeakDocKeys += 1;
+			continue;
+		}
+		const docKey = `${r.source_corpus}|${instrumentId}|${r.event_date || ''}`;
 		let arr = byDoc.get(docKey);
 		if (!arr) {
 			arr = [];
@@ -914,6 +1001,10 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 			if (!distinct.has(item.profileId)) distinct.set(item.profileId, item);
 		}
 		if (distinct.size < 2) continue;
+		if (distinct.size > MAX_DEED_COPARTY_CLIQUE) {
+			skippedOversizedCliques += 1;
+			continue;
+		}
 		timelineDeedsGrouped += 1;
 		const list = [...distinct.values()];
 		const sample = list[0]!;
@@ -979,8 +1070,9 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 			for (const part of sideRaw.split(/[;/|]/)) {
 				const norm = normalizeText(part);
 				if (!isSafeDeedPartyKey(norm)) continue;
-				const hits = nameIndex.get(norm);
-				if (!hits || hits.length !== 1) continue;
+				let hits = nameIndex.get(norm) || [];
+				hits = preferChaseNaAmongHits(part, hits, slugById);
+				if (hits.length !== 1) continue;
 				const peerId = hits[0]!;
 				if (peerId === r.profile_id) continue;
 				const otherRole = sideRole === 'Grantor' ? 'Grantee' : 'Grantor';
@@ -1040,8 +1132,9 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 				for (const part of sideRaw.split(/[;/|]/)) {
 					const norm = normalizeText(part);
 					if (!isSafeDeedPartyKey(norm)) continue;
-					const hits = nameIndex.get(norm);
-					if (!hits || hits.length !== 1) continue;
+					let hits = nameIndex.get(norm) || [];
+					hits = preferChaseNaAmongHits(part, hits, slugById);
+					if (hits.length !== 1) continue;
 					const peerId = hits[0]!;
 					if (peerId === prof.id) continue;
 					const otherRole = role === 'Grantor' ? 'Grantee' : 'Grantor';
@@ -1113,6 +1206,8 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 		summaryDeedBulletsScanned,
 		pairsLinked,
 		skippedGenericMatches,
+		skippedWeakDocKeys,
+		skippedOversizedCliques,
 	};
 }
 

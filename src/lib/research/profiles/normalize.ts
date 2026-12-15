@@ -19,12 +19,59 @@ export function slugifyPart(input: string, maxLen = 84): string {
 	return `${s.slice(0, maxLen - 9)}-${hash}`;
 }
 
+/**
+ * Split `Name (ShortAlias)` into canonical display name + short alias before slug/name
+ * indexing. Handles acronyms (`FEMA`) and covered short brands (`Fitch Ratings (Fitch)`).
+ * Skips year/lifespan/date parentheticals and long clarifications.
+ */
+export function splitTrailingShortAliasParenthetical(
+	name: string,
+): { canonical: string; alias: string } | null {
+	const raw = String(name || '').trim();
+	const m = raw.match(/^(.{2,}?)\s*\(([^)]+)\)\s*$/);
+	if (!m) return null;
+	const canonical = m[1]!.trim();
+	const alias = m[2]!.trim();
+	if (canonical.length < 2 || alias.length < 1) return null;
+	// Year / lifespan / circa / founded markers stay on the display name.
+	if (/^\d{3,4}(\s*[–—\-]\s*\d{0,4})?$/.test(alias)) return null;
+	if (/^(?:c\.?\s*)?\d{3,4}\b/i.test(alias)) return null;
+	if (/\b(?:born|died|b\.|d\.|est\.?|founded|fl\.|circa)\b/i.test(alias)) return null;
+	if (/^\d{4}\s*[–—\-]\s*(?:present|now|current)?$/i.test(alias)) return null;
+
+	const aliasNorm = normalizeText(alias);
+	const canonNorm = normalizeText(canonical);
+	if (!aliasNorm || !canonNorm) return null;
+	if (aliasNorm.length >= canonNorm.length) return null;
+
+	const aliasTokens = aliasNorm.split(/\s+/).filter(Boolean);
+	if (aliasTokens.length === 0 || aliasTokens.length > 4) return null;
+
+	const isAcronym = /^[A-Z][A-Z0-9&./\s-]{0,22}$/.test(alias);
+	if (!isAcronym) {
+		// Short brand / nickname: every alias token must appear as a canonical token
+		// (e.g. "Fitch" ⊂ "Fitch Ratings"). Reject unrelated clarifiers like "(China)".
+		const canonTokens = new Set(canonNorm.split(/\s+/).filter(Boolean));
+		const covered = aliasTokens.every((t) => canonTokens.has(t));
+		if (!covered) return null;
+	}
+	return { canonical, alias };
+}
+
+/** Name used for slug generation after stripping trailing short-alias parentheticals. */
+export function nameForProfileSlug(nameOrSlug: string): string {
+	const raw = String(nameOrSlug || '').trim();
+	const split = splitTrailingShortAliasParenthetical(raw);
+	return split?.canonical || raw;
+}
+
 export function makeProfileSlug(profileType: ProfileType, nameOrSlug: string): string {
 	const raw = String(nameOrSlug || '').trim();
 	if (raw.startsWith(`${profileType}:`)) {
-		return `${profileType}:${slugifyPart(raw.slice(profileType.length + 1))}`;
+		const bare = raw.slice(profileType.length + 1);
+		return `${profileType}:${slugifyPart(nameForProfileSlug(bare))}`;
 	}
-	return `${profileType}:${slugifyPart(raw)}`;
+	return `${profileType}:${slugifyPart(nameForProfileSlug(raw))}`;
 }
 
 export function sha256Key(parts: Array<string | number | null | undefined>): string {
@@ -1106,12 +1153,22 @@ export function pickBestLocation<
  * Return true when a location string is too generic to be useful as a location row
  * (e.g. bare "USA", "United States", "U.S.", "US" with no city, county, state, or street).
  */
+/** Literal null/empty address artifacts (e.g. auto-profile-pipeline raw `"Null"`). */
+export function isJunkLocationRaw(raw?: string | null): boolean {
+	const t = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!t) return true;
+	return /^(?:null|none|n\/?a|nil|undefined|unknown|-|—|–|\.+)$/i.test(t);
+}
+
 export function isTooGenericLocation(loc: {
 	raw?: string | null;
 	city?: string | null;
 	county?: string | null;
 	state?: string | null;
 }): boolean {
+	if (isJunkLocationRaw(loc.raw)) return true;
 	if (loc.city || loc.county || loc.state) return false;
 	const raw = String(loc.raw || '').replace(/\s+/g, ' ').trim();
 	if (!raw) return true;

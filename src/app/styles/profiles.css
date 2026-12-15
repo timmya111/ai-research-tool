@@ -2489,6 +2489,83 @@
 	width: 100%;
 }
 
+/* ── Brand / DBA roll-up (e.g. Chase Bank → JPMorgan Chase Bank, N.A.) ── */
+.p-dba-rollup {
+	margin: 0.35rem 0 0.85rem;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.65rem 1rem;
+	border-radius: var(--radius-lg);
+	border: 1px solid rgba(56, 189, 248, 0.4);
+	background: rgba(14, 165, 233, 0.1);
+	padding: 0.55rem 0.75rem;
+}
+
+.p-dba-rollup__body {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.45rem 0.65rem;
+	min-width: 0;
+	flex: 1 1 16rem;
+}
+
+.p-dba-rollup__badge {
+	flex-shrink: 0;
+	border-radius: var(--radius-full);
+	border: 1px solid rgba(56, 189, 248, 0.45);
+	background: rgba(56, 189, 248, 0.18);
+	color: rgba(186, 230, 253, 0.95);
+	padding: 0.1rem 0.5rem;
+	font-size: var(--text-3xs);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.p-dba-rollup__msg {
+	margin: 0;
+	font-size: var(--text-sm);
+	line-height: var(--leading-snug);
+	color: rgba(226, 232, 240, 0.95);
+}
+
+.p-dba-rollup__actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	flex-shrink: 0;
+}
+
+.p-dba-rollup__btn {
+	appearance: none;
+	border-radius: var(--radius-full);
+	border: 1px solid rgba(56, 189, 248, 0.5);
+	background: rgba(14, 165, 233, 0.22);
+	color: rgba(224, 242, 254, 0.98);
+	padding: 0.28rem 0.7rem;
+	font-size: var(--text-xs);
+	cursor: pointer;
+	line-height: 1.3;
+}
+
+.p-dba-rollup__btn:hover {
+	background: rgba(14, 165, 233, 0.35);
+	border-color: rgba(125, 211, 252, 0.7);
+}
+
+.p-dba-rollup__btn--ghost {
+	background: transparent;
+	border-color: rgba(255, 255, 255, 0.22);
+	color: rgba(226, 232, 240, 0.9);
+}
+
+.p-dba-rollup__btn--ghost:hover {
+	background: rgba(255, 255, 255, 0.06);
+	border-color: rgba(56, 189, 248, 0.45);
+}
+
 /* ── Banners & Duplicate check ── */
 .p-banner {
 	margin-bottom: 0.75rem;
@@ -3718,6 +3795,30 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.p-detail-head__research-status-close {
+	flex-shrink: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 1.15rem;
+	height: 1.15rem;
+	margin-left: 0.15rem;
+	padding: 0;
+	border: none;
+	border-radius: 999px;
+	background: transparent;
+	color: inherit;
+	font-size: 1rem;
+	line-height: 1;
+	opacity: 0.7;
+	cursor: pointer;
+}
+.p-detail-head__research-status-close:hover,
+.p-detail-head__research-status-close:focus-visible {
+	opacity: 1;
+	background-color: rgba(255, 255, 255, 0.12);
+	outline: none;
 }
 
 /* ── Merge & Delete panels inside Profile Header ── */

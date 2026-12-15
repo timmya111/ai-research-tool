@@ -89,16 +89,24 @@ export type IdentifierScheme =
 
 export type LocationRole =
 	| 'hq'
+	| 'primary'
 	| 'residence'
 	| 'birthplace'
 	| 'branch'
 	| 'event_site'
 	| 'jurisdiction'
 	| 'corridor'
-	| 'associated';
+	| 'associated'
+	| 'former_hq'
+	| 'mailing'
+	| 'registered_agent'
+	| 'site'
+	| 'plant'
+	| 'property_record';
 
 export const LOCATION_ROLES: LocationRole[] = [
 	'hq',
+	'primary',
 	'residence',
 	'birthplace',
 	'branch',
@@ -106,6 +114,12 @@ export const LOCATION_ROLES: LocationRole[] = [
 	'jurisdiction',
 	'corridor',
 	'associated',
+	'former_hq',
+	'mailing',
+	'registered_agent',
+	'site',
+	'plant',
+	'property_record',
 ];
 
 export type DatePrecision = 'day' | 'month' | 'year' | 'range' | 'unknown';

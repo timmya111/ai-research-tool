@@ -4,6 +4,7 @@
  */
 
 import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/db';
+import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
 import { upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { ProfileRelationType, ProfileType } from '@/lib/research/profiles/types';
@@ -109,6 +110,7 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
          pl.end_date,
          pl.evidence_note,
          pl.source_corpus,
+         pl.angle,
          pl.from_profile_id,
          pl.to_profile_id,
          pf.name AS from_name,
@@ -135,6 +137,10 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
 		const relationType = String(r.relation_type || '') as ProfileRelationType;
 		if (!ORG_TYPES.has(peerType)) continue;
 		if (!EMPLOYMENT_RELS.has(relationType)) continue;
+		const roleLabel = r.role_label != null ? String(r.role_label) : null;
+		const sourceCorpus = String(r.source_corpus || '');
+		const angle = r.angle != null ? String(r.angle) : null;
+		if (isLandDeedBusinessTie({ relationType, roleLabel, sourceCorpus, angle })) continue;
 		// Prefer firm registrations / jobs over loose affiliations when undated noise
 		out.push({
 			linkId: String(r.link_id || ''),
@@ -143,11 +149,11 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
 			orgSlug: peerSlug,
 			orgType: peerType,
 			relationType,
-			roleLabel: r.role_label != null ? String(r.role_label) : null,
+			roleLabel,
 			startDate: r.start_date != null ? String(r.start_date) : null,
 			endDate: r.end_date != null ? String(r.end_date) : null,
 			evidenceNote: String(r.evidence_note || ''),
-			sourceCorpus: String(r.source_corpus || ''),
+			sourceCorpus,
 		});
 	}
 	return out;

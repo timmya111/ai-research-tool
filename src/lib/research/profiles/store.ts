@@ -23,6 +23,7 @@ import {
 } from '@/lib/research/profiles/edgeWeights';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
+import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
 import {
 	collectOwnershipGroupFirmIds,
@@ -58,6 +59,7 @@ import {
 	deduplicateLocations,
 	formatCompactCityStateLocation,
 	formatPersonNameFirstLast,
+	isJunkLocationRaw,
 	isTooGenericLocation,
 	differsOnlyByLegalEntitySuffix,
 	makeProfileSlug,
@@ -68,8 +70,10 @@ import {
 	pickBestFullAddress,
 	pickBestLocation,
 	sha256Key,
+	splitTrailingShortAliasParenthetical,
 	stripLegalSuffixes,
 } from '@/lib/research/profiles/normalize';
+import { classifyAddressRole } from '@/lib/research/profiles/addressAuthority';
 import { getProfilesDir } from '@/lib/research/profiles/paths';
 import {
 	inferGenderFromPersonName,
@@ -1047,21 +1051,36 @@ function indexParenthesizedAcronymAliases(
 ): void {
 	if (profileType === 'person' || profileType === 'historic_event') return;
 	const paren = extractParenthesizedAcronymAndBase(cleanName);
-	if (!paren) return;
+	if (paren) {
+		addAlias(
+			{
+				profileId,
+				alias: paren.acronym,
+				aliasKind: 'acronym',
+				confidence: 1.0,
+				sourceCorpus,
+			},
+			db,
+		);
+		addAlias(
+			{
+				profileId,
+				alias: paren.base,
+				aliasKind: 'name',
+				confidence: 1.0,
+				sourceCorpus,
+			},
+			db,
+		);
+		return;
+	}
+	// Short brand parentheticals that are not ALL-CAPS acronyms, e.g. "Fitch Ratings (Fitch)".
+	const short = splitTrailingShortAliasParenthetical(cleanName);
+	if (!short) return;
 	addAlias(
 		{
 			profileId,
-			alias: paren.acronym,
-			aliasKind: 'acronym',
-			confidence: 1.0,
-			sourceCorpus,
-		},
-		db,
-	);
-	addAlias(
-		{
-			profileId,
-			alias: paren.base,
+			alias: short.alias,
 			aliasKind: 'name',
 			confidence: 1.0,
 			sourceCorpus,
@@ -1072,11 +1091,20 @@ function indexParenthesizedAcronymAliases(
 
 export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSync): Profile {
 	const db = dbOverride ?? getProfilesDb();
-	const cleanName = String(input.name || '').trim();
-	if (!cleanName) throw new Error('Profile name is required');
+	const rawName = String(input.name || '').trim();
+	if (!rawName) throw new Error('Profile name is required');
 	if (!PROFILE_TYPES.includes(input.profileType)) {
 		throw new Error(`Invalid profileType: ${input.profileType}`);
 	}
+
+	// Strip trailing short-alias parentheticals from the stored canonical name for
+	// non-person orgs (keeps "Fitch Ratings (Fitch)" from becoming the display title
+	// and from baking "fitch" into the slug as firm:fitch-ratings-fitch).
+	const shortSplit =
+		input.profileType !== 'person' && input.profileType !== 'historic_event'
+			? splitTrailingShortAliasParenthetical(rawName)
+			: null;
+	const cleanName = shortSplit?.canonical || rawName;
 
 	let slug = input.slug ? makeProfileSlug(input.profileType, input.slug) : makeProfileSlug(input.profileType, cleanName);
 	const normalizedName = normalizeText(cleanName);
@@ -1260,10 +1288,22 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 		indexParenthesizedAcronymAliases(
 			String(existing.id),
 			String(existing.profile_type) as ProfileType,
-			displayName,
+			rawName,
 			input.sourceCorpus || null,
 			db,
 		);
+		if (shortSplit?.alias) {
+			addAlias(
+				{
+					profileId: String(existing.id),
+					alias: shortSplit.alias,
+					aliasKind: /^[A-Z][A-Z0-9&./-]{1,14}$/.test(shortSplit.alias) ? 'acronym' : 'name',
+					confidence: 1.0,
+					sourceCorpus: input.sourceCorpus || null,
+				},
+				db,
+			);
+		}
 
 		const updated = db.prepare('SELECT * FROM profiles WHERE id = ?').get(String(existing.id)) as Record<
 			string,
@@ -1338,7 +1378,19 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 		},
 		db,
 	);
-	indexParenthesizedAcronymAliases(id, input.profileType, cleanName, input.sourceCorpus || null, db);
+	indexParenthesizedAcronymAliases(id, input.profileType, rawName, input.sourceCorpus || null, db);
+	if (shortSplit?.alias) {
+		addAlias(
+			{
+				profileId: id,
+				alias: shortSplit.alias,
+				aliasKind: /^[A-Z][A-Z0-9&./-]{1,14}$/.test(shortSplit.alias) ? 'acronym' : 'name',
+				confidence: 1.0,
+				sourceCorpus: input.sourceCorpus || null,
+			},
+			db,
+		);
+	}
 
 	const inserted = db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as Record<string, unknown>;
 	const createdProfile = rowToProfile(inserted);
@@ -1600,11 +1652,16 @@ export function updateProfileFields(
 				}
 			: undefined;
 
-	const nextName = patch.name != null && patch.name.trim() ? patch.name.trim() : current.name;
+	const patchedName = patch.name != null && patch.name.trim() ? patch.name.trim() : current.name;
 	const nextType =
 		patch.profileType && PROFILE_TYPES.includes(patch.profileType)
 			? patch.profileType
 			: current.profileType;
+	const nameSplit =
+		nextType !== 'person' && nextType !== 'historic_event'
+			? splitTrailingShortAliasParenthetical(patchedName)
+			: null;
+	const nextName = nameSplit?.canonical || patchedName;
 	let nextStatus = patch.status || current.status;
 	// HoldCo enrich guard: do not demote an active holding company to inactive/archived
 	// when it has no direct FINRA CRD but owns ACTIVE operating broker-dealers (≤2 hops),
@@ -1755,6 +1812,18 @@ export function updateProfileFields(
 				db,
 			);
 		}
+	}
+	if (nameSplit?.alias) {
+		addAlias(
+			{
+				profileId: current.id,
+				alias: nameSplit.alias,
+				aliasKind: /^[A-Z][A-Z0-9&./-]{1,14}$/.test(nameSplit.alias) ? 'acronym' : 'name',
+				confidence: 1,
+				sourceCorpus: audit?.sourceCorpus || 'manual',
+			},
+			db,
+		);
 	}
 
 	const out = getProfile(current.id, db);
@@ -2459,6 +2528,7 @@ export function addLocation(
 	dbOverride?: DatabaseSync,
 ): string {
 	const db = dbOverride ?? getProfilesDb();
+	if (isJunkLocationRaw(input.raw)) return '';
 	const norm = normalizeLocationRecord({
 		raw: input.raw,
 		city: input.city,
@@ -2466,8 +2536,9 @@ export function addLocation(
 		state: input.state,
 		country: input.country,
 	});
-	if (isTooGenericLocation(norm)) return norm.geoKey;
-	const role = input.role || 'associated';
+	if (isJunkLocationRaw(norm.raw) || isTooGenericLocation(norm)) return norm.geoKey || '';
+	const classified = classifyAddressRole(String(norm.raw || input.raw || ''), input.role || 'associated');
+	const role = classified.role;
 	const raw = norm.raw || norm.geoKey;
 	const lat = typeof input.lat === 'number' && Number.isFinite(input.lat) ? input.lat : null;
 	const lon = typeof input.lon === 'number' && Number.isFinite(input.lon) ? input.lon : null;
@@ -2559,7 +2630,7 @@ export function updateLocation(
 	if (!existing) return false;
 
 	const nextRaw = input.raw != null ? String(input.raw).trim() : String(existing.raw || '');
-	if (!nextRaw) return false;
+	if (!nextRaw || isJunkLocationRaw(nextRaw)) return false;
 
 	const rawChanged =
 		input.raw != null && String(input.raw).trim() !== String(existing.raw || '').trim();
@@ -2710,6 +2781,23 @@ export function upsertSourceRecord(
 	return id;
 }
 
+/** Token overlap for year-vs-finer timeline suppression (Fitch-style YYYY vs YYYY-MM-DD clones). */
+function timelineClaimTokensOverlap(a: string, b: string): boolean {
+	const toks = (s: string) =>
+		new Set(
+			normalizeText(s)
+				.split(/\s+/)
+				.filter((t) => t.length >= 3 && !/^\d{4}$/.test(t)),
+		);
+	const left = toks(a);
+	const right = toks(b);
+	if (left.size === 0 || right.size === 0) return false;
+	let inter = 0;
+	for (const t of left) if (right.has(t)) inter += 1;
+	const minSize = Math.min(left.size, right.size);
+	return inter >= 3 && inter / minSize >= 0.45;
+}
+
 export function upsertTimelineEntry(
 	input: {
 		profileId: string;
@@ -2735,6 +2823,36 @@ export function upsertTimelineEntry(
 	const eventDate = parsed.date;
 	const precision: DatePrecision = input.datePrecision || parsed.precision;
 	const cleanTitle = String(input.title || '').trim().slice(0, 400);
+	const cleanSummary = String(input.summary || '').slice(0, 2000);
+
+	// Suppress coarse YYYY milestones when a same-year YYYY-MM / YYYY-MM-DD row already
+	// exists with high claim overlap (wikipedia year pass vs summary-timeline day pass).
+	if (precision === 'year' && eventDate && /^\d{4}$/.test(eventDate)) {
+		const finer = db
+			.prepare(
+				`SELECT id, title, summary, event_date
+         FROM timeline_entries
+         WHERE profile_id = ?
+           AND event_date IS NOT NULL
+           AND event_date LIKE ?
+           AND length(event_date) > 4
+         LIMIT 24`,
+			)
+			.all(input.profileId, `${eventDate}-%`) as Array<{
+			id: string;
+			title?: string;
+			summary?: string;
+			event_date?: string;
+		}>;
+		const incomingClaim = `${cleanTitle} ${cleanSummary}`;
+		for (const row of finer) {
+			const existingClaim = `${row.title || ''} ${row.summary || ''}`;
+			if (timelineClaimTokensOverlap(incomingClaim, existingClaim)) {
+				return String(row.id);
+			}
+		}
+	}
+
 	const dedupeKey = sha256Key([
 		input.profileId,
 		input.sourceCorpus,
@@ -2787,8 +2905,8 @@ export function upsertTimelineEntry(
            source_record_id = COALESCE(?, source_record_id)
        WHERE id = ?`,
 		).run(
-			String(input.summary || '').slice(0, 2000),
-			String(input.summary || '').slice(0, 2000),
+			cleanSummary,
+			cleanSummary,
 			input.geoKey || null,
 			input.geoLabel || null,
 			JSON.stringify(mergedMeta),
@@ -2814,7 +2932,7 @@ export function upsertTimelineEntry(
 		precision,
 		input.endDate || null,
 		cleanTitle,
-		String(input.summary || '').slice(0, 2000),
+		cleanSummary,
 		input.angle || 'general',
 		input.entryKind || 'event',
 		input.geoKey || null,
@@ -3304,6 +3422,10 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	if (filter.status) {
 		where.push('p.status = ?');
 		params.push(filter.status);
+	} else {
+		// Default search / browse omits archived deed-parser stubs and soft-deleted cards.
+		// Pass status=archived (or any explicit status) to include them.
+		where.push(`p.status IN ('active', 'pinned', 'candidate')`);
 	}
 
 	// Soft interview/opinion journalism is archived out of historic timelines — never list it.
@@ -3943,11 +4065,14 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 				.get(profile.id) as { c?: number }
 		)?.c || 0,
 	);
+	// "Possible Alignments" badge = open proposals only (exclude dismissed / already-confirmed).
 	const alignTotal = Number(
 		(
 			db
 				.prepare(
-					'SELECT COUNT(*) AS c FROM alignment_candidates WHERE left_profile_id = ? OR right_profile_id = ?',
+					`SELECT COUNT(*) AS c FROM alignment_candidates
+           WHERE (left_profile_id = ? OR right_profile_id = ?)
+             AND status = 'proposed'`,
 				)
 				.get(profile.id, profile.id) as { c?: number }
 		)?.c || 0,
@@ -4073,6 +4198,17 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			const peerType = (isOut ? l.toType : l.fromType) || 'firm';
 			if (!ORG_TYPES.has(peerType)) continue;
 			if (!EMPLOYMENT_RELS.has(l.relationType)) continue;
+			// Deed coparty business_ties belong on Connected Profiles / Land Deeds, not Employment.
+			if (
+				isLandDeedBusinessTie({
+					relationType: l.relationType,
+					roleLabel: l.roleLabel,
+					sourceCorpus: l.sourceCorpus,
+					angle: l.angle,
+				})
+			) {
+				continue;
+			}
 
 			const roleStr = l.roleLabel || '';
 			const noteStr = l.evidenceNote || '';
@@ -4705,6 +4841,29 @@ function buildOwnershipGroup(
 
 	const childRows = loadDirectChildren(profile.id);
 
+	/**
+	 * Brand / DBA cards (affiliated_with DBA_OF → legal charter) have no owned_by spine.
+	 * Climb through the charter so Ownership / Group shows Co. → Holdings → N.A. with the
+	 * brand attached as a DBA leaf under the charter (e.g. Chase Bank → JPMorgan Chase Bank, N.A.).
+	 */
+	const dbaOfRow = db
+		.prepare(
+			`SELECT tp.id AS id, tp.name AS name, tp.start_date AS start_date, tp.end_date AS end_date,
+              pl.role_label AS role_label
+       FROM profile_links pl
+       JOIN profiles tp ON tp.id = pl.to_profile_id
+       WHERE pl.from_profile_id = ?
+         AND pl.relation_type = 'affiliated_with'
+         AND upper(coalesce(pl.role_label, '')) = 'DBA_OF'
+       ORDER BY pl.confidence DESC
+       LIMIT 1`,
+		)
+		.get(profile.id) as
+		| { id: string; name: string; start_date: string | null; end_date: string | null; role_label: string | null }
+		| undefined;
+	const ownershipFocusId = dbaOfRow ? String(dbaOfRow.id) : profile.id;
+	const ownershipFocusIsDbaBrand = Boolean(dbaOfRow);
+
 	// Climb owned_by parents to the ultimate root (prefer current / non-ended links).
 	/** Climb entries are parents; childRoleLabel is the focused-side child's owned_by role toward that parent. */
 	const ancestorPath: Array<{
@@ -4716,7 +4875,7 @@ function buildOwnershipGroup(
 		childRoleLabel: string | null;
 	}> = [];
 	{
-		let cur = profile.id;
+		let cur = ownershipFocusId;
 		const climbSeen = new Set<string>([cur]);
 		for (let i = 0; i < 12; i++) {
 			const parents = loadCurrentParents(cur).filter(
@@ -4739,6 +4898,113 @@ function buildOwnershipGroup(
 		}
 	}
 
+	/** Brand cards that are DBA_OF this charter (reverse of affiliated_with DBA_OF). */
+	const loadDbaBrandRows = (charterId: string) =>
+		db
+			.prepare(
+				`SELECT fp.id AS id, fp.name AS name, fp.start_date AS start_date, fp.end_date AS end_date
+         FROM profile_links pl
+         JOIN profiles fp ON fp.id = pl.from_profile_id
+         WHERE pl.to_profile_id = ?
+           AND pl.relation_type = 'affiliated_with'
+           AND upper(coalesce(pl.role_label, '')) = 'DBA_OF'
+         ORDER BY fp.name ASC`,
+			)
+			.all(charterId) as Array<{
+			id: string;
+			name: string;
+			start_date: string | null;
+			end_date: string | null;
+		}>;
+
+	const findNode = (
+		nodes: FirmOwnershipGroupNode[],
+		id: string,
+	): FirmOwnershipGroupNode | null => {
+		for (const n of nodes) {
+			if (n.id === id) return n;
+			if (n.children?.length) {
+				const hit = findNode(n.children, id);
+				if (hit) return hit;
+			}
+		}
+		return null;
+	};
+
+	const injectDbaLeavesUnderCharter = (
+		subsidiaries: FirmOwnershipGroupNode[],
+		charterId: string,
+		/** When viewing the brand card, always include it even if the reverse query lags. */
+		forceBrand?: { id: string; name: string; startDate: string | null; endDate: string | null },
+	) => {
+		const charterNode = findNode(subsidiaries, charterId);
+		if (!charterNode) return;
+		const existing = new Set((charterNode.children || []).map((c) => c.id));
+		const leaves: FirmOwnershipGroupNode[] = [];
+		for (const row of loadDbaBrandRows(charterId)) {
+			const id = String(row.id);
+			if (existing.has(id)) continue;
+			existing.add(id);
+			leaves.push(
+				toSubNode(
+					id,
+					String(row.name),
+					'DBA / trade name',
+					row.start_date != null ? String(row.start_date) : null,
+					row.end_date != null ? String(row.end_date) : null,
+				),
+			);
+		}
+		if (forceBrand && !existing.has(forceBrand.id)) {
+			leaves.push(
+				toSubNode(
+					forceBrand.id,
+					forceBrand.name,
+					'DBA / trade name',
+					forceBrand.startDate,
+					forceBrand.endDate,
+				),
+			);
+		}
+		if (!leaves.length) return;
+		charterNode.children = [...(charterNode.children || []), ...leaves].sort((a, b) =>
+			a.name.localeCompare(b.name),
+		);
+	};
+
+	// Brand with DBA_OF but charter has no owned_by climb — root at charter, attach brand + kids.
+	if (ownershipFocusIsDbaBrand && !ancestorPath.length) {
+		const root: FirmOwnershipGroupNode = {
+			id: String(dbaOfRow!.id),
+			name: String(dbaOfRow!.name),
+			role: null,
+			startDate: dbaOfRow!.start_date != null ? String(dbaOfRow!.start_date) : null,
+			endDate: dbaOfRow!.end_date != null ? String(dbaOfRow!.end_date) : null,
+		};
+		const seen = new Set<string>([ownershipFocusId, profile.id]);
+		const subsidiaries = nestChildren(
+			ownershipFocusId,
+			OWNERSHIP_NEST_DEPTH,
+			seen,
+			null,
+			false,
+			null,
+			false,
+		);
+		const brandLeaf = toSubNode(
+			profile.id,
+			profile.name,
+			'DBA / trade name',
+			profile.startDate,
+			profile.endDate,
+		);
+		if (!subsidiaries.some((s) => s.id === profile.id)) {
+			subsidiaries.push(brandLeaf);
+			subsidiaries.sort((a, b) => a.name.localeCompare(b.name));
+		}
+		return { currentProfileId: profile.id, root, subsidiaries };
+	}
+
 	if (!ancestorPath.length && !childRows.length) return soloShell();
 
 	if (!ancestorPath.length) {
@@ -4752,6 +5018,20 @@ function buildOwnershipGroup(
 		};
 		const seen = new Set<string>([profile.id]);
 		const subsidiaries = nestChildren(profile.id, OWNERSHIP_NEST_DEPTH, seen, null, false, null, false);
+		// DBA brand leaves sit directly under this root charter.
+		for (const row of loadDbaBrandRows(profile.id)) {
+			if (subsidiaries.some((s) => s.id === String(row.id))) continue;
+			subsidiaries.push(
+				toSubNode(
+					String(row.id),
+					String(row.name),
+					'DBA / trade name',
+					row.start_date != null ? String(row.start_date) : null,
+					row.end_date != null ? String(row.end_date) : null,
+				),
+			);
+		}
+		subsidiaries.sort((a, b) => a.name.localeCompare(b.name));
 		return { currentProfileId: profile.id, root, subsidiaries };
 	}
 
@@ -4768,7 +5048,12 @@ function buildOwnershipGroup(
 	const climbPath =
 		focusHasOwnTree && ancestorPath.length > 1 && thematicApex ? ancestorPath.slice(-1) : ancestorPath;
 	const ultimate = climbPath[0]!;
-	const pathIds = new Set<string>([...climbPath.map((a) => a.id), profile.id]);
+	// Keep charter + brand on the ownership path so sibling caps cannot drop them.
+	const pathIds = new Set<string>([
+		...climbPath.map((a) => a.id),
+		ownershipFocusId,
+		profile.id,
+	]);
 	const ancestorIds = new Set<string>(climbPath.map((a) => a.id));
 	// Cap off-path siblings only when we climbed past the immediate parent (Co. ← Holdings ← Bank).
 	const climbedPastImmediate = climbPath.length >= 2;
@@ -4801,7 +5086,7 @@ function buildOwnershipGroup(
 		focusSlug,
 	);
 
-	// Ensure the focused profile is present on the path even if sibling-capped away.
+	// Ensure the ownership focus (charter when brand-focused) is present even if sibling-capped.
 	const ensureOnPath = (nodes: FirmOwnershipGroupNode[], targetId: string): boolean => {
 		for (const n of nodes) {
 			if (n.id === targetId) return true;
@@ -4809,22 +5094,10 @@ function buildOwnershipGroup(
 		}
 		return false;
 	};
-	if (!ensureOnPath(subsidiaries, profile.id)) {
+	const pathTargetId = ownershipFocusId;
+	if (!ensureOnPath(subsidiaries, pathTargetId)) {
 		// Graft the missing path suffix under the deepest ancestor already present.
 		// Avoid pushing a second ultimate→… chain (duplicate segment roots + shifted roles).
-		const findNode = (
-			nodes: FirmOwnershipGroupNode[],
-			id: string,
-		): FirmOwnershipGroupNode | null => {
-			for (const n of nodes) {
-				if (n.id === id) return n;
-				if (n.children?.length) {
-					const hit = findNode(n.children, id);
-					if (hit) return hit;
-				}
-			}
-			return null;
-		};
 		const roleForChild = (childId: string): string | null => {
 			const hit = climbPath.find((a) => a.childId === childId);
 			return hit?.childRoleLabel ?? null;
@@ -4837,15 +5110,26 @@ function buildOwnershipGroup(
 			deepestIdx = i;
 			deepest = hit;
 		}
-		// Build focus node, then wrap missing ancestors from immediate parent down to deepestIdx+1
+		const focusProfile =
+			pathTargetId === profile.id
+				? profile
+				: (getProfile(pathTargetId, db) as Profile | null);
+		const focusName = focusProfile?.name ?? String(dbaOfRow?.name || pathTargetId);
+		const focusStart =
+			focusProfile?.startDate ??
+			(dbaOfRow?.start_date != null ? String(dbaOfRow.start_date) : null);
+		const focusEnd =
+			focusProfile?.endDate ??
+			(dbaOfRow?.end_date != null ? String(dbaOfRow.end_date) : null);
+		// Build charter/focus node, then wrap missing ancestors from immediate parent down.
 		let chain: FirmOwnershipGroupNode = toSubNode(
-			profile.id,
-			profile.name,
-			roleForChild(profile.id),
-			profile.startDate,
-			profile.endDate,
+			pathTargetId,
+			focusName,
+			roleForChild(pathTargetId),
+			focusStart,
+			focusEnd,
 			nestChildren(
-				profile.id,
+				pathTargetId,
 				Math.max(1, OWNERSHIP_NEST_DEPTH - 1),
 				seen,
 				pathIds,
@@ -4870,6 +5154,19 @@ function buildOwnershipGroup(
 		}
 	}
 
+	// Attach DBA brand leaf/leaves under the charter (N.A.).
+	injectDbaLeavesUnderCharter(
+		subsidiaries,
+		ownershipFocusId,
+		ownershipFocusIsDbaBrand
+			? {
+					id: profile.id,
+					name: profile.name,
+					startDate: profile.startDate,
+					endDate: profile.endDate,
+				}
+			: undefined,
+	);
 
 	return { currentProfileId: profile.id, root, subsidiaries };
 }

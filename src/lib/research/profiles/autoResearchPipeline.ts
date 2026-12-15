@@ -36,6 +36,11 @@ import {
 } from '@/lib/research/profiles/dateResolver';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import {
+	formatOkOilProbeForOllama,
+	probeOkOilAndMineralsApi,
+	type OkOilApiProbe,
+} from '@/lib/research/profiles/okOilEnrich';
+import {
 	buildProfileIdentityContext,
 	evaluateIdentityMatch,
 	hasStrongLocationAlignments,
@@ -70,6 +75,12 @@ import {
 	mergeOverviewTimelineMilestones,
 	syncSummaryTimelineToEntries,
 } from '@/lib/research/profiles/syncSummaryTimeline';
+import {
+	extractLeadOnlyForEvidence,
+	isJunkMilestoneClaim,
+	sanitizeLeadText,
+	sanitizeMilestoneClaim,
+} from '@/lib/research/profiles/claimSanitize';
 import {
 	ingestMatchedMilestone,
 	loadNotableProfilesForMatching,
@@ -294,7 +305,7 @@ const DATA_LAYER_URL_RE =
 const PDF_URL_RE = /\.pdf(?:$|\?|#)/i;
 
 export type AutoResearchStatus = {
-	status: 'queued' | 'running' | 'completed' | 'failed';
+	status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped';
 	trigger: 'create' | 'update' | 'manual';
 	startedAt: string;
 	finishedAt?: string;
@@ -1999,7 +2010,7 @@ async function extractMilestonesAndEntitiesWithAutoModel(
 	detail: ProfileDetail,
 	evidenceBundle: string,
 	model: string,
-	opts: { hasLocalDeeds?: boolean } = {},
+	opts: { hasLocalDeeds?: boolean; okOilProbe?: OkOilApiProbe | null } = {},
 ): Promise<{
 	lead: string;
 	milestones: SynthesizedMilestone[];
@@ -2017,6 +2028,20 @@ DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land
   * "Parcel Context" (translating PLSS Section/Township/Range or platted townsite/subdivision shorthand — e.g. "PHILLIPS B89 L10" means Block 89, Lot 10 in the townsite/subdivision of Phillips — NEVER invent surveyor lore or unverified geographic claims)
   * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma county / tribal land records)
 - "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.`
+		: '';
+
+	const okOilInstructions = opts.okOilProbe
+		? opts.okOilProbe.include
+			? `
+OKLAHOMA OIL / MINERALS API (includeOilGeo=true):
+- Evidence includes verified OCC RBDMS operator and/or CLO OwnerName hits. You MAY cite those wells/leases in milestones or notes.
+- Prefer the API probe rows over web guesses. Do not invent additional well APIs or lease numbers not listed.`
+			: `
+OKLAHOMA OIL / MINERALS API (includeOilGeo=false — CRITICAL):
+- OCC operator hits and CLO OwnerName hits are zero or non-matching for this profile.
+- well_name-only hits (if any) are lease/well *surnames* under other operators (e.g. CHASE ##1 ≠ Chase Bank).
+- Do NOT invent OCC wells, CLO mineral leases, Geophysical & Hydrogeological overview sections, geomagnetic WMM blocks, or oil-operator milestones from name resemblance.
+- County land deeds alone do not make this entity an oil/gas operator.`
 		: '';
 
 	const finraCrdForSynth = profileFinraCrd(detail);
@@ -2045,8 +2070,8 @@ HISTORIC EVENT / NEWS DOSSIER FORMAT (CRITICAL):
 		p.profileType === 'firm' || p.profileType === 'nonprofit'
 			? `
 FIRM / CORPORATE STRUCTURE FORMAT (CRITICAL):
-- "lead": 2-3 sentences on what the firm does, HQ, and current corporate status (public ticker/parent/successor if stated).
-- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, IPOs, bankruptcies, major divestitures). Prefer month/day when stated.
+- "lead": 2-3 sentences on what the firm does, HQ, and current corporate status (public ticker/parent/successor if stated). NEVER open with a Schedule A role label ("OWNER at…", "PARENT COMPANY at…") and NEVER leave the literal word "null" in the lead.
+- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, IPOs, bankruptcies, major divestitures). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary".
 - "entities": ALWAYS extract the corporate tree peers named in the evidence — parents/HoldCos, subsidiaries/OpCos, merger parties, predecessors, and successors. Use relationType **"owned_by"** for ownership edges and set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** when the peer owns or parents "${p.name}", or **"subsidiary"** / **"OpCo"** / **"division"** when "${p.name}" owns the peer. Use business_tie for predecessors/successors/merger counterparts that are not a clean ownership edge. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Technologies).
 - Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, or merger parties.`
 			: '';
@@ -2086,9 +2111,10 @@ Return STRICT JSON ONLY with this exact shape:
 
 Rules:
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
+- FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
 - Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
-- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${historicEventInstructions}${firmStructureInstructions}${personFinraInstructions}
+- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFinraInstructions}
 
 === VERIFIED RESEARCH MATERIAL ===
 ${evidenceBundle.slice(0, 16_000)}`;
@@ -2151,16 +2177,18 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		}
 	}
 
-	const lead = typeof parsed.lead === 'string' ? parsed.lead.replace(/\s+/g, ' ').trim() : '';
+	const leadRaw = typeof parsed.lead === 'string' ? parsed.lead.replace(/\s+/g, ' ').trim() : '';
+	const lead = sanitizeLeadText(leadRaw, p.name);
 	const rawMilestones = Array.isArray(parsed.milestones) ? parsed.milestones : [];
 	const milestones: SynthesizedMilestone[] = [];
 	const seenM = new Set<string>();
 	for (const m of rawMilestones as Array<Record<string, unknown>>) {
 		const date = String(m?.date || '').trim();
-		const title = String(m?.title || '').replace(/\s+/g, ' ').trim();
-		const summary = String(m?.summary || '').replace(/\s+/g, ' ').trim();
+		const title = sanitizeMilestoneClaim(String(m?.title || ''), 160);
+		const summary = sanitizeMilestoneClaim(String(m?.summary || ''), 600);
 		if (!date || (!title && !summary)) continue;
 		if (!/\b(?:1[6-9]|20)\d{2}\b/.test(date)) continue;
+		if (isJunkMilestoneClaim(title || summary)) continue;
 		const key = `${date.toLowerCase()}|${(title || summary).toLowerCase().slice(0, 50)}`;
 		if (seenM.has(key)) continue;
 		seenM.add(key);
@@ -3061,6 +3089,24 @@ export async function runAutoProfileResearchPipeline(
 			return status;
 		}
 
+		// Curated cures stamp summaryLocked / ollamaEnrichSkip so Ollama auto-research
+		// does not rewrite locked Thai SEC / ownership facts (unless force=true).
+		const lockMeta = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const truthy = (v: unknown) => v === true || v === 1 || v === 'true' || v === '1';
+		if (
+			!opts.force &&
+			(truthy(lockMeta.summaryLocked) ||
+				truthy(lockMeta.ollamaEnrichSkip) ||
+				truthy(lockMeta.researchFillAllSkip))
+		) {
+			status.status = 'skipped';
+			status.currentStep = 'Skipped — curated summary / ollamaEnrichSkip';
+			status.finishedAt = new Date().toISOString();
+			status.error = null;
+			saveStatusMetadata(profileId, status);
+			return status;
+		}
+
 		// 1. Resolve "auto" Ollama model using existing orchestrator
 		setStep(1, 'Selecting Ollama model');
 		const tags = await ollamaTags();
@@ -3229,7 +3275,12 @@ export async function runAutoProfileResearchPipeline(
 			bundleParts.push(`Known Aliases / County Recorder Variants: ${visibleAliases.slice(0, 12).join('; ')}`);
 		}
 		if (curDetail.profile.summary.trim()) {
-			bundleParts.push(`Current Profile Summary:\n${curDetail.profile.summary.slice(0, 8500)}`);
+			// Lead-only: feeding the full lead+## Timeline+### Sources block causes Ollama to
+			// echo those headers into milestone claims (recursive contamination).
+			const leadOnly = extractLeadOnlyForEvidence(curDetail.profile.summary, 4000);
+			if (leadOnly) {
+				bundleParts.push(`Current Profile Summary (lead only):\n${leadOnly}`);
+			}
 		}
 		if (txSosHit) {
 			bundleParts.push(
@@ -3261,6 +3312,48 @@ export async function runAutoProfileResearchPipeline(
 				return `- ${d.date || 'Undated'} | ${d.county} | ${d.docType} ${d.instrument} (${d.partyRole}) | Grantor: ${d.grantor} → Grantee: ${d.grantee}${extra ? ` | ${extra}` : ''}`;
 			});
 			bundleParts.push(`Recorded County Land Deeds (Verified from OKCountyRecords / knowledge.sqlite):\n${deedLines.join('\n')}`);
+		}
+
+		// OCC / CLO oil & minerals API probe — context for Ollama include/exclude of oil/geo
+		let okOilProbe: OkOilApiProbe | null = null;
+		const shouldProbeOkOil =
+			detail.profile.profileType === 'firm' ||
+			detail.profile.profileType === 'person' ||
+			detail.profile.profileType === 'structure';
+		if (shouldProbeOkOil) {
+			try {
+				okOilProbe = await probeOkOilAndMineralsApi(detail.profile.name, {
+					summary: detail.profile.summary || '',
+					slug: detail.profile.slug,
+					profileType: detail.profile.profileType,
+				});
+				bundleParts.push(formatOkOilProbeForOllama(okOilProbe));
+				try {
+					const metaNow = (getProfileDetail(profileId)?.profile.metadata || {}) as Record<string, unknown>;
+					updateProfileFields(
+						profileId,
+						{
+							metadata: {
+								...metaNow,
+								okOilApiProbe: {
+									include: okOilProbe.include,
+									reason: okOilProbe.reason,
+									operatorHits: okOilProbe.operatorHits.length,
+									cloOwnerHits: okOilProbe.cloOwnerHits.length,
+									wellNameOnlyHits: okOilProbe.wellNameOnlyHits.length,
+									probedAt: okOilProbe.probedAt,
+								},
+							},
+						},
+						undefined,
+						{ sourceCorpus: PIPELINE_CORPUS, skipAutoResearch: true },
+					);
+				} catch {
+					/* non-fatal */
+				}
+			} catch {
+				okOilProbe = null;
+			}
 		}
 		if (wikiHit) {
 			bundleParts.push(`Wikipedia (${wikiHit.title} — ${wikiHit.url}):\n${wikiHit.extract.slice(0, 3500)}`);
@@ -3310,7 +3403,7 @@ export async function runAutoProfileResearchPipeline(
 			detail,
 			bundleParts.join('\n\n'),
 			autoModel,
-			{ hasLocalDeeds: localDeeds.length > 0 },
+			{ hasLocalDeeds: localDeeds.length > 0, okOilProbe },
 		);
 
 		// FINRA person: if web crawl yielded no person-centric milestones, seed from BrokerCheck employment/exams already on the profile.
@@ -3419,16 +3512,20 @@ export async function runAutoProfileResearchPipeline(
 
 		// Add discovered dated milestones to timeline_entries
 		for (const m of extracted.milestones) {
+			const cleanTitle = sanitizeMilestoneClaim(m.title, 160);
+			const cleanSummary = sanitizeMilestoneClaim(m.summary, 600);
+			if (!cleanTitle && !cleanSummary) continue;
+			if (isJunkMilestoneClaim(cleanTitle || cleanSummary)) continue;
 			const normDate = normalizeIsoDate(m.date).date;
 			upsertTimelineEntry({
 				profileId,
 				eventDate: normDate,
-				title: m.title,
-				summary: m.summary,
+				title: cleanTitle || cleanSummary,
+				summary: cleanSummary || cleanTitle,
 				angle: 'general',
 				entryKind: 'observation',
 				sourceCorpus: PIPELINE_CORPUS,
-				dedupeHint: `${normDate || m.date}|${m.title.slice(0, 70)}`,
+				dedupeHint: `${normDate || m.date}|${(cleanTitle || cleanSummary).slice(0, 70)}`,
 				confidence: 0.88,
 				metadata: {
 					sourceUrl: m.sourceUrl || null,
@@ -3504,13 +3601,21 @@ export async function runAutoProfileResearchPipeline(
 				}
 			}
 
-			const leadText = extracted.lead || currentSum.replace(/\n*##\s+Land Deeds\b[\s\S]*$/i, '').trim() || `${latestBeforeUpgrade.name}.`;
-			const tlLines = extracted.milestones.map((m) => {
-				const hasTitleInSummary = m.summary.toLowerCase().includes(m.title.toLowerCase().slice(0, 24));
-				return hasTitleInSummary
-					? `- **${m.date}** — ${m.summary}`
-					: `- **${m.date}** — **${m.title}**: ${m.summary}`;
-			});
+			const leadFallback = extractLeadOnlyForEvidence(currentSum) || `${latestBeforeUpgrade.name}.`;
+			const leadText = sanitizeLeadText(extracted.lead || leadFallback, latestBeforeUpgrade.name);
+			const tlLines = extracted.milestones
+				.map((m) => {
+					const title = sanitizeMilestoneClaim(m.title, 160);
+					const summary = sanitizeMilestoneClaim(m.summary, 500);
+					if (!title && !summary) return null;
+					if (isJunkMilestoneClaim(title || summary)) return null;
+					const hasTitleInSummary =
+						title && summary ? summary.toLowerCase().includes(title.toLowerCase().slice(0, 24)) : true;
+					return hasTitleInSummary
+						? `- **${m.date}** — ${summary || title}`
+						: `- **${m.date}** — **${title}**: ${summary}`;
+				})
+				.filter((line): line is string => Boolean(line));
 			const verifiedUrlSet = new Set<string>([
 				...(wikiHit?.url ? [wikiHit.url] : []),
 				...(pp?.url ? [pp.url] : []),
@@ -3587,15 +3692,19 @@ export async function runAutoProfileResearchPipeline(
 			status.stages.summaryUpgraded = true;
 		} else if ((alreadyTimelined || hasNarrativeTimelineHeading) && extracted.milestones.length > 0 && latestBeforeUpgrade) {
 			// Existing Overview ## Timeline: merge net-new / richer bullets; keep unrelated text.
-			const mergeItems = extracted.milestones.map((m) => {
-				const title = String(m.title || '').trim();
-				const summaryText = String(m.summary || '').trim();
-				const claim =
-					title && summaryText && !summaryText.toLowerCase().includes(title.toLowerCase().slice(0, 24)) ?
-						`${title}: ${summaryText}`
-					:	summaryText || title;
-				return { dateLabel: String(m.date || '').trim(), claim: claim.slice(0, 400) };
-			});
+			const mergeItems = extracted.milestones
+				.map((m) => {
+					const title = sanitizeMilestoneClaim(m.title, 160);
+					const summaryText = sanitizeMilestoneClaim(m.summary, 400);
+					const claim =
+						title && summaryText && !summaryText.toLowerCase().includes(title.toLowerCase().slice(0, 24)) ?
+							`${title}: ${summaryText}`
+						:	summaryText || title;
+					const clean = sanitizeMilestoneClaim(claim, 400);
+					if (!clean || isJunkMilestoneClaim(clean)) return null;
+					return { dateLabel: String(m.date || '').trim(), claim: clean };
+				})
+				.filter((item): item is { dateLabel: string; claim: string } => Boolean(item));
 			const merged = mergeOverviewTimelineMilestones(currentSum, mergeItems);
 			if (merged.changed) {
 				updateProfileFields(profileId, {

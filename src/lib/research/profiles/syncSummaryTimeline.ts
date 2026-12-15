@@ -3,6 +3,7 @@ import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
 import { matchSummaryDateRangeBullet } from '@/lib/research/profiles/timelineRangeNest';
 import { getProfile, upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { TimelineAngle } from '@/lib/research/profiles/types';
+import { isJunkMilestoneClaim, sanitizeMilestoneClaim } from '@/lib/research/profiles/claimSanitize';
 
 const OWN_SOURCE = 'summary-timeline';
 const MIRROR_SOURCE = 'summary-timeline-mirror';
@@ -256,12 +257,14 @@ export function parseSummaryTimelineItems(summary: string): ParsedSummaryTimelin
 			if (!dated && !datedRange) continue;
 
 			const rawDateLabel = datedRange?.dateLabel || stripMd(dated?.[1] || '');
-			const firstText = datedRange?.text || stripMd(dated?.[2] || '');
-			const combinedText =
-				datedRange ? firstText
-				: extraProse ? `${firstText} — ${extraProse}`
-				: firstText;
-			if (!combinedText) continue;
+			const firstTextRaw = datedRange?.text || stripMd(dated?.[2] || '');
+			const combinedRaw =
+				datedRange ? firstTextRaw
+				: extraProse ? `${firstTextRaw} — ${extraProse}`
+				: firstTextRaw;
+			const firstText = sanitizeMilestoneClaim(firstTextRaw, 400);
+			const combinedText = sanitizeMilestoneClaim(combinedRaw, 2000);
+			if (!combinedText || isJunkMilestoneClaim(combinedText)) continue;
 			const { eventDate, endDate } = parseTimelineDateLabel(rawDateLabel);
 			items.push({
 				eventDate,
@@ -1374,11 +1377,13 @@ export function appendOverviewTimelineBullet(
 	input: { dateLabel: string; claim: string },
 ): AppendOverviewTimelineBulletResult {
 	const dateLabel = stripMd(String(input.dateLabel || '')).replace(/\s+/g, ' ').trim();
-	const claim = stripMd(String(input.claim || ''))
-		.replace(/\s+/g, ' ')
-		.trim()
-		.slice(0, 700);
-	if (!dateLabel || !claim) {
+	const claim = sanitizeMilestoneClaim(
+		stripMd(String(input.claim || ''))
+			.replace(/\s+/g, ' ')
+			.trim(),
+		700,
+	);
+	if (!dateLabel || !claim || isJunkMilestoneClaim(claim)) {
 		return { summary: String(summary || ''), changed: false, reason: 'empty' };
 	}
 
@@ -1534,11 +1539,13 @@ export function mergeOverviewTimelineMilestones(
 
 	for (const raw of milestones) {
 		const dateLabel = stripMd(String(raw.dateLabel || '')).replace(/\s+/g, ' ').trim();
-		const claim = stripMd(String(raw.claim || ''))
-			.replace(/\s+/g, ' ')
-			.trim()
-			.slice(0, 400);
-		if (!dateLabel || !claim) {
+		const claim = sanitizeMilestoneClaim(
+			stripMd(String(raw.claim || ''))
+				.replace(/\s+/g, ' ')
+				.trim(),
+			400,
+		);
+		if (!dateLabel || !claim || isJunkMilestoneClaim(claim)) {
 			skipped += 1;
 			continue;
 		}
