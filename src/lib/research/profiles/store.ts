@@ -2904,7 +2904,7 @@ export function upsertProfileLink(
 		input.angle || 'general',
 		input.sourceCorpus,
 		input.sourceRecordId || null,
-		String(input.evidenceNote || '').slice(0, 800),
+		String(input.evidenceNote || '').slice(0, 2000),
 		now,
 		now,
 	);
@@ -3019,7 +3019,7 @@ export function updateProfileLink(
 	const endDate =
 		input.endDate !== undefined ? (input.endDate ? String(input.endDate).trim() || null : null) : row.end_date;
 	const evidenceNote =
-		input.evidenceNote !== undefined ? String(input.evidenceNote || '').slice(0, 800) : String(row.evidence_note || '');
+		input.evidenceNote !== undefined ? String(input.evidenceNote || '').slice(0, 2000) : String(row.evidence_note || '');
 	const status = (input.status ?? row.status) as LinkStatus;
 
 	const dedupeKey = sha256Key([
@@ -4022,6 +4022,46 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		return kept.join(', ').slice(0, 140) || null;
 	}
 
+	/** Collapse peer links: keep every distinct deed/filing note; drop "+N more recorded…" placeholders. */
+	function mergeEvidenceNotes(existingNote: string | null | undefined, incomingNote: string | null | undefined): string {
+		const stripMoreSuffix = (s: string) =>
+			s.replace(/\s*\(\+\d+\s+more recorded land deeds?\)\s*$/i, '').trim();
+		const parts: string[] = [];
+		const seen = new Set<string>();
+		const push = (raw: string | null | undefined) => {
+			const cleaned = stripMoreSuffix(String(raw || '').trim());
+			if (!cleaned) return;
+			for (const piece of cleaned.split(/\n+/)) {
+				const p = piece.trim();
+				if (!p) continue;
+				const key = p
+					.toLowerCase()
+					.replace(/\s+/g, ' ')
+					.replace(/[—–-]/g, '-')
+					.slice(0, 160);
+				// Prefer the longer note when one is a truncated prefix of another.
+				const existingIdx = parts.findIndex((x) => {
+					const xk = x
+						.toLowerCase()
+						.replace(/\s+/g, ' ')
+						.replace(/[—–-]/g, '-')
+						.slice(0, 160);
+					return xk === key || xk.startsWith(key) || key.startsWith(xk);
+				});
+				if (existingIdx >= 0) {
+					if (p.length > parts[existingIdx]!.length) parts[existingIdx] = p;
+					continue;
+				}
+				if (seen.has(key)) continue;
+				seen.add(key);
+				parts.push(p);
+			}
+		};
+		push(existingNote);
+		push(incomingNote);
+		return parts.join('\n\n').slice(0, 2000);
+	}
+
 	const employmentHistory: PersonEmploymentEntry[] = [];
 	if (profile.profileType === 'person') {
 		const byEmpKey = new Map<string, PersonEmploymentEntry>();
@@ -4191,6 +4231,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 					: loser.endDate
 				: winner.endDate || loser.endDate;
 		winner.confidence = Math.max(winner.confidence, loser.confidence);
+		winner.evidenceNote = mergeEvidenceNotes(winner.evidenceNote, loser.evidenceNote);
 		const mergedSources = new Set<string>([
 			...(existing.sources || [existing.sourceCorpus]),
 			l.sourceCorpus,

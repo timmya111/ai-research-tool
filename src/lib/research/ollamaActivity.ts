@@ -329,7 +329,7 @@ const KNOWN_MONITORS: Array<{
 		fileName: 'research-fill-all-ollama.json',
 		totalKey: 'total',
 		itemKey: 'currentItem',
-		defaultStep: 'Research & Fill all profiles (newest first)',
+		defaultStep: 'Research & Fill · OK banks → oil → RE → thin stubs',
 	},
 ];
 

@@ -1,0 +1,399 @@
+/**
+ * Bounded per-profile deed co-party adjustments for Research & Fill:
+ * - Parse Grantor/Grantee (etc.) from the firm's land_records + knowledge deed text
+ * - Exact-match existing profiles (name / safe aliases)
+ * - Create thin firm/person stubs for frequent unmatched parties (priority firms only)
+ * - Link business_tie with deed-pair dedupe (same spirit as Frost/Bryan firm_deed work)
+ */
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { getProfilesDb } from '@/lib/research/profiles/db';
+import { normalizeText } from '@/lib/research/profiles/normalize';
+import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
+import {
+	getProfile,
+	upsertProfileLink,
+	upsertTimelineEntry,
+} from '@/lib/research/profiles/store';
+
+const CORPUS = 'fill-all-deed-coparty';
+const PARTY_LINE_RE =
+	/^-\s*(Grantor|Grantee|Grantors|Grantees|Buyer|Seller|Borrower|Lender)\s*:\s*(.+)$/gim;
+const INSTRUMENT_RE = /\b([A-Z]{1,5}\s+I-\d{4}-\d+|I-\d{4}-\d+)\b/g;
+
+const GENERIC = new Set([
+	'public',
+	'usa',
+	'u s a',
+	'united states',
+	'united states of america',
+	'unknown',
+	'none',
+	'integrity',
+	'state',
+	'county',
+	'city',
+	'trust',
+	'bank',
+	'grantor',
+	'grantee',
+	'et al',
+	'et ux',
+	'et vir',
+	'the public',
+	'various',
+	'self',
+	'owner',
+	'estate',
+	'heirs',
+]);
+
+export type DeedCopartyLightReport = {
+	deedsScanned: number;
+	partiesFound: number;
+	matched: number;
+	created: number;
+	linked: number;
+	skipped: number;
+};
+
+function isSafeParty(norm: string): boolean {
+	if (!norm || norm.length < 3) return false;
+	if (GENERIC.has(norm)) return false;
+	const toks = norm.split(' ').filter(Boolean);
+	if (toks.length === 1 && toks[0]!.length < 5) return false;
+	return true;
+}
+
+function isFirmish(name: string): boolean {
+	return /\b(llc|l\.l\.c|inc|corp|company|bank|trust|association|partners|lp|ltd|holdings|realty|title|mortgage|credit union|national association)\b/i.test(
+		name,
+	);
+}
+
+function slugify(prefix: 'firm' | 'person', name: string): string {
+	return (
+		`${prefix}:` +
+		normalizeText(name)
+			.replace(/\s+/g, '-')
+			.replace(/[^a-z0-9-]+/g, '')
+			.slice(0, 80)
+	);
+}
+
+function parsePartiesFromText(text: string): Array<{ role: string; name: string }> {
+	const out: Array<{ role: string; name: string }> = [];
+	const seen = new Set<string>();
+	PARTY_LINE_RE.lastIndex = 0;
+	let m: RegExpExecArray | null;
+	while ((m = PARTY_LINE_RE.exec(String(text || '')))) {
+		const role = m[1] || 'Party';
+		const raw = String(m[2] || '')
+			.split(/[;/]/)
+			.map((s) => s.trim())
+			.filter(Boolean);
+		for (const name of raw) {
+			const norm = normalizeText(name);
+			if (!isSafeParty(norm)) continue;
+			const key = `${role.toLowerCase()}|${norm}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push({ role, name: name.replace(/\s+/g, ' ').trim() });
+		}
+	}
+	return out;
+}
+
+function extractInstruments(blob: string): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	INSTRUMENT_RE.lastIndex = 0;
+	let m: RegExpExecArray | null;
+	while ((m = INSTRUMENT_RE.exec(String(blob || '')))) {
+		const id = String(m[1] || '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (!id || seen.has(id)) continue;
+		seen.add(id);
+		out.push(id);
+	}
+	return out.slice(0, 8);
+}
+
+function findByNormName(db: DatabaseSync, norm: string): { id: string; slug: string; name: string } | null {
+	const row = db
+		.prepare(
+			`SELECT id, slug, name FROM profiles
+       WHERE normalized_name = ? AND (status IS NULL OR status != 'archived')
+       LIMIT 1`,
+		)
+		.get(norm) as { id: string; slug: string; name: string } | undefined;
+	if (row) return row;
+	const alias = db
+		.prepare(
+			`SELECT p.id, p.slug, p.name
+       FROM profile_aliases a
+       JOIN profiles p ON p.id = a.profile_id
+       WHERE (a.normalized_alias = ? OR lower(a.alias) = ?)
+         AND (p.status IS NULL OR p.status != 'archived')
+       LIMIT 1`,
+		)
+		.get(norm, norm) as { id: string; slug: string; name: string } | undefined;
+	return alias || null;
+}
+
+function ensureStub(
+	db: DatabaseSync,
+	rawName: string,
+): { id: string; slug: string; created: boolean } | null {
+	const norm = normalizeText(rawName);
+	if (!isSafeParty(norm)) return null;
+	const existing = findByNormName(db, norm);
+	if (existing) return { id: existing.id, slug: existing.slug, created: false };
+
+	const firm = isFirmish(rawName);
+	const slug = slugify(firm ? 'firm' : 'person', rawName);
+	const bySlug = db.prepare(`SELECT id, slug FROM profiles WHERE slug = ?`).get(slug) as
+		| { id: string; slug: string }
+		| undefined;
+	if (bySlug) return { id: bySlug.id, slug: bySlug.slug, created: false };
+
+	const id = crypto.randomUUID();
+	const display = String(rawName).replace(/\s+/g, ' ').trim();
+	const summary = firm
+		? `**${display}** — land-records counterparty stub (${CORPUS}).`
+		: `${display} — named party on county deed filings (${CORPUS}). Thin stub pending identity confirm.`;
+	const now = new Date().toISOString();
+	db.prepare(
+		`INSERT INTO profiles (id, slug, profile_type, name, normalized_name, summary, metadata_json, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+	).run(
+		id,
+		slug,
+		firm ? 'firm' : 'person',
+		display,
+		norm,
+		summary,
+		JSON.stringify({
+			sourceCorpus: CORPUS,
+			deedCopartyStub: true,
+			createdAt: now,
+		}),
+		now,
+		now,
+	);
+	return { id, slug, created: true };
+}
+
+/**
+ * Light deed co-party pass for one profile (banks / oil / RE priority).
+ */
+export function enrichDeedCopartiesForProfile(
+	profileId: string,
+	opts: {
+		maxDeeds?: number;
+		maxParties?: number;
+		createStubs?: boolean;
+		minCountForStub?: number;
+	} = {},
+): DeedCopartyLightReport {
+	const report: DeedCopartyLightReport = {
+		deedsScanned: 0,
+		partiesFound: 0,
+		matched: 0,
+		created: 0,
+		linked: 0,
+		skipped: 0,
+	};
+	const db = getProfilesDb();
+	const maxDeeds = Math.max(4, Math.min(opts.maxDeeds ?? 24, 80));
+	const maxParties = Math.max(4, Math.min(opts.maxParties ?? 20, 40));
+	const createStubs = opts.createStubs !== false;
+	const minCountForStub = Math.max(1, opts.minCountForStub ?? 2);
+
+	const firm = getProfile(profileId);
+	if (!firm) return report;
+	const firmNorm = normalizeText(firm.name);
+
+	const deeds = db
+		.prepare(
+			`SELECT id, event_date, title, summary, geo_label, source_corpus
+       FROM timeline_entries
+       WHERE profile_id = ? AND angle = 'land_records'
+       ORDER BY event_date DESC
+       LIMIT ?`,
+		)
+		.all(profileId, maxDeeds) as Array<{
+		id: string;
+		event_date: string | null;
+		title: string;
+		summary: string;
+		geo_label: string | null;
+		source_corpus: string | null;
+	}>;
+	report.deedsScanned = deeds.length;
+	if (!deeds.length) return report;
+
+	const kPath = getKnowledgeSqlitePath();
+	let kdb: DatabaseSync | null = null;
+	if (kPath) {
+		try {
+			kdb = new DatabaseSync(kPath, { readOnly: true });
+		} catch {
+			kdb = null;
+		}
+	}
+
+	type PartyAgg = {
+		name: string;
+		norm: string;
+		role: string;
+		count: number;
+		eventDate: string | null;
+		title: string;
+		summary: string;
+		geoLabel: string | null;
+	};
+	const agg = new Map<string, PartyAgg>();
+
+	const pushParty = (
+		name: string,
+		role: string,
+		deed: (typeof deeds)[0],
+		extraSummary?: string,
+	) => {
+		const norm = normalizeText(name);
+		if (!isSafeParty(norm) || norm === firmNorm) {
+			report.skipped += 1;
+			return;
+		}
+		const key = norm;
+		const prev = agg.get(key);
+		if (prev) {
+			prev.count += 1;
+			if (deed.event_date && (!prev.eventDate || deed.event_date > prev.eventDate)) {
+				prev.eventDate = deed.event_date;
+				prev.title = deed.title;
+				prev.role = role;
+			}
+			return;
+		}
+		agg.set(key, {
+			name: name.replace(/\s+/g, ' ').trim(),
+			norm,
+			role,
+			count: 1,
+			eventDate: deed.event_date,
+			title: deed.title,
+			summary: extraSummary || `${role}: ${name}. With ${firm.name}.`.slice(0, 400),
+			geoLabel: deed.geo_label,
+		});
+	};
+
+	for (const deed of deeds) {
+		const blob = `${deed.title || ''}\n${deed.summary || ''}`;
+		for (const p of parsePartiesFromText(blob)) {
+			pushParty(p.name, p.role, deed);
+		}
+		// Role embedded in title: "… (Grantee)"
+		const roleM = String(deed.title || '').match(
+			/\((Grantor|Grantee|Grantors|Grantees|Buyer|Seller|Borrower|Lender)\)\s*$/i,
+		);
+		const partyM = String(deed.summary || '').match(
+			/^(?:Grantor|Grantee|Grantors|Grantees|Buyer|Seller|Borrower|Lender)\s*:\s*([^.\n]+)/i,
+		);
+		if (partyM) {
+			pushParty(partyM[1]!.trim(), roleM?.[1] || 'Party', deed);
+		}
+
+		if (kdb) {
+			for (const instr of extractInstruments(blob)) {
+				try {
+					const doc = kdb
+						.prepare(
+							`SELECT title, raw_text, url FROM documents WHERE title LIKE ? ORDER BY length(title) ASC LIMIT 1`,
+						)
+						.get(`%${instr}%`) as { title: string; raw_text: string; url: string | null } | undefined;
+					if (!doc?.raw_text) continue;
+					for (const p of parsePartiesFromText(doc.raw_text)) {
+						pushParty(
+							p.name,
+							p.role,
+							deed,
+							`${p.role}: ${p.name}. With ${firm.name} on ${instr}.`.slice(0, 400),
+						);
+					}
+				} catch {
+					/* ignore */
+				}
+			}
+		}
+	}
+
+	const parties = [...agg.values()]
+		.sort((a, b) => b.count - a.count || a.norm.localeCompare(b.norm))
+		.slice(0, maxParties);
+	report.partiesFound = parties.length;
+
+	for (const party of parties) {
+		let target = findByNormName(db, party.norm);
+		let created = false;
+		if (!target && createStubs && party.count >= minCountForStub) {
+			const stub = ensureStub(db, party.name);
+			if (stub) {
+				created = stub.created;
+				target = { id: stub.id, slug: stub.slug, name: party.name };
+				if (created) report.created += 1;
+			}
+		}
+		if (!target) {
+			report.skipped += 1;
+			continue;
+		}
+		if (!created) report.matched += 1;
+
+		try {
+			upsertTimelineEntry({
+				profileId: target.id,
+				eventDate: party.eventDate,
+				title: String(party.title || `Land deed with ${firm.name}`).slice(0, 240),
+				summary: party.summary,
+				angle: 'land_records',
+				entryKind: 'observation',
+				geoLabel: party.geoLabel,
+				confidence: 0.8,
+				sourceCorpus: CORPUS,
+				dedupeHint: `coparty-tl:${firm.id}:${target.id}:${party.norm}:${party.role}`,
+				metadata: { counterpartyOf: firm.slug, role: party.role },
+			});
+		} catch {
+			/* ignore */
+		}
+
+		try {
+			const linkId = upsertProfileLink({
+				fromProfileId: firm.id,
+				toProfileId: target.id,
+				relationType: 'business_tie',
+				roleLabel: `Land deed: ${party.role}`.slice(0, 120),
+				status: 'verified',
+				confidence: 0.82,
+				angle: 'land_records',
+				sourceCorpus: CORPUS,
+				evidenceNote: party.summary.slice(0, 500),
+				dedupeHint: `deed-pair:${firm.id}:${target.id}:${party.norm}`,
+			});
+			if (linkId) report.linked += 1;
+		} catch {
+			/* ignore */
+		}
+	}
+
+	try {
+		kdb?.close();
+	} catch {
+		/* ignore */
+	}
+
+	return report;
+}

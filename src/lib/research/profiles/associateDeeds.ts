@@ -108,6 +108,18 @@ function isSafeDeedPartyKey(norm: string): boolean {
 	return true;
 }
 
+/**
+ * Structure/region profiles often carry short NID lake/person-style aliases
+ * ("Lake William", "Smith Helen") that collide with unrelated deed parties.
+ * Only index keys that look like the built work itself (dam / reservoir / …).
+ */
+const STRUCTURE_DEED_KEY_RE =
+	/\b(dam|dams|reservoir|impoundment|dike|levee|spillway|weir|lock|canal|aqueduct|bridge|tunnel|pipeline|power plant|substation|treatment plant|mine|quarry)\b/;
+
+function mayIndexStructureOrRegionDeedKey(norm: string): boolean {
+	return STRUCTURE_DEED_KEY_RE.test(norm);
+}
+
 function isSqliteBusyError(err: unknown): boolean {
 	const e = err as { code?: string; errstr?: string; message?: string };
 	return (
@@ -245,8 +257,15 @@ function parseParties(rawText: string): Array<{ role: string; name: string }> {
 
 function buildNameIndex(db: DatabaseSync): Map<string, string[]> {
 	const map = new Map<string, string[]>();
+	const structureOrRegionIds = new Set<string>();
+	for (const row of db
+		.prepare(`SELECT id FROM profiles WHERE profile_type IN ('structure', 'region')`)
+		.all() as Array<{ id: string }>) {
+		structureOrRegionIds.add(String(row.id));
+	}
 	const push = (norm: string, profileId: string) => {
 		if (!isSafeDeedPartyKey(norm)) return;
+		if (structureOrRegionIds.has(profileId) && !mayIndexStructureOrRegionDeedKey(norm)) return;
 		const list = map.get(norm) || [];
 		if (!list.includes(profileId)) list.push(profileId);
 		map.set(norm, list);
@@ -725,7 +744,8 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 		secondId: string;
 		roleLabel: string;
 		latestDate: string | null;
-		latestDesc: string;
+		/** All distinct deed descriptions for this peer pair (newest first when written). */
+		descs: Array<{ date: string | null; desc: string; roleLabel: string }>;
 		count: number;
 	};
 	const pairMap = new Map<string, PairAgg>();
@@ -748,6 +768,10 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 				? `Co-${firstRole}`
 				: `${firstRole} ↔ ${secondRole}`;
 		const roleLabel = `Land deed: ${rolePair}${docTypeCounty ? ` (${docTypeCounty})` : ''}`.slice(0, 120);
+		const cleanDesc = String(desc || '')
+			.replace(/\s*\(\+\d+\s+more recorded land deeds?\)\s*$/i, '')
+			.trim();
+		if (!cleanDesc) return;
 		const prev = pairMap.get(key);
 		if (!prev) {
 			pairMap.set(key, {
@@ -755,14 +779,33 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 				secondId,
 				roleLabel,
 				latestDate: dateIso,
-				latestDesc: desc,
+				descs: [{ date: dateIso, desc: cleanDesc, roleLabel }],
 				count: 1,
 			});
 		} else {
 			prev.count += 1;
+			const descKey = cleanDesc
+				.toLowerCase()
+				.replace(/\s+/g, ' ')
+				.replace(/[—–-]/g, '-')
+				.slice(0, 160);
+			const existingIdx = prev.descs.findIndex((d) => {
+				const k = d.desc
+					.toLowerCase()
+					.replace(/\s+/g, ' ')
+					.replace(/[—–-]/g, '-')
+					.slice(0, 160);
+				return k === descKey || k.startsWith(descKey) || descKey.startsWith(k);
+			});
+			if (existingIdx >= 0) {
+				if (cleanDesc.length > prev.descs[existingIdx]!.desc.length) {
+					prev.descs[existingIdx] = { date: dateIso, desc: cleanDesc, roleLabel };
+				}
+			} else {
+				prev.descs.push({ date: dateIso, desc: cleanDesc, roleLabel });
+			}
 			if (dateIso && (!prev.latestDate || dateIso > prev.latestDate)) {
 				prev.latestDate = dateIso;
-				prev.latestDesc = desc;
 				prev.roleLabel = roleLabel;
 			}
 		}
@@ -990,19 +1033,32 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 	let pairsLinked = 0;
 	if (!opts?.dryRun) {
 		for (const agg of pairMap.values()) {
-			const suffix = agg.count > 1 ? ` (+${agg.count - 1} more recorded land deed${agg.count - 1 === 1 ? '' : 's'})` : '';
+			const ordered = [...agg.descs].sort((a, b) => {
+				const da = a.date || '';
+				const db = b.date || '';
+				if (da && !db) return -1;
+				if (!da && db) return 1;
+				if (da !== db) return db.localeCompare(da);
+				return b.desc.length - a.desc.length;
+			});
+			const evidenceNote = ordered
+				.map((d) => d.desc)
+				.filter(Boolean)
+				.join('\n\n')
+				.slice(0, 2000);
+			const roleLabels = [...new Set(ordered.map((d) => d.roleLabel).filter(Boolean))];
 			upsertProfileLink(
 				{
 					fromProfileId: agg.firstId,
 					toProfileId: agg.secondId,
 					relationType: 'business_tie',
-					roleLabel: agg.roleLabel,
+					roleLabel: (roleLabels[0] || agg.roleLabel || null)?.slice(0, 120) || null,
 					startDate: agg.latestDate,
 					status: 'observed',
 					confidence: 0.9,
 					angle: 'land_records',
 					sourceCorpus: 'land-deed-associate',
-					evidenceNote: `${agg.latestDesc}${suffix}`.slice(0, 380),
+					evidenceNote,
 					dedupeHint: `land-deed-pair:${agg.firstId}:${agg.secondId}`,
 				},
 				pdb,

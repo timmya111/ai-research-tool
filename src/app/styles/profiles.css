@@ -1847,6 +1847,20 @@
 	line-height: var(--leading-relaxed);
 }
 
+.p-summary-entry-detail {
+	margin: 0.15rem 0 0;
+	padding-left: 0.05rem;
+	font-size: 0.875rem;
+	line-height: var(--leading-relaxed);
+	color: var(--text-muted, rgba(226, 232, 240, 0.78));
+	white-space: pre-wrap;
+}
+
+.p-summary-entry-detail__text {
+	display: inline;
+	line-height: var(--leading-relaxed);
+}
+
 .p-summary-span {
 	overflow: hidden;
 	border-radius: var(--radius-lg);
@@ -2736,7 +2750,7 @@
 
 /* ── Global Alignments Triage View ── */
 .p-align-view {
-	min-height: 0;
+	min-height: min(40vh, 24rem);
 	flex: 1;
 	overflow-y: auto;
 	border-radius: var(--radius-lg);

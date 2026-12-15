@@ -69,6 +69,8 @@ import type {
 	ProfileType,
 	SharedRegulatoryOfficer,
 	SoleFirmBridge,
+	TimelineAngle,
+	TimelineEntry,
 } from '@/lib/research/profiles/types';
 import { LOCATION_ROLES } from '@/lib/research/profiles/types';
 import { notifyJobComplete } from '@/lib/pwa/serviceWorker';
@@ -1135,6 +1137,11 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	okcr_instrument: 'OKCR',
 	us_passport: 'Passport',
 	driver_license: 'Driver license',
+	fdic_cert: 'FDIC Cert',
+	fdic_uninum: 'FDIC UNINUM',
+	us_rssd: 'RSSD',
+	lei: 'LEI',
+	aba_routing: 'ABA',
 };
 
 /**
@@ -1162,6 +1169,30 @@ function stateSosDisplayFromSourceId(value: string): { scheme: string; value: st
 		return { scheme: 'ny_dos_file', value: num, label: 'NY DOS' };
 	}
 	return null;
+}
+
+/**
+ * Promote bank / BHC regulatory `source_id` prefixes into Identifiers chips.
+ * Underlying rows stay `source_id`; UI maps them to labeled FDIC/RSSD/LEI/ABA chips.
+ */
+function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; value: string; label: string } | null {
+	const v = String(value || '').trim();
+	if (!v) return null;
+	const m = v.match(/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing):(.+)$/i);
+	if (!m) return null;
+	const kind = m[1].toLowerCase();
+	const num = String(m[2] || '').trim();
+	if (!num) return null;
+	const map: Record<string, { scheme: string; label: string }> = {
+		fdic_cert: { scheme: 'fdic_cert', label: 'FDIC Cert' },
+		fdic_uninum: { scheme: 'fdic_uninum', label: 'FDIC UNINUM' },
+		'us-rssd': { scheme: 'us_rssd', label: 'RSSD' },
+		lei: { scheme: 'lei', label: 'LEI' },
+		aba_routing: { scheme: 'aba_routing', label: 'ABA' },
+	};
+	const hit = map[kind];
+	if (!hit) return null;
+	return { scheme: hit.scheme, value: num, label: hit.label };
 }
 
 /** Hostname without leading www (e.g. bbc.co.uk). */
@@ -4963,8 +4994,166 @@ function isParentheticalColonSplit(label: string, value: string): boolean {
 	return /^[^)\n]*\)/.test(val);
 }
 
-type SummaryTimelineEntry = { date: string; text: string; sourceTag?: string | null };
+type OverviewEventLink = { id: string; slug: string; name: string };
+
+type SummaryTimelineEntry = {
+	date: string;
+	text: string;
+	sourceTag?: string | null;
+	/** Optional peer profile for Historic Events & Regions folded into the overview Timeline. */
+	linkedProfile?: OverviewEventLink | null;
+	/** Secondary body under the peer title (evidence note / peer summary). */
+	detailText?: string | null;
+};
 type SummaryBulletEntry = { title?: string | null; text: string; href?: string | null };
+
+type HistoricEventRegionLink = ProfileDetail['links'][number];
+
+/** Location / HQ / aviation / phrase-mention ties — keep on Connected Profiles, out of Timeline rails. */
+function historicLinkIsLocationAffiliation(link: HistoricEventRegionLink): boolean {
+	const rel = String(link.relationType || '').toLowerCase();
+	if (rel === 'mentioned_in') return true;
+	const role = String(link.roleLabel || '');
+	const note = String(link.evidenceNote || '');
+	const hay = `${role} ${note}`;
+	if (/\[HQ\]|\[Banking pillar\]|\[Corporate aviation\]|\[Family\]|\[Region\]/i.test(hay)) return true;
+	if (/headquarters|regional presence|banking pillar|corporate aviation|North Texas regional presence/i.test(hay)) return true;
+	if (/(?:^|[\s\[\(])HQ(?:$|[\s\]\):])/i.test(hay)) return true;
+	return false;
+}
+
+/** historic_event / region / structure peers (land-deed ties, regions, events) for Timeline fold-in. */
+function collectHistoricEventAndRegionLinks(
+	profile: ProfileDetail['profile'],
+	links: ProfileDetail['links'],
+	aliases: ProfileDetail['aliases'] | undefined,
+	empPeerIds?: Set<string>,
+): HistoricEventRegionLink[] {
+	const nameNeedles = Array.from(
+		new Set(
+			[profile.name, ...(aliases || []).map((a) => a.alias || '')]
+				.map((s) =>
+					String(s || '')
+						.toLowerCase()
+						.replace(/[^\p{L}\p{N}&]+/gu, ' ')
+						.replace(/\s+/g, ' ')
+						.trim(),
+				)
+				.filter((s) => s.length >= 4 && s !== 'inc' && s !== 'llc' && s !== 'corp'),
+		),
+	);
+	return links
+		.filter((l) => {
+			const peerId = l.fromProfileId === profile.id ? l.toProfileId : l.fromProfileId;
+			if (empPeerIds?.has(peerId)) return false;
+			const peerType = (l.fromProfileId === profile.id ? l.toType : l.fromType) || 'firm';
+			if (peerType !== 'historic_event' && peerType !== 'region' && peerType !== 'structure') return false;
+			const rel = String(l.relationType || '').toLowerCase();
+			const role = String(l.roleLabel || '');
+			// Ownership / Group structure hubs are equity-tree nodes, not Historic Events peers.
+			if (peerType === 'structure' && rel === 'owned_by') return false;
+			if (peerType === 'structure' && /BUCKET|presentation bucket/i.test(`${role} ${l.evidenceNote || ''}`)) return false;
+			// HQ / region presence / aviation-user / mentioned_in — not Timeline events (stay in Connected Profiles).
+			if (historicLinkIsLocationAffiliation(l)) return false;
+			if ((l.roleLabel || '') === 'Related news / historic event') {
+				const peerName = (l.fromProfileId === profile.id ? l.toName : l.fromName) || '';
+				const hay = `${l.evidenceNote || ''} ${l.peerSummary || ''} ${peerName}`.toLowerCase();
+				if (!nameNeedles.some((n) => hay.includes(n))) return false;
+			}
+			return true;
+		})
+		.sort((a, b) => {
+			const da = a.startDate || a.peerStartDate || a.endDate || a.peerEndDate || '';
+			const dbDate = b.startDate || b.peerStartDate || b.endDate || b.peerEndDate || '';
+			if (da && !dbDate) return -1;
+			if (!da && dbDate) return 1;
+			if (da !== dbDate) return dbDate.localeCompare(da);
+			const na = (a.fromProfileId === profile.id ? a.toName : a.fromName) || '';
+			const nb = (b.fromProfileId === profile.id ? b.toName : b.fromName) || '';
+			return na.localeCompare(nb);
+		});
+}
+
+function historicLinkPeer(link: HistoricEventRegionLink, profileId: string) {
+	const isOut = link.fromProfileId === profileId;
+	return {
+		id: isOut ? link.toProfileId : link.fromProfileId,
+		name: (isOut ? link.toName : link.fromName) || 'Related profile',
+		slug: (isOut ? link.toSlug : link.fromSlug) || '',
+		type: ((isOut ? link.toType : link.fromType) || 'historic_event') as ProfileType,
+	};
+}
+
+/** Overview summary Timeline bullets: peer name as title + evidence note as body. */
+function historicLinkShouldInheritPeerDates(link: HistoricEventRegionLink): boolean {
+	if (historicLinkIsLocationAffiliation(link)) return false;
+	return true;
+}
+
+
+function historicLinksToSummaryTimelineEntries(
+	links: HistoricEventRegionLink[],
+	profileId: string,
+): SummaryTimelineEntry[] {
+	return links.map((l) => {
+		const peer = historicLinkPeer(l, profileId);
+		const inheritPeer = historicLinkShouldInheritPeerDates(l);
+		const date = inheritPeer
+			? l.startDate || l.peerStartDate || l.endDate || l.peerEndDate || ''
+			: l.startDate || l.endDate || '';
+		const noteClean = scrubEvidenceNoteSourceTags(l.evidenceNote || '');
+		const detail = noteClean || String(l.peerSummary || '').trim() || null;
+		const typeLabel = TYPE_META[peer.type]?.label || peer.type;
+		return {
+			date: date || 'Undated',
+			text: peer.name,
+			sourceTag: typeLabel,
+			linkedProfile: { id: peer.id, slug: peer.slug || peer.id, name: peer.name },
+			detailText: detail,
+		};
+	});
+}
+
+/** Timeline-tab synthetic rows for the same historic/region/structure peers. */
+function historicLinksToTimelineEntries(links: HistoricEventRegionLink[], profileId: string): TimelineEntry[] {
+	return links.map((l) => {
+		const peer = historicLinkPeer(l, profileId);
+		const inheritPeer = historicLinkShouldInheritPeerDates(l);
+		const eventDate = inheritPeer ? l.startDate || l.peerStartDate || null : l.startDate || null;
+		const endDate = inheritPeer ? l.endDate || l.peerEndDate || null : l.endDate || null;
+		const noteClean = scrubEvidenceNoteSourceTags(l.evidenceNote || '');
+		const summary = noteClean || String(l.peerSummary || '').trim() || '';
+		const role = String(l.roleLabel || '');
+		const angle: TimelineAngle = /land\s*deed/i.test(role) ? 'land_records' : 'general';
+		const created = l.createdAt || l.updatedAt || new Date().toISOString();
+		return {
+			id: `hist-peer-${l.id}`,
+			dedupeKey: `hist-peer:${l.id}`,
+			profileId,
+			eventDate,
+			datePrecision: eventDate && /^\d{4}$/.test(eventDate) ? 'year' : eventDate && /^\d{4}-\d{2}$/.test(eventDate) ? 'month' : 'day',
+			endDate,
+			title: peer.name,
+			summary,
+			angle,
+			entryKind: 'event' as const,
+			geoKey: null,
+			geoLabel: l.peerPrimaryLocation || null,
+			confidence: typeof l.confidence === 'number' ? l.confidence : 0.7,
+			sourceCorpus: l.sourceCorpus || 'profile-link',
+			sourceRecordId: l.sourceRecordId || null,
+			originProfileId: peer.id,
+			originProfileName: peer.name,
+			originProfileType: peer.type,
+			originProfileSlug: peer.slug || undefined,
+			linkedProfileId: peer.id,
+			linkedProfileSlug: peer.slug || peer.id,
+			linkedProfileName: peer.name,
+			metadata: { kind: 'historic_event_region_peer', relationType: l.relationType, roleLabel: l.roleLabel },
+			createdAt: created,
+		};
+	});
+}
 
 type SummaryBlock =
 	| { kind: 'grid'; rows: Array<{ label: string; value: string }> }
@@ -5848,8 +6037,6 @@ function summaryTimelineYearBucket(date: string | null | undefined): string {
 	return 'Undated';
 }
 
-type OverviewEventLink = { id: string; slug: string; name: string };
-
 function resolveOverviewEventLink(text: string, links: Record<string, OverviewEventLink> | null | undefined): OverviewEventLink | null {
 	if (!links || !text) return null;
 	const direct = links[text];
@@ -5915,6 +6102,32 @@ function SummaryTimelineRail({
 	onOpenProfile?: ((idOrSlug: string) => void) | null;
 }) {
 	const renderEntryBody = (entry: SummaryTimelineEntry, key: string) => {
+		const explicitLink = entry.linkedProfile || null;
+		if (explicitLink && onOpenProfile) {
+			const { body, citation } = splitTrailingResearchDriveCitation(entry.text);
+			const detail = String(entry.detailText || '').trim();
+			return (
+				<div key={key} className='p-summary-entry-wrap'>
+					<button
+						type='button'
+						onClick={() => onOpenProfile(explicitLink.slug || explicitLink.id)}
+						title={`Open profile: ${explicitLink.name}`}
+						className='p-summary-entry-link'>
+						<SummaryMarkdown text={body || entry.text || explicitLink.name} inline className='p-summary-entry-link__inline' />
+					</button>
+					{detail ?
+						<div className='p-summary-entry-detail'>
+							{isStructuredRecordText(detail) ?
+								<HighlightProfileText text={detail} />
+							:	<SummaryMarkdown text={detail} inline className='p-summary-entry-detail__text' />}
+						</div>
+					:	null}
+					{citation ?
+						<div className='p-tl-entry__cite'>{citation}</div>
+					:	null}
+				</div>
+			);
+		}
 		const link = onOpenProfile ? resolveOverviewEventLink(entry.text, eventLinks) : null;
 		if (link && onOpenProfile && shouldWrapWholeTimelineBulletAsLink(entry.text, link)) {
 			const { body, citation } = splitTrailingResearchDriveCitation(entry.text);
@@ -6398,6 +6611,7 @@ function ProfileSummaryText({
 	ensureEventTimeline = false,
 	eventLinks = null,
 	relatedProfileLinks = null,
+	extraTimelineEntries = null,
 	onOpenProfile = null,
 }: {
 	text: string;
@@ -6406,19 +6620,24 @@ function ProfileSummaryText({
 	ensureEventTimeline?: boolean;
 	eventLinks?: Record<string, OverviewEventLink> | null;
 	relatedProfileLinks?: Record<string, OverviewEventLink> | null;
+	/** Historic Events & Regions peers folded into the overview Timeline rail. */
+	extraTimelineEntries?: SummaryTimelineEntry[] | null;
 	onOpenProfile?: ((idOrSlug: string) => void) | null;
 }) {
 	const raw = String(text || '').trim();
-	if (!raw) return null;
-	let blocks = stripEmptyLocalWikiCrossCheck(
-		parseSummaryBlocks(raw, { sourceDate }).filter((b) => {
-			if (b.kind !== 'year') return true;
-			const t = String(b.text || '')
-				.replace(/^[—–\-\s.]+$/, '')
-				.trim();
-			return t.length > 0;
-		}),
-	);
+	if (!raw && !(extraTimelineEntries && extraTimelineEntries.length > 0)) return null;
+	let blocks: SummaryBlock[] =
+		raw ?
+			stripEmptyLocalWikiCrossCheck(
+				parseSummaryBlocks(raw, { sourceDate }).filter((b) => {
+					if (b.kind !== 'year') return true;
+					const t = String(b.text || '')
+						.replace(/^[—–\-\s.]+$/, '')
+						.trim();
+					return t.length > 0;
+				}),
+			)
+		:	[];
 	if (ensureEventTimeline) {
 		blocks = ensureHistoricEventTimelineBlocks(blocks, { sourceDate, eventTitle });
 	}
@@ -6453,7 +6672,53 @@ function ProfileSummaryText({
 		i += 1;
 	}
 	const consolidated = consolidateOverviewTimelines(renderItems);
-	const promoted = promoteOverviewTimeline(consolidated);
+	let promoted = promoteOverviewTimeline(consolidated);
+
+	// Fold Historic Events & Regions peers into the primary overview Timeline rail.
+	if (extraTimelineEntries && extraTimelineEntries.length > 0) {
+		const extras = extraTimelineEntries;
+		let merged = false;
+		const withExtras: SummaryBlock[] = [];
+		for (const block of promoted) {
+			if (!merged && block.kind === 'timeline') {
+				const seen = new Set(
+					block.entries.map((e) => {
+						const yearKey = summaryTimelineYearBucket(e.date);
+						const textKey = String(e.text || '')
+							.replace(/\*\*|__|[*`]/g, '')
+							.toLowerCase()
+							.replace(/[^a-z0-9]+/g, ' ')
+							.trim()
+							.slice(0, 64);
+						return `${yearKey}|${textKey}`;
+					}),
+				);
+				const appended: SummaryTimelineEntry[] = [];
+				for (const e of extras) {
+					const yearKey = summaryTimelineYearBucket(e.date);
+					const textKey = String(e.text || '')
+						.replace(/\*\*|__|[*`]/g, '')
+						.toLowerCase()
+						.replace(/[^a-z0-9]+/g, ' ')
+						.trim()
+						.slice(0, 64);
+					const dedupeKey = `${yearKey}|${textKey}`;
+					if (!textKey || seen.has(dedupeKey)) continue;
+					seen.add(dedupeKey);
+					appended.push(e);
+				}
+				withExtras.push({ kind: 'timeline', entries: [...block.entries, ...appended] });
+				merged = true;
+				continue;
+			}
+			withExtras.push(block);
+		}
+		if (!merged) {
+			withExtras.push({ kind: 'heading', text: 'Timeline', level: 2 });
+			withExtras.push({ kind: 'timeline', entries: [...extras] });
+		}
+		promoted = promoteOverviewTimeline(withExtras);
+	}
 
 	// Split into lead + ## sections so dense dossiers can collapse catalog chapters.
 	type OverviewSection = { heading: SummaryBlock & { kind: 'heading' }; body: SummaryBlock[] };
@@ -6949,6 +7214,8 @@ export default function ProfilesClient({
 	const [globalAlignTotal, setGlobalAlignTotal] = useState(0);
 	const [alignKindFilter, setAlignKindFilter] = useState<string>('');
 	const [alignStatusFilter, setAlignStatusFilter] = useState<string>('proposed');
+	/** Optional scope to alignments touching one profile (id or slug). */
+	const [alignProfileFilter, setAlignProfileFilter] = useState<string>('');
 	/** Match-% board sort: highest first (default) or lowest first. */
 	const [alignScoreSort, setAlignScoreSort] = useState<'score_desc' | 'score_asc'>('score_desc');
 	const [alignOffset, setAlignOffset] = useState(0);
@@ -8408,6 +8675,7 @@ export default function ProfilesClient({
 			const params = new URLSearchParams();
 			if (alignKindFilter) params.set('kind', alignKindFilter);
 			if (alignStatusFilter) params.set('status', alignStatusFilter);
+			if (alignProfileFilter.trim()) params.set('profileId', alignProfileFilter.trim());
 			params.set('sort', alignScoreSort);
 			params.set('limit', String(ALIGN_PAGE_SIZE));
 			params.set('offset', String(alignOffset));
@@ -8421,10 +8689,10 @@ export default function ProfilesClient({
 		} finally {
 			setLoadingGlobalAlign(false);
 		}
-	}, [alignKindFilter, alignStatusFilter, alignScoreSort, alignOffset]);
+	}, [alignKindFilter, alignStatusFilter, alignProfileFilter, alignScoreSort, alignOffset]);
 	useEffect(() => {
 		setAlignEvidenceOpenAll(false);
-	}, [alignKindFilter, alignStatusFilter, alignScoreSort, alignOffset]);
+	}, [alignKindFilter, alignStatusFilter, alignProfileFilter, alignScoreSort, alignOffset]);
 
 
 	// Client-only hydrate: do not clobber a persist merge that already ran in this tick.
@@ -9290,6 +9558,27 @@ export default function ProfilesClient({
 		};
 	}, [detail?.profile?.id, detail?.profile?.summary, detail?.profile?.startDate, detail?.links, mainView]);
 
+	/** Historic Events & Regions peers → Overview summary Timeline + Timeline tab. */
+	const historicEventAndRegionLinks = useMemo(() => {
+		if (!detail?.profile?.id) return [] as HistoricEventRegionLink[];
+		const empPeerIds = new Set(
+			detail.profile.profileType === 'person' ?
+				detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x))
+			:	[],
+		);
+		return collectHistoricEventAndRegionLinks(detail.profile, detail.links, detail.aliases, empPeerIds);
+	}, [detail]);
+
+	const historicSummaryTimelineEntries = useMemo(() => {
+		if (!detail?.profile?.id || historicEventAndRegionLinks.length === 0) return [] as SummaryTimelineEntry[];
+		return historicLinksToSummaryTimelineEntries(historicEventAndRegionLinks, detail.profile.id);
+	}, [detail?.profile?.id, historicEventAndRegionLinks]);
+
+	const historicTimelineTabEntries = useMemo(() => {
+		if (!detail?.profile?.id || historicEventAndRegionLinks.length === 0) return [] as TimelineEntry[];
+		return historicLinksToTimelineEntries(historicEventAndRegionLinks, detail.profile.id);
+	}, [detail?.profile?.id, historicEventAndRegionLinks]);
+
 	// Historic events: resolve Overview Timeline claims → event profiles (same linking as Timeline tab).
 	useEffect(() => {
 		if (!detail?.profile?.id || mainView !== 'profile') return;
@@ -9412,8 +9701,8 @@ export default function ProfilesClient({
 			setResearchFillAllRunning(true);
 			setBanner(
 				data.alreadyRunning
-					? 'Research & Fill all details is already running (newest first). Stop from the Ollama strip.'
-					: 'Research & Fill all details started — newest profiles first, continuous crawl. Stop anytime from the Ollama strip.',
+					? 'Research & Fill all details is already running (OK banks → oil → real estate → thin stubs). Stop from the Ollama strip.'
+					: 'Research & Fill all details started — OK banks (Bryan first), then oil/energy + wells/minerals, real estate, then thin stubs. Stop anytime from the Ollama strip.',
 			);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -11388,6 +11677,11 @@ export default function ProfilesClient({
 											role='menuitem'
 											onClick={() => {
 												const nextView = mainView === 'alignments' ? 'profile' : 'alignments';
+												if (nextView === 'alignments') {
+													// Full triage board (not a duplicate-check profile scope).
+													setAlignProfileFilter('');
+													setAlignOffset(0);
+												}
 												setMainView(nextView);
 												syncUrl({
 													view: nextView,
@@ -11443,7 +11737,7 @@ export default function ProfilesClient({
 										type='button'
 										role='menuitem'
 										disabled={researchFillAllStarting || researchFillAllRunning}
-										title='Crawl every profile newest-first with full Research & Fill (non-blocking; stop from the Ollama strip)'
+										title='Prioritized Research & Fill: OK banks (Bryan→statewide), oil/energy (wells/minerals/geomagnetic), real estate, then thin stubs — plus deed co-party matching. Non-blocking; stop from the Ollama strip.'
 										onClick={() => {
 											setShowChromeMenu(false);
 											void handleResearchFillAll();
@@ -11533,14 +11827,23 @@ export default function ProfilesClient({
 							<button
 								type='button'
 								onClick={() => {
+									const existing = duplicateConflict.existingProfile;
+									const scopeKey = existing.slug || existing.id;
 									setDuplicateConflict(null);
 									setShowCreate(false);
 									setProfileEditing(false);
-									setAlignKindFilter('same_entity_alias');
+									// Do not force same_entity_alias — create/update duplicates are often
+									// shared_identifier (URL/CRD/etc.) and that filter made the board look empty.
+									setAlignKindFilter('');
 									setAlignStatusFilter('proposed');
+									setAlignProfileFilter(scopeKey);
 									setAlignOffset(0);
+									setAlignScoreSort('score_desc');
 									setMainView('alignments');
 									syncUrl({ view: 'alignments', profile: null }, 'push');
+									setBanner(
+										`Alignments scoped to “${existing.name}” (proposed). Clear the profile scope chip to see the full board.`,
+									);
 								}}
 								className='p-btn p-btn--xs p-btn--surface'>
 								View in Alignments
@@ -11775,6 +12078,18 @@ export default function ProfilesClient({
 								</p>
 							</div>
 							<div className='p-align-view__filters'>
+								{alignProfileFilter ?
+									<button
+										type='button'
+										title='Clear profile scope and show the full alignments board'
+										onClick={() => {
+											setAlignProfileFilter('');
+											setAlignOffset(0);
+										}}
+										className='p-btn p-btn--xs p-btn--amber'>
+										Scoped: {alignProfileFilter} ✕
+									</button>
+								:	null}
 								<select
 									value={alignKindFilter}
 									onChange={(e) => {
@@ -11832,6 +12147,7 @@ export default function ProfilesClient({
 												const params = new URLSearchParams();
 												if (alignKindFilter) params.set('kind', alignKindFilter);
 												if (alignStatusFilter) params.set('status', alignStatusFilter);
+												if (alignProfileFilter.trim()) params.set('profileId', alignProfileFilter.trim());
 												params.set('sort', alignScoreSort);
 												setBanner('Building full alignment JSON (OCR + peeks)…');
 												const res = await fetch(
@@ -11998,7 +12314,11 @@ export default function ProfilesClient({
 						{loadingGlobalAlign ?
 							<p className='p-muted-note'>Loading alignments…</p>
 						: globalAlignments.length === 0 ?
-							<p className='p-muted-note'>No alignment candidates match the current filters.</p>
+							<p className='p-muted-note'>
+								{alignProfileFilter ?
+									`No proposed alignments found for ${alignProfileFilter} with the current filters. Clear the profile scope chip or change Kind/Status.`
+								:	'No alignment candidates match the current filters.'}
+							</p>
 						:	<div className='p-align-list'>
 								{globalAlignments.map((al) => (
 									<div key={al.id} className='p-align-card'>
@@ -13252,14 +13572,15 @@ export default function ProfilesClient({
 																profileSlug={detail.profile.slug}
 																metadata={(detail.profile.metadata || {}) as Record<string, unknown>}
 															/>
-															{detail.profile.summary ?
+															{detail.profile.summary || historicSummaryTimelineEntries.length > 0 ?
 																<ProfileSummaryText
-																	text={detail.profile.summary}
+																	text={detail.profile.summary || ''}
 																	sourceDate={detail.profile.startDate}
 																	eventTitle={detail.profile.name}
 																	ensureEventTimeline={detail.profile.profileType === 'historic_event'}
 																	eventLinks={detail.profile.profileType === 'historic_event' ? overviewEventLinks : null}
 																	relatedProfileLinks={overviewRelatedProfileLinks}
+																	extraTimelineEntries={historicSummaryTimelineEntries}
 																	onOpenProfile={jumpToProfile}
 																/>
 															:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
@@ -13705,6 +14026,33 @@ export default function ProfilesClient({
 															const key = `${promoted.scheme}:${promoted.value}`;
 															if (seenSos.has(key)) continue;
 															seenSos.add(key);
+															out.push({
+																...idItem,
+																scheme: promoted.scheme as typeof idItem.scheme,
+																value: promoted.value,
+															});
+														}
+														// Promote FDIC / RSSD / LEI / ABA source_id rows into Identifiers.
+														const seenBankReg = new Set(
+															out
+																.filter((idItem) =>
+																	/^(fdic_cert|fdic_uninum|us_rssd|lei|aba_routing)$/i.test(
+																		String(idItem.scheme || ''),
+																	),
+																)
+																.map(
+																	(idItem) =>
+																		`${String(idItem.scheme).toLowerCase()}:${String(idItem.value).trim().toLowerCase()}`,
+																),
+														);
+														for (const idItem of detail.identifiers) {
+															if (String(idItem.scheme || '').toLowerCase() !== 'source_id') continue;
+															if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) continue;
+															const promoted = bankRegulatoryDisplayFromSourceId(idItem.value);
+															if (!promoted) continue;
+															const key = `${promoted.scheme}:${promoted.value}`.toLowerCase();
+															if (seenBankReg.has(key)) continue;
+															seenBankReg.add(key);
 															out.push({
 																...idItem,
 																scheme: promoted.scheme as typeof idItem.scheme,
@@ -14560,7 +14908,7 @@ export default function ProfilesClient({
 													})()
 												:	null}
 
-												{/* Connected Historic Events (chronological cards) & Connected Profiles */}
+												{/* Connected Profiles (Historic Events & Regions fold into Overview / Timeline rails) */}
 												{(() => {
 													const empPeerIds = new Set(
 														detail.profile.profileType === 'person' ? detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x)) : [],
@@ -14581,44 +14929,6 @@ export default function ProfilesClient({
 														const peerId = l.fromProfileId === detail.profile.id ? l.toProfileId : l.fromProfileId;
 														return !empPeerIds.has(peerId);
 													});
-
-													/** Name needles for validating auto "Related news" ties (reject bare ticker false positives). */
-													const connNameNeedles = Array.from(
-														new Set(
-															[detail.profile.name, ...(detail.aliases || []).map((a) => a.alias || '')]
-																.map((s) =>
-																	String(s || '')
-																		.toLowerCase()
-																		.replace(/[^\p{L}\p{N}&]+/gu, ' ')
-																		.replace(/\s+/g, ' ')
-																		.trim(),
-																)
-																.filter((s) => s.length >= 4 && s !== 'inc' && s !== 'llc' && s !== 'corp'),
-														),
-													);
-													const historicEventAndRegionLinks = nonEmpLinks
-														.filter((l) => {
-															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
-															if (peerType !== 'historic_event' && peerType !== 'region' && peerType !== 'structure') return false;
-															// Auto news ties must mention this profile by real name — not ticker-letter noise in "can't"/HTML entities.
-															if ((l.roleLabel || '') === 'Related news / historic event') {
-																const peerName = (l.fromProfileId === detail.profile.id ? l.toName : l.fromName) || '';
-																const hay = `${l.evidenceNote || ''} ${l.peerSummary || ''} ${peerName}`.toLowerCase();
-																if (!connNameNeedles.some((n) => hay.includes(n))) return false;
-															}
-															return true;
-														})
-														.sort((a, b) => {
-															const da = a.startDate || a.peerStartDate || a.endDate || a.peerEndDate || '';
-															const dbDate = b.startDate || b.peerStartDate || b.endDate || b.peerEndDate || '';
-															if (da && !dbDate) return -1;
-															if (!da && dbDate) return 1;
-															// Newest historic events, regions, and structures first on overview.
-															if (da !== dbDate) return dbDate.localeCompare(da);
-															const na = (a.fromProfileId === detail.profile.id ? a.toName : a.fromName) || '';
-															const nb = (b.fromProfileId === detail.profile.id ? b.toName : b.fromName) || '';
-															return na.localeCompare(nb);
-														});
 
 													const connectedLinks = nonEmpLinks
 														.filter((l) => {
@@ -14840,49 +15150,6 @@ export default function ProfilesClient({
 
 													return (
 														<div className='p-overview-stack'>
-															{historicEventAndRegionLinks.length > 0 ?
-																<div className='p-section-card'>
-																	<h3 className='p-section-card__title'>Historic Events &amp; Regions ({historicEventAndRegionLinks.length})</h3>
-																	<div className='p-event-list'>
-																		{historicEventAndRegionLinks.map((l) => {
-																			const isOut = l.fromProfileId === detail.profile.id;
-																			const peerId = isOut ? l.toProfileId : l.fromProfileId;
-																			const peerName = isOut ? l.toName : l.fromName;
-																			const peerType = (isOut ? l.toType : l.fromType) || 'historic_event';
-																			const evStart = l.startDate || l.peerStartDate || null;
-																			const evEnd = l.endDate || l.peerEndDate || null;
-																			const hasDateSpan = Boolean(formatDateSpan(evStart, evEnd, false, false));
-																			const noteClean = scrubEvidenceNoteSourceTags(l.evidenceNote || '');
-																			const cardDesc = noteClean || l.peerSummary || '';
-																			return (
-																				<button key={l.id} type='button' onClick={() => jumpToProfile(peerId)} className='p-event-card'>
-																					<div className='p-event-card__head'>
-																						{hasDateSpan ?
-																							<span className='p-event-card__date'>
-																								<ProfileDateSpanText startDate={evStart} endDate={evEnd} isCurrent={false} />
-																							</span>
-																						:	null}
-																						<span className='p-event-card__name'>{peerName}</span>
-																						<CountryFlags codes={l.peerCountryCodes} size='sm' />
-																						<span className={`p-badge ${TYPE_META[peerType].badge}`}>{TYPE_META[peerType].label}</span>
-																						{l.peerPrimaryLocation ?
-																							<span className='p-event-card__loc'>📍 {l.peerPrimaryLocation}</span>
-																						:	null}
-																					</div>
-																					{cardDesc ?
-																						<p className='p-event-card__desc'>
-																							{isStructuredRecordText(cardDesc) ?
-																								<HighlightProfileText text={cardDesc} />
-																							:	cardDesc}
-																						</p>
-																					:	null}
-																				</button>
-																			);
-																		})}
-																	</div>
-																</div>
-															:	null}
-
 															{/* Court Filings, CFPB Complaints & OCR Documents */}
 															{detail.profile.profileType !== 'historic_event' ?
 																<div className='p-section-card'>
@@ -15593,13 +15860,57 @@ export default function ProfilesClient({
 										{/* TAB 2: Timeline (year sections) */}
 										{profileTab === 'timeline' ?
 											<div className='p-overview-stack'>
-												{loadingTimeline ?
+												{loadingTimeline && historicTimelineTabEntries.length === 0 ?
 													<p className='p-muted-note'>Loading timeline…</p>
-												: timeline ?
+												: timeline || historicTimelineTabEntries.length > 0 ?
 													<>
-														{timeline.entries.length === 0 ?
-															<p className='p-muted-note'>No timeline entries yet. Add one below or link dated historic events to this profile.</p>
-														:	(() => {
+														{loadingTimeline ?
+															<p className='p-muted-note'>Loading full timeline… showing linked events, regions, and structures meanwhile.</p>
+														:	null}
+														{(() => {
+																const baseEntries = timeline?.entries || [];
+																const seenPeerKeys = new Set<string>();
+																for (const e of baseEntries) {
+																	const titleKey = `${e.eventDate || ''}|${String(e.title || '')
+																		.toLowerCase()
+																		.replace(/[^a-z0-9]+/g, ' ')
+																		.trim()
+																		.slice(0, 80)}`;
+																	seenPeerKeys.add(titleKey);
+																	if (e.linkedProfileId) seenPeerKeys.add(`peer:${e.linkedProfileId}|${e.eventDate || ''}`);
+																	if (e.originProfileId && e.originProfileId !== detail?.profile?.id) {
+																		seenPeerKeys.add(`peer:${e.originProfileId}|${e.eventDate || ''}`);
+																	}
+																}
+																const peerExtras: TimelineEntry[] = [];
+																for (const e of historicTimelineTabEntries) {
+																	const titleKey = `${e.eventDate || ''}|${String(e.title || '')
+																		.toLowerCase()
+																		.replace(/[^a-z0-9]+/g, ' ')
+																		.trim()
+																		.slice(0, 80)}`;
+																	const peerKey = e.linkedProfileId ? `peer:${e.linkedProfileId}|${e.eventDate || ''}` : titleKey;
+																	if (seenPeerKeys.has(titleKey) || seenPeerKeys.has(peerKey)) continue;
+																	seenPeerKeys.add(titleKey);
+																	seenPeerKeys.add(peerKey);
+																	peerExtras.push(e);
+																}
+																const displayEntries =
+																	peerExtras.length > 0 ?
+																		[...baseEntries, ...peerExtras].sort((a, b) => {
+																			const da = a.eventDate || '';
+																			const db = b.eventDate || '';
+																			if (da && !db) return -1;
+																			if (!da && db) return 1;
+																			if (da !== db) return db.localeCompare(da);
+																			return String(a.title || '').localeCompare(String(b.title || ''));
+																		})
+																	:	baseEntries;
+																if (displayEntries.length === 0) {
+																	return (
+																		<p className='p-muted-note'>No timeline entries yet. Add one below or link dated historic events to this profile.</p>
+																	);
+																}
 																const sourceDate = detail?.profile?.startDate || null;
 																const profileName = String(detail?.profile?.name || '').trim();
 																const normTitle = (s: string) =>
@@ -15614,11 +15925,11 @@ export default function ProfilesClient({
 																	if (!t) return false;
 																	return t === profileNorm || t.startsWith(profileNorm) || profileNorm.startsWith(t) || t.includes(profileNorm);
 																};
-																const matchCount = profileNorm ? timeline.entries.filter((e) => titleMatchesProfile(e.title || '')).length : 0;
-																const highlightCurrent = timeline.entries.length > 1 && matchCount > 0 && matchCount < timeline.entries.length;
+																const matchCount = profileNorm ? displayEntries.filter((e) => titleMatchesProfile(e.title || '')).length : 0;
+																const highlightCurrent = displayEntries.length > 1 && matchCount > 0 && matchCount < displayEntries.length;
 																const isCurrentArticle = (title: string) => Boolean(highlightCurrent && titleMatchesProfile(title));
-																const renderPlainYearSections = (entryList: typeof timeline.entries, prefix = '') => {
-																	const byYear = new Map<string, typeof timeline.entries>();
+																const renderPlainYearSections = (entryList: typeof displayEntries, prefix = '') => {
+																	const byYear = new Map<string, typeof displayEntries>();
 																	for (const entry of entryList) {
 																		const resolved = resolveSummaryTimelineDate(entry.eventDate, sourceDate);
 																		const y =
@@ -15719,12 +16030,12 @@ export default function ProfilesClient({
 																	);
 																};
 
-																const renderTimelineSpanCard = (chapter: RangeSpanChapter<(typeof timeline.entries)[number]>, key: string, depth = 0): ReactNode => {
+																const renderTimelineSpanCard = (chapter: RangeSpanChapter<(typeof displayEntries)[number]>, key: string, depth = 0): ReactNode => {
 																	const spanLabel = formatTimelineSpanHeaderLabel(chapter.span);
 																	const duration = formatRangeSpanDuration(chapter.bounds);
 																	const innerItems: Array<
-																		| { kind: 'child'; sortKey: number; chapter: RangeSpanChapter<(typeof timeline.entries)[number]> }
-																		| { kind: 'point'; sortKey: number; entry: (typeof timeline.entries)[number] }
+																		| { kind: 'child'; sortKey: number; chapter: RangeSpanChapter<(typeof displayEntries)[number]> }
+																		| { kind: 'point'; sortKey: number; entry: (typeof displayEntries)[number] }
 																	> = [
 																		...chapter.children.map((child) => ({
 																			kind: 'child' as const,
@@ -15743,12 +16054,12 @@ export default function ProfilesClient({
 																	});
 
 																	type InnerNode =
-																		| { kind: 'child'; chapter: RangeSpanChapter<(typeof timeline.entries)[number]> }
+																		| { kind: 'child'; chapter: RangeSpanChapter<(typeof displayEntries)[number]> }
 																		| {
 																				kind: 'dateGroup';
 																				dateKey: string;
 																				label: string;
-																				entries: Array<(typeof timeline.entries)[number]>;
+																				entries: Array<(typeof displayEntries)[number]>;
 																		  };
 																	const groupedInner: InnerNode[] = [];
 																	for (const item of innerItems) {
@@ -15843,7 +16154,7 @@ export default function ProfilesClient({
 																	);
 																};
 
-																const renderYearSections = (entryList: typeof timeline.entries) => {
+																const renderYearSections = (entryList: typeof displayEntries) => {
 																	const { stream, hasActiveSpans } = nestTimelineItemsIntoRangeSpans(
 																		entryList,
 																		(e) => parseTimelineEntryBounds(e),
@@ -15853,7 +16164,7 @@ export default function ProfilesClient({
 																		return renderPlainYearSections(entryList);
 																	}
 																	const nodes: ReactNode[] = [];
-																	let pending: typeof timeline.entries = [];
+																	let pending: typeof displayEntries = [];
 																	const flushPending = (key: string) => {
 																		if (!pending.length) return;
 																		nodes.push(<div key={key}>{renderPlainYearSections(pending, `${key}-`)}</div>);
@@ -15871,7 +16182,7 @@ export default function ProfilesClient({
 																	return <div className='p-tl-stack'>{nodes}</div>;
 																};
 
-																const renderPointCard = (entry: (typeof timeline.entries)[number], showInlineMeta = false) => {
+																const renderPointCard = (entry: (typeof displayEntries)[number], showInlineMeta = false) => {
 																	const display = formatResearchDriveTimelineEntry({
 																		title: entry.title,
 																		summary: entry.summary,
@@ -15972,19 +16283,19 @@ export default function ProfilesClient({
 
 																const useCareerChapters =
 																	detail?.profile?.profileType === 'person' &&
-																	timeline.entries.some((e) => e.entryKind === 'employment' || String(e.metadata?.kind || '') === 'employment_span');
+																	displayEntries.some((e) => e.entryKind === 'employment' || String(e.metadata?.kind || '') === 'employment_span');
 
 																if (useCareerChapters) {
 																	return (
 																		<ProfileTimelineCareerView
-																			entries={timeline.entries}
+																			entries={displayEntries}
 																			renderPointEntry={(entry) => renderPointCard(entry)}
 																			renderUnassignedYearSections={(list) => renderYearSections(list)}
 																		/>
 																	);
 																}
 
-																return renderYearSections(timeline.entries);
+																return renderYearSections(displayEntries);
 															})()
 														}
 
