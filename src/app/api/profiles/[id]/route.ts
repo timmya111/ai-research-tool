@@ -21,7 +21,6 @@ import {
 	findExistingProfileDuplicate,
 	getProfile,
 	getProfileDetail,
-	profileHasStrictIdentity,
 	recordDuplicateAlignmentCandidates,
 	replaceOtherNames,
 	touchProfilesForUserAction,
@@ -58,7 +57,26 @@ export async function GET(request: Request, context: Ctx) {
 	if (blocked) return blocked;
 
 	const { id } = await context.params;
-	const detail = getProfileDetail(decodeURIComponent(String(id || '').trim()));
+	const profileKey = decodeURIComponent(String(id || '').trim());
+	// Lazy Overview Legal upgrade on view when ## Timeline looks deed-related.
+	// upgradeOverview… only touches bullets that lack Legal and match land_records by instrument.
+	try {
+		const peek = getProfile(profileKey);
+		const sum = String(peek?.summary || '');
+		if (
+			peek &&
+			/^##\s+Timeline\b/im.test(sum) &&
+			/\b(Deed of Trust|DEED OF TRUST|Release|Mortgage|\bMTG\b|Texas\s*·|Oklahoma\s*·)/i.test(sum)
+		) {
+			const { upgradeOverviewDeedBulletsFromLandRecords } = await import(
+				'@/lib/research/profiles/deedSummaryPins'
+			);
+			upgradeOverviewDeedBulletsFromLandRecords(peek.id);
+		}
+	} catch {
+		/* best-effort — never block detail */
+	}
+	const detail = getProfileDetail(profileKey);
 	if (!detail) {
 		return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 	}
@@ -582,24 +600,18 @@ export async function PATCH(request: Request, context: Ctx) {
 			metadataPatch.formattedBy === 'historic-events-basic-timeline' ||
 			metadataPatch.sparseTimelineEnrichedAt != null ||
 			metadataPatch.entityCrawledAt != null;
-		const addedIdentifierThisPatch = Boolean(
-			body.addIdentifier ||
-				(Array.isArray(body.identifiers) && body.identifiers.length > 0) ||
-				body.identifier,
-		);
-		const hasStrictIds = profileHasStrictIdentity(updated.id);
 		const autoResearchScheduled =
 			!skipAutoResearch &&
 			!isAutomatedBatchPatch &&
-			(forceAutoResearch || (addedIdentifierThisPatch && hasStrictIds)) &&
-			shouldScheduleAutoResearch(updated.id, { force: forceAutoResearch || (addedIdentifierThisPatch && hasStrictIds) });
+			forceAutoResearch &&
+			shouldScheduleAutoResearch(updated.id, { force: true });
 		if (autoResearchScheduled) {
 			const pid = updated.id;
 			after(async () => {
 				try {
 					await runAutoProfileResearchPipeline(pid, {
 						trigger: 'update',
-						force: forceAutoResearch || (addedIdentifierThisPatch && hasStrictIds),
+						force: forceAutoResearch,
 					});
 				} catch (err) {
 					console.error('[auto-research] update pipeline failed', err);

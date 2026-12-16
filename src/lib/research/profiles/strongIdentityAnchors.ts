@@ -1,10 +1,12 @@
 /**
  * Strong identity anchors for disambiguation and deepen-search.
  *
- * Once a profile has CRD / CIK / ticker / EIN / full street address (etc.),
- * later web searches should key on those IDs and drop name-only hits.
+ * Once a profile has CRD / CIK / ticker / EIN / FDIC / RSSD / LEI / full street
+ * address (etc.), later web searches should key on name+ID combinations and
+ * drop name-only hits.
  */
 
+import { extractRegulatoryIdsFromText } from '@/lib/research/profiles/extractRegulatoryIds';
 import type { ProfileDetail } from '@/lib/research/profiles/types';
 
 export type StrongAnchorKind =
@@ -15,7 +17,12 @@ export type StrongAnchorKind =
 	| 'bd_sec_file'
 	| 'ia_sec_file'
 	| 'street_address'
-	| 'firm_crd';
+	| 'firm_crd'
+	| 'fdic_cert'
+	| 'us_rssd'
+	| 'lei'
+	| 'occ_charter'
+	| 'fdic_uninum';
 
 export type StrongAnchor = {
 	kind: StrongAnchorKind;
@@ -93,6 +100,64 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 		});
 	};
 
+	const pushFdic = (raw: string | null | undefined) => {
+		const d = digitsOnly(String(raw || ''));
+		if (d.length < 1 || d.length > 6) return;
+		anchors.push({
+			kind: 'fdic_cert',
+			value: d,
+			matchTokens: [d, `FDIC ${d}`, `CERT ${d}`, `Cert #${d}`, `fdic_cert:${d}`],
+			label: `FDIC Cert #${d}`,
+			priority: 98,
+		});
+	};
+	const pushRssd = (raw: string | null | undefined) => {
+		const d = digitsOnly(String(raw || ''));
+		if (d.length < 3 || d.length > 10) return;
+		anchors.push({
+			kind: 'us_rssd',
+			value: d,
+			matchTokens: [d, `RSSD ${d}`, `RSSD #${d}`, `FED_RSSD ${d}`, `us-rssd:${d}`],
+			label: `RSSD ${d}`,
+			priority: 96,
+		});
+	};
+	const pushLei = (raw: string | null | undefined) => {
+		const lei = String(raw || '')
+			.trim()
+			.toUpperCase();
+		if (!/^[A-Z0-9]{20}$/.test(lei)) return;
+		anchors.push({
+			kind: 'lei',
+			value: lei,
+			matchTokens: [lei, `LEI ${lei}`, `lei:${lei}`],
+			label: `LEI ${lei}`,
+			priority: 97,
+		});
+	};
+	const pushOcc = (raw: string | null | undefined) => {
+		const d = digitsOnly(String(raw || ''));
+		if (d.length < 1 || d.length > 7) return;
+		anchors.push({
+			kind: 'occ_charter',
+			value: d,
+			matchTokens: [d, `OCC ${d}`, `Charter ${d}`, `occ_charter:${d}`],
+			label: `OCC Charter #${d}`,
+			priority: 92,
+		});
+	};
+	const pushUninum = (raw: string | null | undefined) => {
+		const d = digitsOnly(String(raw || ''));
+		if (d.length < 1 || d.length > 8) return;
+		anchors.push({
+			kind: 'fdic_uninum',
+			value: d,
+			matchTokens: [d, `UNINUM ${d}`, `fdic_uninum:${d}`],
+			label: `FDIC UNINUM ${d}`,
+			priority: 91,
+		});
+	};
+
 	for (const id of detail.identifiers || []) {
 		const scheme = String(id.scheme || '');
 		const value = String(id.value || '').trim();
@@ -132,10 +197,30 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 					priority: 88,
 				});
 			}
-		}
+		} else if (scheme === 'source_id') {
+			const m = value.match(
+				/^(fdic_cert|fdic_uninum|us-rssd|lei|occ_charter|aba_routing):(.+)$/i,
+			);
+			if (m) {
+				const kind = m[1]!.toLowerCase();
+				const num = m[2]!.trim();
+				if (kind === 'fdic_cert') pushFdic(num);
+				else if (kind === 'us-rssd') pushRssd(num);
+				else if (kind === 'lei') pushLei(num);
+				else if (kind === 'occ_charter') pushOcc(num);
+				else if (kind === 'fdic_uninum') pushUninum(num);
+			}
+		} else if (scheme === 'fdic_cert') pushFdic(value);
+		else if (scheme === 'us_rssd' || scheme === 'us-rssd') pushRssd(value);
+		else if (scheme === 'lei') pushLei(value);
 	}
 
 	if (meta.finraCrd != null) pushCrd(String(meta.finraCrd), 'finra_crd', `FINRA CRD #${digitsOnly(String(meta.finraCrd))}`, 100);
+	if (meta.fdicCert != null) pushFdic(String(meta.fdicCert));
+	if (meta.usRssd != null || meta.rssd != null) pushRssd(String(meta.usRssd ?? meta.rssd));
+	if (meta.lei != null) pushLei(String(meta.lei));
+	if (meta.occCharter != null) pushOcc(String(meta.occCharter));
+	if (meta.fdicUninum != null) pushUninum(String(meta.fdicUninum));
 	const isPersonEarly = detail.profile.profileType === 'person';
 	// Firm/org metadata CIK/ticker is fine; on persons only trust explicit identifier rows
 	// (summary/metadata often cite the sponsoring firm's CIK/ticker).
@@ -248,6 +333,15 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 				priority: 87,
 			});
 		}
+		// Summary may also name a HoldCo RSSD / parent CERT — only fill kinds not
+		// already established on identifiers/metadata so OpCo IDs stay primary.
+		const fromSum = extractRegulatoryIdsFromText(sum);
+		const haveKind = (kind: StrongAnchorKind) => anchors.some((a) => a.kind === kind);
+		if (!haveKind('fdic_cert')) for (const c of fromSum.fdicCerts.slice(0, 1)) pushFdic(c);
+		if (!haveKind('us_rssd')) for (const r of fromSum.usRssds.slice(0, 1)) pushRssd(r);
+		if (!haveKind('lei')) for (const l of fromSum.leis.slice(0, 1)) pushLei(l);
+		if (!haveKind('occ_charter')) for (const o of fromSum.occCharters.slice(0, 1)) pushOcc(o);
+		if (!haveKind('fdic_uninum')) for (const u of fromSum.fdicUninums.slice(0, 1)) pushUninum(u);
 	}
 	for (const m of sum.matchAll(STREET_RE)) {
 		const raw = m[1]!.replace(/\s+/g, ' ').trim();
@@ -382,6 +476,56 @@ export function buildStrongAnchorDeepenQueries(
 				preferKind: 'website',
 				anchorKind: a.kind,
 			});
+		} else if (a.kind === 'fdic_cert') {
+			out.push({
+				q: `${quoted} "FDIC" (Cert OR Certificate OR CERT) ${a.value}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"FDIC" ${a.value} ${quoted} BankFind OR institution OR "deposit insurance"`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `site:banks.data.fdic.gov ${a.value} OR "details/${a.value}"`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'data_layer',
+				anchorKind: a.kind,
+			});
+		} else if (a.kind === 'us_rssd') {
+			out.push({
+				q: `${quoted} (RSSD OR "Fed RSSD" OR "Federal Reserve") ${a.value}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"RSSD" ${a.value} ${quoted} bank OR holding OR NIC`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+		} else if (a.kind === 'lei') {
+			out.push({
+				q: `${quoted} LEI ${a.value}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"${a.value}" GLEIF OR LEI ${quoted}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+		} else if (a.kind === 'occ_charter') {
+			out.push({
+				q: `${quoted} (OCC OR "national charter" OR "Charter #") ${a.value}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+		} else if (a.kind === 'fdic_uninum') {
+			out.push({
+				q: `${quoted} UNINUM ${a.value} FDIC`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
 		}
 	}
 
@@ -454,6 +598,54 @@ export function discoverStrongAnchorsFromText(text: string): StrongAnchor[] {
 			priority: 80,
 		});
 	}
+
+	const reg = extractRegulatoryIdsFromText(src);
+	for (const c of reg.fdicCerts) {
+		anchors.push({
+			kind: 'fdic_cert',
+			value: c,
+			matchTokens: [c, `FDIC ${c}`, `CERT ${c}`],
+			label: `FDIC Cert #${c}`,
+			priority: 98,
+		});
+	}
+	for (const r of reg.usRssds) {
+		anchors.push({
+			kind: 'us_rssd',
+			value: r,
+			matchTokens: [r, `RSSD ${r}`],
+			label: `RSSD ${r}`,
+			priority: 96,
+		});
+	}
+	for (const l of reg.leis) {
+		anchors.push({
+			kind: 'lei',
+			value: l,
+			matchTokens: [l, `LEI ${l}`],
+			label: `LEI ${l}`,
+			priority: 97,
+		});
+	}
+	for (const o of reg.occCharters) {
+		anchors.push({
+			kind: 'occ_charter',
+			value: o,
+			matchTokens: [o, `OCC ${o}`, `Charter ${o}`],
+			label: `OCC Charter #${o}`,
+			priority: 92,
+		});
+	}
+	for (const u of reg.fdicUninums) {
+		anchors.push({
+			kind: 'fdic_uninum',
+			value: u,
+			matchTokens: [u, `UNINUM ${u}`],
+			label: `FDIC UNINUM ${u}`,
+			priority: 91,
+		});
+	}
+
 	return uniqAnchors(anchors);
 }
 
@@ -464,9 +656,16 @@ export function mergeNewAnchors(existing: StrongAnchor[], discovered: StrongAnch
 	for (const a of discovered) {
 		const key = `${a.kind}:${a.value.toLowerCase()}`;
 		if (have.has(key)) continue;
-		// Do not adopt a second conflicting person CRD / CIK blindly — only add kinds we don't have yet,
+		// Do not adopt a second conflicting primary ID blindly — only add kinds we don't have yet,
 		// or street/ticker/EIN which often appear as corroboration.
-		if ((a.kind === 'finra_crd' || a.kind === 'sec_cik') && existing.some((e) => e.kind === a.kind)) {
+		if (
+			(a.kind === 'finra_crd' ||
+				a.kind === 'sec_cik' ||
+				a.kind === 'fdic_cert' ||
+				a.kind === 'us_rssd' ||
+				a.kind === 'lei') &&
+			existing.some((e) => e.kind === a.kind)
+		) {
 			continue;
 		}
 		have.add(key);

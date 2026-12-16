@@ -181,6 +181,8 @@ const AMBIGUOUS_WORD_TICKERS = new Set(
 		'ARM',
 		'ART',
 		'BAD',
+		// Bank of East Asia acronym — matches personal "Don & Bea Trust" / Beatrice nicknames on OKCR
+		'BEA',
 		'BIG',
 		'BIT',
 		'BOX',

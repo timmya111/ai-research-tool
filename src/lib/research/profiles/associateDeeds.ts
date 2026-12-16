@@ -8,12 +8,16 @@
  */
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { filterBeaDeedHits } from '@/lib/research/profiles/bankOfEastAsiaDeedCanon';
+import { preferBnyMellonTrustAmongHits } from '@/lib/research/profiles/bnyMellonTrustDeedCanon';
 import {
 	CHASE_BANK_BRAND_SLUG,
 	JPMORGAN_CHASE_BANK_NA_SLUG,
 	isChaseNaDeedPartyName,
 	preferChaseNaAmongHits,
 } from '@/lib/research/profiles/chaseBankDeedCanon';
+import { preferCommunityStateBankAmongHits } from '@/lib/research/profiles/communityStateBankDeedCanon';
+import { preferPrattWhitneyAmongHits } from '@/lib/research/profiles/prattWhitneyDeedCanon';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import {
 	MAX_DEED_COPARTY_CLIQUE,
@@ -21,6 +25,8 @@ import {
 	extractDeedInstrumentId,
 	isWeakDeedDocKey,
 } from '@/lib/research/profiles/landDeedLinkGuards';
+import { buildDenseDeedSummary } from '@/lib/research/profiles/deedDenseSummary';
+import { expandUsStateName, formatDeedPlacePrefix } from '@/lib/research/profiles/deedSummaryPins';
 import { normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { upsertProfileLink, upsertTimelineEntry } from '@/lib/research/profiles/store';
@@ -91,7 +97,47 @@ export type AssociateDeedsReport = {
 	/** Always 0 — okcr_instrument URL identifiers are no longer written. */
 	identifierWrites: number;
 	unmatchedParties: number;
+	/**
+	 * Profile ids that received a verified name-match timeline write this run
+	 * (after bare-acronym / multi-hit gates). Used by hydrate post-step Overview upgrade.
+	 */
+	touchedProfileIds: string[];
+	/** Instrument numbers written this run (OKCR I-* or TX numeric). */
+	touchedInstruments: string[];
 };
+
+function emptyAssociateReport(): AssociateDeedsReport {
+	return {
+		documentsScanned: 0,
+		partiesParsed: 0,
+		matches: 0,
+		timelineWrites: 0,
+		linkWrites: 0,
+		identifierWrites: 0,
+		unmatchedParties: 0,
+		touchedProfileIds: [],
+		touchedInstruments: [],
+	};
+}
+
+function noteTouched(
+	report: AssociateDeedsReport,
+	profileId: string,
+	instrument: string | null | undefined,
+	sets: { profiles: Set<string>; instruments: Set<string> },
+) {
+	sets.profiles.add(profileId);
+	const inst = String(instrument || '').trim();
+	if (inst) sets.instruments.add(inst);
+}
+
+function finalizeTouched(
+	report: AssociateDeedsReport,
+	sets: { profiles: Set<string>; instruments: Set<string> },
+) {
+	report.touchedProfileIds = [...sets.profiles];
+	report.touchedInstruments = [...sets.instruments];
+}
 
 type MatchedDeedParty = {
 	profileId: string;
@@ -324,6 +370,19 @@ function buildNameIndex(db: DatabaseSync): {
 		.all() as Array<{ id: string; normalized_name: string }>) {
 		push(String(row.normalized_name || ''), String(row.id));
 	}
+	// Legal display names by profile — used to drop bare single-token surname/brand aliases
+	// (e.g. "Northrop" / "Grumman") that collide with people and unrelated deed parties.
+	const firmNameWords = new Map<string, Set<string>>();
+	for (const row of db
+		.prepare(`SELECT id, normalized_name, profile_type FROM profiles`)
+		.all() as Array<{ id: string; normalized_name: string; profile_type: string }>) {
+		if (String(row.profile_type) !== 'firm') continue;
+		const words = String(row.normalized_name || '')
+			.split(/\s+/)
+			.filter((w) => w.length >= 4);
+		if (words.length >= 2) firmNameWords.set(String(row.id), new Set(words));
+	}
+
 	// Strict name keys: canonical name aliases + under-title other names (+ former/legal).
 	// Re-normalize raw `alias` so stale normalized_alias rows still match party lines.
 	// Include `dba` so N.A. "Chase Bank" / "Chase" aliases match county index strings.
@@ -342,8 +401,17 @@ function buildNameIndex(db: DatabaseSync): {
 			row.kind === '';
 		if (!allow) continue;
 		const profileId = String(row.id);
-		push(String(row.n || ''), profileId);
-		push(normalizeText(row.alias || ''), profileId);
+		const aliasNorm = normalizeText(row.alias || '');
+		const storedNorm = String(row.n || '');
+		const nameWords = firmNameWords.get(profileId);
+		const isBareNameToken = (norm: string) => {
+			if (!norm || norm.includes(' ')) return false;
+			if (!nameWords || nameWords.size < 2) return false;
+			return nameWords.has(norm);
+		};
+		// Keep multi-word aliases and tickers; skip bare "Northrop"/"Grumman"-style tokens for deeds.
+		if (!isBareNameToken(storedNorm)) push(storedNorm, profileId);
+		if (!isBareNameToken(aliasNorm)) push(aliasNorm, profileId);
 	}
 
 	// Ensure N.A. charter is reachable for every Chase DBA party norm even if aliases lag.
@@ -383,15 +451,8 @@ export function associateDeedsToProfiles(
 	opts: AssociateDeedsOptions = {},
 ): AssociateDeedsReport {
 	const knowledgePath = getKnowledgeSqlitePath();
-	const report: AssociateDeedsReport = {
-		documentsScanned: 0,
-		partiesParsed: 0,
-		matches: 0,
-		timelineWrites: 0,
-		linkWrites: 0,
-		identifierWrites: 0,
-		unmatchedParties: 0,
-	};
+	const report = emptyAssociateReport();
+	const touched = { profiles: new Set<string>(), instruments: new Set<string>() };
 	if (!knowledgePath || !fs.existsSync(knowledgePath)) {
 		return report;
 	}
@@ -469,6 +530,21 @@ export function associateDeedsToProfiles(
 			}
 			let hits = nameIndex.get(norm) || [];
 			hits = preferChaseNaAmongHits(party.name, hits, slugById);
+			hits = preferPrattWhitneyAmongHits(party.name, hits, slugById);
+			hits = preferBnyMellonTrustAmongHits(party.name, hits, slugById);
+			const okInstrumentCtx = [
+				doc.raw_text || '',
+				doc.title || '',
+				grantors || '',
+				grantees || '',
+				...parties.map((p) => p.name),
+			].join('\n');
+			hits = preferCommunityStateBankAmongHits(party.name, hits, slugById, {
+				county: String(county || doc.project_name || ''),
+				state: 'OK',
+				text: okInstrumentCtx,
+			});
+			hits = filterBeaDeedHits(party.name, hits, slugById, okInstrumentCtx);
 			if (!hits.length) {
 				report.unmatchedParties += 1;
 				continue;
@@ -486,22 +562,21 @@ export function associateDeedsToProfiles(
 			const countyLabel = String(county || doc.project_name || 'County').trim();
 			const typeLabel = String(docType || '').trim() || 'Filing';
 			const instLabel = String(instrument || '').trim();
-			const title = `${party.name} · ${countyLabel}: ${typeLabel}${instLabel ? ` ${instLabel}` : ''} (${party.role})`.slice(
-				0,
-				400,
-			);
-			const summaryParts = [
-				`${party.name} — ${party.role}`,
-				grantors || grantees
-					? `Grantor: ${grantors || '—'} → Grantee: ${grantees || '—'}`
-					: null,
-				typeLabel ? `Type: ${typeLabel}` : null,
-				recordedRaw ? `Recorded: ${recordedRaw}` : null,
-				book && pages ? `Book ${book}, Pages ${pages}` : book ? `Book ${book}` : null,
-				legal ? `Legal: ${legal}` : null,
-				doc.url ? `Detail: ${doc.url}` : null,
-			].filter(Boolean);
-			const summary = summaryParts.join('\n').slice(0, 2000);
+			const okPlace = formatDeedPlacePrefix('Oklahoma', countyLabel);
+			const title = `${okPlace}: ${typeLabel}${instLabel ? ` ${instLabel}` : ''} (${party.role})`.slice(0, 400);
+			const summary = buildDenseDeedSummary({
+				docType: typeLabel,
+				grantors,
+				grantees,
+				legal,
+				book,
+				pages,
+				recorded: recordedRaw,
+				placeLabel: `${okPlace} · OKCountyRecords`,
+				partyLine: `${party.name} — ${party.role}`,
+				detailUrl: doc.url || null,
+				maxLen: 2000,
+			});
 
 			withSqliteBusyRetry(() =>
 				upsertTimelineEntry(
@@ -512,7 +587,7 @@ export function associateDeedsToProfiles(
 						summary,
 						eventDate: recordedIso || (recordedRaw ? recordedRaw.slice(0, 10) : null),
 						angle: 'land_records',
-						geoLabel: /county/i.test(countyLabel) ? `${countyLabel}, Oklahoma` : countyLabel,
+						geoLabel: /county/i.test(countyLabel) ? `${countyLabel}, OK` : countyLabel,
 						sourceCorpus: 'knowledge-sqlite',
 						dedupeHint: `deed:${doc.id}:${party.role}:${norm}`,
 						confidence: 0.9,
@@ -523,6 +598,8 @@ export function associateDeedsToProfiles(
 							instrument: instLabel || undefined,
 							docType: typeLabel,
 							county: countyLabel,
+							state: 'Oklahoma',
+							stateCode: 'OK',
 							detailUrl: doc.url || undefined,
 						},
 					},
@@ -530,6 +607,7 @@ export function associateDeedsToProfiles(
 				),
 			);
 			report.timelineWrites += 1;
+			noteTouched(report, profileId, instLabel || extractDeedInstrumentId(title, summary), touched);
 		}
 
 		if (!opts.dryRun && matchedParties.length >= 2) {
@@ -559,6 +637,7 @@ export function associateDeedsToProfiles(
 	} catch {
 		/* ignore */
 	}
+	finalizeTouched(report, touched);
 	return report;
 }
 
@@ -693,15 +772,8 @@ function normalizeJsonlDeedRecord(rec: Record<string, unknown>): {
 export function associateTylerJsonlToProfiles(
 	opts: AssociateTylerJsonlOptions,
 ): AssociateDeedsReport {
-	const report: AssociateDeedsReport = {
-		documentsScanned: 0,
-		partiesParsed: 0,
-		matches: 0,
-		timelineWrites: 0,
-		linkWrites: 0,
-		identifierWrites: 0,
-		unmatchedParties: 0,
-	};
+	const report = emptyAssociateReport();
+	const touched = { profiles: new Set<string>(), instruments: new Set<string>() };
 	const root = pathResolveDeedsRp(opts.deedsDir);
 	if (!root || !fs.existsSync(root)) return report;
 
@@ -719,6 +791,8 @@ export function associateTylerJsonlToProfiles(
 			: 'tyler';
 	const countySlug = county.replace(/\s+County$/i, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
 	const geoKey = countySlug ? `us:${stateSlug}:county:${countySlug}` : null;
+	const stateName = expandUsStateName(state) || (state === 'OK' ? 'Oklahoma' : 'Texas');
+	const placePrefix = formatDeedPlacePrefix(stateName, county); // e.g. Texas · Dallas County
 	const geoLabel = `${county}, ${state}`;
 	const limit = opts.limit && opts.limit > 0 ? opts.limit : Number.POSITIVE_INFINITY;
 	const minFileDate = String(opts.minFileDate || '')
@@ -767,10 +841,17 @@ export function associateTylerJsonlToProfiles(
 
 				const grantorSummary = grantorNames.join('; ');
 				const granteeSummary = granteeNames.join('; ');
-				const detailSuffix =
-					grantorSummary || granteeSummary
-						? ` Grantor: ${grantorSummary || '—'} → Grantee: ${granteeSummary || '—'}.${legalText ? ` Legal: ${legalText.slice(0, 180)}.` : ''}`
-						: '';
+				// Dense OKCR-style body so Timeline/Overview can render Land deed cards + Legal parcels.
+				const denseSummary = buildDenseDeedSummary({
+					docType,
+					grantors: grantorSummary,
+					grantees: granteeSummary,
+					legal: legalText,
+					book: normRec.bookVolumePage,
+					recorded,
+					placeLabel: `${stateName} · ${county} · ${sourceLabel}`,
+					maxLen: 1200,
+				});
 
 				for (const party of parties) {
 					const norm = normalizeText(party.name);
@@ -780,6 +861,18 @@ export function associateTylerJsonlToProfiles(
 					}
 					let hits = nameIndex.get(norm) || [];
 					hits = preferChaseNaAmongHits(party.name, hits, slugById);
+					hits = preferPrattWhitneyAmongHits(party.name, hits, slugById);
+					hits = preferBnyMellonTrustAmongHits(party.name, hits, slugById);
+					hits = preferCommunityStateBankAmongHits(party.name, hits, slugById, {
+						county,
+						state: state || stateName,
+						text: denseSummary,
+					});
+					// Bare-acronym gate (e.g. BEA) runs before touched-set recording.
+					hits = filterBeaDeedHits(party.name, hits, slugById, [
+						denseSummary,
+						...parties.map((p) => p.name),
+					]);
 					if (!hits.length) {
 						report.unmatchedParties += 1;
 						continue;
@@ -791,24 +884,41 @@ export function associateTylerJsonlToProfiles(
 					report.matches += 1;
 					matchedParties.push({ profileId: hits[0]!, role: party.role, name: party.name });
 					if (opts.dryRun) continue;
+					const title = `${placePrefix}: ${docType} ${instrument} (${party.role})`;
 					withSqliteBusyRetry(() =>
 						upsertTimelineEntry(
 							{
 								profileId: hits[0]!,
 								entryKind: 'filing',
-								title: `${county}: ${docType} ${instrument} (${party.role})`,
-								summary: `${party.role}: ${party.name}. Exact name match on ${county} ${sourceLabel}.${detailSuffix}`.slice(0, 900),
+								title,
+								summary: denseSummary,
 								eventDate: recorded,
 								angle: 'land_records',
 								geoKey,
 								geoLabel,
 								sourceCorpus,
 								dedupeHint: `${dedupePrefix}:${county}:${docId}:${party.role}:${norm}`,
+								metadata: {
+									county,
+									state: stateName,
+									stateCode: state,
+									partyRole: party.role,
+									partyName: party.name,
+									instrument: instrument || undefined,
+									docType: docType || undefined,
+									bookVolumePage: normRec.bookVolumePage || undefined,
+								},
 							},
 							pdb,
 						),
 					);
 					report.timelineWrites += 1;
+					noteTouched(
+						report,
+						hits[0]!,
+						instrument || extractDeedInstrumentId(title, denseSummary),
+						touched,
+					);
 				}
 
 				if (!opts.dryRun && matchedParties.length >= 2) {
@@ -833,6 +943,7 @@ export function associateTylerJsonlToProfiles(
 			}
 		}
 	}
+	finalizeTouched(report, touched);
 	return report;
 }
 
@@ -1072,6 +1183,14 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 				if (!isSafeDeedPartyKey(norm)) continue;
 				let hits = nameIndex.get(norm) || [];
 				hits = preferChaseNaAmongHits(part, hits, slugById);
+				hits = preferPrattWhitneyAmongHits(part, hits, slugById);
+				hits = preferBnyMellonTrustAmongHits(part, hits, slugById);
+				const syncCtx = `${r.title || ''}\n${sum}\n${grantorRaw || ''}\n${granteeRaw || ''}`;
+				hits = preferCommunityStateBankAmongHits(part, hits, slugById, {
+					county,
+					text: syncCtx,
+				});
+				hits = filterBeaDeedHits(part, hits, slugById, syncCtx);
 				if (hits.length !== 1) continue;
 				const peerId = hits[0]!;
 				if (peerId === r.profile_id) continue;
@@ -1134,6 +1253,14 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 					if (!isSafeDeedPartyKey(norm)) continue;
 					let hits = nameIndex.get(norm) || [];
 					hits = preferChaseNaAmongHits(part, hits, slugById);
+					hits = preferPrattWhitneyAmongHits(part, hits, slugById);
+					hits = preferBnyMellonTrustAmongHits(part, hits, slugById);
+					const mdCtx = `${currentCounty} ${docHead} ${line}\n${grantorRaw}\n${granteePart}`;
+					hits = preferCommunityStateBankAmongHits(part, hits, slugById, {
+						county: currentCounty,
+						text: mdCtx,
+					});
+					hits = filterBeaDeedHits(part, hits, slugById, mdCtx);
 					if (hits.length !== 1) continue;
 					const peerId = hits[0]!;
 					if (peerId === prof.id) continue;

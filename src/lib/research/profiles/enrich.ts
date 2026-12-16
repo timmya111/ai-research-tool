@@ -39,6 +39,7 @@ import {
 	sha256Key,
 	splitPersonNameAndTitle,
 } from '@/lib/research/profiles/normalize';
+import { parseInfoboxTradedAsTickers } from '@/lib/research/profiles/tickerListing';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
 import {
@@ -529,13 +530,10 @@ function buildWikiCandidateInput(article: ParsedWikiArticle): CandidateIdentityI
 	}
 
 	const identifiers: Array<{ scheme: string; value: string }> = [];
-	const traded = article.infobox['traded as']?.text || '';
-	const tickerM = traded.match(/\b((?:NYSE|NASDAQ|AMEX|LSE|TSX|BME))\s*:\s*([A-Z]{1,6})\b/i);
-	if (tickerM) {
-		identifiers.push({
-			scheme: 'ticker',
-			value: `${tickerM[1]!.toUpperCase()}:${tickerM[2]!.toUpperCase()}`,
-		});
+	const tradedBox = article.infobox['traded as'];
+	const tradedRaw = [tradedBox?.text || '', tradedBox?.rawHtml || ''].join('\n');
+	for (const ticker of parseInfoboxTradedAsTickers(tradedRaw)) {
+		identifiers.push({ scheme: 'ticker', value: ticker });
 	}
 
 	const foundedDate = article.infobox.founded?.text
@@ -991,14 +989,14 @@ function applyValidatedWikipediaEnrichment(
 		);
 		counts.identifiers += 1;
 
-		const traded = article.infobox['traded as']?.text || '';
-		const tickerM = traded.match(/\b((?:NYSE|NASDAQ|AMEX|LSE|TSX|BME))\s*:\s*([A-Z]{1,6})\b/i);
-		if (tickerM) {
+		const tradedBox = article.infobox['traded as'];
+		const tradedRaw = [tradedBox?.text || '', tradedBox?.rawHtml || ''].join('\n');
+		for (const ticker of parseInfoboxTradedAsTickers(tradedRaw)) {
 			addIdentifier(
 				{
 					profileId,
 					scheme: 'ticker',
-					value: `${tickerM[1]!.toUpperCase()}:${tickerM[2]!.toUpperCase()}`,
+					value: ticker,
 					sourceCorpus: 'wikipedia-local',
 				},
 				tx,

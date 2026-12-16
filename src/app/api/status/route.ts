@@ -138,7 +138,9 @@ export async function GET(request: Request) {
 			imageGen: {
 				tool: 'generate_image',
 				engine: 'Z-Image-Turbo via ComfyUI',
-				ready: comfy.ok,
+				ready: false,
+				disabled: true,
+				note: 'Picture creation paused for now',
 			},
 		},
 		{ headers: { 'Cache-Control': 'no-store' } },

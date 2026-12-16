@@ -12,6 +12,16 @@ export type ExtractedRegulatoryIds = {
 	bdSecFiles: string[];
 	/** Investment-adviser SEC file numbers, e.g. "801-#####" / "802-#####". */
 	iaSecFiles: string[];
+	/** FDIC certificate numbers (digits). */
+	fdicCerts: string[];
+	/** Federal Reserve RSSD IDs (digits). */
+	usRssds: string[];
+	/** GLEIF LEI (20 alphanumeric). */
+	leis: string[];
+	/** OCC national charter numbers (digits). */
+	occCharters: string[];
+	/** FDIC UNINUM (digits). */
+	fdicUninums: string[];
 };
 
 /** Firm/person scope chips parsed from dossier lead prose when visualizer sync is empty. */
@@ -76,7 +86,18 @@ export function bdSecNumberForMetadata(secFile: string): string {
 export function extractRegulatoryIdsFromText(text: string): ExtractedRegulatoryIds {
 	const src = String(text || '');
 	if (!src.trim()) {
-		return { eins: [], ciks: [], crds: [], bdSecFiles: [], iaSecFiles: [] };
+		return {
+			eins: [],
+			ciks: [],
+			crds: [],
+			bdSecFiles: [],
+			iaSecFiles: [],
+			fdicCerts: [],
+			usRssds: [],
+			leis: [],
+			occCharters: [],
+			fdicUninums: [],
+		};
 	}
 
 	const eins: string[] = [];
@@ -131,12 +152,63 @@ export function extractRegulatoryIdsFromText(text: string): ExtractedRegulatoryI
 		}
 	}
 
+	const fdicCerts: string[] = [];
+	for (const m of src.matchAll(
+		/\b(?:FDIC\s*(?:Cert(?:ificate)?(?:\s*(?:No\.?|Number|#))?|CERT)|CERT)\s*[:#|]?\s*`?#?(\d{1,6})`?\b/gi,
+	)) {
+		if (m[1]) fdicCerts.push(m[1]);
+	}
+	for (const m of src.matchAll(/\bfdic_cert:(\d{1,6})\b/gi)) {
+		if (m[1]) fdicCerts.push(m[1]);
+	}
+
+	const usRssds: string[] = [];
+	for (const m of src.matchAll(
+		/\b(?:Fed(?:eral)?\s+Reserve\s+)?(?:RSSD|FED_RSSD|NIC\s+ID)\s*(?:ID)?\s*[:#|]?\s*`?#?(\d{3,10})`?\b/gi,
+	)) {
+		if (m[1]) usRssds.push(m[1]);
+	}
+	for (const m of src.matchAll(/\bus-rssd:(\d{3,10})\b/gi)) {
+		if (m[1]) usRssds.push(m[1]);
+	}
+
+	const leis: string[] = [];
+	for (const m of src.matchAll(/\b(?:LEI|GLEIF)\s*[:#|]?\s*`?([A-Z0-9]{20})`?\b/gi)) {
+		if (m[1]) leis.push(m[1].toUpperCase());
+	}
+	for (const m of src.matchAll(/\blei:([A-Z0-9]{20})\b/gi)) {
+		if (m[1]) leis.push(m[1].toUpperCase());
+	}
+
+	const occCharters: string[] = [];
+	for (const m of src.matchAll(
+		/\b(?:OCC\s*(?:Charter|Chtr\.?)(?:\s*(?:No\.?|Number|#))?|National\s+Charter)\s*[:#|]?\s*`?#?(\d{1,7})`?\b/gi,
+	)) {
+		if (m[1]) occCharters.push(m[1]);
+	}
+	for (const m of src.matchAll(/\bocc_charter:(\d{1,7})\b/gi)) {
+		if (m[1]) occCharters.push(m[1]);
+	}
+
+	const fdicUninums: string[] = [];
+	for (const m of src.matchAll(/\b(?:FDIC\s+)?UNINUM\s*[:#|]?\s*`?#?(\d{1,8})`?\b/gi)) {
+		if (m[1]) fdicUninums.push(m[1]);
+	}
+	for (const m of src.matchAll(/\bfdic_uninum:(\d{1,8})\b/gi)) {
+		if (m[1]) fdicUninums.push(m[1]);
+	}
+
 	return {
 		eins: uniq(eins),
 		ciks: uniq(ciks),
 		crds: uniq(crds),
 		bdSecFiles: uniq(bdSecFiles),
 		iaSecFiles: uniq(iaSecFiles),
+		fdicCerts: uniq(fdicCerts),
+		usRssds: uniq(usRssds),
+		leis: uniq(leis),
+		occCharters: uniq(occCharters),
+		fdicUninums: uniq(fdicUninums),
 	};
 }
 

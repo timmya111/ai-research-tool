@@ -8,6 +8,7 @@
  * (at least one identifier OR an ownership link).
  */
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import { extractDeedInstrumentId } from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeText } from '@/lib/research/profiles/normalize';
 import {
 	appendOverviewTimelineBullet,
@@ -290,16 +291,20 @@ export function buildStrongProfileNameIndex(opts?: { limit?: number }): Map<stri
 	return index;
 }
 
-/** Pull Legal: land description from a filing summary body. */
+/** Pull Legal: land description from a filing summary body (line-start or inline ·/— Legal:). */
 export function extractDeedLegal(summary: string): string {
-	const m = String(summary || '').match(/^Legal:\s*(.+)$/im);
+	const raw = String(summary || '');
+	const m =
+		raw.match(/^Legal:\s*(.+)$/im) ||
+		raw.match(/(?:[·•]|[—–\-])\s*Legal:\s*(.+)$/im) ||
+		raw.match(/\bLegal:\s*(.+?)(?:\s*[—–·•]\s*Filing fees:|\s*$)/im);
 	const legal = String(m?.[1] || '')
 		.replace(/\s+/g, ' ')
 		.trim();
 	if (!legal || /^unknown$/i.test(legal) || /^long description$/i.test(legal) || /^see instrument$/i.test(legal)) {
 		return '';
 	}
-	return legal.slice(0, 240);
+	return legal.slice(0, 320);
 }
 
 /** Book / Pages from a filing summary (shown when Legal is absent on the recorder index). */
@@ -410,12 +415,17 @@ export function extractDeedCounty(
 
 /**
  * State for a filing — prefers geo_label ("Beckham County, Oklahoma" / "Dallas County, TX"),
- * then County: … Oklahoma lines, then OKCR default Oklahoma when county is present.
+ * then County: … Oklahoma lines, then OKCR I-* → Oklahoma / PublicSearch|Tyler → Texas.
  */
 export function extractDeedState(
 	title: string,
 	summary: string,
-	opts?: { geoLabel?: string | null; metaState?: string | null; county?: string | null },
+	opts?: {
+		geoLabel?: string | null;
+		metaState?: string | null;
+		county?: string | null;
+		sourceCorpus?: string | null;
+	},
 ): string {
 	const fromMeta = expandUsStateName(opts?.metaState);
 	if (fromMeta) return fromMeta;
@@ -433,8 +443,19 @@ export function extractDeedState(
 	if (fromSummaryCountyLine) return expandUsStateName(fromSummaryCountyLine);
 	const fromSummaryState = String(summary || '').match(/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\b/i)?.[1];
 	if (fromSummaryState) return expandUsStateName(fromSummaryState);
-	// OKCountyRecords instruments are Oklahoma unless geo says otherwise
-	if (opts?.county && /\bI-\d{4}-\d+\b/i.test(`${title}\n${summary}`)) return 'Oklahoma';
+	const corpus = String(opts?.sourceCorpus || '').toLowerCase();
+	if (
+		corpus.startsWith('publicsearch') ||
+		corpus.startsWith('tyler-deeds') ||
+		/\bPublicSearch\b/i.test(`${title}\n${summary}`)
+	) {
+		return 'Texas';
+	}
+	// OKCountyRecords / OKCR instruments (I-YYYY-NNNNNN) are Oklahoma unless geo says otherwise
+	if (/\bI-\d{4}-\d+\b/i.test(`${title}\n${summary}`)) return 'Oklahoma';
+	if (corpus.includes('okcr') || corpus.includes('knowledge-sqlite') || corpus.includes('fill-all-deed')) {
+		return 'Oklahoma';
+	}
 	return '';
 }
 
@@ -484,14 +505,14 @@ export function formatPinClaim(input: {
 		metaState: input.metaState,
 		county: metaCounty,
 	});
+	const instrument =
+		extractDeedInstrumentId(input.title, input.summary) ||
+		String(input.title || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
+		'';
 	const docType =
 		String(input.summary || '').match(/^Type:\s*(.+)$/im)?.[1]?.trim() ||
-		String(input.title || '').match(/:\s*(.+?)\s+I-\d{4}-/i)?.[1]?.trim() ||
+		String(input.title || '').match(/:\s*(.+?)\s+(?:I-\d{4}-|\d{8,})/i)?.[1]?.trim() ||
 		'Filing';
-	const instrument =
-		String(input.title || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
-		String(input.summary || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
-		'';
 	const { grantor, grantee } = extractDeedSides(input.summary);
 	const parties =
 		grantor || grantee ?
@@ -500,7 +521,12 @@ export function formatPinClaim(input: {
 	const legal = extractDeedLegal(input.summary);
 	const bookPages = extractDeedBookPages(input.summary);
 	const matchBit = input.matchedName ? ` · matched **${stripMd(input.matchedName)}**` : '';
-	const instBit = instrument ? ` (\`${instrument}\`)` : '';
+	// OKCR I-* keep backticks; TX PublicSearch numeric ids stay bare parentheses.
+	const instBit = instrument
+		? /^I-\d{4}-/i.test(instrument)
+			? ` (\`${instrument}\`)`
+			: ` (${instrument})`
+		: '';
 	const place = formatDeedPlacePrefix(state, metaCounty);
 	const placeBit = place ? `${place} · ` : '';
 	const legalBit = legal ? ` · Legal: ${legal}` : '';
@@ -682,10 +708,7 @@ export function pinTimelineEntryToSummary(
 	}
 
 	const appended = appendOverviewTimelineBullet(profile.summary || '', { dateLabel, claim });
-	const instrument =
-		String(entry.title || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
-		String(entry.summary || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
-		'';
+	const instrument = extractDeedInstrumentId(entry.title, entry.summary) || '';
 
 	const nextMeta: Record<string, unknown> = {
 		...prevMeta,
@@ -703,19 +726,24 @@ export function pinTimelineEntryToSummary(
 	}
 
 	writeEntryMetadata(entry.id, nextMeta);
+	let nextSummary = appended.changed ? appended.summary : profile.summary || '';
 	if (appended.changed) {
-		updateProfileFields(profile.id, { summary: appended.summary });
+		updateProfileFields(profile.id, { summary: nextSummary });
 		try {
-			syncSummaryTimelineToEntries(profile.id, { summary: appended.summary, mirrorToRelated: false });
+			syncSummaryTimelineToEntries(profile.id, { summary: nextSummary, mirrorToRelated: false });
 		} catch {
 			/* best-effort */
 		}
 	}
+	// Lazy: upgrade any other Overview deed bullets missing Legal from land_records.
+	const upgraded = upgradeOverviewDeedBulletsFromLandRecords(profile.id);
+	const changed =
+		appended.changed || prevMeta.summaryPinned !== true || (upgraded.ok && upgraded.upgraded > 0);
 
 	return {
 		ok: true,
-		changed: appended.changed || prevMeta.summaryPinned !== true,
-		reason: appended.reason || 'pinned',
+		changed,
+		reason: appended.reason || (upgraded.upgraded ? 'pinned_and_upgraded' : 'pinned'),
 		claim,
 		matchedProfile: matched,
 		summaryPinned: true,
@@ -924,6 +952,7 @@ export function stripLandDeedsHelperBlurb(summary: string): { summary: string; c
 /**
  * Rebuild Overview ## Timeline bullets for summaryPinned land filings
  * with full type / parties / Legal (and Map query metadata).
+ * Also runs lazy Legal upgrade for non-pinned deed bullets that match land_records.
  */
 export function refreshPinnedDeedClaims(profileIdOrSlug: string): {
 	ok: boolean;
@@ -973,10 +1002,7 @@ export function refreshPinnedDeedClaims(profileIdOrSlug: string): {
 			metaState: typeof meta.state === 'string' ? meta.state : null,
 			geoLabel: row.geoLabel,
 		});
-		const instrument =
-			String(row.title || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
-			String(row.summary || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
-			'';
+		const instrument = extractDeedInstrumentId(row.title, row.summary) || '';
 
 		const removed = removeOverviewTimelineBullet(summary, {
 			dateLabel,
@@ -1019,12 +1045,188 @@ export function refreshPinnedDeedClaims(profileIdOrSlug: string): {
 		}
 	}
 
+	const upgraded = upgradeOverviewDeedBulletsFromLandRecords(profile.id);
 	return {
 		ok: true,
-		rewritten,
+		rewritten: rewritten + (upgraded.upgraded || 0),
 		helperStripped: stripped.changed,
-		reason: changed ? 'refreshed' : 'unchanged',
+		reason: changed || upgraded.upgraded ? 'refreshed' : 'unchanged',
 	};
+}
+
+/**
+ * Overview ## Timeline bullets:
+ *   - **January 1, 2010**: Texas · … claim
+ *   - **2010-11-29** — Texas · … claim   (curated em-dash form)
+ */
+const OVERVIEW_DEED_BULLET_RE =
+	/^(\s*[-*]\s+)(?:\*\*)?([^:*\n]+?)(?:\*\*)?\s*(?::|—|–|-)\s+(.+)$/;
+
+function looksLikeOverviewDeedBullet(datePart: string, claim: string): boolean {
+	const blob = `${datePart}\n${claim}`;
+	if (/[·•—–\-]\s*Legal:/i.test(claim) || /\bLegal:\s*\S+/i.test(claim)) return false; // already has Legal
+	if (extractDeedInstrumentId(claim, datePart)) return true;
+	// Backticked TX / OKCR ids in curated prose: (`201000302672`) / (`I-2026-…`)
+	if (/\(`?(?:I-\d{4}-\d+|\d{8,})`?\)/i.test(claim)) return true;
+	if (
+		/\b(Deed of Trust|Release|Assignment|Mortgage|Warranty Deed|Quit\s*Claim|Lien|MTG|WD|QCD|DOT|APPOINTMENT OF SUBSTITUTE TRUST)\b/i.test(
+			blob,
+		)
+	) {
+		return true;
+	}
+	if (/\b(Texas|Oklahoma)\s*·\s*\w+\s+County\b/i.test(claim)) return true;
+	if (/\bGrantor\b.+\bGrantee\b/i.test(claim) || /→/.test(claim)) return true;
+	return false;
+}
+
+/**
+ * Lazy Overview upgrade: for ## Timeline bullets that look like land deeds but lack
+ * `· Legal:`, match profile land_records by instrument id and rewrite via formatPinClaim.
+ * Profile-scoped only — no corpus-wide rewrite.
+ */
+export function upgradeOverviewDeedBulletsFromLandRecords(profileIdOrSlug: string): {
+	ok: boolean;
+	upgraded: number;
+	reason?: string;
+} {
+	const profile = getProfile(profileIdOrSlug);
+	if (!profile) return { ok: false, upgraded: 0, reason: 'profile_not_found' };
+
+	const src = String(profile.summary || '');
+	// JS has no \Z — slice from ## Timeline through the next ## heading or EOF.
+	const head = src.match(/^##\s+Timeline\b[^\n]*/im);
+	if (!head || head.index == null) {
+		return { ok: true, upgraded: 0, reason: 'no_timeline_section' };
+	}
+	const sectionStart = head.index;
+	const afterHead = src.slice(sectionStart + head[0].length);
+	const nextH2 = afterHead.search(/\n##\s+/);
+	const section =
+		nextH2 === -1
+			? src.slice(sectionStart)
+			: src.slice(sectionStart, sectionStart + head[0].length + nextH2);
+	const lines = section.split('\n');
+
+	const instrumentFromClaim = (claim: string, datePart: string): string | null => {
+		const fromGuard = extractDeedInstrumentId(claim, datePart);
+		if (fromGuard) return fromGuard;
+		const tick = claim.match(/\(`?((?:I-\d{4}-\d+)|\d{8,})`?\)/i);
+		if (tick?.[1]) return tick[1].toUpperCase().replace(/^I-/, 'I-');
+		return null;
+	};
+
+	// Collect instrument ids from Overview bullets that still lack Legal (bounded).
+	const neededInstruments = new Set<string>();
+	for (const line of lines) {
+		const m = line.match(OVERVIEW_DEED_BULLET_RE);
+		if (!m) continue;
+		const datePart = m[2]!.trim();
+		const claim = m[3]!.trim();
+		if (!looksLikeOverviewDeedBullet(datePart, claim)) continue;
+		const instrument = instrumentFromClaim(claim, datePart);
+		if (instrument) neededInstruments.add(instrument);
+	}
+	if (!neededInstruments.size) {
+		return { ok: true, upgraded: 0, reason: 'no_sparse_deed_bullets' };
+	}
+
+	const db = getProfilesDb();
+	// Load only land_records that can satisfy those instruments (title/summary LIKE).
+	const entries: Array<{
+		id: string;
+		title: string;
+		summary: string;
+		eventDate: string | null;
+		metadataJson: string;
+		geoLabel: string | null;
+	}> = [];
+	const stmt = db.prepare(
+		`
+      SELECT id, title, summary, event_date AS eventDate, metadata_json AS metadataJson,
+             geo_label AS geoLabel
+      FROM timeline_entries
+      WHERE profile_id = ?
+        AND angle = 'land_records'
+        AND (title LIKE ? OR summary LIKE ?)
+      ORDER BY event_date DESC, id
+      LIMIT 24
+    `,
+	);
+	for (const inst of neededInstruments) {
+		const like = `%${inst}%`;
+		const rows = stmt.all(profile.id, like, like) as typeof entries;
+		for (const r of rows) entries.push(r);
+	}
+
+	if (!entries.length) return { ok: true, upgraded: 0, reason: 'no_land_records' };
+
+	const byInstrument = new Map<string, (typeof entries)[0]>();
+	for (const e of entries) {
+		const id = extractDeedInstrumentId(e.title, e.summary);
+		if (!id || !neededInstruments.has(id)) continue;
+		const legal = extractDeedLegal(e.summary);
+		const existing = byInstrument.get(id);
+		if (!existing) {
+			byInstrument.set(id, e);
+			continue;
+		}
+		const exLegal = extractDeedLegal(existing.summary);
+		if (legal && !exLegal) byInstrument.set(id, e);
+	}
+
+	let upgraded = 0;
+	const nextLines = lines.map((line) => {
+		const m = line.match(OVERVIEW_DEED_BULLET_RE);
+		if (!m) return line;
+		const prefix = m[1]!;
+		const datePart = m[2]!.trim();
+		const claim = m[3]!.trim();
+		const sepMatch = line.match(/(?:\*\*)?\s*(:|—|–|-)\s+/);
+		const sep = sepMatch?.[1] === ':' ? ':' : '—';
+		if (!looksLikeOverviewDeedBullet(datePart, claim)) return line;
+		const instrument = instrumentFromClaim(claim, datePart);
+		if (!instrument) return line;
+		const entry = byInstrument.get(instrument) || byInstrument.get(instrument.toUpperCase());
+		if (!entry) return line;
+		if (!extractDeedLegal(entry.summary)) return line;
+
+		const meta = safeJsonParse<Record<string, unknown>>(entry.metadataJson, {});
+		const { dateLabel, claim: nextClaim } = formatPinClaim({
+			title: entry.title,
+			summary: entry.summary,
+			eventDate: entry.eventDate,
+			matchedName:
+				typeof meta.matchedProfileName === 'string' ? meta.matchedProfileName : null,
+			metaCounty: typeof meta.county === 'string' ? meta.county : null,
+			metaState: typeof meta.state === 'string' ? meta.state : null,
+			geoLabel: entry.geoLabel,
+		});
+		if (!/[·•—–\-]\s*Legal:/i.test(nextClaim) && !/\bLegal:\s*\S+/i.test(nextClaim)) {
+			return line;
+		}
+		const useDate = dateLabel && dateLabel !== 'Undated' ? dateLabel : datePart;
+		const nextLine = `${prefix}**${useDate}** ${sep} ${nextClaim}`;
+		if (nextLine !== line) upgraded += 1;
+		return nextLine;
+	});
+
+	if (!upgraded) return { ok: true, upgraded: 0, reason: 'unchanged' };
+
+	const nextSection = nextLines.join('\n');
+	const nextSummary =
+		src.slice(0, sectionStart) + nextSection + src.slice(sectionStart + section.length);
+	const ordered = reorderSummaryTimelineNewestFirst(nextSummary);
+	updateProfileFields(profile.id, { summary: ordered.summary });
+	try {
+		syncSummaryTimelineToEntries(profile.id, {
+			summary: ordered.summary,
+			mirrorToRelated: false,
+		});
+	} catch {
+		/* best-effort */
+	}
+	return { ok: true, upgraded, reason: 'upgraded' };
 }
 
 /** Pretty date helper used by callers that only have ISO. */

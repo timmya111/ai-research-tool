@@ -386,16 +386,7 @@ function buildSystemPrompt(
 	if (has('make_logo')) {
 		rules.push('- When asked for a logo or vector mark: call make_logo (default SVG; png/jpeg only if raster requested).');
 	}
-	if (has('find_related_images')) {
-		rules.push(
-			'- When asked for real/contextual photos or diagrams next to a paragraph: call find_related_images (query = topic or same-paragraph keywords; pageTitle when a Wikipedia article is clear). Embed returned imageUrl as ![title](imageUrl) beside that paragraph; credit sourceUrl when present.',
-		);
-	}
-	if (has('generate_image')) {
-		rules.push(
-			'- When asked to create/draw/illustrate/visualize a new image from words: call generate_image with a grounded prompt (subject, setting, style). Embed returned imageUrl as ![title](imageUrl). Prefer generate_image for original diagrams/illustrations; prefer find_related_images for real photos. If ComfyUI/weights are missing, say so and fall back to find_related_images when a real photo would work.',
-		);
-	}
+	// find_related_images / generate_image (picture creation + image carousel) paused for now.
 
 	rules.push(
 		'- Do not claim durable memory unless search_knowledge returned hits or snippets are attached below. Do not claim live web browsing unless web_search/fetch_url succeeded. If a tool fails or host is blocked, say so clearly.',
@@ -426,7 +417,7 @@ const MUTATING_RESEARCH_TOOLS = new Set([
 	'enrich_profile',
 	'chart_filings',
 	'make_logo',
-	'generate_image',
+	// 'generate_image' paused for now
 ]);
 
 export type ResearchAgentStreamEvent =

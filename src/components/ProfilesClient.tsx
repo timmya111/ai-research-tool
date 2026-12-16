@@ -1178,7 +1178,7 @@ function stateSosDisplayFromSourceId(value: string): { scheme: string; value: st
 function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; value: string; label: string } | null {
 	const v = String(value || '').trim();
 	if (!v) return null;
-	const m = v.match(/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing):(.+)$/i);
+	const m = v.match(/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing|occ_charter|nmls):(.+)$/i);
 	if (!m) return null;
 	const kind = m[1].toLowerCase();
 	const num = String(m[2] || '').trim();
@@ -1189,6 +1189,8 @@ function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; val
 		'us-rssd': { scheme: 'us_rssd', label: 'RSSD' },
 		lei: { scheme: 'lei', label: 'LEI' },
 		aba_routing: { scheme: 'aba_routing', label: 'ABA' },
+		occ_charter: { scheme: 'occ_charter', label: 'OCC Charter' },
+		nmls: { scheme: 'nmls', label: 'NMLS' },
 	};
 	const hit = map[kind];
 	if (!hit) return null;
@@ -4283,7 +4285,18 @@ const IS_RAW_URL_RE = /^(?:https?:\/\/|www\.|[A-Za-z0-9.-]+\.(?:com|org|gov|edu|
 function isStructuredRecordText(text: string): boolean {
 	if (!text) return false;
 	if (/\bI-\d{4}-\d{3,}\b/.test(text)) return true;
+	// OKCR-style ALL-CAPS party arrow, or labeled Grantor → Grantee (TX PublicSearch).
 	if (/\b[A-Z][A-Z0-9.,'&/\s]{2,}\s→\s[A-Z][A-Z0-9.,'&/\s]{2,}\b/.test(text)) return true;
+	if (/\bGrantor\s*:\s*.+?\s*→\s*Grantee\s*:/i.test(text)) return true;
+	if (/\b(?:Texas|Oklahoma)\s*[·•]\s*[^·:\n]+\sCounty\b/i.test(text)) return true;
+	if (
+		/\b(?:DEED OF TRUST|RELEASE(?: OF LIEN)?|ASSIGNMENT OF LIEN|WARRANTY DEED|SPECIAL WARRANTY DEED|QUITCLAIM|TRUSTEE DEED|ABSTRACT OF JUDGMENT|FINANCING STATEMENT|MTG|QCD|WD|REL MTG)\b/i.test(
+			text,
+		)
+	) {
+		return true;
+	}
+	if (/\bLegal\s*:\s*(?:Subdivision|S\d{1,2}\s+T\d{1,2}|Lot\b|Block\b)/i.test(text)) return true;
 	PLSS_LAND_AREA_RE.lastIndex = 0;
 	return PLSS_LAND_AREA_RE.test(text);
 }
@@ -4332,10 +4345,12 @@ function deedStateFromEntry(entry: {
 	title?: string | null;
 	summary?: string | null;
 	geoLabel?: string | null;
+	sourceCorpus?: string | null;
 	metadata?: Record<string, unknown> | null;
 }): string {
 	const meta = (entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : {}) as Record<string, unknown>;
 	if (typeof meta.state === 'string' && meta.state.trim()) return expandUsStateNameClient(meta.state);
+	if (typeof meta.stateCode === 'string' && meta.stateCode.trim()) return expandUsStateNameClient(meta.stateCode);
 	const geo = String(entry.geoLabel || meta.geoLabel || '').trim();
 	if (geo) {
 		const afterComma = geo.match(/,\s*([^,]+)\s*$/)?.[1]?.trim();
@@ -4345,7 +4360,19 @@ function deedStateFromEntry(entry: {
 	const blob = `${entry.title || ''}\n${entry.summary || ''}`;
 	const named = blob.match(/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\b/i)?.[1];
 	if (named) return expandUsStateNameClient(named);
+	const corpus = String(entry.sourceCorpus || meta.sourceCorpus || '').toLowerCase();
+	if (
+		corpus.startsWith('publicsearch') ||
+		corpus.startsWith('tyler-deeds') ||
+		/\bPublicSearch\b/i.test(blob)
+	) {
+		return 'Texas';
+	}
+	// OKCR I-YYYY-NNNNNN instruments — do not treat bare "County" as Oklahoma.
 	if (/\bI-\d{4}-\d+\b/i.test(blob)) return 'Oklahoma';
+	if (corpus.includes('okcr') || corpus.includes('knowledge-sqlite') || corpus.includes('fill-all-deed')) {
+		return 'Oklahoma';
+	}
 	return '';
 }
 
@@ -4366,11 +4393,14 @@ function formatLandDeedDisplayTitle(entry: {
 	title?: string | null;
 	summary?: string | null;
 	geoLabel?: string | null;
+	sourceCorpus?: string | null;
 	metadata?: Record<string, unknown> | null;
 }, fallbackTitle: string): string {
 	if (String(entry.angle || '').toLowerCase() !== 'land_records') return fallbackTitle;
-	const title = String(fallbackTitle || entry.title || '').trim();
+	let title = String(fallbackTitle || entry.title || '').trim();
 	if (!title) return title;
+	// Normalize bracket OKCR titles: "[Bryan County] MTG …" → "Bryan County: MTG …"
+	title = title.replace(/^\[([^\]\n]+\sCounty)\]\s*/i, '$1: ');
 	const meta = (entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : {}) as Record<string, unknown>;
 	const county =
 		String(meta.county || '')
@@ -4784,7 +4814,8 @@ function partitionLandDeedBatches<T extends { angle?: string | null; title?: str
 /** Section-Township-Range PLSS tracts + Subdivision/Block/Lot legal land descriptions (including comma/hyphen/& lot lists, e.g. "SOUTH BENTLEY ADDITION L1, 2, 3, 4, 5, 6, 7, 8, 9 & 10", "KEOTA B36 L1,2,3,4,9,10,11,12", "ALL OF LOTS 4-6 AND PART OF LOT 7 BLK 51 TALIHINA"). */
 const PLSS_QTR_SRC = '(?:NE4?|NW4?|SE4?|SW4?|N2|S2|E2|W2|ne4?|nw4?|se4?|sw4?|n2|s2|e2|w2)';
 const PLSS_LAND_AREA_SRC = `\\b(?:(?:[Pp][Tt]\\.?\\s+)?(?:[Ss]\\d{1,2}\\s+[Tt]\\d{1,2}[NnSs]?\\s+[Rr]\\d{1,2}[EeWw]?(?:\\s+(?:${PLSS_QTR_SRC}|L\\d+|Partial|partial|Part|part)){0,6}|${PLSS_QTR_SRC}(?:\\s+${PLSS_QTR_SRC}){0,3}\\s+[Ss]\\d{1,2}\\s+[Tt]\\d{1,2}[NnSs]?\\s+[Rr]\\d{1,2}[EeWw]?|${PLSS_QTR_SRC}(?:[-\\s]+${PLSS_QTR_SRC}){0,3}\\s+[Ss][Ee][Cc]\\.?\\s+\\d{1,2}-\\d{1,2}[NnSs]?-\\d{1,2}[EeWw]?))\\b`;
-const LOT_NUM_SRC = '\\d+[A-Z]?(?:\\s*-\\s*\\d+[A-Z]?)*';
+/** Digit lots (12, 12A) or letter lots common on TX plats (Lot: H). */
+const LOT_NUM_SRC = '(?:\\d+[A-Z]?|[A-Z]\\d*)(?:\\s*-\\s*(?:\\d+[A-Z]?|[A-Z]\\d*))*';
 const LOT_LIST_SRC = `${LOT_NUM_SRC}(?:(?:\\s*,\\s*|\\s+(?:and|AND|&amp;|&)\\s+)(?:[Ll](?:ots?)?\\s*)?${LOT_NUM_SRC})*`;
 const SUBDIV_LOT_WORD_SRC =
 	"(?!Partial\\b|Part\\b|PART\\b|Legal\\b|Book\\b|Pages\\b|BOKF\\b|GRANTOR\\b|GRANTEE\\b|NOTICE\\b|MTG\\b|QCD\\b|WD\\b|REL\\b|OG\\b|UCC\\b|SEE\\b|INST\\b|AND\\b|B\\d+[A-Z]?\\b|L\\d+[A-Z]?\\b|Blots?\\b)[A-Z][A-Z0-9'’./#-]{0,18}";
@@ -5604,12 +5635,98 @@ function landLegalMapsQueryClient(
 	return place.length >= 8 ? place : null;
 }
 
+/**
+ * Pull Grantor → Grantee from deed summary bodies (OKCR dashes, TX arrows, labeled lines).
+ * Also returns Book/Pages when present for the Record row.
+ */
+function extractDeedPartiesFromSummary(summary: string): {
+	parties: string | null;
+	bookPages: string | null;
+	docType: string | null;
+} {
+	const raw = String(summary || '')
+		.replace(/\bExact name match on[^.]*\.\s*/gi, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!raw) return { parties: null, bookPages: null, docType: null };
+	const docType =
+		raw.match(/\bType:\s*([A-Z][A-Z0-9/ ]{0,30}?)(?:\s*[-–—]|\s+County:|\s+Grantor:|\s*$)/im)?.[1]?.trim() ||
+		null;
+	const bookPages =
+		(() => {
+			const book = raw.match(/\bBook:\s*([0-9][\d\s-]*)/i)?.[1]?.replace(/\s+/g, ' ').trim();
+			const pages = raw.match(/\bPages?:\s*([0-9][\d\s-]*)/i)?.[1]?.replace(/\s+/g, ' ').trim();
+			if (book && pages) return `Book ${book}, Pages ${pages}`;
+			if (book) return `Book ${book}`;
+			return null;
+		})() || null;
+	const pair =
+		raw.match(/\bGrantor\s*:\s*(.+?)\s*→\s*Grantee\s*:\s*(.+?)(?:\s*(?:[-–—·]|$|\.|Legal:|Book:|Pages?:|Type:|Recorded:|Filing fees:))/i) ||
+		raw.match(/\bGrantor\s*:\s*(.+?)\s*[-–—]\s*Grantee\s*:\s*(.+?)(?:\s*(?:[-–—·]|$|\.|Legal:|Book:|Pages?:|Type:|Recorded:|Filing fees:))/i) ||
+		raw.match(/\bGrantor\s*:\s*(.+?)\s*\.\s*Grantee\s*:\s*(.+?)(?:\s*(?:[-–—·]|$|\.|Legal:|Book:|Pages?:|Type:|Recorded:|Filing fees:))/i);
+	if (pair) {
+		return {
+			parties: `${pair[1]!.replace(/\s+/g, ' ').trim()} → ${pair[2]!.replace(/\s+/g, ' ').trim()}`,
+			bookPages,
+			docType,
+		};
+	}
+	// Sparse coparty stubs: "Grantee: VISION BANK. With U.S. Bank …"
+	const roleOnly = raw.match(/^(Grantor|Grantee)\s*:\s*([^.]+)\.\s*(.+)$/i);
+	if (roleOnly) {
+		const role = roleOnly[1]!.trim();
+		const name = roleOnly[2]!.replace(/\s+/g, ' ').trim();
+		const rest = roleOnly[3]!.replace(/\s+/g, ' ').trim();
+		return {
+			parties: rest ? `${name} (${role}) · ${rest}` : `${name} (${role})`,
+			bookPages,
+			docType,
+		};
+	}
+	const withPeer = raw.match(/\bWith\s+(.+?)\s+on\s+(MTG|WD|QCD|REL|I-\d{4}-\d+)/i);
+	const selfRole = raw.match(/\b(Grantor|Grantee)\s*:\s*([^.\n]+)/i);
+	if (withPeer && selfRole) {
+		return {
+			parties: `${selfRole[2]!.trim()} (${selfRole[1]}) · with ${withPeer[1]!.trim()}`,
+			bookPages,
+			docType,
+		};
+	}
+	return { parties: null, bookPages, docType };
+}
+
+/** Normalize TX PublicSearch "Subdivision- Name: X Lot: Y Block: Z" into mappable parcels. */
+function normalizeTxSubdivisionParcels(legal: string): string[] {
+	const text = String(legal || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!text) return [];
+	const out: string[] = [];
+	const re =
+		/Subdivision\s*[-–—]?\s*Name:\s*(.+?)\s+Lot:\s*([A-Za-z0-9-]+)\s+Block:\s*([A-Za-z0-9-]+)(?:\s+CBLK:\s*([A-Za-z0-9-]+))?/gi;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(text))) {
+		const name = String(m[1] || '')
+			.replace(/\s+/g, ' ')
+			.replace(/,\s*$/, '')
+			.trim();
+		const lot = String(m[2] || '').trim();
+		const block = String(m[3] || '').trim();
+		if (!name || !lot) continue;
+		out.push(`${name} Lot ${lot} Block ${block}`.replace(/\s+/g, ' ').trim());
+		if (out.length > 24) break;
+	}
+	return out;
+}
+
 /** Split a Legal line into individually mappable PLSS / lot parcels. */
 function splitDeedLegalParcels(legal: string): string[] {
 	const text = String(legal || '')
 		.replace(/\s+/g, ' ')
 		.trim();
 	if (!text) return [];
+	const txSubdiv = normalizeTxSubdivisionParcels(text);
+	if (txSubdiv.length) return txSubdiv;
 	PLSS_LAND_AREA_RE.lastIndex = 0;
 	const hits: string[] = [];
 	let m: RegExpExecArray | null;
@@ -5643,10 +5760,23 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 		.replace(/\s+/g, ' ')
 		.trim();
 	if (!raw) return null;
-	if (!/\bI-\d{4}-\d+\b/i.test(raw) && !/\b(?:grantor|grantee|warranty deed|tax lien|quit claim|mortgage|waiver of lien)\b/i.test(raw)) {
+	if (
+		!/\bI-\d{4}-\d+\b/i.test(raw) &&
+		!/\b(?:grantor|grantee|warranty deed|tax lien|quit ?claim|mortgage|waiver of lien|deed of trust|release(?: of lien)?|assignment of lien|trustee deed|financing statement)\b/i.test(
+			raw,
+		) &&
+		!/\b(?:Texas|Oklahoma)\s*[·•]\s*[^·:\n]+\sCounty\b/i.test(raw)
+	) {
 		return null;
 	}
-	const instrument = raw.match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() || null;
+	const instrument =
+		raw.match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
+		// TX PublicSearch / Tyler numeric instrument beside a doc-type token or in (parens)
+		raw.match(
+			/\b(?:DEED OF TRUST|RELEASE(?: OF LIEN)?|ASSIGNMENT OF LIEN|WARRANTY DEED|SPECIAL WARRANTY DEED|QUITCLAIM|TRUSTEE DEED|ABSTRACT OF JUDGMENT|FINANCING STATEMENT|MTG|QCD|WD)\s+(\d{8,14})\b/i,
+		)?.[1] ||
+		raw.match(/\((\d{8,14})\)/)?.[1] ||
+		null;
 	// Strip leading date labels already shown by the rail chip.
 	let withoutDate = raw
 		.replace(
@@ -5654,10 +5784,11 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 			'',
 		)
 		.trim();
-	const legalMatch = withoutDate.match(/\s*[·•]\s*Legal:\s*(.+)$/i);
+	// OK pins use "· Legal:"; TX overview bullets historically used "— Legal:".
+	const legalMatch = withoutDate.match(/\s*(?:[·•]|[—–\-])\s*Legal:\s*(.+)$/i);
 	const legal = legalMatch ? legalMatch[1]!.trim() : null;
 	if (legalMatch) withoutDate = withoutDate.slice(0, legalMatch.index).trim();
-	const bookMatch = withoutDate.match(/\s*[·•]\s*(Book\s+\d[\d\s\-]*(?:,\s*Pages?\s+[\d\s\-]+)?)\s*$/i);
+	const bookMatch = withoutDate.match(/\s*(?:[·•]|[—–\-])\s*(Book\s+\d[\d\s\-]*(?:,\s*Pages?\s+[\d\s\-]+)?)\s*$/i);
 	const bookPages = bookMatch ? bookMatch[1]!.replace(/\s+/g, ' ').trim() : null;
 	if (bookMatch) withoutDate = withoutDate.slice(0, bookMatch.index).trim();
 	// Prefer "Oklahoma · Beckham County" / "Texas · Dallas County" place prefix.
@@ -5679,7 +5810,14 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 				/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado|Alabama|Alaska|Arizona|Florida|Georgia|Louisiana|Missouri|Nebraska|Nevada|North Carolina|South Carolina|Tennessee|Virginia|Washington|Wyoming)\b/i,
 			)?.[1],
 		) ||
-		(instrument || county ? 'Oklahoma' : '') ||
+		// I-* instruments are Oklahoma County Records; bare county alone is not enough
+		// (TX PublicSearch uses numeric ids and must not default to Oklahoma).
+		(instrument ? 'Oklahoma' : '') ||
+		((/\bPublicSearch\b/i.test(raw) ||
+			(/\b(?:Dallas|Denton|Collin|Tarrant|Harris|Travis|Bexar|Hays)\s+County\b/i.test(raw) &&
+				/\b\d{8,14}\b/.test(raw)))
+			? 'Texas'
+			: '') ||
 		null;
 
 	const finish = (title: string, summaryBody: string): SummaryLandDeedPresentation => {
@@ -5687,12 +5825,16 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 		let summary = summaryBody;
 		let book = bookPages;
 		if (!book) {
-			const embedded = summary.match(/\s*[·•]\s*(Book\s+\d[\d\s\-]*(?:,\s*Pages?\s+[\d\s\-]+)?)\s*$/i);
+			const embedded = summary.match(/\s*(?:[·•]|[—–\-])\s*(Book\s+\d[\d\s\-]*(?:,\s*Pages?\s+[\d\s\-]+)?)\s*$/i);
 			if (embedded) {
 				book = embedded[1]!.replace(/\s+/g, ' ').trim();
 				summary = summary.slice(0, embedded.index).trim();
 			}
 		}
+		// Prefer normalized Grantor → Grantee when the body still has labeled sides.
+		const extracted = extractDeedPartiesFromSummary(`${title} ${summary}`);
+		if (extracted.parties) summary = extracted.parties;
+		if (!book && extracted.bookPages) book = extracted.bookPages;
 		let displayTitle = title;
 		const place = formatDeedPlacePrefixClient(state || '', county || '');
 		const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -5715,16 +5857,33 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 		};
 	};
 
-	const arrow = withoutDate.match(/^(.+?):\s*(.+?\s*→\s*.+)$/);
-	if (arrow) {
-		return finish(arrow[1]!.trim(), arrow[2]!.trim());
-	}
+	// Preferred OK pin shape already uses middle dots:
+	// "Oklahoma · Beckham County · Waiver (I-…): parties"
 	const matched = withoutDate.match(/^(.+?)\s*[·•]\s*matched\s+(.+?):\s*(.+)$/i);
 	if (matched) {
 		return finish(`${matched[1]!.trim()} · matched ${matched[2]!.trim()}`, matched[3]!.trim());
 	}
+	// TX PublicSearch overview bullets:
+	// "Texas · Dallas County: RELEASE 201600275012 (Grantor) — Grantor: X → Grantee: Y"
+	const txCountyDoc = withoutDate.match(
+		/^((?:Texas|Oklahoma)\s*[·•]\s*[^·:\n]+\sCounty)\s*:\s*(.+?)\s*[—–]\s*(Grantor\s*:.*→\s*Grantee\s*:.*)$/i,
+	);
+	if (txCountyDoc) {
+		const place = txCountyDoc[1]!.trim();
+		const docBit = txCountyDoc[2]!.trim().replace(/\s*\((?:Grantor|Grantee)\)\s*$/i, '');
+		const parties = txCountyDoc[3]!.trim().replace(/^Grantor\s*:\s*/i, '').replace(/\s*Grantee\s*:\s*/i, ' → ');
+		return finish(`${place} · ${docBit}`, parties);
+	}
+	const arrow = withoutDate.match(/^(.+?):\s*(.+?\s*→\s*.+)$/);
+	if (arrow) {
+		return finish(arrow[1]!.trim(), arrow[2]!.trim());
+	}
 	const countyInst = withoutDate.match(/^(.+?County)\s*:\s*(.+)$/i);
 	if (countyInst) {
+		const parts = withoutDate.split(/\s*[—–]\s+/);
+		if (parts.length >= 2) {
+			return finish(parts[0]!.trim(), parts.slice(1).join(' — ').trim());
+		}
 		return finish(withoutDate, '');
 	}
 	if (instrument || /→/.test(withoutDate)) {
@@ -7935,100 +8094,7 @@ function CountryFlags({ codes, size = 'sm' }: { codes?: string[]; size?: 'sm' | 
 	);
 }
 
-type ProfileVisualMeta = {
-	id: string;
-	fileName: string;
-	title: string;
-	caption?: string;
-	kind?: string;
-	sourceUrl?: string | null;
-	ocrText?: string;
-	analysisSummary?: string | null;
-};
-
-function readVisualsFromMetadata(metadata: Record<string, unknown>): ProfileVisualMeta[] {
-	const raw = metadata?.visuals;
-	if (!Array.isArray(raw)) return [];
-	const out: ProfileVisualMeta[] = [];
-	for (const item of raw) {
-		if (!item || typeof item !== 'object') continue;
-		const v = item as Record<string, unknown>;
-		const fileName = String(v.fileName || '').trim();
-		const id = String(v.id || '').trim();
-		if (!fileName || !id) continue;
-		out.push({
-			id,
-			fileName,
-			title: String(v.title || fileName),
-			caption: v.caption != null ? String(v.caption) : undefined,
-			kind: v.kind != null ? String(v.kind) : undefined,
-			sourceUrl: v.sourceUrl != null ? String(v.sourceUrl) : null,
-			ocrText: v.ocrText != null ? String(v.ocrText) : undefined,
-			analysisSummary: v.analysisSummary != null ? String(v.analysisSummary) : null,
-		});
-	}
-	return out;
-}
-
-/** Maps / figures / PDF extracts attached to a profile (metadata.visuals). */
-function ProfileVisualsGallery({ profileId, profileSlug, metadata }: { profileId: string; profileSlug?: string | null; metadata: Record<string, unknown> }) {
-	const visuals = readVisualsFromMetadata(metadata);
-	const [activeId, setActiveId] = useState<string | null>(null);
-	useEffect(() => {
-		setActiveId(visuals[0]?.id || null);
-		// Reset when profile or visual set changes.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [profileId, metadata?.visualsUpdatedAt, visuals.length, visuals[0]?.id]);
-	if (!visuals.length) return null;
-	const key = profileSlug || profileId;
-	const active = visuals.find((v) => v.id === activeId) || visuals[0];
-	const src = `/api/profiles/${encodeURIComponent(key)}/visuals/${encodeURIComponent(active.fileName)}`;
-	return (
-		<div className='p-visuals'>
-			<div className='p-visuals__head'>
-				<div className='p-visuals__title'>
-					{active.kind === 'map' ?
-						'Map / visual'
-					: active.kind === 'pdf_extract' ?
-						'PDF figure'
-					:	'Visual'}
-					<span className='p-visuals__sub'>· {active.title}</span>
-				</div>
-				{active.sourceUrl ?
-					<a href={active.sourceUrl} target='_blank' rel='noreferrer' className='p-visuals__src'>
-						Source ↗
-					</a>
-				:	null}
-			</div>
-			<a href={src} target='_blank' rel='noreferrer' className='p-visuals__stage' title='Open full size'>
-				{/* eslint-disable-next-line @next/next/no-img-element */}
-				<img src={src} alt={active.title} loading='lazy' className='p-visuals__img' />
-			</a>
-			{active.caption || active.analysisSummary ?
-				<p className='p-visuals__caption'>{active.caption || active.analysisSummary}</p>
-			:	null}
-			{visuals.length > 1 ?
-				<div className='p-visuals__thumbs'>
-					{visuals.map((v) => {
-						const thumb = `/api/profiles/${encodeURIComponent(key)}/visuals/${encodeURIComponent(v.fileName)}`;
-						const on = v.id === active.id;
-						return (
-							<button
-								key={v.id}
-								type='button'
-								title={v.title}
-								onClick={() => setActiveId(v.id)}
-								className={`p-visuals__thumb ${on ? 'p-visuals__thumb--active' : ''}`.trim()}>
-								{/* eslint-disable-next-line @next/next/no-img-element */}
-								<img src={thumb} alt='' className='p-visuals__thumb-img' />
-							</button>
-						);
-					})}
-				</div>
-			:	null}
-		</div>
-	);
-}
+// ProfileVisualsGallery (metadata.visuals carousel) removed for now — restore from git history when re-enabling.
 
 const ALIGNMENT_KINDS: Array<{ value: AlignmentKind | ''; label: string }> = [
 	{ value: '', label: 'All kinds' },
@@ -8846,6 +8912,8 @@ export default function ProfilesClient({
 	);
 
 	const loadTimeline = useCallback(async (id: string, opts?: { includeLinkedEvents?: boolean }) => {
+		const requestKey = String(id || '').trim();
+		if (!requestKey) return null;
 		timelineAbortRef.current?.abort();
 		const controller = new AbortController();
 		timelineAbortRef.current = controller;
@@ -8861,13 +8929,23 @@ export default function ProfilesClient({
 			if (opts?.includeLinkedEvents === true) params.set('includeLinkedEvents', '1');
 			// Default off for actor cards with huge Connected Profiles graphs (government hubs).
 			if (opts?.includeLinkedEvents == null) params.set('includeLinkedEvents', '0');
-			const res = await fetch(`/api/profiles/${encodeURIComponent(id)}/timeline?${params.toString()}`, {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(requestKey)}/timeline?${params.toString()}`, {
 				cache: 'no-store',
 				signal: controller.signal,
 			});
 			const data = await res.json();
 			if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
 			const result = data as ProfileTimelineResult;
+			const resultId = String(result?.profile?.id || '');
+			const resultSlug = String(result?.profile?.slug || '');
+			const stillSelected =
+				selectedIdRef.current === resultId ||
+				selectedIdRef.current === resultSlug ||
+				selectedIdRef.current === requestKey ||
+				requestKey === resultId ||
+				requestKey === resultSlug;
+			// Drop late responses that belong to a profile we already navigated away from.
+			if (!stillSelected) return null;
 			setTimeline(result);
 			return result;
 		} catch (e: unknown) {
@@ -8879,7 +8957,10 @@ export default function ProfilesClient({
 		}
 	}, []);
 
-	// Reset Connected Profiles add/remove drafts when navigating to another card.
+	// Reset Connected Profiles drafts + timeline cache when navigating to another card.
+	// Without clearing `timeline`, a prior deed-heavy profile (e.g. UBS Bank USA, 800 loaded)
+	// keeps rendering under the next card until its own fetch completes — or forever if the
+	// tab is Overview and Timeline is never re-fetched.
 	useEffect(() => {
 		setConnSearch('');
 		setConnHits([]);
@@ -8896,6 +8977,10 @@ export default function ProfilesClient({
 		setLegalDocsReport(null);
 		setExpandedOcrDocId(null);
 		setOcrDocTextById({});
+		setTimeline(null);
+		setTimelineFocusTitle(null);
+		setLoadingTimeline(false);
+		timelineAbortRef.current?.abort();
 	}, [selectedId]);
 
 	// Load any cached legal documents & OCR manifest for the active profile.
@@ -9179,13 +9264,15 @@ export default function ProfilesClient({
 		if (!detail) return;
 		const pageUrl = profileDossierCopyPageUrl(detail.profile.slug);
 		// Prefer a loaded Timeline tab dump when available; otherwise pull once so milestones land in the clipboard.
-		let loadedEntries = timeline?.entries || null;
+		// Scope to the active profile — stale `timeline` from a prior card (e.g. 800 UBS deeds) must not copy here.
+		let loadedEntries =
+			timeline && timeline.profile?.id === detail.profile.id ? timeline.entries || null : null;
 		if (!loadedEntries?.length && detail.counts.timelineEntries > 0) {
 			try {
 				const tl = await loadTimeline(detail.profile.id || detail.profile.slug, {
 					includeLinkedEvents: detail.profile.profileType === 'historic_event',
 				});
-				if (tl?.entries?.length) loadedEntries = tl.entries;
+				if (tl?.entries?.length && tl.profile?.id === detail.profile.id) loadedEntries = tl.entries;
 			} catch {
 				/* best effort — fall back to recentTimeline inside builder */
 			}
@@ -10216,7 +10303,7 @@ export default function ProfilesClient({
 		if (!selectedId || mainView !== 'profile' || profileTab !== 'timeline') return;
 		const timer = setTimeout(() => {
 			void loadTimeline(selectedId, {
-				includeLinkedEvents: detail?.profile?.profileType === 'historic_event' ? false : undefined,
+				includeLinkedEvents: false,
 			});
 		}, 0);
 		return () => clearTimeout(timer);
@@ -10335,7 +10422,7 @@ export default function ProfilesClient({
 				if (stillViewing && prof) {
 					setDetail(data as ProfileDetail);
 					await loadTimeline(prof.id || key, {
-						includeLinkedEvents: prof.profileType === 'historic_event' ? false : undefined,
+						includeLinkedEvents: false,
 					});
 				} else if (focusOnEnrichCompleteRef.current && focusTarget) {
 					const label = String(prof?.name || '').trim();
@@ -10549,11 +10636,19 @@ export default function ProfilesClient({
 		};
 	}, [detail?.profile?.id, detail?.profile?.summary, detail?.profile?.startDate, detail?.links, mainView]);
 
-	/** Historic Events & Regions peers → Overview summary Timeline + Timeline tab. */
+	/** Historic Events & Regions peers → Overview summary Timeline + Timeline tab.
+	 * Actor cards (firm/person/…) keep their own chronology scoped; ecosystem hubs
+	 * (global-institutional-re, prized-corporate-re, krupp multifamily, …) stay under
+	 * Connected Profiles instead of flooding the primary Timeline rail (BAM was showing
+	 * peer Greystar/Prologis rows via this fold while SQLite only had 1–3 own entries). */
 	const historicEventAndRegionLinks = useMemo(() => {
 		if (!detail?.profile?.id) return [] as HistoricEventRegionLink[];
+		const ptype = detail.profile.profileType;
+		const foldPeersIntoTimeline =
+			ptype === 'historic_event' || ptype === 'region' || ptype === 'structure';
+		if (!foldPeersIntoTimeline) return [] as HistoricEventRegionLink[];
 		const empPeerIds = new Set(
-			detail.profile.profileType === 'person' ?
+			ptype === 'person' ?
 				detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x))
 			:	[],
 		);
@@ -10597,7 +10692,10 @@ export default function ProfilesClient({
 					const tlRes = await fetch(`/api/profiles/${encodeURIComponent(profileId)}/timeline?${params.toString()}`, { cache: 'no-store' });
 					const tlData = await tlRes.json();
 					if (tlData?.ok) {
-						if (!cancelled) setTimeline(tlData as ProfileTimelineResult);
+						const tlProfileId = String(tlData?.profile?.id || '');
+						if (!cancelled && tlProfileId === profileId && selectedIdRef.current === profileId) {
+							setTimeline(tlData as ProfileTimelineResult);
+						}
 						for (const e of Array.isArray(tlData.entries) ? tlData.entries : []) {
 							const slug = e.linkedProfileSlug || e.linkedProfileId;
 							if (!slug) continue;
@@ -11432,7 +11530,7 @@ export default function ProfilesClient({
 				try {
 					if (shouldReloadTimeline) {
 						await loadTimeline(refreshKey, {
-							includeLinkedEvents: refreshType === 'historic_event' ? false : undefined,
+							includeLinkedEvents: false,
 						});
 					}
 					// Float edited profile to the top of the left cards (userTouchedAt sort).
@@ -12490,7 +12588,7 @@ export default function ProfilesClient({
 										await loadDetail(selectedId);
 										if (profileTab === 'timeline') {
 											await loadTimeline(selectedId, {
-												includeLinkedEvents: detail?.profile.profileType === 'historic_event' ? false : undefined,
+												includeLinkedEvents: false,
 											});
 										}
 									}
@@ -12828,7 +12926,7 @@ export default function ProfilesClient({
 								void loadDetail(key);
 								if (profileTab === 'timeline') {
 									void loadTimeline(key, {
-										includeLinkedEvents: detail.profile.profileType === 'historic_event' ? false : undefined,
+										includeLinkedEvents: false,
 									});
 								}
 							}}>
@@ -14592,6 +14690,8 @@ export default function ProfilesClient({
 																				model?: string | null;
 																				error?: string | null;
 																				startedAt?: string | null;
+																				finishedAt?: string | null;
+																				completedAt?: string | null;
 																			};
 																	  }
 																	| undefined
@@ -14609,11 +14709,6 @@ export default function ProfilesClient({
 															/>
 														</div>
 													:	<div className='p-detail-head__summary-view'>
-															<ProfileVisualsGallery
-																profileId={detail.profile.id}
-																profileSlug={detail.profile.slug}
-																metadata={(detail.profile.metadata || {}) as Record<string, unknown>}
-															/>
 															{detail.profile.summary || historicSummaryTimelineEntries.length > 0 ?
 																<ProfileSummaryText
 																	text={detail.profile.summary || ''}
@@ -16012,11 +16107,16 @@ export default function ProfilesClient({
 													})()
 												:	null}
 
-												{/* Connected Profiles (Historic Events & Regions fold into Overview / Timeline rails) */}
+												{/* Connected Profiles — Historic Events & Regions fold into Timeline only on
+												    historic_event / region / structure cards; firm/person/… keep them here. */}
 												{(() => {
 													const empPeerIds = new Set(
 														detail.profile.profileType === 'person' ? detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x)) : [],
 													);
+													const foldHistoricPeersAway =
+														detail.profile.profileType === 'historic_event' ||
+														detail.profile.profileType === 'region' ||
+														detail.profile.profileType === 'structure';
 													const getConnStatus = (l: ProfileDetail['links'][number]): 'current' | 'old' | null => {
 														const role = (l.roleLabel || '').toLowerCase();
 														const note = (l.evidenceNote || '').toLowerCase();
@@ -16039,7 +16139,13 @@ export default function ProfilesClient({
 															if (l.relationType === 'family_or_associate') return false;
 															if (classifyLinkProximityCue(l) !== null) return false;
 															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
-															return peerType !== 'historic_event' && peerType !== 'region' && peerType !== 'structure';
+															if (
+																foldHistoricPeersAway &&
+																(peerType === 'historic_event' || peerType === 'region' || peerType === 'structure')
+															) {
+																return false;
+															}
+															return true;
 														})
 														.map((l) => ({ link: l, connStatus: getConnStatus(l) }))
 														.sort((a, b) => {
@@ -16972,7 +17078,12 @@ export default function ProfilesClient({
 															<p className='p-muted-note'>Loading full timeline… showing linked events, regions, and structures meanwhile.</p>
 														:	null}
 														{(() => {
-																const baseEntries = timeline?.entries || [];
+																// Never render another profile's cached timeline (route-change leak).
+																const timelineForDetail =
+																	timeline && detail?.profile?.id && timeline.profile?.id === detail.profile.id ?
+																		timeline
+																	:	null;
+																const baseEntries = timelineForDetail?.entries || [];
 																const seenPeerKeys = new Set<string>();
 																for (const e of baseEntries) {
 																	const titleKey = `${e.eventDate || ''}|${String(e.title || '')
@@ -17326,18 +17437,23 @@ export default function ProfilesClient({
 																			entry.entryKind === 'filing' ||
 																			entry.entryKind === 'observation' ||
 																			entry.entryKind === 'event');
+																	const isLandDeedCard = String(entry.angle || '').toLowerCase() === 'land_records';
 																	return (
 																		<div
 																			key={entry.id}
 																			data-timeline-focus={focusMatch ? '1' : undefined}
-																			className={
+																			className={[
+																				'p-tl-point',
+																				isLandDeedCard ? 'p-summary-tl-deed' : '',
 																				focusMatch ? 'p-tl-point--focus'
 																				: current ? 'p-tl-point--current'
 																				: isEmpSpan ? 'p-tl-point--emp'
 																				: summaryPinned ? 'p-tl-point--summary-pinned'
 																				: isMatchedDeedOrFirm ? 'p-tl-point--matched'
-																				: undefined
-																			}>
+																				: '',
+																			]
+																				.filter(Boolean)
+																				.join(' ')}>
 																			<div className='p-tl-point__head'>
 																				{canJump && jumpKey ?
 																					<button
@@ -17363,6 +17479,8 @@ export default function ProfilesClient({
 																				}
 																				{entry.entryKind === 'employment' ?
 																					<span className='p-tl-point__tag p-tl-point__tag--emp'>Employment</span>
+																				: isLandDeedCard || entry.angle === 'land_records' ?
+																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Land deed</span>
 																				: entry.entryKind === 'filing' ?
 																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Disclosure</span>
 																				: entry.entryKind === 'milestone' ?
@@ -17405,15 +17523,115 @@ export default function ProfilesClient({
 																					</a>
 																				:	null}
 																			</div>
-																			{displaySummary && displaySummary !== displayTitle ?
-																				<p className='p-tl-point__summary'>
-																					{highlightEntry ?
-																						<HighlightProfileText text={displaySummary.length > 900 ? `${displaySummary.slice(0, 900).trim()}…` : displaySummary} />
-																					: displaySummary.length > 900 ?
-																						`${displaySummary.slice(0, 900).trim()}…`
-																					:	displaySummary}
-																				</p>
-																			:	null}
+																			{(() => {
+																				const isLandDeed = String(entry.angle || '').toLowerCase() === 'land_records';
+																				if (!isLandDeed) {
+																					return displaySummary && displaySummary !== displayTitle ?
+																							<p className='p-tl-point__summary'>
+																								{highlightEntry ?
+																									<HighlightProfileText
+																										text={
+																											displaySummary.length > 900 ?
+																												`${displaySummary.slice(0, 900).trim()}…`
+																											:	displaySummary
+																										}
+																									/>
+																								: displaySummary.length > 900 ?
+																									`${displaySummary.slice(0, 900).trim()}…`
+																								:	displaySummary}
+																							</p>
+																						:	null;
+																				}
+																				// Match Overview deed cards: parties summary + clickable Legal parcels.
+																				const legalRaw =
+																					String(displaySummary || '')
+																						.match(/\bLegal:\s*(.+?)(?:\s*(?:[-–—·•]\s*)?(?:Filing fees:|Book:|Pages?:|Mortgage|Consideration|Images:)|$)/i)?.[1]
+																						?.replace(/\s+/g, ' ')
+																						.trim() || '';
+																				const extracted = extractDeedPartiesFromSummary(displaySummary || '');
+																				const partySummary = extracted.parties;
+																				const parcels = legalRaw ? splitDeedLegalParcels(legalRaw) : [];
+																				const deedState =
+																					deedStateFromEntry({
+																						title: displayTitle,
+																						summary: displaySummary,
+																						geoLabel: entry.geoLabel,
+																						sourceCorpus: entry.sourceCorpus,
+																						metadata: entry.metadata as Record<string, unknown> | null,
+																					}) || null;
+																				const deedCounty =
+																					String((entry.metadata as { county?: string } | null)?.county || '')
+																						.replace(/,\s*[A-Za-z]{2}$/i, '')
+																						.trim() ||
+																					(displayTitle.match(/([^·:]+\sCounty)\b/i)?.[1] || '').trim() ||
+																					null;
+																				return (
+																					<>
+																						{partySummary && partySummary !== displayTitle ?
+																							<p className='p-tl-point__summary'>
+																								{highlightEntry ?
+																									<HighlightProfileText
+																										text={
+																											partySummary.length > 500 ?
+																												`${partySummary.slice(0, 500).trim()}…`
+																											:	partySummary
+																										}
+																									/>
+																								: partySummary.length > 500 ?
+																									`${partySummary.slice(0, 500).trim()}…`
+																								:	partySummary}
+																							</p>
+																						:	null}
+																						{parcels.length ?
+																							<p className='p-tl-point__summary p-summary-tl-deed__legal'>
+																								<span className='p-summary-tl-deed__legal-label'>Legal</span>{' '}
+																								{parcels.map((parcel, i) => {
+																									const mapState = deedState || 'Oklahoma';
+																									const mapQuery =
+																										landLegalMapsQueryClient(parcel, deedCounty, mapState) ||
+																										`${parcel}${deedCounty ? `, ${deedCounty}` : ''}, ${mapState}`;
+																									const href = `https://www.google.com/maps?q=${encodeURIComponent(mapQuery)}&z=${GOOGLE_MAPS_DEFAULT_ZOOM}`;
+																									return (
+																										<span key={`${parcel}-${i}`}>
+																											{i > 0 ?
+																												<span className='p-summary-tl-deed__legal-sep'> · </span>
+																											:	null}
+																											<a
+																												href={href}
+																												target='_blank'
+																												rel='noopener noreferrer'
+																												title={`Google Maps: ${mapQuery}`}
+																												className='p-summary-tl-deed__parcel'
+																												onClick={(event) => {
+																													if (
+																														event.metaKey ||
+																														event.ctrlKey ||
+																														event.shiftKey ||
+																														event.altKey ||
+																														event.button !== 0
+																													) {
+																														return;
+																													}
+																													event.preventDefault();
+																													event.stopPropagation();
+																													openDeedParcelGoogleMapsPopup(mapQuery);
+																												}}>
+																												{parcel}
+																											</a>
+																										</span>
+																									);
+																								})}
+																							</p>
+																						: extracted.bookPages ?
+																							<p className='p-tl-point__summary p-summary-tl-deed__legal'>
+																								<span className='p-summary-tl-deed__legal-label'>Record</span>{' '}
+																								<span className='p-summary-tl-deed__book'>{extracted.bookPages}</span>
+																								<span className='p-summary-tl-deed__legal-note'> · no parcel on recorder index</span>
+																							</p>
+																						:	null}
+																					</>
+																				);
+																			})()}
 																			{isEmpSpan && entry.endDate ?
 																				<p className='p-tl-point__through'>Through {entry.endDate}</p>
 																			: isEmpSpan && entry.metadata?.isCurrent ?

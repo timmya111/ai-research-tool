@@ -321,7 +321,6 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				<span className='ollama-status-bar__dot ollama-status-bar__dot--amber' />
 				<span className='ollama-status-bar__label'>Ollama Offline</span>
 				<span className='ollama-status-bar__msg'>Start local Ollama on :11434</span>
-				<StopButton stopping={stopping} onStop={requestStopAll} />
 			</Shell>
 		);
 	}
@@ -389,7 +388,6 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				<span className='ollama-status-bar__msg' title={hostVramTitle || readyText}>
 					{readyText}
 				</span>
-				<StopButton stopping={stopping} onStop={requestStopAll} />
 			</Shell>
 		);
 	}

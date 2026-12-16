@@ -577,6 +577,24 @@ export type HydrationDateInference = {
 };
 
 /**
+ * Bare two-word lender index names (`Homestead Mortgage`, `Summit Mortgage`) without
+ * LLC/Inc/Corp/N.A./NMLS collide across charters. County deed stubs must not become a
+ * single "founded YYYY" firm via timeline_earliest / Ollama hallucination.
+ */
+export function isAmbiguousBareLenderName(name: string): boolean {
+	const n = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!n) return false;
+	if (/\b(?:llc|l\.l\.c\.|inc\.?|corp\.?|ltd\.?|n\.?\s*a\.?|limited|company|co\.|lp|llp|pllc|pc)\b/i.test(n)) {
+		return false;
+	}
+	if (/\bnmls\b|\b#\s*\d{4,}\b/i.test(n)) return false;
+	// Adjective/Noun + Mortgage|Lending|Finance|Funding (no legal suffix)
+	return /^(?:[A-Za-z][A-Za-z''.-]+)(?:\s+[A-Za-z][A-Za-z''.-]+)?\s+(?:Mortgage|Lending|Finance|Funding)$/i.test(
+		n,
+	);
+}
+
+/**
  * After Ollama hydrate builds milestones / ## Timeline, fill missing profile start/end
  * dates from prose + founding milestones, and surface the newest activity date for
  * "active firm" heuristics on small contractors without wiki founding dates.
@@ -588,9 +606,18 @@ export function inferMissingProfileDatesFromEvidence(input: {
 	milestones?: Array<{ date: string; title: string; summary?: string | null }>;
 	existingStartDate?: string | null;
 	existingEndDate?: string | null;
+	/** County deed / ambiguous DBA stubs: never invent founding from first filing date. */
+	skipTimelineEarliestStart?: boolean;
+	ambiguousDba?: boolean;
+	deedCopartyStub?: boolean;
 }): HydrationDateInference {
 	const existingStart = String(input.existingStartDate || '').trim() || null;
 	const existingEnd = String(input.existingEndDate || '').trim() || null;
+	const skipEarliest =
+		Boolean(input.skipTimelineEarliestStart) ||
+		Boolean(input.ambiguousDba) ||
+		Boolean(input.deedCopartyStub) ||
+		isAmbiguousBareLenderName(input.name);
 	const prose = extractDatesFromProse(
 		`${input.summary || ''}`,
 		input.profileType,
@@ -650,9 +677,11 @@ export function inferMissingProfileDatesFromEvidence(input: {
 	// Firms / orgs with no founding source but still-recent contract/timeline activity:
 	// use the earliest observed date as a soft start (tagged timeline_earliest). Skip when
 	// all activity is stale so dormant contractors stay undated/inactive.
+	// Also skip ambiguous bare lender DBAs / deed-coparty stubs (first county filing ≠ charter).
 	const recentCutoffYear = new Date().getUTCFullYear() - 7;
 	const newestYear = newest ? Number(String(newest).slice(0, 4)) : NaN;
 	if (
+		!skipEarliest &&
 		!startDate &&
 		earliest &&
 		Number.isFinite(newestYear) &&

@@ -13,7 +13,11 @@ import { normalizeText, sha256Key } from '@/lib/research/profiles/normalize';
 const CORPUS = 'firm-ownership-trees';
 
 const LEGAL_SUFFIX_RE =
-	/^(?:inc|incorporated|llc|l l c|lp|l p|llp|corp|corporation|co|company|ltd|limited|plc|ag|sa|nv|bv|gmbh|kk|pty|plc|ab|oy|as|spa|srl)$/i;
+	/^(?:inc|incorporated|llc|l l c|lp|l p|llp|corp|corporation|co|company|ltd|limited|plc|ag|sa|nv|bv|gmbh|kk|pty|plc|ab|oy|as|spa|srl|na|n\.?a\.?)$/i;
+
+/** Charter / legal-form remainders that are former names, not live OpCo units. */
+const CHARTER_FORM_REMAINDER_RE =
+	/^(?:national association|n\.?\s*a\.?|federal savings(?: bank)?|f\.?\s*s\.?\s*b\.?|state bank|savings bank|trust company)$/i;
 
 const PLATFORM_RE =
 	/\b(?:ventures|venture|credit|private equity|public equity|real estate|life sciences?|tech opportunities|double impact|capital markets|securities|asset management|investment management|advisors?|advisory|partners|holdings|bank|bancorp|asia|china|europe|japan|india|americas|international|global|group|north|south|east|west|pacific|emea|latam|uk|canada|australia|hong kong|singapore|korea|taiwan|brazil|mexico|middle east)\b/i;
@@ -98,9 +102,11 @@ function isStylingTwin(childNorm: string, parentNorm: string): boolean {
 function remainderLooksLikeUnit(remainder: string): boolean {
 	const r = String(remainder || '').trim();
 	if (!r) return false;
+	if (CHARTER_FORM_REMAINDER_RE.test(r)) return false;
 	const tokens = stripTrailingLegal(r.split(/\s+/).filter(Boolean));
 	if (!tokens.length) return false;
 	const text = tokens.join(' ');
+	if (CHARTER_FORM_REMAINDER_RE.test(text)) return false;
 	if (PLATFORM_RE.test(text)) return true;
 	if (tokens.length >= 2 && text.length >= 8) return true;
 	if (
@@ -111,6 +117,41 @@ function remainderLooksLikeUnit(remainder: string): boolean {
 		return true;
 	}
 	return false;
+}
+
+function isFormerNameOrInactiveFirm(
+	db: DatabaseSync,
+	firmId: string,
+): boolean {
+	const row = db
+		.prepare(`SELECT status, metadata_json FROM profiles WHERE id = ?`)
+		.get(firmId) as { status?: string; metadata_json?: string } | undefined;
+	if (!row) return true;
+	if (String(row.status || '').toLowerCase() === 'inactive') return true;
+	try {
+		const meta = JSON.parse(row.metadata_json || '{}') as Record<string, unknown>;
+		const kind = String(meta.entityKind || '');
+		if (/former_name|merged_predecessor/i.test(kind)) return true;
+		if (meta.formerLegalNameOfSlug || meta.mergedIntoSlug) return true;
+	} catch {
+		/* ignore */
+	}
+	return false;
+}
+
+function hasFormerLegalNameEdge(db: DatabaseSync, aId: string, bId: string): boolean {
+	return Boolean(
+		db
+			.prepare(
+				`SELECT 1 AS ok FROM profile_links
+         WHERE relation_type = 'affiliated_with'
+           AND upper(coalesce(role_label, '')) LIKE '%FORMER_LEGAL_NAME_OF%'
+           AND ((from_profile_id = ? AND to_profile_id = ?)
+             OR (from_profile_id = ? AND to_profile_id = ?))
+         LIMIT 1`,
+			)
+			.get(aId, bId, bId, aId),
+	);
 }
 
 function ownedByExists(db: DatabaseSync, childId: string, parentId: string): boolean {
@@ -279,6 +320,9 @@ function linkNamePrefixForFirm(db: DatabaseSync, firmId: string): {
 		parent: { id: string; name: string },
 		remainder: string,
 	) => {
+		if (isFormerNameOrInactiveFirm(db, child.id)) return false;
+		if (hasFormerLegalNameEdge(db, child.id, parent.id)) return false;
+		if (CHARTER_FORM_REMAINDER_RE.test(String(remainder || '').trim())) return false;
 		const role = PLATFORM_RE.test(remainder)
 			? `Operating / platform unit (${remainder})`
 			: `Name-family subsidiary (${remainder})`;

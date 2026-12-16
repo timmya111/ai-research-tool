@@ -23,6 +23,7 @@ import {
 } from '@/lib/research/profiles/edgeWeights';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
+import { preferLandRecordsSummary } from '@/lib/research/profiles/deedDenseSummary';
 import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
 import {
@@ -2862,7 +2863,7 @@ export function upsertTimelineEntry(
 
 	const existing = db
 		.prepare(
-			`SELECT id, summary, metadata_json, source_record_id, source_corpus
+			`SELECT id, summary, metadata_json, source_record_id, source_corpus, angle
        FROM timeline_entries WHERE dedupe_key = ?`,
 		)
 		.get(dedupeKey) as
@@ -2872,6 +2873,7 @@ export function upsertTimelineEntry(
 				metadata_json?: string;
 				source_record_id?: string | null;
 				source_corpus?: string;
+				angle?: string | null;
 		  }
 		| undefined;
 	if (existing?.id) {
@@ -2896,17 +2898,29 @@ export function upsertTimelineEntry(
 			}
 			mergedMeta.alternateSourceRecordIds = [...new Set(alts)].slice(0, 16);
 		}
+		// land_records: prefer structural density (Type/Legal/parties) over length so
+		// re-hydrate upgrades "Exact name match" fluff and never downgrades dense rows.
+		const isLandRecords =
+			input.angle === 'land_records' || String(existing.angle || '') === 'land_records';
+		const existingSummary = String(existing.summary || '');
+		const nextSummary =
+			isLandRecords && cleanSummary
+				? preferLandRecordsSummary(cleanSummary, existingSummary)
+					? cleanSummary
+					: existingSummary
+				: cleanSummary.length > existingSummary.length
+					? cleanSummary
+					: existingSummary;
 		db.prepare(
 			`UPDATE timeline_entries
-       SET summary = CASE WHEN length(?) > length(summary) THEN ? ELSE summary END,
+       SET summary = ?,
            geo_key = COALESCE(geo_key, ?),
            geo_label = COALESCE(geo_label, ?),
            metadata_json = ?,
            source_record_id = COALESCE(?, source_record_id)
        WHERE id = ?`,
 		).run(
-			cleanSummary,
-			cleanSummary,
+			nextSummary,
 			input.geoKey || null,
 			input.geoLabel || null,
 			JSON.stringify(mergedMeta),
@@ -4084,15 +4098,29 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 	// Prefer digit-bearing street HQ over country/city-only rows (same rule as listProfiles SQL)
 	profile.primaryLocation = pickBestFullAddress(locations) || locations[0]?.raw || null;
 
-	// Compute main category labels as tags from linked orgs/events + manual metadata.categoryTags
+	// Category chips: own type + optional metadata. Peer inheritance used to leak
+	// Historic Event / Region / Government onto firm cards via mentioned_in news edges
+	// and corridor/AFGSC links (Northrop Grumman). Skip narrative/context relations and
+	// non-org peer types; honor metadata.categoryTagsExclusive for curated Firm-only cards.
 	const tagSet = new Set<ProfileType>();
-	for (const l of links) {
-		const peerType = l.fromProfileId === profile.id ? l.toType : l.fromType;
-		if (peerType && peerType !== 'person' && PROFILE_TYPES.includes(peerType)) {
-			tagSet.add(peerType);
+	const ownType = profile.profileType;
+	if (ownType && ownType !== 'person' && PROFILE_TYPES.includes(ownType)) {
+		tagSet.add(ownType);
+	}
+	const exclusiveTags = profile.metadata.categoryTagsExclusive === true;
+	const skipPeerRels = new Set<string>(['mentioned_in', 'participated_in']);
+	const skipPeerTypes = new Set<string>(['historic_event', 'region', 'structure']);
+	if (!exclusiveTags) {
+		for (const l of links) {
+			const rel = String(l.relationType || '');
+			if (skipPeerRels.has(rel)) continue;
+			const peerType = l.fromProfileId === profile.id ? l.toType : l.fromType;
+			if (!peerType || peerType === 'person' || skipPeerTypes.has(peerType)) continue;
+			if (PROFILE_TYPES.includes(peerType)) tagSet.add(peerType);
 		}
 	}
 	if (Array.isArray(profile.metadata.categoryTags)) {
+		if (exclusiveTags) tagSet.clear();
 		for (const raw of profile.metadata.categoryTags) {
 			const t = String(raw) as ProfileType;
 			if (PROFILE_TYPES.includes(t) && t !== 'person') tagSet.add(t);

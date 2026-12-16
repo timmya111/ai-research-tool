@@ -8,11 +8,12 @@
  * Stages:
  *  1) Local validation: enrichProfile (Kiwix/Wiki, BrokerCheck, Knowledge SQLite, Bryan UCC,
  *     Free Org Enrich) + duplicate/alignment check + local RSS historic_event cross-linking.
- *  2) External APIs & RSS: Wikipedia Action API + Wikidata Entity API + ProPublica Nonprofits
- *     + recent RSS feed index matches.
- *  3) Internet crawl: SearXNG targeted queries for websites, PDFs, and GIS/data layers,
- *     crawled via `runResearchTool('fetch_url', { url, maxPdfs: 3 })` (extracts HTML, PDFs,
- *     JSON/GeoJSON/ArcGIS data layers).
+ *  2) External APIs & RSS: Wikipedia / Wikidata + ProPublica + Texas Comptroller + **FDIC
+ *     BankFind** (CERT / FED_RSSD / LEI / UNINUM / HoldCo RSSD) + extract IDs from summary
+ *     into Sources & Identifiers **before** crawl.
+ *  3) Internet crawl: SearXNG name+ID combo queries (FDIC/RSSD/LEI/OCC/CRD/CIK/…) first,
+ *     then broader name/history; fetch_url for HTML/PDFs/data layers. Mid-crawl discoveries
+ *     deepen and persist new bank IDs.
  *  4) Ollama "auto" model synthesis (via existing `orchestrator.ts` `routeResearchModel` +
  *     optional `runResearchAgent({ model: 'auto' })` fallback): extracts grounded dated
  *     milestones and named entities across all profile categories.
@@ -96,6 +97,12 @@ import {
 	mergeNewAnchors,
 	type StrongAnchor,
 } from '@/lib/research/profiles/strongIdentityAnchors';
+import { extractRegulatoryIdsFromText } from '@/lib/research/profiles/extractRegulatoryIds';
+import {
+	formatFdicHitForEvidence,
+	lookupFdicInstitution,
+	type FdicInstitutionHit,
+} from '@/lib/research/profiles/fdicBankFind';
 import type {
 	ProfileDetail,
 	ProfileRelationType,
@@ -324,6 +331,8 @@ export type AutoResearchStatus = {
 			wikipedia: boolean;
 			wikidataQid: string | null;
 			propublica: boolean;
+			/** FDIC BankFind institutions hit (CERT / RSSD / LEI / HoldCo). */
+			fdicBankFind?: boolean;
 		};
 		internetCrawl: {
 			queriesRun: number;
@@ -574,6 +583,91 @@ async function lookupProPublica(detail: ProfileDetail): Promise<ProPublicaOrgHit
 }
 
 /** Extract explicit strong IDs (EIN, CIK, CRD) and US street addresses directly from the profile summary. */
+function hasSourceIdPrefix(detail: ProfileDetail, prefix: string, value: string): boolean {
+	const needle = `${prefix}:${value}`.toLowerCase();
+	return detail.identifiers.some(
+		(i) =>
+			String(i.scheme || '').toLowerCase() === 'source_id' &&
+			String(i.value || '').trim().toLowerCase() === needle,
+	);
+}
+
+/** Persist bank / BHC regulatory IDs as source_id chips (+ metadata mirrors). */
+function persistBankRegulatoryIdentifiers(
+	detail: ProfileDetail,
+	ids: {
+		fdicCert?: string | null;
+		usRssd?: string | null;
+		lei?: string | null;
+		occCharter?: string | null;
+		fdicUninum?: string | null;
+		bankfindUrl?: string | null;
+	},
+	sourceCorpus: string,
+): void {
+	const pid = detail.profile.id;
+	const metaPatch: Record<string, unknown> = {};
+	if (ids.fdicCert && !hasSourceIdPrefix(detail, 'fdic_cert', ids.fdicCert)) {
+		addIdentifier({
+			profileId: pid,
+			scheme: 'source_id',
+			value: `fdic_cert:${ids.fdicCert}`,
+			sourceCorpus,
+		});
+		metaPatch.fdicCert = ids.fdicCert;
+	}
+	if (ids.usRssd && !hasSourceIdPrefix(detail, 'us-rssd', ids.usRssd)) {
+		addIdentifier({
+			profileId: pid,
+			scheme: 'source_id',
+			value: `us-rssd:${ids.usRssd}`,
+			sourceCorpus,
+		});
+		metaPatch.usRssd = ids.usRssd;
+	}
+	if (ids.lei && !hasSourceIdPrefix(detail, 'lei', ids.lei)) {
+		addIdentifier({
+			profileId: pid,
+			scheme: 'source_id',
+			value: `lei:${ids.lei}`,
+			sourceCorpus,
+		});
+		metaPatch.lei = ids.lei;
+	}
+	if (ids.occCharter && !hasSourceIdPrefix(detail, 'occ_charter', ids.occCharter)) {
+		addIdentifier({
+			profileId: pid,
+			scheme: 'source_id',
+			value: `occ_charter:${ids.occCharter}`,
+			sourceCorpus,
+		});
+		metaPatch.occCharter = ids.occCharter;
+	}
+	if (ids.fdicUninum && !hasSourceIdPrefix(detail, 'fdic_uninum', ids.fdicUninum)) {
+		addIdentifier({
+			profileId: pid,
+			scheme: 'source_id',
+			value: `fdic_uninum:${ids.fdicUninum}`,
+			sourceCorpus,
+		});
+		metaPatch.fdicUninum = ids.fdicUninum;
+	}
+	if (
+		ids.bankfindUrl &&
+		!detail.identifiers.some((i) => i.scheme === 'url' && /banks\.data\.fdic\.gov/i.test(i.value))
+	) {
+		addIdentifier({
+			profileId: pid,
+			scheme: 'url',
+			value: ids.bankfindUrl,
+			sourceCorpus,
+		});
+	}
+	if (Object.keys(metaPatch).length) {
+		updateProfileFields(pid, { metadata: metaPatch });
+	}
+}
+
 function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 	const sum = String(detail.profile.summary || '');
 	if (!sum.trim()) return;
@@ -593,6 +687,28 @@ function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 		if (cik && !detail.identifiers.some((i) => i.scheme === 'sec_cik')) {
 			addIdentifier({ profileId: pid, scheme: 'sec_cik', value: cik.padStart(10, '0'), sourceCorpus: PIPELINE_CORPUS });
 		}
+	}
+
+	// 2b. Bank / BHC regulatory IDs from overview prose → Sources & Identifiers chips
+	const bankIds = extractRegulatoryIdsFromText(sum);
+	if (
+		detail.profile.profileType === 'firm' ||
+		detail.profile.profileType === 'nonprofit'
+	) {
+		persistBankRegulatoryIdentifiers(
+			detail,
+			{
+				fdicCert: bankIds.fdicCerts[0] || null,
+				usRssd: bankIds.usRssds[0] || null,
+				lei: bankIds.leis[0] || null,
+				occCharter: bankIds.occCharters[0] || null,
+				fdicUninum: bankIds.fdicUninums[0] || null,
+				bankfindUrl: bankIds.fdicCerts[0]
+					? `https://banks.data.fdic.gov/bankfind-suite/bankfind/details/${bankIds.fdicCerts[0]}`
+					: null,
+			},
+			PIPELINE_CORPUS,
+		);
 	}
 
 	// 3. Explicit US street addresses (e.g., "6012 FM 2729, Whitesboro, TX 76273", "3612 McKinney Ave., Suite 200, Dallas, TX 75204")
@@ -1558,12 +1674,29 @@ async function crawlInternetForProfile(
 		}
 	}
 
-	// Once CIK / ticker / full address / EIN / CRD exist, deepen with ID-keyed queries.
+	// Once CIK / ticker / FDIC / RSSD / LEI / EIN / CRD exist, deepen with name+ID combo queries.
+	// Prefer ID-keyed searches first so crawl evidence stays locked to the same institution.
 	let strongAnchors: StrongAnchor[] = collectStrongAnchors(detail);
-	const deepen = buildStrongAnchorDeepenQueries(name, strongAnchors, { locHint, limit: 6 });
-	for (const d of deepen) {
-		if (queries.some((q) => q.q === d.q)) continue;
-		queries.push({ q: d.q, preferKind: d.preferKind });
+	const bankIdAnchors = strongAnchors.filter((a) =>
+		['fdic_cert', 'us_rssd', 'lei', 'occ_charter', 'fdic_uninum'].includes(a.kind),
+	);
+	const deepenLimit = bankIdAnchors.length ? 10 : 6;
+	const deepen = buildStrongAnchorDeepenQueries(name, strongAnchors, {
+		locHint,
+		limit: deepenLimit,
+	});
+	if (bankIdAnchors.length) {
+		// Prepend name+ID bank searches ahead of generic name/history queries.
+		const idFirst = deepen.map((d) => ({ q: d.q, preferKind: d.preferKind }));
+		const generic = queries.filter((q) => !idFirst.some((d) => d.q === q.q));
+		queries.length = 0;
+		queries.push(...idFirst);
+		for (const g of generic) queries.push(g);
+	} else {
+		for (const d of deepen) {
+			if (queries.some((q) => q.q === d.q)) continue;
+			queries.push({ q: d.q, preferKind: d.preferKind });
+		}
 	}
 
 	// Relevance guard for US county-deed person profiles: reject unrelated foreign / wrong-state hits
@@ -1601,6 +1734,14 @@ async function crawlInternetForProfile(
 			const cik = strongAnchors.find((a) => a.kind === 'sec_cik')?.value;
 			if (cik) return url.includes(cik) || blob.includes(cik);
 			return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
+		}
+		if (/banks\.data\.fdic\.gov|api\.fdic\.gov/i.test(url)) {
+			const cert = strongAnchors.find((a) => a.kind === 'fdic_cert')?.value;
+			if (cert) return url.includes(cert) || blob.includes(cert);
+			return contentMatchesStrongAnchors(blob, strongAnchors, {
+				requirePrimary: true,
+				kinds: ['fdic_cert', 'us_rssd', 'lei'],
+			});
 		}
 		return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
 	};
@@ -1776,8 +1917,38 @@ async function crawlInternetForProfile(
 		resources.map((r) => `${r.title}\n${r.excerpt}`).join('\n'),
 	);
 	const newlyFound = mergeNewAnchors(strongAnchors, discoveredFromCrawl).filter((a) =>
-		['sec_cik', 'ticker', 'irs_ein', 'street_address', 'bd_sec_file', 'ia_sec_file'].includes(a.kind),
+		[
+			'sec_cik',
+			'ticker',
+			'irs_ein',
+			'street_address',
+			'bd_sec_file',
+			'ia_sec_file',
+			'fdic_cert',
+			'us_rssd',
+			'lei',
+			'occ_charter',
+			'fdic_uninum',
+		].includes(a.kind),
 	);
+	// Persist bank IDs discovered mid-crawl so Sources & Identifiers stay complete.
+	if (newlyFound.some((a) => ['fdic_cert', 'us_rssd', 'lei', 'occ_charter', 'fdic_uninum'].includes(a.kind))) {
+		const refreshed = getProfileDetail(detail.profile.id) || detail;
+		persistBankRegulatoryIdentifiers(
+			refreshed,
+			{
+				fdicCert: newlyFound.find((a) => a.kind === 'fdic_cert')?.value || null,
+				usRssd: newlyFound.find((a) => a.kind === 'us_rssd')?.value || null,
+				lei: newlyFound.find((a) => a.kind === 'lei')?.value || null,
+				occCharter: newlyFound.find((a) => a.kind === 'occ_charter')?.value || null,
+				fdicUninum: newlyFound.find((a) => a.kind === 'fdic_uninum')?.value || null,
+				bankfindUrl: newlyFound.find((a) => a.kind === 'fdic_cert')
+					? `https://banks.data.fdic.gov/bankfind-suite/bankfind/details/${newlyFound.find((a) => a.kind === 'fdic_cert')!.value}`
+					: null,
+			},
+			PIPELINE_CORPUS,
+		);
+	}
 	if (newlyFound.length && resources.length < MAX_CRAWL_URLS) {
 		strongAnchors = [...strongAnchors, ...newlyFound];
 		const beforeCandidates = candidateUrls.length;
@@ -1847,13 +2018,38 @@ function refineFirmOwnershipRelation(entity: DiscoveredEntity): DiscoveredEntity
 	if (entity.profileType !== 'firm' && entity.profileType !== 'nonprofit') return entity;
 	if (entity.relationType === 'owned_by') return entity;
 	const hay = `${entity.role || ''} ${entity.milestone || ''}`;
+	// Historical mergers / charter renames are non-equity edges — never promote to owned_by.
+	const mergedCue =
+		/\b(merged?\s+into|merger\s+into|acquired\s+and\s+merged|absorbed\s+into|consolidat(?:ed|ion)\s+into)\b/i.test(
+			hay,
+		) || /\bMERGED_INTO\b/i.test(hay);
+	const formerNameCue =
+		/\b(former\s+legal\s+name|formerly\s+known|renamed\s+(?:from|to)|prior\s+(?:legal\s+)?name|charter\s+name|FORMER_LEGAL_NAME_OF)\b/i.test(
+			hay,
+		);
+	if (mergedCue) {
+		return {
+			...entity,
+			relationType: 'business_tie',
+			role: entity.role && /\bMERGED_INTO\b/i.test(entity.role) ? entity.role : 'MERGED_INTO',
+		};
+	}
+	if (formerNameCue) {
+		return {
+			...entity,
+			relationType: 'affiliated_with',
+			role:
+				entity.role && /\bFORMER_LEGAL_NAME_OF\b/i.test(entity.role)
+					? entity.role
+					: 'FORMER_LEGAL_NAME_OF',
+		};
+	}
 	const parentCue =
-		/\b(ultimate\s+parent|parent(?:\s+compan(?:y|ies))?|holdco|holding\s+compan|owner|majority\s+shareholder|controlling)\b/i.test(
+		/\b(ultimate\s+parent|parent(?:\s+compan(?:y|ies))?|holdco|holding\s+compan|bank\s+holding\s+compan|one[- ]bank\s+holding|bhc\b|owner|majority\s+shareholder|controlling)\b/i.test(
 			hay,
 		) || /\bowned\s+by\b/i.test(hay);
 	const subCue =
-		/\b(subsidiar(?:y|ies)|opco|operating\s+compan|division|wholly\s+owned)\b/i.test(hay) ||
-		/\bacquir(?:ed|es|ing)\b/i.test(hay);
+		/\b(subsidiar(?:y|ies)|opco|operating\s+compan|division|wholly\s+owned)\b/i.test(hay);
 	if (!parentCue && !subCue) return entity;
 	let role = entity.role;
 	if (!role) role = parentCue && !subCue ? 'parent' : 'subsidiary';
@@ -2021,12 +2217,13 @@ async function extractMilestonesAndEntitiesWithAutoModel(
 	const deedInstructions = opts.hasLocalDeeds
 		? `
 DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land deeds):
-- "lead": Write a crisp 2-3 sentence biographical/property overview naming **${p.name}** in bold, listing any recorder/clerical name variants in backticks (if multiple aliases exist), identifying the county/state, translated PLSS/subdivision location (e.g. "Section 17, Township 3 North, Range 20 East"), and key counterparty (e.g. **Choctaw Nation of Oklahoma** or co-parties).
-- "milestones": Create a rich newest-first dated milestone for EVERY county land deed in the evidence (including full date like "October 2, 2025", descriptive headline with instrument number e.g. "Latimer County Release Filing (I-2025-002123)", and a 1-2 sentence narrative citing Book/Page, Grantor → Grantee, and human-readable legal description). ALSO include any verified residential, biographical, or local public-record milestones grounded ONLY in the crawled web sources/snippets (NEVER fabricate addresses, birthdates, or history not explicitly in the evidence).
+- PLACE PREFIX (CRITICAL): Every deed headline / milestone title MUST lead with geographic state + county using a middle dot — e.g. "Oklahoma · Bryan County: MTG I-2026-002636 (Grantee)" or "Texas · Dallas County: DEED OF TRUST 201500177827 (Grantee)". NEVER bare "Dallas County:" / "Bryan County:" without the state. NEVER invent a state; use Oklahoma for OKCR I-YYYY-NNNNNN filings and Texas for PublicSearch / Tyler / Dallas–Denton–Collin–Tarrant indexes when the evidence shows that portal.
+- "lead": Write a crisp 2-3 sentence biographical/property overview naming **${p.name}** in bold, listing any recorder/clerical name variants in backticks (if multiple aliases exist), identifying the county/state with the same "State · County" phrasing, translated PLSS/subdivision location (e.g. "Section 17, Township 3 North, Range 20 East"), and key counterparty (e.g. **Choctaw Nation of Oklahoma** or co-parties).
+- "milestones": Create a rich newest-first dated milestone for EVERY county land deed in the evidence (including full date like "October 2, 2025", descriptive headline with State · County + instrument number e.g. "Oklahoma · Latimer County: Release Filing (I-2025-002123)" or "Texas · Dallas County: RELEASE 201600275012", and a 1-2 sentence narrative citing Book/Page, Grantor → Grantee, and human-readable legal description). ALSO include any verified residential, biographical, or local public-record milestones grounded ONLY in the crawled web sources/snippets (NEVER fabricate addresses, birthdates, or history not explicitly in the evidence).
 - "notes": Return 2-3 concise analytical bullets grounded strictly in the deeds/sources:
   * "Name Normalization" (if multiple recorder/clerical/maiden-name variants appear on the same parcel)
   * "Parcel Context" (translating PLSS Section/Township/Range or platted townsite/subdivision shorthand — e.g. "PHILLIPS B89 L10" means Block 89, Lot 10 in the townsite/subdivision of Phillips — NEVER invent surveyor lore or unverified geographic claims)
-  * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma county / tribal land records)
+  * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma / Texas county land records)
 - "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.`
 		: '';
 
@@ -2066,15 +2263,41 @@ HISTORIC EVENT / NEWS DOSSIER FORMAT (CRITICAL):
 - Preserve every Source / outlet URL already present; never invent sources.`
 			: '';
 
+	const metaForSynth = (p.metadata || {}) as Record<string, unknown>;
+	const ambiguousBareLender =
+		metaForSynth.ambiguousDba === true ||
+		metaForSynth.ambiguousLenderName === true ||
+		metaForSynth.deedCopartyStub === true ||
+		metaForSynth.doNotMergeWithoutNmlsOrAddress === true ||
+		(/^(?:[A-Za-z][A-Za-z''.-]+)(?:\s+[A-Za-z][A-Za-z''.-]+)?\s+(?:Mortgage|Lending|Finance|Funding)$/i.test(
+			String(p.name || '').trim(),
+		) &&
+			!/\b(?:llc|l\.l\.c\.|inc\.?|corp\.?|ltd\.?|n\.?\s*a\.?|limited|company|co\.|lp|llp|pllc)\b/i.test(
+				String(p.name || ''),
+			));
+
+	const ambiguousLenderInstructions = ambiguousBareLender
+		? `
+AMBIGUOUS BARE LENDER / DBA NAME (CRITICAL — "${p.name}" has no LLC/Inc/Corp/NMLS in the display name):
+- Multiple unrelated NMLS charters and community-bank DBAs share short names like "Homestead Mortgage" / "Summit Mortgage".
+- "lead": State that this is a county land-records counterparty / index name pending NMLS ID, MERS Org ID, or lender mailing-address confirmation. Do NOT invent a single founding year, HQ city, parent company, or corporate biography.
+- "milestones": ONLY the dated county deed / instrument rows present in the evidence (with State · County + instrument id). NEVER invent founding, incorporation, charter, HQ opening, or "established in YYYY" milestones.
+- "entities": Do NOT invent Homestead Funding Corp., Homestead Mortgage LLC, or other similarly named lenders unless the evidence explicitly prints that legal name or an NMLS/MIN/address that identifies them. Prefer leaving entities sparse over a wrong merge.
+- Never set an implied corporate start date from the earliest deed filing date alone.`
+		: '';
+
 	const firmStructureInstructions =
 		p.profileType === 'firm' || p.profileType === 'nonprofit'
 			? `
 FIRM / CORPORATE STRUCTURE FORMAT (CRITICAL):
 - "lead": 2-3 sentences on what the firm does, HQ, and current corporate status (public ticker/parent/successor if stated). NEVER open with a Schedule A role label ("OWNER at…", "PARENT COMPANY at…") and NEVER leave the literal word "null" in the lead.
-- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, IPOs, bankruptcies, major divestitures). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary".
-- "entities": ALWAYS extract the corporate tree peers named in the evidence — parents/HoldCos, subsidiaries/OpCos, merger parties, predecessors, and successors. Use relationType **"owned_by"** for ownership edges and set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** when the peer owns or parents "${p.name}", or **"subsidiary"** / **"OpCo"** / **"division"** when "${p.name}" owns the peer. Use business_tie for predecessors/successors/merger counterparts that are not a clean ownership edge. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Technologies).
-- Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, or merger parties.`
-			: '';
+- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, charter conversions, IPOs, bankruptcies, major divestitures). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary".
+- "entities": ALWAYS extract the corporate tree peers named in the evidence — bank holding companies / BHCs / one-bank HoldCos, parents, subsidiaries/OpCos, acquired banks that were merged in, former charter/legal names, predecessors, and successors. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Bancshares/Bank/N.A.).
+- LIVE EQUITY ONLY → relationType **"owned_by"**: set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** / **"bank holding company"** / **"one-bank holding company"** when the peer owns or parents "${p.name}", or **"subsidiary"** / **"OpCo"** / **"division"** when "${p.name}" owns the peer. U.S. community banks almost always sit under a BHC (e.g. Vision Bancshares, Inc. → Vision Bank) — extract that HoldCo when named.
+- MERGED PREDECESSORS (acquired banks absorbed into "${p.name}") → relationType **"business_tie"** with role **"MERGED_INTO"** (include the merger/effective date in milestone). NEVER use owned_by for a bank that was merged away — it is not a live subsidiary.
+- FORMER CHARTER / LEGAL NAMES (renames, national→state conversions, N.A. → state member) → relationType **"affiliated_with"** with role **"FORMER_LEGAL_NAME_OF"** and dated start/end in milestone. Keep the live card as the equity node; historic names are stubs, not parents.
+- Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, merger parties, or former legal names.${ambiguousLenderInstructions}`
+			: ambiguousLenderInstructions;
 
 	const prompt = `Analyze the verified research material below for "${p.name}" (profile type: ${p.profileType}).
 
@@ -2114,7 +2337,7 @@ Rules:
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
 - Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
-- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFinraInstructions}
+- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFinraInstructions}${ambiguousBareLender && !(p.profileType === 'firm' || p.profileType === 'nonprofit') ? ambiguousLenderInstructions : ''}
 
 === VERIFIED RESEARCH MATERIAL ===
 ${evidenceBundle.slice(0, 16_000)}`;
@@ -3034,6 +3257,7 @@ export async function runAutoProfileResearchPipeline(
 				wikipedia: false,
 				wikidataQid: null,
 				propublica: false,
+				fdicBankFind: false,
 			},
 			internetCrawl: {
 				queriesRun: 0,
@@ -3203,7 +3427,8 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
-		// Extract explicit strong IDs (EIN, CIK) & street addresses from the profile's own summary
+		// Extract explicit strong IDs (EIN, CIK, FDIC/RSSD/LEI/OCC) & street addresses from the profile's own summary
+		// BEFORE internet crawl so Sources & Identifiers chips exist for name+ID SearXNG queries.
 		extractStrongIdsAndAddressesFromSummary(detail);
 		detail = getProfileDetail(profileId) || detail;
 
@@ -3247,11 +3472,85 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
+		// FDIC BankFind — establish CERT / RSSD / LEI / UNINUM / HoldCo RSSD + BankFind URL
+		// before crawl so name+ID combo searches can run.
+		let fdicHit: FdicInstitutionHit | null = null;
+		if (detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit') {
+			try {
+				fdicHit = await lookupFdicInstitution(detail);
+			} catch {
+				fdicHit = null;
+			}
+			if (fdicHit) {
+				status.stages.apiLookup.fdicBankFind = true;
+				persistBankRegulatoryIdentifiers(
+					detail,
+					{
+						fdicCert: fdicHit.cert,
+						usRssd: fdicHit.fedRssd,
+						lei: fdicHit.lei,
+						fdicUninum: fdicHit.uninum,
+						bankfindUrl: fdicHit.bankfindUrl,
+					},
+					'fdic-bankfind',
+				);
+				const metaPatch: Record<string, unknown> = {
+					fdicCert: fdicHit.cert,
+				};
+				if (fdicHit.fedRssd) metaPatch.usRssd = fdicHit.fedRssd;
+				if (fdicHit.lei) metaPatch.lei = fdicHit.lei;
+				if (fdicHit.uninum) metaPatch.fdicUninum = fdicHit.uninum;
+				if (fdicHit.rssdHcr) metaPatch.holdCoRssd = fdicHit.rssdHcr;
+				if (fdicHit.nameHcr) metaPatch.holdCoName = fdicHit.nameHcr;
+				if (fdicHit.charterAgent) metaPatch.fdicCharterAgent = fdicHit.charterAgent;
+				if (fdicHit.bankClass) metaPatch.fdicBankClass = fdicHit.bankClass;
+				if (fdicHit.webaddr) metaPatch.website = fdicHit.webaddr;
+				updateProfileFields(profileId, { metadata: metaPatch });
+				if (!detail.profile.startDate && fdicHit.established) {
+					updateProfileFields(profileId, { startDate: fdicHit.established });
+				}
+				if (fdicHit.address && detail.locations.length === 0) {
+					const raw = [fdicHit.address, fdicHit.city, fdicHit.state, fdicHit.zip]
+						.filter(Boolean)
+						.join(', ');
+					addLocation({
+						profileId,
+						raw,
+						city: fdicHit.city,
+						county: fdicHit.county,
+						state: fdicHit.state,
+						country: 'US',
+						role: 'hq',
+						confirmed: true,
+						sourceCorpus: 'fdic-bankfind',
+					});
+				}
+				if (fdicHit.webaddr) {
+					const host = fdicHit.webaddr.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+					const site = `https://${host}`;
+					const already = detail.identifiers.some(
+						(i) =>
+							i.scheme === 'url' &&
+							normalizeText(i.value).includes(normalizeText(host)),
+					);
+					if (!already) {
+						addIdentifier({
+							profileId,
+							scheme: 'url',
+							value: site,
+							sourceCorpus: 'fdic-bankfind',
+						});
+					}
+				}
+			}
+		}
+
 		// 3b. Gather local county deeds (existing land_records timeline + FTS cross-check across recorder aliases)
 		detail = getProfileDetail(profileId) || detail;
 		const localDeeds = gatherLocalDeedsForProfile(detail);
 
 		// 4. Stage 3 — New Internet Crawl for websites, PDFs, and data layers (person/deed-aware when applicable)
+		// Runs AFTER Sources & Identifiers so SearXNG can combine name + FDIC/RSSD/LEI/CRD/…
 		setStep(4, 'Crawling websites, PDFs & public data layers', autoModel);
 		const crawl = await crawlInternetForProfile(detail, localDeeds);
 		status.stages.internetCrawl.queriesRun = crawl.queriesRun;
@@ -3287,6 +3586,16 @@ export async function runAutoProfileResearchPipeline(
 				`Texas Comptroller / SOS: ${txSosHit.taxpayerName} · SOS File ${txSosHit.sosFileNumber || 'n/a'} · Taxpayer ${txSosHit.taxpayerNumber || 'n/a'} · Charter ${txSosHit.startDate || 'n/a'} · Address ${txSosHit.address || 'n/a'}`,
 			);
 		}
+		if (fdicHit) {
+			bundleParts.push(`FDIC BankFind: ${formatFdicHitForEvidence(fdicHit)}`);
+		}
+		const idLines = (curDetail.identifiers || [])
+			.filter((i) => i.scheme !== 'url' || /banks\.data\.fdic\.gov|fdic\.gov/i.test(i.value))
+			.slice(0, 16)
+			.map((i) => `${i.scheme}: ${i.value}`);
+		if (idLines.length) {
+			bundleParts.push(`Sources & Identifiers:\n${idLines.map((l) => `- ${l}`).join('\n')}`);
+		}
 		if (curDetail.locations.length) {
 			bundleParts.push(`Locations: ${curDetail.locations.slice(0, 8).map((l) => l.raw).join('; ')}`);
 		}
@@ -3309,9 +3618,18 @@ export async function runAutoProfileResearchPipeline(
 				]
 					.filter(Boolean)
 					.join(' | ');
-				return `- ${d.date || 'Undated'} | ${d.county} | ${d.docType} ${d.instrument} (${d.partyRole}) | Grantor: ${d.grantor} → Grantee: ${d.grantee}${extra ? ` | ${extra}` : ''}`;
+				const place = d.county
+					? /\bI-\d{4}-\d+\b/i.test(String(d.instrument || '')) || /oklahoma|bryan|murray|beckimer|marshall/i.test(String(d.county))
+						? `Oklahoma · ${d.county}`
+						: /dallas|denton|collin|tarrant|texas|publicsearch/i.test(String(d.county))
+							? `Texas · ${d.county}`
+							: d.county
+					: 'County';
+				return `- ${d.date || 'Undated'} | ${place} | ${d.docType} ${d.instrument} (${d.partyRole}) | Grantor: ${d.grantor} → Grantee: ${d.grantee}${extra ? ` | ${extra}` : ''}`;
 			});
-			bundleParts.push(`Recorded County Land Deeds (Verified from OKCountyRecords / knowledge.sqlite):\n${deedLines.join('\n')}`);
+			bundleParts.push(
+				`Recorded County Land Deeds (Verified from OKCountyRecords / PublicSearch / knowledge.sqlite — cite as "Oklahoma · County" or "Texas · County"):\n${deedLines.join('\n')}`,
+			);
 		}
 
 		// OCC / CLO oil & minerals API probe — context for Ollama include/exclude of oil/geo
@@ -3730,6 +4048,12 @@ export async function runAutoProfileResearchPipeline(
 		// so listed firms / small contractors tint active without a wiki founding date.
 		{
 			const afterHydrate = getProfileDetail(profileId) || detail;
+			const hydrateMeta = (afterHydrate.profile.metadata || {}) as Record<string, unknown>;
+			const startDateLocked =
+				hydrateMeta.startDateLocked === true ||
+				hydrateMeta.summaryLocked === true ||
+				hydrateMeta.ambiguousDba === true ||
+				hydrateMeta.deedCopartyStub === true;
 			const inferred = inferMissingProfileDatesFromEvidence({
 				profileType: afterHydrate.profile.profileType,
 				name: afterHydrate.profile.name,
@@ -3737,6 +4061,9 @@ export async function runAutoProfileResearchPipeline(
 				milestones: extracted.milestones,
 				existingStartDate: afterHydrate.profile.startDate,
 				existingEndDate: afterHydrate.profile.endDate,
+				ambiguousDba: hydrateMeta.ambiguousDba === true || hydrateMeta.ambiguousLenderName === true,
+				deedCopartyStub: hydrateMeta.deedCopartyStub === true,
+				skipTimelineEarliestStart: startDateLocked,
 			});
 			const datePatch: {
 				startDate?: string;
@@ -3744,7 +4071,7 @@ export async function runAutoProfileResearchPipeline(
 				metadata?: Record<string, unknown>;
 			} = {};
 			const metaPatch: Record<string, unknown> = {};
-			if (!afterHydrate.profile.startDate && inferred.startDate) {
+			if (!startDateLocked && !afterHydrate.profile.startDate && inferred.startDate) {
 				datePatch.startDate = inferred.startDate;
 				if (inferred.startDateSource) metaPatch.startDateSource = inferred.startDateSource;
 			}

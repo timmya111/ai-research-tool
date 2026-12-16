@@ -267,3 +267,107 @@ export function formatTickerListing(symbol: string, exchangeHint?: string | null
 	}
 	return `${listing.symbol} (${listing.market}, ${listing.country})`;
 }
+
+/**
+ * Markets that appear in Wikipedia "Traded as" rows / `{{EXCHANGE|SYMBOL}}` templates.
+ * Keep in sync with VENUES above (display names only — not Yahoo suffixes).
+ */
+const INFOBOX_TRADED_AS_MARKETS = [
+	'NYSE',
+	'NASDAQ',
+	'NASD',
+	'AMEX',
+	'NYSEAMERICAN',
+	'LSE',
+	'LON',
+	'TSX',
+	'BME',
+	'ASX',
+	'HKEX',
+	'SEHK',
+	'HK',
+	'XETRA',
+	'FRA',
+	'TSE',
+	'TYO',
+	'JPX',
+	'SGX',
+	'SIX',
+	'SWX',
+	'SSE',
+	'SZSE',
+	'KRX',
+	'EURONEXT',
+	'EPA',
+	'PAR',
+	'AMS',
+	'BIT',
+	'MIL',
+	'OMX',
+	'STO',
+	'NSE',
+	'BSE',
+	'TWSE',
+	'TASE',
+	'TLV',
+	'AIM',
+	'OTC',
+].join('|');
+
+/**
+ * Parse Wikipedia infobox "Traded as" text (and rawHtml / wikitext leftovers).
+ *
+ * Handles:
+ * - `ASX: LLC` / `ASX : LLC` (HTML expand of `{{ASX|LLC}}`)
+ * - `{{ASX|LLC}}` leftover templates (exchange = ASX, symbol = LLC — not a legal-form suffix)
+ * - Multiple listings separated by commas / newlines
+ *
+ * Returns fully-qualified ticker ids when the venue is known (`AU:ASX:LLC`).
+ */
+export function parseInfoboxTradedAsTickers(raw: string): string[] {
+	const text = String(raw || '')
+		.replace(/\u00a0/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!text) return [];
+
+	const out: string[] = [];
+	const seen = new Set<string>();
+	const push = (market: string, symbol: string) => {
+		const m = String(market || '')
+			.trim()
+			.toUpperCase()
+			.replace(/[^A-Z0-9]/g, '');
+		const s = String(symbol || '')
+			.trim()
+			.toUpperCase()
+			.replace(/[^A-Z0-9.\-]/g, '');
+		if (!m || !s) return;
+		// Guard: bare legal-form tokens are never exchange symbols by themselves here —
+		// the exchange token must be a known market (ASX), and the symbol is LLC/ASX/etc.
+		const canonical = canonicalizeTickerIdentifier(`${m}:${s}`, m);
+		const key = canonical.toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push(canonical);
+	};
+
+	// `{{ASX|LLC}}` / `{{NYSE|BA}}` — exchange first, symbol second (MediaWiki listing templates).
+	const templateRe = /\{\{\s*([A-Za-z][A-Za-z0-9]+)\s*\|\s*([A-Za-z0-9.\-]+)\s*\}\}/g;
+	for (const m of text.matchAll(templateRe)) {
+		const marketTok = m[1]!;
+		if (!venueFromToken(marketTok)) continue;
+		push(marketTok, m[2]!);
+	}
+
+	// `ASX: LLC` / `NYSE: BA` / `LSE : BP` (HTML strip of linked exchange + symbol).
+	const colonRe = new RegExp(
+		`\\b((?:${INFOBOX_TRADED_AS_MARKETS}))\\s*:\\s*([A-Z0-9][A-Z0-9.\\-]{0,7})\\b`,
+		'gi',
+	);
+	for (const m of text.matchAll(colonRe)) {
+		push(m[1]!, m[2]!);
+	}
+
+	return out;
+}

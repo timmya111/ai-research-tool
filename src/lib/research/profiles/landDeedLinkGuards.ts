@@ -96,7 +96,7 @@ export function evidenceNamesDeedParty(
 export function collapseTruncatedDeedPartyNames<T extends { name: string }>(
 	parties: T[],
 ): T[] {
-	if (parties.length < 2) return parties;
+	if (!parties.length) return parties;
 	const norms = parties.map((p) =>
 		String(p.name || '')
 			.toUpperCase()
@@ -104,14 +104,31 @@ export function collapseTruncatedDeedPartyNames<T extends { name: string }>(
 			.replace(/\s+/g, ' ')
 			.trim(),
 	);
-	const hasFullMorganPrivate = norms.some((n) =>
+	// Rewrite clerk OCR "US AG" → "UBS AG" when UBS Bank USA (or UBS AG) is on the instrument
+	const hasUbsBank = norms.some((n) => /\bUBS\s+BANK(\s+USA)?\b/.test(n) || n === 'UBS AG');
+	const next = parties.map((p, i) => {
+		const n = norms[i]!;
+		if (hasUbsBank && /^US\s+AG$/.test(n)) {
+			return { ...p, name: 'UBS AG' };
+		}
+		return p;
+	});
+	const norms2 = next.map((p) =>
+		String(p.name || '')
+			.toUpperCase()
+			.replace(/[.,]/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim(),
+	);
+	const hasFullMorganPrivate = norms2.some((n) =>
 		/\bMORGAN\s+STANLEY\s+PRIVATE\s+BANK\b/.test(n),
 	);
-	if (!hasFullMorganPrivate) return parties;
-	return parties.filter((p, i) => {
-		const n = norms[i]!;
+	if (!hasFullMorganPrivate) return next;
+	return next.filter((_p, i) => {
+		const n = norms2[i]!;
 		// Truncation that dropped leading "MORGAN "
 		if (/^STANLEY\s+PRIVATE\s+BANK(\s+NA|\s+N\.?\s*A\.?)?$/.test(n)) return false;
 		return true;
 	});
 }
+

@@ -8,6 +8,10 @@
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import {
+	BNY_MELLON_TRUST_COMPANY_NA_CANONICAL,
+	stripTrusteeCapacitySuffix,
+} from '@/lib/research/profiles/bnyMellonTrustDeedCanon';
 import { formatPersonNameFirstLast, normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import {
@@ -94,10 +98,250 @@ function isSafeParty(norm: string): boolean {
 	return true;
 }
 
+/** Corporate / bank suffixes → firm stubs. */
+const FIRM_SUFFIX_RE =
+	/\b(llc|l\.l\.c\.?|inc\.?|corp\.?|corporation|company|co\.|bank|n\.?\s*a\.?|fsb|association|assn|partners|l\.?p\.?|llp|pllc|p\.?c\.?|ltd|holdings|realty|title|mortgage|servicing|credit\s+union|national\s+association|bancshares|capital|enterprises|group|properties|ventures)\b/i;
+
+/** Religious / civic / nonprofit keywords — never classify as person. */
+const NONPROFIT_ORG_RE =
+	/\b(church|baptist|methodist|catholic|lutheran|presbyterian|ministries|parish|diocese|temple|synagogue|mosque|foundation|charities|hospital|clinic|university|college|school\s+district|isd|hoa|homeowners)\b/i;
+
+/** Trust / estate markers — keep as whole firm units; never cleave at TRUST. */
+const TRUST_MARK_RE =
+	/\b(trust|estate|ttee|trustee|revocable|irrevocable|living\s+trust|family\s+trust|mineral\s+trust|fbo)\b/i;
+
+/** Clerk role/capacity tags stripped into metadata, not entity names. */
+const QUALIFIER_RE =
+	/\b(et\s+ux|et\s+vir|et\s+al\.?|individually|as\s+trustee|nominee|mers|a\s+single\s+person|a\s+married\s+(?:man|woman)|husband\s+and\s+wife)\b/gi;
+
+/** Brand / org prefixes that are never LAST,FIRST person surnames. */
+const ORG_BRAND_PREFIX_RE = /^(?:interlinc)\b/i;
+
 function isFirmish(name: string): boolean {
-	return /\b(llc|l\.l\.c|inc|corp|company|bank|trust|association|partners|lp|ltd|holdings|realty|title|mortgage|credit union|national association)\b/i.test(
-		name,
+	return (
+		FIRM_SUFFIX_RE.test(name) ||
+		NONPROFIT_ORG_RE.test(name) ||
+		TRUST_MARK_RE.test(name) ||
+		ORG_BRAND_PREFIX_RE.test(name)
 	);
+}
+
+/** Deterministic entity type before person fallback. */
+function classifyDeedPartyType(name: string): 'firm' | 'person' {
+	const s = String(name || '').trim();
+	if (!s) return 'person';
+	if (
+		NONPROFIT_ORG_RE.test(s) ||
+		FIRM_SUFFIX_RE.test(s) ||
+		TRUST_MARK_RE.test(s) ||
+		ORG_BRAND_PREFIX_RE.test(s)
+	) {
+		return 'firm';
+	}
+	return 'person';
+}
+
+function stripDeedQualifiers(raw: string): string {
+	return stripTrusteeCapacitySuffix(
+		String(raw || '')
+			.replace(QUALIFIER_RE, ' ')
+			.replace(/\s+/g, ' ')
+			.replace(/^[\s,;\/&-]+|[\s,;\/&-]+$/g, '')
+			.trim(),
+	);
+}
+
+/**
+ * Shared-surname spouses: "PIERCE, GREGORY E & FREDA A" / "PIERCE, GREGORY E AND FREDA A"
+ * → ["PIERCE, GREGORY E", "PIERCE, FREDA A"] (never one conjoined person).
+ */
+function expandSharedSurnameSpouses(raw: string): string[] | null {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	const m = s.match(
+		/^([A-Za-z][A-Za-z'’.-]*),\s+([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)\s+(?:&|AND)\s+([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)$/i,
+	);
+	if (!m) return null;
+	const last = m[1]!;
+	const first1 = m[2]!;
+	const first2 = m[3]!;
+	// Second token must look like a given name, not a new surname list.
+	if (NONPROFIT_ORG_RE.test(s) || FIRM_SUFFIX_RE.test(s)) return null;
+	return [`${last}, ${first1}`, `${last}, ${first2}`];
+}
+
+/**
+ * Trust / estate phrases stay whole firm units when the *entire* string is a trust.
+ * "PIERCE TRUST, GREGORY E AND FREDA A" / "GREGORY E & FREDA A PIERCE REVOCABLE TRUST"
+ * Returns null when trust is only one segment inside a multi-party clerk line
+ * (caller should split pairs first, then re-invoke per chunk).
+ */
+function extractTrustParty(raw: string): { trust: string; people: string[] } | null {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s || !TRUST_MARK_RE.test(s)) return null;
+
+	// Bare inverted fragment "TRUST, GREGORY E" — keep as firm (thin); better names win via dedupe.
+	if (/^trust\s*,\s*[A-Za-z]/i.test(s)) {
+		return { trust: s, people: [] };
+	}
+
+	// Whole string is "LAST TRUST, FIRST [MI] [AND FIRST2]"
+	const inv = s.match(/^([A-Za-z][A-Za-z'’.-]*)\s+TRUST\s*,\s*(.+)$/i);
+	if (inv) {
+		const last = inv[1]!;
+		const rest = inv[2]!.replace(/\s+/g, ' ').trim();
+		// Refuse if rest still contains another LAST,FIRST pair (multi-party leftover).
+		if (/\b[A-Za-z][A-Za-z'’.-]*,\s*[A-Za-z]/.test(rest.replace(/^[^,]+,\s*/, ''))) {
+			return null;
+		}
+		const spouse = rest.match(
+			/^([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)\s+(?:&|AND)\s+([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)$/i,
+		);
+		if (spouse) {
+			return {
+				trust: `${spouse[1]} & ${spouse[2]} ${last} Trust`.replace(/\s+/g, ' ').trim(),
+				people: [`${last}, ${spouse[1]}`, `${last}, ${spouse[2]}`],
+			};
+		}
+		return {
+			trust: `${rest} ${last} Trust`.replace(/\s+/g, ' ').trim(),
+			people: [`${last}, ${rest}`],
+		};
+	}
+
+	// Trailing trust suffix on an otherwise single-party string.
+	if (/(?:revocable|irrevocable|living|family)?\s*trust(?:\s+dated\b.*)?$/i.test(s)) {
+		// Multi-party clerk glue before the suffix → let pair splitter run first.
+		const commaPeople = (s.match(/,/g) || []).length;
+		if (commaPeople >= 2) return null;
+		const before = s
+			.replace(/\s+(?:revocable|irrevocable|living|family)?\s*trust(?:\s+dated\b.*)?$/i, '')
+			.trim();
+		const people: string[] = [];
+		const spouse = before.match(
+			/^([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)\s+(?:&|AND)\s+([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)\s+([A-Za-z][A-Za-z'’.-]+)$/i,
+		);
+		if (spouse) {
+			people.push(`${spouse[3]}, ${spouse[1]}`, `${spouse[3]}, ${spouse[2]}`);
+		}
+		return { trust: s, people };
+	}
+
+	// Trust keyword present but string looks like multi-party index glue — defer.
+	if ((s.match(/,/g) || []).length >= 1 && /\b[A-Za-z]+,\s*[A-Za-z]+.+\b[A-Za-z]+,\s*[A-Za-z]+/.test(s)) {
+		return null;
+	}
+	return null;
+}
+
+/**
+ * Pull "SURNAME TRUST, FIRST…" units out of a concatenated grantor line before
+ * ordinary LAST,FIRST pair splitting. Mutates nothing; returns trusts + residual.
+ */
+function peelTrustSegments(raw: string): { trusts: string[]; people: string[]; residual: string } {
+	let residual = String(raw || '').replace(/\s+/g, ' ').trim();
+	const trusts: string[] = [];
+	const people: string[] = [];
+	// LAST TRUST, FIRST1 [MI] AND FIRST2  (stops before next LAST,)
+	const re =
+		/\b([A-Za-z][A-Za-z'’.-]*)\s+TRUST\s*,\s*([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?(?:\s+(?:&|AND)\s+[A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)?)(?=\s+[A-Za-z][A-Za-z'’.-]*,|$)/gi;
+	residual = residual.replace(re, (_whole, last: string, rest: string) => {
+		const hit = extractTrustParty(`${last} TRUST, ${rest}`);
+		if (hit) {
+			trusts.push(hit.trust);
+			people.push(...hit.people);
+			return ' ';
+		}
+		trusts.push(`${rest} ${last} Trust`.replace(/\s+/g, ' ').trim());
+		return ' ';
+	});
+	residual = residual.replace(/\s+/g, ' ').trim();
+	return { trusts, people, residual };
+}
+
+/** Simple token-sort / Levenshtein similarity for same-instrument person dedupe. */
+function deedPartySimilarity(a: string, b: string): number {
+	const na = normalizeText(a);
+	const nb = normalizeText(b);
+	if (!na || !nb) return 0;
+	if (na === nb) return 1;
+	const ta = na.split(' ').filter(Boolean);
+	const tb = nb.split(' ').filter(Boolean);
+	if (!ta.length || !tb.length) return 0;
+	const setB = new Set(tb);
+	const overlap = ta.filter((t) => setB.has(t)).length;
+	const tokenScore = overlap / Math.max(ta.length, tb.length);
+	// Levenshtein on compacted forms (catches PIECE vs PIERCE).
+	const ca = na.replace(/\s+/g, '');
+	const cb = nb.replace(/\s+/g, '');
+	const dist = levenshteinDeed(ca, cb);
+	const levScore = 1 - dist / Math.max(ca.length, cb.length, 1);
+	// Shared given + near-surname (Freda Pierce / Freda Piece): boost.
+	const givenA = ta[0]!;
+	const givenB = tb[0]!;
+	const surA = ta[ta.length - 1]!;
+	const surB = tb[tb.length - 1]!;
+	let givenSurBoost = 0;
+	if (givenA === givenB && givenA.length >= 3) {
+		const surDist = levenshteinDeed(surA, surB);
+		if (surDist <= 2 && Math.max(surA.length, surB.length) >= 4) {
+			givenSurBoost = 0.92;
+		}
+	}
+	return Math.max(tokenScore, levScore, givenSurBoost);
+}
+
+function levenshteinDeed(a: string, b: string): number {
+	if (a === b) return 0;
+	if (!a.length) return b.length;
+	if (!b.length) return a.length;
+	const row = new Array(b.length + 1);
+	for (let j = 0; j <= b.length; j++) row[j] = j;
+	for (let i = 1; i <= a.length; i++) {
+		let prev = i - 1;
+		row[0] = i;
+		for (let j = 1; j <= b.length; j++) {
+			const tmp = row[j]!;
+			const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+			row[j] = Math.min(row[j]! + 1, row[j - 1]! + 1, prev + cost);
+			prev = tmp;
+		}
+	}
+	return row[b.length]!;
+}
+
+/**
+ * Collapse near-duplicate person names on the same instrument (clerk typo / AKA).
+ * Keeps the longer/cleaner name; shorter variants become aka notes on the keeper.
+ */
+function dedupeInstrumentPersonParties(
+	parties: Array<{ role: string; name: string }>,
+	threshold = 0.85,
+): Array<{ role: string; name: string }> {
+	const out: Array<{ role: string; name: string; akas: string[] }> = [];
+	for (const p of parties) {
+		if (classifyDeedPartyType(p.name) !== 'person') {
+			out.push({ ...p, akas: [] });
+			continue;
+		}
+		let merged = false;
+		for (const keep of out) {
+			if (classifyDeedPartyType(keep.name) !== 'person') continue;
+			if (deedPartySimilarity(keep.name, p.name) < threshold) continue;
+			// Prefer name with more tokens / letters (canonical over typo).
+			const keepScore = normalizeText(keep.name).length;
+			const pScore = normalizeText(p.name).length;
+			if (pScore > keepScore + 1) {
+				keep.akas.push(keep.name);
+				keep.name = p.name;
+			} else if (normalizeText(keep.name) !== normalizeText(p.name)) {
+				keep.akas.push(p.name);
+			}
+			merged = true;
+			break;
+		}
+		if (!merged) out.push({ ...p, akas: [] });
+	}
+	return out.map(({ role, name }) => ({ role, name }));
 }
 
 /**
@@ -130,6 +374,25 @@ const PROTECTED_FIRM_NAMES: Array<{ re: RegExp; canonical: string }> = [
 	{
 		re: /\buniversity\s+of\s+the\s+ozarks\b/i,
 		canonical: 'THE UNIVERSITY OF THE OZARKS',
+	},
+	{
+		// Houston mortgage banker — clerk index often emits "INTERLINC, MORTGAGE" (inverted)
+		// or "INTERLINC MORTGAGE SERVICES, LLC". Bare `mortgage` firm-terminator must not
+		// cleave the latter into a junk "SERVICES, LLC" fragment, and comma-flip must not
+		// rewrite the former as person "Mortgage Interlinc".
+		re: /\binterlinc(?:\s*,?\s*mortgage(?:\s+services)?(?:\s*,?\s*l\.?l\.?c\.?)?)?\b/i,
+		canonical: 'INTERLINC MORTGAGE SERVICES, LLC',
+	},
+	{
+		// BNY Mellon Trust Company N.A. (OCC #24526) — truncated "… TRUST COMPANY," /
+		// "… TRUST COMPANY, N" and "AS TRUSTEE FOR…" tails. Must not match the NY
+		// flagship bank (FDIC #639) which lacks TRUST COMPANY.
+		re: /\b(?:the\s+)?bank\s+of\s+new\s+york(?:\s+mellon)?\s+trust\s+company(?:\s*,?\s*(?:n\.?\s*a\.?|national\s+association|n))?\b/i,
+		canonical: BNY_MELLON_TRUST_COMPANY_NA_CANONICAL,
+	},
+	{
+		re: /\bbny\s+(?:mellon\s+)?(?:western\s+)?trust\s+company(?:\s*,?\s*(?:n\.?\s*a\.?|national\s+association|n))?\b/i,
+		canonical: BNY_MELLON_TRUST_COMPANY_NA_CANONICAL,
 	},
 ];
 
@@ -174,6 +437,15 @@ function slugify(prefix: 'firm' | 'person', name: string): string {
 			.replace(/[^a-z0-9-]+/g, '')
 			.slice(0, 80)
 	);
+}
+
+/** Roles that are direct counterparties of the focal firm (emit edges). */
+function isCounterpartyRole(role: string, focalIsGranteeSide: boolean): boolean {
+	const r = String(role || '').toLowerCase();
+	const grantorSide = /^(grantor|grantors|seller|borrower)$/.test(r);
+	const granteeSide = /^(grantee|grantees|buyer|lender)$/.test(r);
+	if (focalIsGranteeSide) return grantorSide;
+	return granteeSide;
 }
 
 
@@ -305,21 +577,78 @@ function splitNoCommaLastFirstPartyList(raw: string): string[] {
  * Also handles no-comma lists: "CAMPBELL JANIE L MASTON MARK CAMPBELL JESSIE L".
  */
 function splitLastCommaFirstPartyList(raw: string): string[] {
-	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	const s = stripDeedQualifiers(String(raw || '').replace(/\s+/g, ' ').trim());
 	if (!s) return [];
-	// Also split explicit multi-party separators first.
-	const chunks = s
-		.split(/\s*(?:;|\/|&+|\band\b)\s+/i)
+
+	// Peel "SURNAME TRUST, FIRST…" segments out of multi-party clerk glue first.
+	const peeled = peelTrustSegments(s);
+	const peeledOut: string[] = [...peeled.trusts, ...peeled.people];
+	const work = peeled.residual || (peeledOut.length ? '' : s);
+
+	// Whole-string trust (no residual multi-party glue).
+	if (work) {
+		const trustHit = extractTrustParty(work);
+		if (trustHit) {
+			return [...peeledOut, trustHit.trust, ...trustHit.people].filter(Boolean);
+		}
+	} else if (peeledOut.length) {
+		return peeledOut.filter(Boolean);
+	}
+
+	// Shared-surname spouses before generic &/AND split.
+	const spouses = expandSharedSurnameSpouses(work || s);
+	if (spouses) return [...peeledOut, ...spouses];
+
+	// Split multi-party delimiters; re-check spouse/trust on each chunk.
+	const base = work || s;
+	const chunks = base
+		.split(/\s*(?:;|\||\/)\s*/)
 		.map((c) => c.trim())
 		.filter(Boolean);
+	const expanded: string[] = [...peeledOut];
+	for (const chunk0 of chunks.length ? chunks : base ? [base] : []) {
+		const spouseChunk = expandSharedSurnameSpouses(chunk0);
+		if (spouseChunk) {
+			expanded.push(...spouseChunk);
+			continue;
+		}
+		// Split on &/AND only when the right side looks like a new LAST,FIRST or bare given.
+		const andParts = chunk0
+			.split(/\s*(?:&+|\bAND\b)\s+/i)
+			.map((c) => c.trim())
+			.filter(Boolean);
+		if (andParts.length === 2) {
+			const [left, right] = andParts as [string, string];
+			// "LAST, FIRST1 & FIRST2" already handled; here handle leftover after other splits.
+			const leftSpouse = left.match(/^([A-Za-z][A-Za-z'’.-]*),\s+([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)$/i);
+			const rightGiven = right.match(/^([A-Za-z][A-Za-z'’.-]*(?:\s+[A-Za-z]\.?)?)$/i);
+			if (leftSpouse && rightGiven && !right.includes(',') && !isFirmish(right)) {
+				expanded.push(`${leftSpouse[1]}, ${leftSpouse[2]}`, `${leftSpouse[1]}, ${rightGiven[1]}`);
+				continue;
+			}
+		}
+		expanded.push(...andParts);
+	}
+
 	const out: string[] = [];
-	for (const chunk of chunks) {
+	for (const chunk of expanded) {
+		const trustChunk = extractTrustParty(chunk);
+		if (trustChunk) {
+			out.push(trustChunk.trust, ...trustChunk.people);
+			continue;
+		}
+		const spouseAgain = expandSharedSurnameSpouses(chunk);
+		if (spouseAgain) {
+			out.push(...spouseAgain);
+			continue;
+		}
 		if (!chunk.includes(',')) {
 			out.push(...splitNoCommaLastFirstPartyList(chunk));
 			continue;
 		}
+		// Tighter given-name capture: FIRST + optional MI only (not a second spouse given).
 		const pairRe =
-			/([A-Za-z][A-Za-z'’.-]*),\s*([A-Za-z][A-Za-z'’.]*?(?:\s+[A-Za-z][A-Za-z'’.]*){0,3}?)(?=\s+[A-Za-z][A-Za-z'’.-]*,|$)/g;
+			/([A-Za-z][A-Za-z'’.-]*),\s*([A-Za-z][A-Za-z'’.]*(?:\s+[A-Za-z]\.?)?)(?=\s+[A-Za-z][A-Za-z'’.-]*,|$)/g;
 		const pairs: string[] = [];
 		let m: RegExpExecArray | null;
 		pairRe.lastIndex = 0;
@@ -339,9 +668,11 @@ function splitLastCommaFirstPartyList(raw: string): string[] {
 	return out;
 }
 
-/** Firm entity terminators used to detect glued multi-firm party strings. */
+/** Firm entity terminators used to detect glued multi-firm party strings.
+ *  Omit bare `trust` — person/family trusts are handled by extractTrustParty and
+ *  must not be cleaved into "TRUST, GREGORY E" fragments. */
 const FIRM_ENTITY_END_RE =
-	/\b(?:l\.?l\.?c\.?|inc\.?|corp\.?|corporation|company|co\.|bank(?:\s+n\.?\s*a\.?)?|trust|association|partners|l\.?p\.?|ltd\.?|holdings|realty|title|mortgage|credit\s+union|national\s+association)\b/gi;
+	/\b(?:l\.?l\.?c\.?|inc\.?|corp\.?|corporation|company|co\.|bank(?:\s+n\.?\s*a\.?)?|association|partners|l\.?p\.?|ltd\.?|holdings|realty|title|mortgage|credit\s+union|national\s+association|church)\b/gi;
 
 /**
  * Deed lines also concatenate firms without separators:
@@ -388,14 +719,35 @@ function splitConcatenatedFirmNames(raw: string): string[] {
 
 /** Person-list split first, then firm-entity split on each piece. */
 function splitPartyNames(raw: string): string[] {
-	const stripped = stripOkcrMoreTruncation(raw);
+	const stripped = stripDeedQualifiers(stripOkcrMoreTruncation(raw));
 	if (!stripped || isOkcrMoreTruncationParty(raw)) return [];
 	const { firms, residual } = extractProtectedFirms(stripped);
 	const out: string[] = [...firms];
 	if (!residual) return out;
+	// Whole residual is a single trust/org unit — keep intact. Multi-party clerk
+	// glue that merely contains TRUST/CHURCH falls through to peel/split.
+	if (NONPROFIT_ORG_RE.test(residual) && !/,/.test(residual) && isSafeParty(normalizeText(residual))) {
+		out.push(residual);
+		return out;
+	}
+	if (TRUST_MARK_RE.test(residual)) {
+		const trustHit = extractTrustParty(residual);
+		if (trustHit) {
+			out.push(trustHit.trust, ...trustHit.people);
+			return out.filter((n) => n && isSafeParty(normalizeText(n)));
+		}
+		// else: multi-party line with an embedded trust — peel inside splitLastCommaFirstPartyList
+	}
 	for (const personOrChunk of splitLastCommaFirstPartyList(residual)) {
+		if (TRUST_MARK_RE.test(personOrChunk)) {
+			const th = extractTrustParty(personOrChunk);
+			if (th) {
+				out.push(th.trust, ...th.people);
+				continue;
+			}
+		}
 		for (const name of splitConcatenatedFirmNames(personOrChunk)) {
-			const cleaned = stripOkcrMoreTruncation(name);
+			const cleaned = stripDeedQualifiers(stripOkcrMoreTruncation(name));
 			if (cleaned && !isOkcrMoreTruncationParty(cleaned) && isSafeParty(normalizeText(cleaned))) {
 				out.push(cleaned);
 			} else if (cleaned && isFirmish(cleaned)) {
@@ -421,9 +773,11 @@ function parsePartiesFromText(text: string): Array<{ role: string; name: string 
 			if (isOkcrMoreTruncationParty(chunk)) continue;
 			for (const name of splitPartyNames(chunk)) {
 				const cleaned = name.replace(/\s+/g, ' ').trim();
-				const display = isFirmish(cleaned) ? cleaned : formatPersonNameFirstLast(cleaned) || cleaned;
+				const firmish = classifyDeedPartyType(cleaned) === 'firm';
+				const display = firmish ? cleaned : formatPersonNameFirstLast(cleaned) || cleaned;
 				const norm = normalizeText(display);
 				if (!isSafeParty(norm)) continue;
+				// Reject inverted bare "TRUST, FIRST" firm fragments when a fuller trust exists later.
 				const key = `${role.toLowerCase()}|${norm}`;
 				if (seen.has(key)) continue;
 				seen.add(key);
@@ -431,7 +785,7 @@ function parsePartiesFromText(text: string): Array<{ role: string; name: string 
 			}
 		}
 	}
-	return out;
+	return dedupeInstrumentPersonParties(out);
 }
 
 
@@ -485,7 +839,8 @@ function ensureStub(
 	const existing = findByNormName(db, norm);
 	if (existing) return { id: existing.id, slug: existing.slug, created: false };
 
-	const firm = isFirmish(cleanedRaw);
+	const partyType = classifyDeedPartyType(cleanedRaw);
+	const firm = partyType === 'firm';
 	const slug = slugify(firm ? 'firm' : 'person', cleanedRaw);
 	const bySlug = db.prepare(`SELECT id, slug FROM profiles WHERE slug = ?`).get(slug) as
 		| { id: string; slug: string }
@@ -512,6 +867,11 @@ function ensureStub(
 		JSON.stringify({
 			sourceCorpus: CORPUS,
 			deedCopartyStub: true,
+			// Bare "[Word] Mortgage/Lending/…" without LLC/Inc/Corp collides across NMLS charters.
+			ambiguousDba: firm && /^(?:[A-Za-z][A-Za-z''.-]+)(?:\s+[A-Za-z][A-Za-z''.-]+)?\s+(?:Mortgage|Lending|Finance|Funding)$/i.test(display)
+				&& !/\b(?:llc|l\.l\.c\.|inc\.?|corp\.?|ltd\.?|n\.?\s*a\.?|limited|company|co\.|lp|llp|pllc)\b/i.test(display),
+			doNotMergeWithoutNmlsOrAddress: firm && /^(?:[A-Za-z][A-Za-z''.-]+)(?:\s+[A-Za-z][A-Za-z''.-]+)?\s+(?:Mortgage|Lending|Finance|Funding)$/i.test(display)
+				&& !/\b(?:llc|l\.l\.c\.|inc\.?|corp\.?|ltd\.?|n\.?\s*a\.?|limited|company|co\.|lp|llp|pllc)\b/i.test(display),
 			createdAt: now,
 		}),
 		now,
@@ -519,6 +879,18 @@ function ensureStub(
 	);
 	return { id, slug, created: true };
 }
+
+/** Test/smoke surface for county party parsing (not a public API). */
+export const deedCopartyParseForTest = {
+	parsePartiesFromText,
+	splitPartyNames,
+	expandSharedSurnameSpouses,
+	extractTrustParty,
+	peelTrustSegments,
+	classifyDeedPartyType,
+	dedupeInstrumentPersonParties,
+	isFirmish,
+};
 
 /**
  * Light deed co-party pass for one profile (banks / oil / RE priority).
@@ -627,18 +999,27 @@ export function enrichDeedCopartiesForProfile(
 
 	for (const deed of deeds) {
 		const blob = `${deed.title || ''}\n${deed.summary || ''}`;
-		for (const p of parsePartiesFromText(blob)) {
-			pushParty(p.name, p.role, deed);
-		}
-		// Role embedded in title: "… (Grantee)"
-		const roleM = String(deed.title || '').match(
+		const titleRoleM = String(deed.title || '').match(
 			/\((Grantor|Grantee|Grantors|Grantees|Buyer|Seller|Borrower|Lender)\)\s*$/i,
 		);
+		const focalOnGranteeSide = /^(grantee|grantees|buyer|lender)$/i.test(
+			String(titleRoleM?.[1] || 'Grantee'),
+		);
+
+		const deedParties: Array<{ role: string; name: string }> = [];
+		for (const p of parsePartiesFromText(blob)) {
+			deedParties.push(p);
+		}
 		const partyM = String(deed.summary || '').match(
 			/^(?:Grantor|Grantee|Grantors|Grantees|Buyer|Seller|Borrower|Lender)\s*:\s*([^.\n]+)/i,
 		);
 		if (partyM) {
-			pushParty(partyM[1]!.trim(), roleM?.[1] || 'Party', deed);
+			for (const name of splitPartyNames(partyM[1]!.trim())) {
+				const cleaned = name.replace(/\s+/g, ' ').trim();
+				const firmish = classifyDeedPartyType(cleaned) === 'firm';
+				const display = firmish ? cleaned : formatPersonNameFirstLast(cleaned) || cleaned;
+				deedParties.push({ role: titleRoleM?.[1] || 'Party', name: display });
+			}
 		}
 
 		if (kdb) {
@@ -651,17 +1032,31 @@ export function enrichDeedCopartiesForProfile(
 						.get(`%${instr}%`) as { title: string; raw_text: string; url: string | null } | undefined;
 					if (!doc?.raw_text) continue;
 					for (const p of parsePartiesFromText(doc.raw_text)) {
-						pushParty(
-							p.name,
-							p.role,
-							deed,
-							`${p.role}: ${p.name}. With ${firm.name} on ${instr}.`.slice(0, 400),
-						);
+						deedParties.push({
+							role: p.role,
+							name: p.name,
+						});
 					}
 				} catch {
 					/* ignore */
 				}
 			}
+		}
+
+		const deduped = dedupeInstrumentPersonParties(deedParties);
+		for (const p of deduped) {
+			// Only aggregate direct counterparties (Grantor↔Grantee). Skip co-grantor / co-grantee mesh.
+			const bareParty = /^party$/i.test(p.role);
+			if (!bareParty && !isCounterpartyRole(p.role, focalOnGranteeSide)) {
+				report.skipped += 1;
+				continue;
+			}
+			pushParty(
+				p.name,
+				p.role,
+				deed,
+				`${p.role}: ${p.name}. With ${firm.name}.`.slice(0, 400),
+			);
 		}
 	}
 

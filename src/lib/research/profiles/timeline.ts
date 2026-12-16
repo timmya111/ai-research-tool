@@ -1251,18 +1251,23 @@ function loadMatchingKnowledgeDeedsForTimeline(
 		const isCode = kind === 'ticker' || kind === 'acronym';
 		const codeVal = isCode && val.includes(':') ? val.split(':').pop()!.trim() : val;
 		const codeWords = normalizeText(codeVal).split(' ').filter(Boolean);
-		// Firm single-token brand alias that is also the first word of the legal name
-		// (e.g. "Alexandria") matches thousands of personal names on OK deeds — require entity suffix.
-		const isBrandFirstAlias =
+		// Firm single-token brand/surname alias that is any word of the multi-token legal name
+		// (e.g. "Alexandria", "Northrop", "Grumman") matches people and unrelated parties —
+		// require a corp/REIT suffix, or skip entirely for deed FTS (news matching keeps the alias).
+		const isBareFirmNameToken =
 			profile.profileType === 'firm' &&
 			!isCode &&
 			codeWords.length === 1 &&
 			nameWords.length >= 2 &&
-			codeWords[0] === nameWords[0];
+			nameWords.includes(codeWords[0]!);
 		// Ambiguous ticker/acronym aliases are skipped inside addPhrase via tickerNeedsStrongContext.
+		if (isBareFirmNameToken) {
+			// Do not FTS-match bare surname tokens on county deeds; curated news/alias matching keeps them.
+			continue;
+		}
 		addPhrase(codeVal, {
 			exactCase: isCode && codeVal.length <= 4,
-			requireEntitySuffix: isBrandFirstAlias,
+			requireEntitySuffix: false,
 		});
 	}
 	for (const t of tickerRows) {
@@ -1318,6 +1323,12 @@ function loadMatchingKnowledgeDeedsForTimeline(
 			const partyLine = `${parsed.grantor} | ${parsed.grantee}`;
 			const matched = phrases.some((p) => p.re.test(partyLine));
 			if (!matched) continue;
+			// "Northrop Grumman" must not attach NORTHROP GRUMMAN FEDERAL CREDIT UNION (or similar
+			// employee FCU / credit-union parties) to the corporate card.
+			const profileIsCreditUnion = /\b(federal\s+)?credit\s+union\b|\bfcu\b/i.test(profile.name);
+			if (!profileIsCreditUnion && /\b(federal\s+)?credit\s+union\b|\bfcu\b/i.test(partyLine)) {
+				continue;
+			}
 
 			const eventDate = parsed.recordedIso || null;
 			if (opts.from && eventDate && eventDate < opts.from) continue;
@@ -1394,18 +1405,21 @@ export function getProfileTimeline(
 	const profile = getProfile(idOrSlug, db);
 	if (!profile) return null;
 
-	// Historic event cards stay on their own timeline_entries. Linked merge (parent hubs /
-	// child events) is for actor profiles (person/firm/…) so a firm can show related events.
+	// Default OFF for actor cards (firm/person/…). Ecosystem hubs (global-institutional-re,
+	// krupp multifamily, CRE capital stack, …) used to flood firm timelines via
+	// mentioned_in / affiliated_with historic_event links (Brookfield Asset Management:
+	// 1 own row → 200 peer Greystar/Prologis/… rows). Opt in with includeLinkedEvents=1.
+	// Historic-event cards may still pull linked child/parent rails by default.
 	const includeLinked =
 		opts.includeLinkedEvents !== undefined
 			? Boolean(opts.includeLinkedEvents)
-			: profile.profileType !== 'historic_event';
+			: profile.profileType === 'historic_event';
 	const detectGaps = opts.detectGaps !== false;
 	const fillFromKnowledge = opts.fillFromKnowledge !== false;
 	const minGapDays = Math.max(7, Math.min(3650, Math.floor(Number(opts.minGapDays ?? 30))));
 	const limit = Math.max(10, Math.min(5000, Math.floor(Number(opts.limit ?? 2000))));
 
-	// Collect direct profileId + linked historic_event / related child profile IDs
+	// Collect direct profileId + narrowly linked historic_event IDs (never wholesale ecosystem peers)
 	const targetIds = new Set<string>([profile.id]);
 	const relatedActorIds = new Set<string>([profile.id]);
 	if (includeLinked) {
@@ -1429,15 +1443,15 @@ export function getProfileTimeline(
 
 			relatedActorIds.add(otherId);
 
-			// Merge timelines from child historic events, parent subjects, or direct participations.
+			// Only merge true participation / subject rails — not mentioned_in / affiliated_with
+			// ecosystem hubs (those chronologies belong on the hub card, not every named firm).
 			// part_of_subject is directional: only the child (from) pulls the parent subject (to).
-			// Parent hubs (e.g. Global Electrotelluric Framework) must not ingest every child's rail.
-			if (
-				otherType === 'historic_event' ||
-				rel === 'participated_in' ||
-				(profile.profileType !== 'historic_event' && rel === 'mentioned_in') ||
-				(rel === 'part_of_subject' && weAreFrom)
-			) {
+			const mergeHistoric =
+				otherType === 'historic_event' &&
+				(rel === 'participated_in' || (rel === 'part_of_subject' && weAreFrom));
+			const mergeSubject =
+				rel === 'part_of_subject' && weAreFrom && otherType !== 'historic_event';
+			if (mergeHistoric || mergeSubject) {
 				targetIds.add(otherId);
 			}
 		}
@@ -1492,10 +1506,13 @@ export function getProfileTimeline(
 		`${entry.eventDate || ''}|${entry.endDate || ''}|${normalizeDedupeTitle(entry.title)}`;
 	const mapped = rows.map((r) => rowToTimeline(r));
 
-	// Pull all matching county land deeds from knowledge.sqlite FTS5 so the Timeline tab displays
-	// full Grantor -> Grantee + PLSS legal details (and supersedes thin placeholder deed rows).
+	// Pull matching county land deeds from knowledge.sqlite FTS5 when fillFromKnowledge is on
+	// (default). ProfilesClient loadTimeline passes fillFromKnowledge=0 so a defense firm with
+	// 17 milestones does not suddenly show hundreds of credit-union / surname deed hits.
 	const matchedDeedEntries =
-		(!opts.angle || opts.angle === 'land_records') && (!opts.corpus || opts.corpus === 'okcr-deeds-match')
+		fillFromKnowledge &&
+		(!opts.angle || opts.angle === 'land_records') &&
+		(!opts.corpus || opts.corpus === 'okcr-deeds-match')
 			? loadMatchingKnowledgeDeedsForTimeline(db, profile, {
 					from: opts.from,
 					to: opts.to,

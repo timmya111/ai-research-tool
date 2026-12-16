@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { OllamaActivitySnapshot, OllamaActivityTask } from '@/lib/research/ollamaActivityTypes';
 
 type AutoResearchMeta = {
@@ -11,7 +11,14 @@ type AutoResearchMeta = {
 	model?: string | null;
 	error?: string | null;
 	startedAt?: string | null;
+	finishedAt?: string | null;
+	completedAt?: string | null;
 } | null | undefined;
+
+/** Only treat a completion as "just finished" within this window. */
+const FRESH_COMPLETE_MS = 20_000;
+const HOLD_OK_MS = 8_000;
+const HOLD_ERR_MS = 12_000;
 
 function formatElapsed(startedAt: string | null | undefined): string | null {
 	if (!startedAt) return null;
@@ -39,10 +46,48 @@ function holdKey(status: string, error: string | null | undefined, startedAt: st
 	return `${status}|${String(error || '').slice(0, 80)}|${startedAt || ''}`;
 }
 
+function finishedAtMs(autoResearch: AutoResearchMeta): number | null {
+	const raw = autoResearch?.finishedAt || autoResearch?.completedAt || null;
+	if (!raw) return null;
+	const t = Date.parse(String(raw));
+	return Number.isFinite(t) ? t : null;
+}
+
+function isFreshCompletion(autoResearch: AutoResearchMeta): boolean {
+	const t = finishedAtMs(autoResearch);
+	if (t == null) return false;
+	const age = Date.now() - t;
+	return age >= 0 && age <= FRESH_COMPLETE_MS;
+}
+
+async function persistDismiss(profileSlug: string, reason: string): Promise<void> {
+	if (!profileSlug) return;
+	try {
+		await fetch(`/api/profiles/${encodeURIComponent(profileSlug)}`, {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				userTouch: true,
+				metadata: {
+					autoResearch: {
+						status: 'dismissed',
+						error: null,
+						dismissedAt: new Date().toISOString(),
+						dismissedReason: reason,
+					},
+				},
+			}),
+		});
+	} catch {
+		/* best-effort */
+	}
+}
+
 /**
  * Dossier-header status for the open profile's research / link-creation job.
  * The global OllamaStatusBar continues to show host-wide activity.
  * Completed / failed holds are dismissible with × and stay closed until a new run.
+ * Stale `completed` metadata (from earlier research) does not re-alert on open.
  */
 export default function ProfileResearchStatusChip({
 	profileSlug,
@@ -61,6 +106,8 @@ export default function ProfileResearchStatusChip({
 		key: string;
 	} | null>(null);
 	const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+	const prevAutoStatusRef = useRef<string>('');
+	const clearedStaleCompletedRef = useRef(false);
 
 	const autoStatus = String(autoResearch?.status || '').toLowerCase();
 	const autoActive = autoStatus === 'running' || autoStatus === 'queued';
@@ -69,6 +116,8 @@ export default function ProfileResearchStatusChip({
 		// New profile → clear dismiss so a fresh failure can show.
 		setDismissedKey(null);
 		setHoldFinished(null);
+		prevAutoStatusRef.current = '';
+		clearedStaleCompletedRef.current = false;
 	}, [profileSlug]);
 
 	useEffect(() => {
@@ -124,8 +173,22 @@ export default function ProfileResearchStatusChip({
 	}, [task, enriching, autoActive]);
 
 	// Brief hold after pipeline finishes so the header doesn't vanish mid-glance.
+	// Do not resurrect the banner for stale `completed` left in metadata from earlier runs.
 	useEffect(() => {
+		const prev = prevAutoStatusRef.current;
+		prevAutoStatusRef.current = autoStatus;
+
 		if (autoStatus === 'completed') {
+			const justFinished = prev === 'running' || prev === 'queued';
+			const fresh = isFreshCompletion(autoResearch);
+			if (!justFinished && !fresh) {
+				// Quietly clear sticky completed so opening hydrated cards stays clean.
+				if (!clearedStaleCompletedRef.current && profileSlug) {
+					clearedStaleCompletedRef.current = true;
+					void persistDismiss(profileSlug, 'stale-completed-auto-clear');
+				}
+				return undefined;
+			}
 			const key = holdKey('completed', null, autoResearch?.startedAt);
 			if (dismissedKey === key) return undefined;
 			setHoldFinished({
@@ -133,7 +196,10 @@ export default function ProfileResearchStatusChip({
 				text: 'Research complete · links & timeline updated',
 				key,
 			});
-			const t = window.setTimeout(() => setHoldFinished(null), 10_000);
+			const t = window.setTimeout(() => {
+				setHoldFinished(null);
+				void persistDismiss(profileSlug, 'completed-hold-elapsed');
+			}, HOLD_OK_MS);
 			return () => window.clearTimeout(t);
 		}
 		if (autoStatus === 'failed') {
@@ -145,7 +211,7 @@ export default function ProfileResearchStatusChip({
 				text: err ? `Research failed · ${err.slice(0, 120)}` : 'Research failed',
 				key,
 			});
-			const t = window.setTimeout(() => setHoldFinished(null), 12_000);
+			const t = window.setTimeout(() => setHoldFinished(null), HOLD_ERR_MS);
 			return () => window.clearTimeout(t);
 		}
 		// Keep the completed/failed hold visible even if the client enriching flag
@@ -157,7 +223,7 @@ export default function ProfileResearchStatusChip({
 			if (autoActive) setDismissedKey(null);
 		}
 		return undefined;
-	}, [autoStatus, autoResearch?.error, autoResearch?.startedAt, autoActive, enriching, task, dismissedKey]);
+	}, [autoStatus, autoResearch, autoActive, enriching, task, dismissedKey, profileSlug]);
 
 	const liveText = useMemo(() => {
 		void nowTick;
@@ -230,26 +296,9 @@ export default function ProfileResearchStatusChip({
 						const key = holdFinished?.key || null;
 						if (key) setDismissedKey(key);
 						setHoldFinished(null);
-						// Persist dismiss for failed holds so reload does not resurrect the banner.
-						if (holdFinished?.tone === 'err' && profileSlug) {
-							void fetch(`/api/profiles/${encodeURIComponent(profileSlug)}`, {
-								method: 'PATCH',
-								headers: { 'Content-Type': 'application/json' },
-								body: JSON.stringify({
-									userTouch: true,
-									metadata: {
-										autoResearch: {
-											status: 'dismissed',
-											error: null,
-											dismissedAt: new Date().toISOString(),
-											dismissedReason: 'user-dismiss-chip',
-										},
-									},
-								}),
-							}).catch(() => {
-								/* best-effort */
-							});
-						}
+						const reason =
+							holdFinished?.tone === 'err' ? 'user-dismiss-chip-failed' : 'user-dismiss-chip-completed';
+						void persistDismiss(profileSlug, reason);
 					}}>
 					×
 				</button>
