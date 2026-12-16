@@ -31,7 +31,20 @@ const DEED_GENERIC_SKIP = new Set(
 		'county',
 		'city',
 		'trust',
+		'trust co',
+		'trust company',
 		'bank',
+		'the bank',
+		'a bank',
+		'company',
+		'co',
+		'commercial bank',
+		'national bank',
+		'community bank',
+		'industrial bank',
+		'federal bank',
+		'first bank',
+		'state bank',
 		'grantor',
 		'grantee',
 		'et al',
@@ -56,6 +69,10 @@ const DEED_GENERIC_SKIP = new Set(
 		'limited liability company',
 	].map((s) => normalizeText(s)),
 );
+
+/** Bare 2-token bank/trust labels that collide across unrelated charters (ICB / Commercial Bank, etc.). */
+const BARE_BANK_GENERIC_RE =
+	/^(?:industrial|commercial|national|federal|community|merchants|peoples|farmers|citizens|security|central|union|first|state|american|united)\s+bank$/i;
 
 export type StrongProfileHit = {
 	id: string;
@@ -143,33 +160,45 @@ export function extractDeedSides(summary: string): { grantor: string; grantee: s
 
 function partyKeysForMatch(raw: string): string[] {
 	const keys: string[] = [];
-	const push = (seg: string, opts?: { allowShort?: boolean }) => {
+	const push = (seg: string, opts?: { allowShort?: boolean; requireFullParty?: boolean }) => {
 		const n = normalizeText(seg);
 		if (!n || n.length < 5) return;
 		if (DEED_GENERIC_SKIP.has(n)) return;
+		if (BARE_BANK_GENERIC_RE.test(n)) return;
 		if (/\bcounty\b/.test(n) || /\bdist(?:rict)?\s+court\b/.test(n)) return;
 		const toks = n.split(/\s+/);
 		if (toks.length < 2 && n.length < 10) return;
-		// Reject bare 2-token fragments that are only "capital one"/"first national" style
-		// unless the whole raw party equals that fragment.
-		if (!opts?.allowShort && toks.length === 2 && n.length < 14) {
-			const whole = normalizeText(raw);
+		// Full-token only: never emit a 2-token subset of a longer party string
+		// ("commercial bank" from "COMMERCIAL BANK OF TEXAS NA" → Swiss ICB collisions).
+		const whole = normalizeText(raw);
+		if (toks.length === 2 && whole !== n) return;
+		if (!opts?.allowShort && toks.length === 2 && n.length < 18) {
 			if (whole !== n) return;
 		}
+		// Prefer the full party string as the primary key when present.
+		if (opts?.requireFullParty && whole && whole !== n) return;
 		keys.push(n);
 		if (seg.includes(',')) {
 			const [a, b] = seg.split(',', 2);
 			const inv = normalizeText(`${a} ${b}`);
-			if (inv && inv.length >= 5 && !DEED_GENERIC_SKIP.has(inv)) keys.push(inv);
+			if (
+				inv &&
+				inv.length >= 5 &&
+				!DEED_GENERIC_SKIP.has(inv) &&
+				!BARE_BANK_GENERIC_RE.test(inv)
+			) {
+				keys.push(inv);
+			}
 		}
 	};
 
 	const whole = String(raw || '').trim();
-	if (whole) push(whole, { allowShort: true });
+	// Exact/normalized full-party key first (strongest).
+	if (whole) push(whole, { allowShort: true, requireFullParty: true });
 	for (const seg of splitDeedPartySegments(raw)) {
-		// Prefer full segments; person splits must be 2–4 tokens and not a county/court.
 		const toks = seg.split(/\s+/).filter(Boolean);
-		if (toks.length >= 2 && toks.length <= 4) push(seg);
+		// Person splits: 2–4 tokens only when the segment itself is that person (not a subset).
+		if (toks.length >= 2 && toks.length <= 4) push(seg, { requireFullParty: toks.length === 2 });
 		else if (toks.length > 4) push(seg, { allowShort: true });
 	}
 	return [...new Set(keys)];
@@ -845,6 +874,15 @@ export function autoPromoteMatchedDeedsToSummary(
 	let pinned = 0;
 	let skippedAlready = 0;
 	const samples: AutoPromoteDeedsResult['samples'] = [];
+	const hubLandCount = (
+		db
+			.prepare(
+				`SELECT COUNT(*) AS n FROM timeline_entries WHERE profile_id = ? AND angle = 'land_records'`,
+			)
+			.get(profile.id) as { n: number }
+	).n;
+	// High-volume hubs (debt buyers / judgment filers): pin onto matched peers only.
+	const pinOntoHub = hubLandCount < 30;
 
 	for (const row of rows) {
 		const meta = safeJsonParse<Record<string, unknown>>(row.metadataJson, {});
@@ -870,29 +908,99 @@ export function autoPromoteMatchedDeedsToSummary(
 			break;
 		}
 		if (!hit) continue;
+		const instrument =
+			extractDeedInstrumentId(row.title, row.summary) ||
+			String(row.title).match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
+			'';
+		// Anchor pins on a concrete instrument id — never promote bare name-only dumps.
+		if (!instrument) continue;
+		// Full-token confirm: a party segment (or indexed alias key) must equal the
+		// strong profile's full normalized name — never a loose substring (TRUST CO. /
+		// Commercial Bank → unrelated global firms).
+		const hitNorm = normalizeText(hit.name);
+		const partyNorms = [
+			normalizeText(grantor),
+			normalizeText(grantee),
+			...splitDeedPartySegments(grantor).map((s) => normalizeText(s)),
+			...splitDeedPartySegments(grantee).map((s) => normalizeText(s)),
+		].filter(Boolean);
+		const fullTokenOk =
+			partyNorms.some((n) => n === hitNorm) || candidates.some((k) => k === hitNorm);
+		if (!fullTokenOk) continue;
 		matched += 1;
-		if (meta.summaryPinned === true) {
-			skippedAlready += 1;
-			continue;
-		}
-		const res = pinTimelineEntryToSummary(profile.id, row.id, {
-			matchedProfile: hit,
-			source: 'strong_profile_match',
-			dryRun: opts.dryRun,
-		});
-		if (res.changed || res.reason === 'dry_run') {
-			pinned += 1;
-			if (samples.length < 12) {
-				samples.push({
-					entryId: row.id,
-					instrument:
-						String(row.title).match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() || '',
-					matchedName: hit.name,
-					claim: res.claim || '',
+
+		let didPin = false;
+		if (pinOntoHub) {
+			if (meta.summaryPinned === true) {
+				skippedAlready += 1;
+			} else {
+				const res = pinTimelineEntryToSummary(profile.id, row.id, {
+					matchedProfile: hit,
+					source: 'strong_profile_match',
+					dryRun: opts.dryRun,
 				});
+				if (res.changed || res.reason === 'dry_run') {
+					pinned += 1;
+					didPin = true;
+					if (samples.length < 12) {
+						samples.push({
+							entryId: row.id,
+							instrument,
+							matchedName: hit.name,
+							claim: res.claim || '',
+						});
+					}
+				} else if (res.reason === 'already_pinned') {
+					skippedAlready += 1;
+				}
 			}
-		} else if (res.reason === 'already_pinned') {
-			skippedAlready += 1;
+		}
+
+		// Always try the matched peer's own land_records copy of this instrument.
+		if (instrument && !opts.dryRun) {
+			const peerRow = db
+				.prepare(
+					`SELECT id, metadata_json AS metadataJson FROM timeline_entries
+           WHERE profile_id = ? AND angle = 'land_records'
+             AND (title LIKE ? OR summary LIKE ? OR title LIKE ? OR summary LIKE ?)
+           ORDER BY event_date DESC LIMIT 1`,
+				)
+				.get(
+					hit.id,
+					`%${instrument}%`,
+					`%${instrument}%`,
+					`%${instrument.toLowerCase()}%`,
+					`%${instrument.toLowerCase()}%`,
+				) as { id: string; metadataJson: string } | undefined;
+			if (peerRow) {
+				const peerMeta = safeJsonParse<Record<string, unknown>>(peerRow.metadataJson, {});
+				if (peerMeta.summaryPinned === true) {
+					if (!didPin) skippedAlready += 1;
+				} else {
+					const peerRes = pinTimelineEntryToSummary(hit.id, peerRow.id, {
+						matchedProfile: {
+							id: profile.id,
+							slug: profile.slug,
+							name: profile.name,
+							profileType: profile.profileType,
+						},
+						source: 'strong_profile_match',
+					});
+					if (peerRes.changed) {
+						pinned += 1;
+						if (samples.length < 12) {
+							samples.push({
+								entryId: peerRow.id,
+								instrument,
+								matchedName: hit.name,
+								claim: peerRes.claim || '',
+							});
+						}
+					}
+				}
+			}
+		} else if (instrument && opts.dryRun && !didPin) {
+			pinned += 1;
 		}
 	}
 

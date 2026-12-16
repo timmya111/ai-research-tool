@@ -1177,21 +1177,7 @@ function loadMatchingKnowledgeDeedsForTimeline(
 		.all(profile.id) as Array<{ value: string }>;
 
 	const nameWords = normalizeText(profile.name).split(' ').filter(Boolean);
-		const metaSkip = (() => {
-		try {
-			const raw = db
-				.prepare(`SELECT metadata_json FROM profiles WHERE id = ?`)
-				.get(profile.id) as { metadata_json?: string } | undefined;
-			const meta = JSON.parse(String(raw?.metadata_json || '{}')) as Record<string, unknown>;
-			if (meta.landDeedAssociateSkip || meta.okcrCountyDeedSkip || meta.deedCopartySkip) return true;
-		} catch {
-			/* ignore */
-		}
-		return false;
-	})();
-	if (metaSkip) return [];
-
-const phrases: Array<{ raw: string; fts: string; exactCase: boolean; re: RegExp }> = [];
+	const phrases: Array<{ raw: string; fts: string; exactCase: boolean; re: RegExp }> = [];
 	const seen = new Set<string>();
 	const addPhrase = (raw: string, optsIn?: { exactCase?: boolean; requireEntitySuffix?: boolean }) => {
 		const clean = String(raw || '')
@@ -1341,21 +1327,6 @@ const phrases: Array<{ raw: string; fts: string; exactCase: boolean; re: RegExp 
 			// employee FCU / credit-union parties) to the corporate card.
 			const profileIsCreditUnion = /\b(federal\s+)?credit\s+union\b|\bfcu\b/i.test(profile.name);
 			if (!profileIsCreditUnion && /\b(federal\s+)?credit\s+union\b|\bfcu\b/i.test(partyLine)) {
-				continue;
-			}
-			// Qualified "Commercial Bank of Texas…" must not absorb bare OKCR "COMMERCIAL BANK"
-			// parties (Bryan/Adair/Delaware OK, etc.). Swiss ICB is landDeedAssociateSkip.
-			if (
-				/commercial\s+bank\s+of\s+texas/i.test(profile.name) &&
-				/\bcommercial\s+bank\b/i.test(partyLine) &&
-				!/commercial\s+bank\s+of\s+texas|\bcbtx\b|nacogdoches/i.test(partyLine)
-			) {
-				continue;
-			}
-			if (
-				/commercial\s+bank\s*\(\s*oklahoma\s*\)/i.test(profile.name) &&
-				/commercial\s+bank\s+of\s+texas|\bcbtx\b|nacogdoches/i.test(partyLine)
-			) {
 				continue;
 			}
 
@@ -1508,18 +1479,48 @@ export function getProfileTimeline(
 		params.push(opts.corpus);
 	}
 
-	const rows = db
-		.prepare(
-			`SELECT te.*, sr.source_url, sr.source_ref,
+	const whereSql = where.join(' AND ');
+	const selectSql = `SELECT te.*, sr.source_url, sr.source_ref,
               op.id AS origin_profile_id, op.name AS origin_profile_name, op.profile_type AS origin_profile_type,
               op.slug AS origin_profile_slug
        FROM timeline_entries te
        LEFT JOIN source_records sr ON sr.id = te.source_record_id
        JOIN profiles op ON op.id = te.profile_id
-       WHERE ${where.join(' AND ')}
-       ORDER BY te.event_date IS NULL ASC, te.event_date DESC, te.created_at DESC`,
-		)
-		.all(...params) as Array<Record<string, unknown>>;
+       WHERE ${whereSql}`;
+	const orderSql = `ORDER BY te.event_date IS NULL ASC, te.event_date DESC, te.created_at DESC`;
+
+	// Total before fetch-cap (UI tab badge / "Land Records (N)" need the real count).
+	const totalRowCount = (
+		db.prepare(`SELECT COUNT(*) AS n FROM timeline_entries te WHERE ${whereSql}`).get(...params) as {
+			n: number;
+		}
+	).n;
+
+	// Never materialize tens of thousands of land_records rows in JS (Midland Funding:
+	// 44k+ deeds hung /timeline and froze the Timeline tab). Prefer non-land milestones,
+	// then fill the remaining limit budget with newest land_records for the footer.
+	const fetchCap = Math.min(5000, Math.max(limit + 50, Math.floor(limit * 1.25)));
+	let rows: Array<Record<string, unknown>>;
+	const angleFilter = opts.angle ? String(opts.angle) : '';
+	if (!angleFilter) {
+		const nonLand = db
+			.prepare(
+				`${selectSql} AND te.angle != 'land_records' ${orderSql} LIMIT ?`,
+			)
+			.all(...params, Math.min(500, fetchCap)) as Array<Record<string, unknown>>;
+		const landBudget = Math.max(0, fetchCap - nonLand.length);
+		const land =
+			landBudget > 0
+				? (db
+						.prepare(`${selectSql} AND te.angle = 'land_records' ${orderSql} LIMIT ?`)
+						.all(...params, landBudget) as Array<Record<string, unknown>>)
+				: [];
+		rows = [...nonLand, ...land];
+	} else {
+		rows = db
+			.prepare(`${selectSql} ${orderSql} LIMIT ?`)
+			.all(...params, fetchCap) as Array<Record<string, unknown>>;
+	}
 
 	// Deduplicate when merged from child historic_events. Prefer this profile's own
 	// rows over summary-timeline-mirror copies that restate the same fact with a
@@ -1600,8 +1601,11 @@ export function getProfileTimeline(
 
 	attachLinkedEventProfiles(db, deduped, profile.id);
 
-	const totalEntries = deduped.length;
+	// Prefer DB total when we fetch-capped; add knowledge-deed extras that are not already in DB.
+	const knowledgeExtra = matchedDeedEntries.length;
+	const totalEntries = Math.max(deduped.length, totalRowCount + (fillFromKnowledge ? knowledgeExtra : 0));
 	const entries = deduped.slice(0, limit);
+	const truncated = totalRowCount > rows.length;
 
 	// Breakdowns by angle, corpus, and overlapping multi-angle months
 	const angleMap = new Map<string, { count: number; corpora: Set<string> }>();
@@ -1611,27 +1615,83 @@ export function getProfileTimeline(
 	let minDate: string | null = null;
 	let maxDate: string | null = null;
 
-	for (const e of deduped) {
-		const a = angleMap.get(e.angle) || { count: 0, corpora: new Set<string>() };
-		a.count += 1;
-		a.corpora.add(e.sourceCorpus);
-		angleMap.set(e.angle, a);
-
-		const c = corpusMap.get(e.sourceCorpus) || { count: 0, angles: new Set<string>() };
-		c.count += 1;
-		c.angles.add(e.angle);
-		corpusMap.set(e.sourceCorpus, c);
-
-		if (e.eventDate) {
-			if (!minDate || e.eventDate < minDate) minDate = e.eventDate;
-			if (!maxDate || e.eventDate > maxDate) maxDate = e.eventDate;
-			if (e.eventDate.length >= 7) {
+	if (truncated) {
+		// Accurate filter chips without scanning 40k+ rows in JS.
+		const angleRows = db
+			.prepare(
+				`SELECT te.angle AS angle, COUNT(*) AS n
+         FROM timeline_entries te
+         WHERE ${whereSql}
+         GROUP BY te.angle`,
+			)
+			.all(...params) as Array<{ angle: string; n: number }>;
+		for (const ar of angleRows) {
+			angleMap.set(String(ar.angle || 'general'), {
+				count: Number(ar.n) || 0,
+				corpora: new Set<string>(),
+			});
+		}
+		const corpusRows = db
+			.prepare(
+				`SELECT te.source_corpus AS corpus, COUNT(*) AS n
+         FROM timeline_entries te
+         WHERE ${whereSql}
+         GROUP BY te.source_corpus`,
+			)
+			.all(...params) as Array<{ corpus: string; n: number }>;
+		for (const cr of corpusRows) {
+			corpusMap.set(String(cr.corpus || 'unknown'), {
+				count: Number(cr.n) || 0,
+				angles: new Set<string>(),
+			});
+		}
+		const dateBounds = db
+			.prepare(
+				`SELECT MIN(te.event_date) AS min_d, MAX(te.event_date) AS max_d
+         FROM timeline_entries te
+         WHERE ${whereSql} AND te.event_date IS NOT NULL AND te.event_date != ''`,
+			)
+			.get(...params) as { min_d: string | null; max_d: string | null };
+		minDate = dateBounds?.min_d || null;
+		maxDate = dateBounds?.max_d || null;
+		// Month overlap windows only from the fetched window (cheap).
+		for (const e of deduped) {
+			if (e.eventDate && e.eventDate.length >= 7) {
 				const ym = e.eventDate.slice(0, 7);
 				const mm = monthMap.get(ym) || { angles: new Set<string>(), corpora: new Set<string>(), count: 0 };
 				mm.angles.add(e.angle);
 				mm.corpora.add(e.sourceCorpus);
 				mm.count += 1;
 				monthMap.set(ym, mm);
+			}
+			const a = angleMap.get(e.angle);
+			if (a) a.corpora.add(e.sourceCorpus);
+			const c = corpusMap.get(e.sourceCorpus);
+			if (c) c.angles.add(e.angle);
+		}
+	} else {
+		for (const e of deduped) {
+			const a = angleMap.get(e.angle) || { count: 0, corpora: new Set<string>() };
+			a.count += 1;
+			a.corpora.add(e.sourceCorpus);
+			angleMap.set(e.angle, a);
+
+			const c = corpusMap.get(e.sourceCorpus) || { count: 0, angles: new Set<string>() };
+			c.count += 1;
+			c.angles.add(e.angle);
+			corpusMap.set(e.sourceCorpus, c);
+
+			if (e.eventDate) {
+				if (!minDate || e.eventDate < minDate) minDate = e.eventDate;
+				if (!maxDate || e.eventDate > maxDate) maxDate = e.eventDate;
+				if (e.eventDate.length >= 7) {
+					const ym = e.eventDate.slice(0, 7);
+					const mm = monthMap.get(ym) || { angles: new Set<string>(), corpora: new Set<string>(), count: 0 };
+					mm.angles.add(e.angle);
+					mm.corpora.add(e.sourceCorpus);
+					mm.count += 1;
+					monthMap.set(ym, mm);
+				}
 			}
 		}
 	}

@@ -3,6 +3,7 @@
  * the summary has no Timeline section yet. Does not replace an existing Timeline.
  */
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import { isOklahomaCountyMultiGrantorBoilerplate } from '@/lib/research/profiles/landDeedLinkGuards';
 import { getProfileDetail, updateProfileFields } from '@/lib/research/profiles/store';
 import { syncSummaryTimelineToEntries } from '@/lib/research/profiles/syncSummaryTimeline';
 import {
@@ -126,6 +127,9 @@ function loadMilestones(profileId: string, name: string, summary: string, startD
 			continue;
 		}
 		const land = isLand(r.angle, title);
+		if (land && isOklahomaCountyMultiGrantorBoilerplate(String(r.summary || ''), title)) {
+			continue;
+		}
 		let text = title;
 		if (land) {
 			text = formatLandMilestoneText(title, String(r.summary || ''), String(r.geo_label || ''));
@@ -174,9 +178,11 @@ function loadMilestones(profileId: string, name: string, summary: string, startD
 		if (/\bCounty\b/i.test(t) && t.length < 48) return false;
 		return t.length >= 24;
 	});
-	// Prefer real corp/career milestones; if those are thin and land filings are plentiful, use land.
+	// Prefer real corp/career milestones. High-volume land hubs (debt buyers / judgment
+	// filers) must not flood Overview ## Timeline — those rows stay on the Timeline tab footer.
 	const pool =
-		usefulNonLand.length >= 2 || (usefulNonLand.length >= 1 && land.length < 3) ? usefulNonLand
+		usefulNonLand.length >= 1 && land.length >= 10 ? usefulNonLand
+		: usefulNonLand.length >= 2 || (usefulNonLand.length >= 1 && land.length < 3) ? usefulNonLand
 		: land.length > 0 ? land
 		: out;
 	const allLand = pool.length > 0 && pool.every((m) => m.land);

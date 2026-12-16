@@ -30,7 +30,7 @@ import { buildDenseDeedSummary } from '@/lib/research/profiles/deedDenseSummary'
 import { expandUsStateName, formatDeedPlacePrefix } from '@/lib/research/profiles/deedSummaryPins';
 import { normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
-import { upsertProfileLink, upsertTimelineEntry } from '@/lib/research/profiles/store';
+import { upsertTimelineEntry } from '@/lib/research/profiles/store';
 
 const PARTY_LINE_RE =
 	/^-\s*(Grantor|Grantee|Grantors|Grantees|Buyer|Seller|Borrower|Lender)\s*:\s*(.+)$/gim;
@@ -283,9 +283,10 @@ function linkMatchedDeedParties(
 	}
 	if (distinct.length < 2) return 0;
 
-	let writes = 0;
+	// Connected Profiles no longer shows land-deed coparty cards — matched parties
+	// already receive land_records timeline rows (Timeline Land Records footer) and
+	// strong matches get Overview summary pins via autoPromoteMatchedDeedsToSummary.
 	const evidenceNote = buildDeedEvidenceNote(meta);
-	// Block Oklahoma Tax Commission / multi-grantor bulk dumps without a real instrument id
 	if (
 		isOklahomaCountyMultiGrantorBoilerplate(evidenceNote, meta.instrument || meta.county || '') ||
 		(!extractDeedInstrumentId(meta.instrument || '', evidenceNote) &&
@@ -293,36 +294,7 @@ function linkMatchedDeedParties(
 	) {
 		return 0;
 	}
-	for (let i = 0; i < distinct.length; i++) {
-		for (let j = i + 1; j < distinct.length; j++) {
-			const a = distinct[i]!;
-			const b = distinct[j]!;
-			const [first, second] = a.profileId < b.profileId ? [a, b] : [b, a];
-			const rolePair =
-				first.role.toLowerCase() === second.role.toLowerCase()
-					? `Co-${first.role}`
-					: `${first.role} ↔ ${second.role}`;
-			const shortDoc = [meta.docType, meta.county].filter(Boolean).join(' · ');
-			upsertProfileLink(
-				{
-					fromProfileId: first.profileId,
-					toProfileId: second.profileId,
-					relationType: 'business_tie',
-					roleLabel: `Land deed: ${rolePair}${shortDoc ? ` (${shortDoc})` : ''}`.slice(0, 120),
-					startDate: meta.recordedIso,
-					status: 'observed',
-					confidence: 0.9,
-					angle: 'land_records',
-					sourceCorpus: 'land-deed-associate',
-					evidenceNote,
-					dedupeHint: `deed-pair:${first.profileId}:${second.profileId}`,
-				},
-				pdb,
-			);
-			writes += 1;
-		}
-	}
-	return writes;
+	return 0;
 }
 
 function parseParties(rawText: string): Array<{ role: string; name: string }> {
@@ -1342,23 +1314,7 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 				skippedWeakDocKeys += 1;
 				continue;
 			}
-			const roleLabels = [...new Set(ordered.map((d) => d.roleLabel).filter(Boolean))];
-			upsertProfileLink(
-				{
-					fromProfileId: agg.firstId,
-					toProfileId: agg.secondId,
-					relationType: 'business_tie',
-					roleLabel: (roleLabels[0] || agg.roleLabel || null)?.slice(0, 120) || null,
-					startDate: agg.latestDate,
-					status: 'observed',
-					confidence: 0.9,
-					angle: 'land_records',
-					sourceCorpus: 'land-deed-associate',
-					evidenceNote,
-					dedupeHint: `land-deed-pair:${agg.firstId}:${agg.secondId}`,
-				},
-				pdb,
-			);
+			// No Connected Profiles business_tie — deed info stays on Timeline + summary pins.
 			pairsLinked += 1;
 		}
 	} else {

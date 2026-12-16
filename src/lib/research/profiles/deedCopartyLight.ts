@@ -12,11 +12,14 @@ import {
 	BNY_MELLON_TRUST_COMPANY_NA_CANONICAL,
 	stripTrusteeCapacitySuffix,
 } from '@/lib/research/profiles/bnyMellonTrustDeedCanon';
+import { pinTimelineEntryToSummary } from '@/lib/research/profiles/deedSummaryPins';
+import {
+	isOklahomaCountyMultiGrantorBoilerplate,
+} from '@/lib/research/profiles/landDeedLinkGuards';
 import { formatPersonNameFirstLast, normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import {
 	getProfile,
-	upsertProfileLink,
 	upsertTimelineEntry,
 } from '@/lib/research/profiles/store';
 
@@ -207,7 +210,7 @@ const FIRM_SUFFIX_RE =
  * was previously minted as person: because it lacked LLC/Inc/Corp).
  */
 const NON_PERSON_INSTITUTION_RE =
-	/\b(CHURCH|BAPTIST|METHODIST|UNITED\s+METHODIST|PRESBYTERIAN|LUTHERAN|EPISCOPAL|CATHOLIC|PARISH|DIOCESE|ASSEMBLY\s+OF\s+GOD|PENTECOSTAL|NAZARENE|CHURCH\s+OF\s+CHRIST|CHURCH\s+OF\s+GOD|FIRST\s+CHRISTIAN|TEMPLE|SYNAGOGUE|MOSQUE|CONGREGATION|MINISTRIES|MINISTRY|CHAPEL|TABERNACLE|FELLOWSHIP|CEMETERY|LODGE|POST\s+\d+|AMERICAN\s+LEGION|VFW|MASONIC|GRANGE|SCHOOLS?|DISTRICT|ACADEMY|COLLEGE|UNIVERSITY|HOSPITAL|CLINIC|AUTHORITY|WATER\s+DISTRICT|RURAL\s+WATER|FOUNDATION|CHARITIES|SCHOOL\s+DISTRICT|ISD|HOA|HOMEOWNERS|RHODE\s+ISLAND|HOSPITAL\s+TRUST|FLEET\s+NATIONAL|NATIONAL\s+FLEET|TRUST\s+NATIONAL\s+BANK)\b/i;
+	/\b(CHURCH|BAPTIST|METHODIST|UNITED\s+METHODIST|PRESBYTERIAN|LUTHERAN|EPISCOPAL|CATHOLIC|PARISH|DIOCESE|ASSEMBLY\s+OF\s+GOD|PENTECOSTAL|NAZARENE|CHURCH\s+OF\s+CHRIST|CHURCH\s+OF\s+GOD|FIRST\s+CHRISTIAN|TEMPLE|SYNAGOGUE|MOSQUE|CONGREGATION|MINISTRIES|MINISTRY|CHAPEL|TABERNACLE|FELLOWSHIP|CEMETERY|LODGE|POST\s+\d+|AMERICAN\s+LEGION|VFW|MASONIC|GRANGE|SCHOOLS?|DISTRICT|ACADEMY|COLLEGE|UNIVERSITY|HOSPITAL|CLINIC|AUTHORITY|WATER\s+DISTRICT|RURAL\s+WATER|FOUNDATION|CHARITIES|SCHOOL\s+DISTRICT|ISD|HOA|HOMEOWNERS)\b/i;
 
 /** @deprecated alias — prefer NON_PERSON_INSTITUTION_RE */
 const NONPROFIT_ORG_RE = NON_PERSON_INSTITUTION_RE;
@@ -1192,6 +1195,12 @@ export function enrichDeedCopartiesForProfile(
 
 	for (const deed of deeds) {
 		const blob = `${deed.title || ''}\n${deed.summary || ''}`;
+		// Midland / LBN / MSPBNA / UBS: never fan-out Connected Profiles from Oklahoma
+		// Tax Commission + MidFirst multi-grantor index dumps (no concrete instrument).
+		if (isOklahomaCountyMultiGrantorBoilerplate(blob, deed.title)) {
+			report.skipped += 1;
+			continue;
+		}
 		const titleRoleM = String(deed.title || '').match(
 			/\((Grantor|Grantee|Grantors|Grantees|Buyer|Seller|Borrower|Lender)\)\s*$/i,
 		);
@@ -1276,7 +1285,13 @@ export function enrichDeedCopartiesForProfile(
 		if (!created) report.matched += 1;
 
 		try {
-			upsertTimelineEntry({
+			const evidenceNote = party.summary.slice(0, 500);
+			if (isOklahomaCountyMultiGrantorBoilerplate(evidenceNote, party.title)) {
+				report.skipped += 1;
+				continue;
+			}
+			// Timeline only — no Connected Profiles business_tie for deeds.
+			const entryId = upsertTimelineEntry({
 				profileId: target.id,
 				eventDate: party.eventDate,
 				title: String(party.title || `Land deed with ${firm.name}`).slice(0, 240),
@@ -1287,26 +1302,31 @@ export function enrichDeedCopartiesForProfile(
 				confidence: 0.8,
 				sourceCorpus: CORPUS,
 				dedupeHint: `coparty-tl:${firm.id}:${target.id}:${party.norm}:${party.role}`,
-				metadata: { counterpartyOf: firm.slug, role: party.role },
+				metadata: {
+					counterpartyOf: firm.slug,
+					role: party.role,
+					matchedProfileId: firm.id,
+					matchedProfileSlug: firm.slug,
+					matchedProfileName: firm.name,
+				},
 			});
-		} catch {
-			/* ignore */
-		}
-
-		try {
-			const linkId = upsertProfileLink({
-				fromProfileId: firm.id,
-				toProfileId: target.id,
-				relationType: 'business_tie',
-				roleLabel: `Land deed: ${party.role}`.slice(0, 120),
-				status: 'verified',
-				confidence: 0.82,
-				angle: 'land_records',
-				sourceCorpus: CORPUS,
-				evidenceNote: party.summary.slice(0, 500),
-				dedupeHint: `deed-pair:${firm.id}:${target.id}:${party.norm}`,
-			});
-			if (linkId) report.linked += 1;
+			report.linked += 1;
+			// Existing profiles (not thin stubs): show the deed on their Overview summary.
+			if (entryId && !created) {
+				try {
+					pinTimelineEntryToSummary(target.id, entryId, {
+						matchedProfile: {
+							id: firm.id,
+							slug: firm.slug,
+							name: firm.name,
+							profileType: String(firm.profileType || 'firm'),
+						},
+						source: 'strong_profile_match',
+					});
+				} catch {
+					/* best-effort pin */
+				}
+			}
 		} catch {
 			/* ignore */
 		}

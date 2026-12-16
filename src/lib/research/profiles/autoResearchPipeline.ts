@@ -88,6 +88,7 @@ import {
 	resolveCandidateProfiles,
 	type NotableProfileRef,
 } from '@/lib/research/profiles/appendMatchedMilestones';
+import { replaceLandDeedsWithTimelinePointer } from '@/lib/research/profiles/deedSummaryPins';
 import { summaryAlreadyHasTimelinedView } from '@/lib/research/profiles/historicEventTimeline';
 import {
 	buildStrongAnchorDeepenQueries,
@@ -526,25 +527,6 @@ async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise
 
 	const cleanName = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
 	if (cleanName.length < 3) return null;
-	// Bare 2-word generic bank names (Commercial Bank, National Bank, …) must not
-	// fuzzy-match Wikipedia/Wikidata (ICB Banking Group / Q5969372 collision).
-	{
-		const bankNorm = cleanName.replace(/[,.]/g, ' ').replace(/\s+/g, ' ').trim();
-		const bareGenericBank =
-			/^(?:the\s+)?(?:industrial|commercial|national|federal|first|state|citizens|farmers|peoples|security|central|union|community|merchants)\s+(?:bank|trust|savings)$/i.test(
-				bankNorm,
-			);
-		if (bareGenericBank && detail.profile.profileType === 'firm') {
-			const hasDisambiguator =
-				detail.identifiers.some((i) =>
-					[wikidata, finra_crd, sec_cik, source_id, ticker].includes(i.scheme),
-				) ||
-				/\b(?:texas|oklahoma|nacogdoches|muskogee|dallas|of\s+[A-Z]|n\.?\s*a\.?|national association|fdic|cert)\b/i.test(
-					cleanName + ' ' + (detail.profile.summary || '').slice(0, 400),
-				);
-			if (!hasDisambiguator) return null;
-		}
-	}
 	const search = (await fetchJsonSafe(
 		`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanName)}&srlimit=3&format=json`,
 		10_000,
@@ -2253,13 +2235,15 @@ async function extractMilestonesAndEntitiesWithAutoModel(
 	const deedInstructions = opts.hasLocalDeeds
 		? `
 DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land deeds):
-- PLACE PREFIX (CRITICAL): Every deed headline / milestone title MUST lead with geographic state + county using a middle dot — e.g. "Oklahoma · Bryan County: MTG I-2026-002636 (Grantee)" or "Texas · Dallas County: DEED OF TRUST 201500177827 (Grantee)". NEVER bare "Dallas County:" / "Bryan County:" without the state. NEVER invent a state; use Oklahoma for OKCR I-YYYY-NNNNNN filings and Texas for PublicSearch / Tyler / Dallas–Denton–Collin–Tarrant indexes when the evidence shows that portal.
-- "lead": Write a crisp 2-3 sentence biographical/property overview naming **${p.name}** in bold, listing any recorder/clerical name variants in backticks (if multiple aliases exist), identifying the county/state with the same "State · County" phrasing, translated PLSS/subdivision location (e.g. "Section 17, Township 3 North, Range 20 East"), and key counterparty (e.g. **Choctaw Nation of Oklahoma** or co-parties).
-- "milestones": Create a rich newest-first dated milestone for EVERY county land deed in the evidence (including full date like "October 2, 2025", descriptive headline with State · County + instrument number e.g. "Oklahoma · Latimer County: Release Filing (I-2025-002123)" or "Texas · Dallas County: RELEASE 201600275012", and a 1-2 sentence narrative citing Book/Page, Grantor → Grantee, and human-readable legal description). ALSO include any verified residential, biographical, or local public-record milestones grounded ONLY in the crawled web sources/snippets (NEVER fabricate addresses, birthdates, or history not explicitly in the evidence).
+- PLACE PREFIX (CRITICAL): When you DO cite a specific filing, the headline MUST lead with geographic state + county using a middle dot — e.g. "Oklahoma · Bryan County: MTG I-2026-002636 (Grantee)" or "Texas · Dallas County: DEED OF TRUST 201500177827 (Grantee)". NEVER bare "Dallas County:" / "Bryan County:" without the state. NEVER invent a state; use Oklahoma for OKCR I-YYYY-NNNNNN filings and Texas for PublicSearch / Tyler / Dallas–Denton–Collin–Tarrant indexes when the evidence shows that portal.
+- "lead": Write a crisp 2-3 sentence overview naming **${p.name}** in bold (aliases in backticks when present). For ordinary parcel parties, include State · County, translated PLSS/subdivision, and the key counterparty. For high-volume judgment / debt-buyer / institutional hubs, emphasize corporate role + jurisdiction and say bulk county filings live on the Timeline tab — do NOT turn the lead into a deed dump.
+- "milestones" (CRITICAL VOLUME RULE): Overview ## Timeline is for a small number of NEWEST-first **corporate / litigation / regulatory rollups** (typically 4–8), NOT one bullet per instrument. When evidence shows many county deeds/judgments (or the profile is clearly a debt buyer / servicer / high-volume filer), emit **batched rollups** (e.g. "2020–2024 Multi-County Judgment & Lien Activity (TX & OK)") plus at most 1–3 exemplary concrete instruments with State · County + I-YYYY-NNNNNN. NEVER emit dozens of individual I-… / abstract-of-judgment milestones into Overview ## Timeline — those rows already exist as land_records on the Timeline tab (Land Records / Deeds footer). ALSO include verified non-deed biographical/corporate milestones from crawled sources when present (NEVER fabricate addresses, birthdates, or history).
+- OKLAHOMA COUNTY MULTI-GRANTOR BOILERPLATE (CRITICAL — NEVER FAN-OUT): Evidence lines like "Oklahoma County: Instrument — Grantor: OKLAHOMA TAX COMMISSION; Grantor: MIDFIRST BANK; Grantor: BANK OF AMERICA; …" (Tax Commission + MidFirst + banks/hospitals without a concrete I-YYYY-NNNNNN naming **${p.name}**) are index dumps, not real co-parties. Do NOT invent entities, milestones, or peers from that template. Only cite instruments where **${p.name}** is an explicit named party on a concrete instrument id.
+- "entities": Only counterparties from concrete named instruments (or web/CFPB sources). Never Knight Frank / Walmart / universities / foreign states that appear only inside the Tax+MidFirst multi-grantor dump.
 - "notes": Return 2-3 concise analytical bullets grounded strictly in the deeds/sources:
   * "Name Normalization" (if multiple recorder/clerical/maiden-name variants appear on the same parcel)
   * "Parcel Context" (translating PLSS Section/Township/Range or platted townsite/subdivision shorthand — e.g. "PHILLIPS B89 L10" means Block 89, Lot 10 in the townsite/subdivision of Phillips — NEVER invent surveyor lore or unverified geographic claims)
-  * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, or Affidavits signify in Oklahoma / Texas county land records)
+  * "Instrument Function" (explaining what Warranty Deeds, Releases, Patents, Agreements, Abstracts of Judgment, or Affidavits signify in Oklahoma / Texas county land records) — or for debt buyers, note that bulk abstracts belong on the Timeline land footer
 - "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.`
 		: '';
 
@@ -2327,9 +2311,10 @@ AMBIGUOUS BARE LENDER / DBA NAME (CRITICAL — "${p.name}" has no LLC/Inc/Corp/N
 			? `
 FIRM / CORPORATE STRUCTURE FORMAT (CRITICAL):
 - "lead": 2-3 sentences on what the firm does, HQ, and current corporate status (public ticker/parent/successor if stated). NEVER open with a Schedule A role label ("OWNER at…", "PARENT COMPANY at…") and NEVER leave the literal word "null" in the lead.
-- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, charter conversions, IPOs, bankruptcies, major divestitures). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary".
+- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, charter conversions, IPOs, bankruptcies, major divestitures, CFPB/enforcement actions). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary". Do NOT pad corporate Timeline with dozens of county land_records / abstract-of-judgment instrument rows — those stay on the Timeline tab Land Records footer.
 - "entities": ALWAYS extract the corporate tree peers named in the evidence — bank holding companies / BHCs / one-bank HoldCos, parents, subsidiaries/OpCos, acquired banks that were merged in, former charter/legal names, predecessors, and successors. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Bancshares/Bank/N.A.).
 - LIVE EQUITY ONLY → relationType **"owned_by"**: set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** / **"bank holding company"** / **"one-bank holding company"** when the peer owns or parents "${p.name}", or **"subsidiary"** / **"OpCo"** / **"division"** when "${p.name}" owns the peer. U.S. community banks almost always sit under a BHC (e.g. Vision Bancshares, Inc. → Vision Bank) — extract that HoldCo when named.
+- CONSUMER DEBT BUYERS / ASSET RECOVERY (e.g. Midland Funding LLC, Cavalry SPV I, Asset Acceptance, LVNV, Atlantic Credit & Finance): when evidence names a public parent (Encore Capital Group, Inc. / PRA Group / etc.) use **"owned_by"** with role **"parent"** (OpCo → parent). Day-to-day servicer affiliates (e.g. Midland Credit Management, Inc.) use **"affiliated_with"** with role **"servicer"** / **"SERVICER_AFFILIATE"** — not a second equity parent. Prefer CFPB / SEC / company-site evidence over county deed co-parties for ownership. Never promote Oklahoma County multi-grantor index banks/hospitals into the ownership tree.
 - FINRA Form BD Schedule A/B: if "${p.name}" is listed as a Direct/Indirect Owner / HOLDING COMPANY OF MEMBERSHIP INTERESTS of a broker-dealer peer, that peer is the **subsidiary/OpCo** (role **"subsidiary"**), NEVER the parent. The Schedule A organization is the parent HoldCo.
 - MERGED PREDECESSORS (acquired banks absorbed into "${p.name}") → relationType **"business_tie"** with role **"MERGED_INTO"** (include the merger/effective date in milestone). NEVER use owned_by for a bank that was merged away — it is not a live subsidiary.
 - FORMER CHARTER / LEGAL NAMES (renames, national→state conversions, N.A. → state member) → relationType **"affiliated_with"** with role **"FORMER_LEGAL_NAME_OF"** and dated start/end in milestone. Keep the live card as the equity node; historic names are stubs, not parents.
@@ -2384,7 +2369,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		{
 			role: 'system' as const,
 			content:
-				'You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, and historical timelines. Never hallucinate dates, addresses, or facts. Output valid JSON matching the schema.',
+				'You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, and historical timelines. Never hallucinate dates, addresses, or facts. Never turn Oklahoma Tax Commission + MidFirst multi-grantor index dumps into co-party entities. Keep bulk county instruments off Overview ## Timeline (Timeline tab land footer). Output valid JSON matching the schema.',
 		},
 		{ role: 'user' as const, content: prompt },
 	];
@@ -3924,10 +3909,30 @@ export async function runAutoProfileResearchPipeline(
 				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400)));
 
 		if (needsSummaryUpgrade && latestBeforeUpgrade) {
-			// Preserve existing ## Land Deeds block (or build one from localDeeds) so deed tables & clickable links stay intact
+			// Preserve existing ## Land Deeds block (or build one from localDeeds) so deed tables & clickable links stay intact.
+			// High-volume hubs (Midland Funding–class): Overview gets a Timeline-tab pointer only —
+			// individual I-… rows stay as land_records on the Timeline Land Records footer.
+			const landRecordsTotal = (
+				getProfilesDb()
+					.prepare(
+						`SELECT COUNT(*) AS n FROM timeline_entries WHERE profile_id = ? AND angle = 'land_records'`,
+					)
+					.get(profileId) as { n: number } | undefined
+			)?.n ?? 0;
+			const useLandDeedsPointer = landRecordsTotal >= 30 || localDeeds.length >= 30;
 			const existingLandDeedsMatch = currentSum.match(/(##\s+Land Deeds\b[\s\S]*?)(?=\n##\s+|$)/i);
 			let preservedLandDeeds = existingLandDeedsMatch ? existingLandDeedsMatch[1]!.trim() : '';
-			if (!preservedLandDeeds && localDeeds.length > 0) {
+			if (useLandDeedsPointer) {
+				const n = landRecordsTotal || localDeeds.length;
+				const pointed = replaceLandDeedsWithTimelinePointer('## Land Deeds\n\n', {
+					instrumentCount: n,
+				});
+				const section = pointed.summary.match(/(##\s+Land Deeds\b[\s\S]*?)(?=\n##\s+|$)/i);
+				preservedLandDeeds = (
+					section?.[1] ||
+					`## Land Deeds\n\nCounty recorder filings (${n.toLocaleString()} instruments) live on the **Timeline** tab (Land Records / Deeds footer). Keep exact name-match instruments there; never fan-out Oklahoma County Tax Commission + MidFirst multi-grantor index dumps into Connected Profiles.`
+				).trim();
+			} else if (!preservedLandDeeds && localDeeds.length > 0) {
 				const deedBullets = localDeeds.slice(0, 20).map((d) => {
 					const bp = d.book && d.pages ? ` (Book ${d.book}, Pages ${d.pages})` : '';
 					const leg = d.legal ? ` · _${d.legal}_` : '';

@@ -731,6 +731,144 @@ function isBoardChairLink(l: { relationType?: string | null; roleLabel?: string 
 		role,
 	);
 }
+
+/**
+ * Relationship tier for Connected Profiles ordering (lower = higher priority).
+ * 1 leadership/counsel/statutory · 2 litigation/client · 3 trade/bar · 4 other ties · 5 mentions · 6 else
+ */
+function connectedLinkTierRank(l: {
+	relationType?: string | null;
+	roleLabel?: string | null;
+	evidenceNote?: string | null;
+}): number {
+	const rel = String(l.relationType || '');
+	const role = String(l.roleLabel || '');
+	const note = String(l.evidenceNote || '');
+	const blob = `${role}\n${note}`;
+
+	if (rel === 'mentioned_in') return 5;
+	if (rel === 'employed_by' || rel === 'owned_by' || rel === 'registered_at' || rel === 'regulator_of') return 1;
+	if (
+		rel === 'affiliated_with' &&
+		/\b(?:STATE_FILING_OFFICE|LICENSING_BODY|REGISTERED_AGENT|SECRETARY_OF_STATE|BAR_ASSOCIATION)\b/i.test(blob)
+	) {
+		return 1;
+	}
+	if (
+		/\b(?:PRESIDENT|MEMBER_PRINCIPAL|SHAREHOLDER|ATTORNEY_OF_RECORD|REGISTERED_AGENT|COUNSEL|PARTNER|MEMBER\/SHAREHOLDER)\b/i.test(
+			role,
+		)
+	) {
+		return 1;
+	}
+	if (
+		/\b(?:FDCPA_CO_DEFENDANT|RETAINED_(?:DEBT_BUYER_|COLLECTION_)?COUNSEL|CO_DEFENDANT|PLAINTIFF|DEFENDANT|GARNISH|CLIENT|AMICUS|LITIGATION|COUNTERPARTY|JUDGMENT|COLLECTION)\b/i.test(
+			blob,
+		) ||
+		/\b(?:verified|litigation|client|garnishment|debt.?buyer|co-?defendant|amicus)\b/i.test(note)
+	) {
+		return 2;
+	}
+	if (
+		rel === 'affiliated_with' &&
+		/\b(?:MEMBER_FIRM|LISTED_MEMBER_FIRM|TRADE|BAR|ASSOCIATION|NCBA|ACA|NARCA|AACA)\b/i.test(blob)
+	) {
+		return 3;
+	}
+	if (rel === 'affiliated_with') return 3;
+	if (rel === 'business_tie') return 4;
+	return 6;
+}
+
+function isMentionConnectedLink(l: { relationType?: string | null }): boolean {
+	return String(l.relationType || '') === 'mentioned_in';
+}
+
+/** Direct / governance / litigation / trade — excludes directory & blog `mentioned_in` noise. */
+function isDirectConnectedLink(l: {
+	relationType?: string | null;
+	roleLabel?: string | null;
+	evidenceNote?: string | null;
+	angle?: string | null;
+	sourceCorpus?: string | null;
+}): boolean {
+	if (isMentionConnectedLink(l)) return false;
+	if (!isStructuralConnectedLink(l)) return false;
+	return connectedLinkTierRank(l) <= 4;
+}
+
+/**
+ * County land-deed coparty edges belong on the Timeline chronological rail (and
+ * matched-profile Overview pins) — never as Connected Profiles cards.
+ */
+function isLandDeedConnectedLink(l: {
+	relationType?: string | null;
+	roleLabel?: string | null;
+	angle?: string | null;
+	sourceCorpus?: string | null;
+	evidenceNote?: string | null;
+}): boolean {
+	if (String(l.relationType || '') !== 'business_tie') return false;
+	if (/^Land deed\b/i.test(String(l.roleLabel || ''))) return true;
+	if (String(l.angle || '') === 'land_records') return true;
+	const corpus = String(l.sourceCorpus || '');
+	if (
+		corpus === 'fill-all-deed-coparty' ||
+		corpus === 'land-deed-associate' ||
+		corpus.startsWith('land-deed')
+	) {
+		return true;
+	}
+	const note = String(l.evidenceNote || '');
+	if (/Oklahoma\s+County\s*:\s*Instrument\s*[—-]/.test(note)) return true;
+	if (/OKLAHOMA\s+TAX\s+COMMISSION/i.test(note) && /MIDFIRST/i.test(note)) return true;
+	return false;
+}
+
+/** Litigation / counsel / client business_tie — keep in Connected Profiles. */
+function isLitigationOrCounselBusinessTie(l: {
+	roleLabel?: string | null;
+	evidenceNote?: string | null;
+	sourceCorpus?: string | null;
+}): boolean {
+	const blob = `${l.roleLabel || ''}\n${l.evidenceNote || ''}\n${l.sourceCorpus || ''}`;
+	return /\b(?:RETAINED_(?:DEBT_BUYER_|COLLECTION_)?COUNSEL|COLLECTION[\s_]+COUNSEL|ATTORNEY_OF_RECORD|FDCPA_CO_DEFENDANT|CO_DEFENDANT|PLAINTIFF|DEFENDANT|GARNISH|CLIENT|AMICUS|LITIGATION|USCOURTS|OSCN|DOCKET|JUDGMENT_CREDITOR|JUDGMENT_DEBTOR|COUNTERPARTY)\b/i.test(
+		blob,
+	);
+}
+
+/**
+ * Connected Profiles allowlist: ownership, employment, governance, trade/licensing,
+ * litigation/docket, verified client/counsel. Deed coparties and generic business_ties out.
+ */
+function isStructuralConnectedLink(l: {
+	relationType?: string | null;
+	roleLabel?: string | null;
+	angle?: string | null;
+	sourceCorpus?: string | null;
+	evidenceNote?: string | null;
+}): boolean {
+	if (isLandDeedConnectedLink(l)) return false;
+	const rel = String(l.relationType || '');
+	if (rel === 'mentioned_in') return true; // Mentions filter only
+	if (rel === 'owned_by' || rel === 'employed_by' || rel === 'registered_at' || rel === 'regulator_of') return true;
+	if (rel === 'family_or_associate') return false;
+	if (rel === 'affiliated_with') {
+		const blob = `${l.roleLabel || ''}\n${l.evidenceNote || ''}`;
+		if (
+			/\b(?:SERVICER|DBA_OF|FORMER_LEGAL_NAME|MEMBER_FIRM|TRADE|BAR|ASSOCIATION|LICENSING|SECRETARY_OF_STATE|STATE_FILING|REGISTERED_AGENT|NCBA|ACA|NARCA)\b/i.test(
+				blob,
+			)
+		) {
+			return true;
+		}
+		// Default affiliated_with (trade / corporate affiliate) stays visible.
+		return true;
+	}
+	if (rel === 'business_tie') return isLitigationOrCounselBusinessTie(l);
+	if (rel === 'participated_in') return true;
+	return false;
+}
 const DETAIL_PANEL_OUTLINE = 'p-detail-outline';
 const CURRENT_ACTOR_DETAIL_OUTLINE = 'p-detail-outline--current';
 const LEFT_PANEL_TOP_CONTROLS = 'p-left-controls';
@@ -1263,7 +1401,9 @@ function stateSosDisplayFromSourceId(value: string): { scheme: string; value: st
 function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; value: string; label: string } | null {
 	const v = String(value || '').trim();
 	if (!v) return null;
-	const m = v.match(/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing|occ_charter|nmls):(.+)$/i);
+	const m = v.match(
+		/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing|occ_charter|nmls|nmls-branch|us-ca-dfpi|us-nyc-dcwp|us-nc-doi|us-sc-dca):(.+)$/i,
+	);
 	if (!m) return null;
 	const kind = m[1].toLowerCase();
 	const num = String(m[2] || '').trim();
@@ -1276,6 +1416,11 @@ function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; val
 		aba_routing: { scheme: 'aba_routing', label: 'ABA' },
 		occ_charter: { scheme: 'occ_charter', label: 'OCC Charter' },
 		nmls: { scheme: 'nmls', label: 'NMLS' },
+		'nmls-branch': { scheme: 'nmls_branch', label: 'NMLS Branch' },
+		'us-ca-dfpi': { scheme: 'us_ca_dfpi', label: 'CA DFPI' },
+		'us-nyc-dcwp': { scheme: 'us_nyc_dcwp', label: 'NYC DCWP' },
+		'us-nc-doi': { scheme: 'us_nc_doi', label: 'NC DOI' },
+		'us-sc-dca': { scheme: 'us_sc_dca', label: 'SC DCA' },
 	};
 	const hit = map[kind];
 	if (!hit) return null;
@@ -6657,11 +6802,12 @@ function normalizeSummaryMarkup(text: string): string {
 
 /** Strip leftover bold markers that are not paired **phrase** wrappers. */
 function scrubTimelineEntryText(text: string): string {
-	return String(text || '')
-		.replace(/^\*\*\s*/, '')
-		.replace(/\s*\*\*$/, '')
-		.replace(/(^|[\s:])\*\*(?=\s|$)/g, '$1')
-		.trim();
+	let s = String(text || '');
+	// Drop every ** / __ so overview rail titles never show literal markers
+	// (paired **Title:** bullets and unpaired trailing ** both collapse cleanly).
+	s = s.replace(/\*\*|__/g, '');
+	s = s.replace(/(^|[\s:])\*(?=\s|$)/g, '$1');
+	return s.replace(/\s+/g, ' ').trim();
 }
 
 function splitSourceTag(text: string): { body: string; sourceTag: string | null } {
@@ -6929,8 +7075,8 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 				if (titled) {
 					const extracted = extractTrailingUrl(titled[2]);
 					bulletEntries.push({
-						title: titled[1].trim(),
-						text: extracted.body || extracted.href || '',
+						title: scrubTimelineEntryText(titled[1].trim()),
+						text: scrubTimelineEntryText(extracted.body || extracted.href || ''),
 						href: extracted.href,
 					});
 				} else {
@@ -8546,6 +8692,10 @@ export default function ProfilesClient({
 	const [empLocation, setEmpLocation] = useState('');
 	const [savingEmp, setSavingEmp] = useState(false);
 	const [connStatusFilter, setConnStatusFilter] = useState<'all' | 'current' | 'old'>('all');
+	/** Direct/litigation/governance vs directory mentions — default Direct to keep noise below the fold. */
+	const [connKindFilter, setConnKindFilter] = useState<'direct' | 'all' | 'mentions'>('direct');
+	/** Nearby list: hide already-linked peers by default so + Link stays useful. */
+	const [nearbyShowFilter, setNearbyShowFilter] = useState<'unlinked' | 'all'>('unlinked');
 	const [disabledFinraOpen, setDisabledFinraOpen] = useState(false);
 	const [hydratingDates, setHydratingDates] = useState(false);
 	const [hydratingDirectOwners, setHydratingDirectOwners] = useState(false);
@@ -9170,14 +9320,50 @@ export default function ProfilesClient({
 				const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/nearby?limit=120`, { cache: 'no-store' });
 				const data = await res.json();
 				if (!cancelled && res.ok && data?.ok) {
+					const proxTier = (p: string) =>
+						p === 'nearby_coords' || p === 'same_building' ? 0
+						: p === 'same_street' ? 1
+						: p === 'linked_nearby' ? 2
+						: p === 'same_zip' ? 3
+						: 4;
+					const closestFirst = <T extends { proximity?: string; distanceMiles?: number | null; name?: string; proximityLabel?: string }>(
+						items: T[],
+					): T[] =>
+						[...items].sort((a, b) => {
+							const da = a.distanceMiles;
+							const db = b.distanceMiles;
+							if (da != null && db != null && Math.abs(da - db) > 0.001) return da - db;
+							if (da != null && db == null) return -1;
+							if (da == null && db != null) return 1;
+							const ta = proxTier(String(a.proximity || ''));
+							const tb = proxTier(String(b.proximity || ''));
+							if (ta !== tb) return ta - tb;
+							// Prefer labels that encode block/corridor over bare ZIP when miles are absent
+							const labelScore = (lab: string) => {
+								const s = lab.toLowerCase();
+								if (s.includes('same suite') || s.includes('same building')) return 0;
+								if (s.includes('same block')) return 1;
+								if (s.includes('same corridor')) return 2;
+								if (s.includes('same street')) return 3;
+								if (s.includes(' mi away')) return 4;
+								if (s.includes('same zip')) return 5;
+								return 6;
+							};
+							const la = labelScore(String(a.proximityLabel || ''));
+							const lb = labelScore(String(b.proximityLabel || ''));
+							if (la !== lb) return la - lb;
+							return String(a.name || '').localeCompare(String(b.name || ''));
+						});
 					setNearbyData({
 						sourceLocations: Array.isArray(data.sourceLocations) ? data.sourceLocations : [],
 						counts: {
 							sameBuilding: Number(data.counts?.sameBuilding || 0),
 							nearby: Number(data.counts?.nearby || 0),
 						},
-						sameBuildingItems: Array.isArray(data.sameBuildingItems) ? data.sameBuildingItems : [],
-						nearbyItems: Array.isArray(data.nearbyItems) ? data.nearbyItems : [],
+						sameBuildingItems: closestFirst(
+							Array.isArray(data.sameBuildingItems) ? data.sameBuildingItems : [],
+						),
+						nearbyItems: closestFirst(Array.isArray(data.nearbyItems) ? data.nearbyItems : []),
 					});
 				}
 			} catch {
@@ -10254,6 +10440,8 @@ export default function ProfilesClient({
 		if (!selectedId || mainView !== 'profile') return;
 		const timer = setTimeout(() => {
 			setConnStatusFilter('all');
+			setConnKindFilter('direct');
+			setNearbyShowFilter('unlinked');
 			void loadDetail(selectedId);
 		}, 0);
 		return () => clearTimeout(timer);
@@ -16258,6 +16446,7 @@ export default function ProfilesClient({
 													const connectedLinks = nonEmpLinks
 														.filter((l) => {
 															if (l.relationType === 'family_or_associate') return false;
+															if (!isStructuralConnectedLink(l)) return false;
 															if (classifyLinkProximityCue(l) !== null) return false;
 															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
 															if (
@@ -16278,20 +16467,24 @@ export default function ProfilesClient({
 																const endedB = Boolean(b.link.endDate || b.link.peerEndDate);
 																if (endedA !== endedB) return endedA ? 1 : -1;
 															}
-															/** Most recent activity first: prefer end, else start, else peer dates. */
-															const recentKey = (l: ProfileDetail['links'][number]) => l.endDate || l.peerEndDate || l.startDate || l.peerStartDate || '';
+															const tierA = connectedLinkTierRank(a.link);
+															const tierB = connectedLinkTierRank(b.link);
+															if (tierA !== tierB) return tierA - tierB;
+															/** Within a tier: current before undated before old, then newest date. */
+															const statusRank = (s: 'current' | 'old' | null) =>
+																s === 'current' ? 0
+																: s === 'old' ? 2
+																: 1;
+															const ra = statusRank(a.connStatus);
+															const rb = statusRank(b.connStatus);
+															if (ra !== rb) return ra - rb;
+															const recentKey = (l: ProfileDetail['links'][number]) =>
+																l.endDate || l.peerEndDate || l.startDate || l.peerStartDate || '';
 															const da = recentKey(a.link);
 															const dbDate = recentKey(b.link);
 															if (da && !dbDate) return -1;
 															if (!da && dbDate) return 1;
 															if (da !== dbDate) return dbDate.localeCompare(da);
-															const rank = (s: 'current' | 'old' | null) =>
-																s === 'current' ? 0
-																: s === 'old' ? 2
-																: 1;
-															const ra = rank(a.connStatus);
-															const rb = rank(b.connStatus);
-															if (ra !== rb) return ra - rb;
 															const na = (a.link.fromProfileId === detail.profile.id ? a.link.toName : a.link.fromName) || '';
 															const nb = (b.link.fromProfileId === detail.profile.id ? b.link.toName : b.link.fromName) || '';
 															return na.localeCompare(nb);
@@ -16302,11 +16495,22 @@ export default function ProfilesClient({
 													const activeConnectedCount = connectedLinks.filter((x) => !pendingLinkDelete.has(x.link.id)).length;
 													const currentCount = connectedLinks.filter((x) => x.connStatus === 'current' && !pendingLinkDelete.has(x.link.id)).length;
 													const oldCount = connectedLinks.filter((x) => x.connStatus === 'old' && !pendingLinkDelete.has(x.link.id)).length;
+													const directCount = connectedLinks.filter(
+														(x) => isDirectConnectedLink(x.link) && !pendingLinkDelete.has(x.link.id),
+													).length;
+													const mentionsCount = connectedLinks.filter(
+														(x) => isMentionConnectedLink(x.link) && !pendingLinkDelete.has(x.link.id),
+													).length;
 													const undatedFinraCount =
 														detail.profile.profileType === 'firm' ?
 															connectedLinks.filter((x) => x.link.relationType === 'registered_at' && !x.link.startDate && !pendingLinkDelete.has(x.link.id)).length
 														:	0;
-													const filteredLinks = connStatusFilter === 'all' ? connectedLinks : connectedLinks.filter((x) => x.connStatus === connStatusFilter);
+													const kindFilteredLinks =
+														connKindFilter === 'direct' ? connectedLinks.filter((x) => isDirectConnectedLink(x.link))
+														: connKindFilter === 'mentions' ? connectedLinks.filter((x) => isMentionConnectedLink(x.link))
+														:	connectedLinks;
+													const filteredLinks =
+														connStatusFilter === 'all' ? kindFilteredLinks : kindFilteredLinks.filter((x) => x.connStatus === connStatusFilter);
 													const boardChairLinks = filteredLinks.filter(
 														(x) => !pendingLinkDelete.has(x.link.id) && isBoardChairLink(x.link),
 													);
@@ -16633,23 +16837,56 @@ export default function ProfilesClient({
 																		{profileEditing && pendingLinkDelete.size > 0 ? ` · ${pendingLinkDelete.size} pending remove` : ''})
 																	</h3>
 																	<div className='p-conn__controls'>
+																		{activeConnectedCount > 0 ?
+																			<div className='p-conn__filter-tabs' title='Relationship kind'>
+																				{(
+																					[
+																						{
+																							id: 'direct' as const,
+																							label: `Direct (${directCount.toLocaleString()})`,
+																							show: true,
+																						},
+																						{
+																							id: 'mentions' as const,
+																							label: `Mentions (${mentionsCount.toLocaleString()})`,
+																							show: mentionsCount > 0,
+																						},
+																						{
+																							id: 'all' as const,
+																							label: `All kinds (${activeConnectedCount.toLocaleString()})`,
+																							show: mentionsCount > 0 || directCount !== activeConnectedCount,
+																						},
+																					] as const
+																				)
+																					.filter((tab) => tab.show)
+																					.map((tab) => (
+																						<button
+																							key={tab.id}
+																							type='button'
+																							onClick={() => setConnKindFilter(tab.id)}
+																							className={`p-conn__filter-btn ${connKindFilter === tab.id ? 'p-conn__filter-btn--active' : ''}`.trim()}>
+																							{tab.label}
+																						</button>
+																					))}
+																			</div>
+																		:	null}
 																		{currentCount > 0 || oldCount > 0 ?
-																			<div className='p-conn__filter-tabs'>
+																			<div className='p-conn__filter-tabs' title='Dated current vs old'>
 																				{(
 																					[
 																						{
 																							id: 'all' as const,
-																							label: `All (${activeConnectedCount.toLocaleString()})`,
+																							label: `All (${kindFilteredLinks.filter((x) => !pendingLinkDelete.has(x.link.id)).length.toLocaleString()})`,
 																							show: true,
 																						},
 																						{
 																							id: 'current' as const,
-																							label: `Current (${currentCount.toLocaleString()})`,
+																							label: `Current (${kindFilteredLinks.filter((x) => x.connStatus === 'current' && !pendingLinkDelete.has(x.link.id)).length.toLocaleString()})`,
 																							show: currentCount > 0,
 																						},
 																						{
 																							id: 'old' as const,
-																							label: `Old (${oldCount.toLocaleString()})`,
+																							label: `Old (${kindFilteredLinks.filter((x) => x.connStatus === 'old' && !pendingLinkDelete.has(x.link.id)).length.toLocaleString()})`,
 																							show: oldCount > 0,
 																						},
 																					] as const
@@ -16691,13 +16928,22 @@ export default function ProfilesClient({
 																	</div>
 																</div>
 																<p className='p-conn__hint'>
-																	Family members stay under Family / Relatives above. Link people, firms, schools, and events here with a typed relationship.
+																	Structural ties only: ownership, employment, governance, trade/licensing, litigation/docket, and verified client/counsel.
+																	County land deeds and other dated public filings stay on the Timeline chronological rail as independent nodes; name matches also pin into that profile&apos;s Overview summary.
+																	Default view is Direct / Verified; open Mentions for blog and directory `mentioned_in` rows.
+																	Family stays under Family / Relatives above.
 																	{profileEditing ? ' Edit relation, role, dates, and note on each row — or Remove — then Apply.' : ''}
 																</p>
 																{filteredLinks.length === 0 ?
 																	<p className='p-muted-note'>
 																		{activeConnectedCount > 0 ?
-																			`No ${connStatusFilter} connections recorded.`
+																			connKindFilter === 'mentions' ?
+																				'No directory / mention links in this filter.'
+																			: connKindFilter === 'direct' && mentionsCount > 0 ?
+																				`No direct connections in this dated filter — try All kinds or Mentions (${mentionsCount}).`
+																			: connStatusFilter !== 'all' ?
+																				`No ${connStatusFilter} connections in this filter.`
+																			:	'No connections in this filter.'
 																		: detail.profile.profileType === 'person' && detail.employmentHistory.length > 0 ?
 																			'No extra connections yet — employment and schools are listed above. Add other links below.'
 																		:	'No connected profiles yet. Search an existing profile below to link it.'}
@@ -17088,9 +17334,16 @@ export default function ProfilesClient({
 
 																{/* Same Building Complex & Nearby sections (always expanded when non-empty; hidden when empty) */}
 																{(() => {
-																	const sameBldg = nearbyData?.sameBuildingItems || [];
-																	const nearList = nearbyData?.nearbyItems || [];
-																	if (sameBldg.length === 0 && nearList.length === 0) return null;
+																	const sameBldgAll = nearbyData?.sameBuildingItems || [];
+																	const nearListAll = nearbyData?.nearbyItems || [];
+																	if (sameBldgAll.length === 0 && nearListAll.length === 0) return null;
+																	const sameBldg =
+																		nearbyShowFilter === 'unlinked' ? sameBldgAll.filter((x) => !x.alreadyConnected) : sameBldgAll;
+																	const nearList =
+																		nearbyShowFilter === 'unlinked' ? nearListAll.filter((x) => !x.alreadyConnected) : nearListAll;
+																	const connectedNearbyCount =
+																		sameBldgAll.filter((x) => x.alreadyConnected).length +
+																		nearListAll.filter((x) => x.alreadyConnected).length;
 																	const renderProximityRow = (item: NonNullable<typeof nearbyData>['nearbyItems'][number]) => {
 																		const linkedDraft = item.linkId ? draftById.get(item.linkId) : undefined;
 																		const markedRemove = Boolean(linkedDraft?.deleted);
@@ -17157,11 +17410,42 @@ export default function ProfilesClient({
 																	};
 																	return (
 																		<div className='p-prox__wrap'>
+																			<div className='p-prox__head p-prox__head--filters'>
+																				<div className='p-conn__filter-tabs' title='Hide peers that already have a Connected Profiles edge'>
+																					<button
+																						type='button'
+																						onClick={() => setNearbyShowFilter('unlinked')}
+																						className={`p-conn__filter-btn ${nearbyShowFilter === 'unlinked' ? 'p-conn__filter-btn--active' : ''}`.trim()}>
+																						Unlinked (
+																						{(
+																							sameBldgAll.filter((x) => !x.alreadyConnected).length +
+																							nearListAll.filter((x) => !x.alreadyConnected).length
+																						).toLocaleString()}
+																						)
+																					</button>
+																					<button
+																						type='button'
+																						onClick={() => setNearbyShowFilter('all')}
+																						className={`p-conn__filter-btn ${nearbyShowFilter === 'all' ? 'p-conn__filter-btn--active' : ''}`.trim()}>
+																						All nearby ({(sameBldgAll.length + nearListAll.length).toLocaleString()}
+																						{connectedNearbyCount > 0 ? ` · ${connectedNearbyCount} connected` : ''})
+																					</button>
+																				</div>
+																				<span className='p-prox__sub'>
+																					{nearbyShowFilter === 'unlinked' ?
+																						'Default: peers without an existing edge · + Link stays useful'
+																					:	'Includes already-connected neighbors (Connected badge)'}
+																				</span>
+																			</div>
 																			{sameBldg.length > 0 ?
 																				<div>
 																					<div className='p-prox__head'>
 																						<h4 className='p-section-card__title p-section-card__title--inline'>
-																							Same Building Complex ({(nearbyData?.counts.sameBuilding ?? sameBldg.length).toLocaleString()})
+																							Same Building Complex ({sameBldg.length.toLocaleString()}
+																							{nearbyShowFilter === 'unlinked' && sameBldgAll.length !== sameBldg.length ?
+																								` of ${sameBldgAll.length.toLocaleString()}`
+																							:	''}
+																							)
 																						</h4>
 																						<span className='p-prox__sub'>Closest first</span>
 																					</div>
@@ -17170,15 +17454,26 @@ export default function ProfilesClient({
 																			:	null}
 
 																			{nearList.length > 0 ?
-																				<div className={sameBldg.length > 0 ? 'p-prox__section--bordered' : undefined}>
+																				<div className={sameBldg.length > 0 || sameBldgAll.length > 0 ? 'p-prox__section--bordered' : undefined}>
 																					<div className='p-prox__head'>
 																						<h4 className='p-section-card__title p-section-card__title--inline'>
-																							Nearby ({(nearbyData?.counts.nearby ?? nearList.length).toLocaleString()})
+																							Nearby ({nearList.length.toLocaleString()}
+																							{nearbyShowFilter === 'unlinked' && nearListAll.length !== nearList.length ?
+																								` of ${nearListAll.length.toLocaleString()}`
+																							:	''}
+																							)
 																						</h4>
 																						<span className='p-prox__sub'>Closest first · street, corridor, ZIP &amp; distance</span>
 																					</div>
 																					<div className='p-emp-group__list'>{nearList.map(renderProximityRow)}</div>
 																				</div>
+																			:	null}
+																			{sameBldg.length === 0 && nearList.length === 0 ?
+																				<p className='p-muted-note'>
+																					{nearbyShowFilter === 'unlinked' && connectedNearbyCount > 0 ?
+																						`All ${connectedNearbyCount.toLocaleString()} nearby peers are already connected — switch to All nearby to review them.`
+																					:	'No nearby profiles in this filter.'}
+																				</p>
 																			:	null}
 																		</div>
 																	);
@@ -17530,9 +17825,8 @@ export default function ProfilesClient({
 																		summary: entry.summary,
 																		sourceCorpus: entry.sourceCorpus,
 																	});
-																	const displayTitle = formatLandDeedDisplayTitle(
-																		entry,
-																		display.title || entry.title || '',
+																	const displayTitle = scrubTimelineEntryText(
+																		formatLandDeedDisplayTitle(entry, display.title || entry.title || ''),
 																	);
 																	const displaySummary = display.summary || '';
 																	const current = isCurrentArticle(displayTitle) || isCurrentArticle(entry.title || '');
@@ -17560,19 +17854,23 @@ export default function ProfilesClient({
 																			entry.entryKind === 'filing' ||
 																			entry.entryKind === 'observation' ||
 																			entry.entryKind === 'event');
-																	const isLandDeedCard = String(entry.angle || '').toLowerCase() === 'land_records';
+																																		const isLandDeedCard = String(entry.angle || '').toLowerCase() === 'land_records';
+																	const isPublicFilingCard =
+																		isLandDeedCard ||
+																		entry.entryKind === 'filing' ||
+																		isStructuredRecordText(`${displayTitle}\n${displaySummary}`);
 																	return (
 																		<div
 																			key={entry.id}
 																			data-timeline-focus={focusMatch ? '1' : undefined}
 																			className={[
 																				'p-tl-point',
-																				isLandDeedCard ? 'p-summary-tl-deed' : '',
+																				isPublicFilingCard ? 'p-summary-tl-deed' : '',
 																				focusMatch ? 'p-tl-point--focus'
 																				: current ? 'p-tl-point--current'
 																				: isEmpSpan ? 'p-tl-point--emp'
 																				: summaryPinned ? 'p-tl-point--summary-pinned'
-																				: isMatchedDeedOrFirm ? 'p-tl-point--matched'
+																				: isPublicFilingCard || isMatchedDeedOrFirm ? 'p-tl-point--matched'
 																				: '',
 																			]
 																				.filter(Boolean)
@@ -17602,10 +17900,10 @@ export default function ProfilesClient({
 																				}
 																				{entry.entryKind === 'employment' ?
 																					<span className='p-tl-point__tag p-tl-point__tag--emp'>Employment</span>
-																				: isLandDeedCard || entry.angle === 'land_records' ?
+																				: isLandDeedCard || (isPublicFilingCard && isStructuredRecordText(`${displayTitle}\n${displaySummary}`)) ?
 																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Land deed</span>
 																				: entry.entryKind === 'filing' ?
-																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Disclosure</span>
+																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Court / public filing</span>
 																				: entry.entryKind === 'milestone' ?
 																					<span className='p-tl-point__tag p-tl-point__tag--milestone'>Milestone</span>
 																				:	null}
@@ -17778,6 +18076,8 @@ export default function ProfilesClient({
 																	);
 																}
 
+																// Single master timeline: land deeds, court/public filings, and corporate
+																// milestones share one chronological year rail (BoA-style independent nodes).
 																return renderYearSections(displayEntries);
 															})()
 														}
