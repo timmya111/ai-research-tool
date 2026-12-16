@@ -33,11 +33,15 @@ import {
 import { detectFirmActiveHoldingStatus } from '@/lib/research/profiles/liveListing';
 import {
 	classifyOrgType,
+	extractParentheticalDegrees,
+	formatAcademicDegreeLabel,
+	isAcademicDegreeOnlyToken,
 	normalizeIsoDate,
 	normalizeText,
 	parseAddressParts,
 	sha256Key,
 	splitPersonNameAndTitle,
+	stripParentheticalDegrees,
 } from '@/lib/research/profiles/normalize';
 import { parseInfoboxTradedAsTickers } from '@/lib/research/profiles/tickerListing';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
@@ -786,6 +790,66 @@ function extractLocationFromInfoboxText(raw: string): string | null {
 	return clean;
 }
 
+/** Significant tokens for predecessor vs successor Wikipedia title checks (drop & Co / LLP noise). */
+function significantNameTokens(name: string): string[] {
+	const stop = new Set([
+		'and',
+		'the',
+		'of',
+		'co',
+		'company',
+		'inc',
+		'llc',
+		'llp',
+		'ltd',
+		'limited',
+		'group',
+		'partners',
+		'international',
+	]);
+	return normalizeText(name)
+		.split(/\s+/)
+		.map((t) => t.replace(/[^a-z0-9]/g, ''))
+		.filter((t) => t.length >= 3 && !stop.has(t));
+}
+
+/**
+ * Detect Wikipedia redirect / successor-article collapse: article title no longer
+ * names the historical predecessor (e.g. Ernst & Whinney → Ernst & Young / EY).
+ */
+function wikipediaTitleLikelySuccessorRedirect(profileName: string, articleTitle: string): boolean {
+	const pToks = significantNameTokens(profileName);
+	const aToks = new Set(significantNameTokens(articleTitle));
+	if (pToks.length < 1 || aToks.size < 1) return false;
+	if (normalizeText(profileName) === normalizeText(articleTitle)) return false;
+	const overlap = pToks.filter((t) => aToks.has(t)).length;
+	// Require at least half of the profile's significant tokens in the article title.
+	return overlap < Math.ceil(pToks.length / 2);
+}
+
+function extractYear4FromDate(dateStr: string | null | undefined): number | null {
+	const m = String(dateStr || '').match(/\b(1[89]\d{2}|20[0-2]\d)\b/);
+	return m ? Number(m[1]) : null;
+}
+
+/** Prefer body sentences that explicitly name the predecessor when the article is a redirect target. */
+function predecessorScopedWikiLead(profileName: string, article: ParsedWikiArticle): string {
+	const needle = normalizeText(profileName);
+	const hits: string[] = [];
+	for (const para of article.bodyText.split(/\n+/).slice(0, 40)) {
+		const sentences = para.split(/(?<=[.!?])\s+/);
+		for (const sent of sentences) {
+			if (sent.length < 40 || sent.length > 420) continue;
+			if (!normalizeText(sent).includes(needle)) continue;
+			hits.push(sent.trim());
+			if (hits.length >= 3) break;
+		}
+		if (hits.length >= 3) break;
+	}
+	if (hits.length) return hits.join(' ').slice(0, 950).trim();
+	return '';
+}
+
 function applyValidatedWikipediaEnrichment(
 	profileId: string,
 	profileType: ProfileType,
@@ -799,6 +863,11 @@ function applyValidatedWikipediaEnrichment(
 	if (!detail) return { fieldsUpdated, countsAdded: counts, locationsWithheld: false };
 
 	const existingMeta = detail.profile.metadata || {};
+	const summaryLocked =
+		existingMeta.summaryLocked === true ||
+		existingMeta.summaryLocked === 1 ||
+		existingMeta.summaryLocked === '1' ||
+		existingMeta.summaryLocked === 'true';
 	const prevCorpora = Array.isArray(existingMeta.corpora) ? existingMeta.corpora.map(String) : [];
 	const nextCorpora = prevCorpora.includes('wikipedia-local')
 		? prevCorpora
@@ -813,26 +882,44 @@ function applyValidatedWikipediaEnrichment(
 			? normalizeIsoDate(article.infobox.dissolved.text).date
 			: null;
 
+	const successorRedirect =
+		profileType !== 'person' && wikipediaTitleLikelySuccessorRedirect(profileName, article.title);
 	// birthDate/deathDate are person-schema fields; firms/gov use founded/defunct only.
+	// On predecessor→successor redirects, ignore the surviving firm's founded/defunct
+	// so "Ernst & Whinney" does not inherit EY's 1989 start as its only date.
 	const nextStartDate =
 		detail.profile.startDate ||
 		(profileType === 'person' ? article.birthDate : null) ||
-		foundedDate ||
+		(successorRedirect ? null : foundedDate) ||
 		null;
 	const nextEndDate =
 		detail.profile.endDate ||
 		(profileType === 'person' ? article.deathDate : null) ||
-		defunctDate ||
+		(successorRedirect ? null : defunctDate) ||
 		null;
+	const profileEndYear = extractYear4FromDate(detail.profile.endDate || nextEndDate);
 	const existingTrim = detail.profile.summary.trim();
 	const LEGAL_PRESERVE_RE =
 		/\b(?:law|laws|statute|statutes|treaty|treaties|compact|doctrine|ordinance|case\s+no\.|lawsuit|litigation|settlement\s+agreement)\b|\b(?:act\s+of\s+\d{4}|[A-Z][A-Za-z0-9&'’ -]{1,60}\s+Act(?:\s*\([^)]+\))?)\b|\b[A-Z][A-Za-z0-9.&'’ -]{1,60}\s+(?:v\.|vs\.?|versus)\s+[A-Z][A-Za-z0-9.&'’ -]{1,60}\b/i;
 	let nextSummary = detail.profile.summary;
-	if (article.leadSummary.length > existingTrim.length + 25) {
-		if (existingTrim && LEGAL_PRESERVE_RE.test(existingTrim) && !article.leadSummary.toLowerCase().includes(existingTrim.toLowerCase().slice(0, 48))) {
-			nextSummary = `${article.leadSummary}\n\n${existingTrim}`;
-		} else {
-			nextSummary = article.leadSummary;
+	// Curated locks and predecessor→successor Wikipedia redirects must not overwrite
+	// a historical stub with the surviving Big Four lead paragraph.
+	if (!summaryLocked) {
+		if (successorRedirect) {
+			const scoped = predecessorScopedWikiLead(profileName, article);
+			if (scoped && scoped.length > existingTrim.length + 25) {
+				nextSummary = scoped;
+			}
+		} else if (article.leadSummary.length > existingTrim.length + 25) {
+			if (
+				existingTrim &&
+				LEGAL_PRESERVE_RE.test(existingTrim) &&
+				!article.leadSummary.toLowerCase().includes(existingTrim.toLowerCase().slice(0, 48))
+			) {
+				nextSummary = `${article.leadSummary}\n\n${existingTrim}`;
+			} else {
+				nextSummary = article.leadSummary;
+			}
 		}
 	}
 
@@ -977,17 +1064,19 @@ function applyValidatedWikipediaEnrichment(
 			tx,
 		);
 
-		// Identifiers
-		addIdentifier(
-			{
-				profileId,
-				scheme: 'url',
-				value: article.canonicalUrl,
-				sourceCorpus: 'wikipedia-local',
-			},
-			tx,
-		);
-		counts.identifiers += 1;
+		// Identifiers — skip bare successor-article URL on redirect collapses
+		if (!successorRedirect) {
+			addIdentifier(
+				{
+					profileId,
+					scheme: 'url',
+					value: article.canonicalUrl,
+					sourceCorpus: 'wikipedia-local',
+				},
+				tx,
+			);
+			counts.identifiers += 1;
+		}
 
 		const tradedBox = article.infobox['traded as'];
 		const tradedRaw = [tradedBox?.text || '', tradedBox?.rawHtml || ''].join('\n');
@@ -1005,9 +1094,14 @@ function applyValidatedWikipediaEnrichment(
 			fieldsUpdated.push('ticker');
 		}
 
-		// Aliases
+		// Aliases — never attach the surviving successor's Wikipedia title onto a
+		// historical predecessor that resolved via redirect (E&W ↛ "Ernst & Young").
 		const aliasCandidates = new Set<string>();
-		if (article.title && normalizeText(article.title) !== normalizeText(profileName)) {
+		if (
+			article.title &&
+			normalizeText(article.title) !== normalizeText(profileName) &&
+			!successorRedirect
+		) {
 			aliasCandidates.add(article.title);
 		}
 		if (article.birthName && normalizeText(article.birthName) !== normalizeText(profileName)) {
@@ -1089,35 +1183,54 @@ function applyValidatedWikipediaEnrichment(
 
 		// Person-specific enrichments: Education, Employment / Title orgs, Military service
 		if (profileType === 'person') {
-			// Education / Alma mater
-			const eduNames = new Set<string>();
+			// Education / Alma mater — never mint degree-only tokens (BCom, MBA, J.D., …)
+			const eduByNorm = new Map<string, { name: string; degrees: string[] }>();
 			for (const k of ['education', 'alma mater']) {
 				const row = article.infobox[k];
 				if (!row) continue;
 				const preferred = row.links.length ? row.links : row.items;
 				for (const item of preferred.slice(0, 6)) {
-					const clean = item.replace(/\([^)]*\)/g, '').trim();
-					if (clean.length >= 4 && clean.length <= 90 && !/^(bachelor|master|doctor|juris|phd|ba|bs|jd|md|mba)/i.test(clean)) {
-						eduNames.add(clean);
+					const degrees = extractParentheticalDegrees(item);
+					const clean = stripParentheticalDegrees(item)
+						.replace(/\([^)]*\)/g, ' ')
+						.replace(/\s+/g, ' ')
+						.trim();
+					if (!clean || clean.length < 4 || clean.length > 90) continue;
+					if (isAcademicDegreeOnlyToken(clean)) continue;
+					const norm = normalizeText(clean);
+					if (!norm) continue;
+					const prev = eduByNorm.get(norm);
+					if (prev) {
+						for (const d of degrees) {
+							if (!prev.degrees.some((x) => normalizeText(x) === normalizeText(d))) {
+								prev.degrees.push(d);
+							}
+						}
+					} else {
+						eduByNorm.set(norm, { name: clean, degrees: [...degrees] });
 					}
 				}
 			}
-			for (const edu of eduNames) {
-				const eduRowText = [article.infobox.education?.text, article.infobox['alma mater']?.text]
+			for (const { name: edu, degrees } of eduByNorm.values()) {
+				const eduPropText = [article.infobox.education?.text, article.infobox['alma mater']?.text]
 					.filter(Boolean)
 					.join(' ; ');
-				const dates = extractOrgDatesFromWiki(edu, 'education', eduRowText, article.bodyText, article.leadSummary);
+				const dates = extractOrgDatesFromWiki(edu, 'education', eduPropText, article.bodyText, article.leadSummary);
+				const degreeLabels = degrees.map(formatAcademicDegreeLabel).filter(Boolean);
+				const degreeNote = degreeLabels.length ? degreeLabels.join('; ') : '';
 				addPersonEmployment(
 					{
 						personIdOrSlug: profileId,
 						orgName: edu,
 						orgCategory: 'education',
-						role: 'Alumni',
+						role: degreeNote ? `Alumni · ${degreeNote}` : 'Alumni',
 						startDate: dates.startDate,
 						endDate: dates.endDate,
 						isCurrent: dates.isCurrent,
 						sourceCorpus: 'wikipedia-local',
-						notes: `Wikipedia infobox education (${article.title})`,
+						notes: degreeNote
+							? `${degreeNote}, ${edu} (Wikipedia infobox education on ${article.title}).`
+							: `Wikipedia infobox education (${article.title})`,
 					},
 					tx,
 				);
@@ -1225,9 +1338,12 @@ function applyValidatedWikipediaEnrichment(
 				for (const pRaw of people) {
 					const { name: personName, title: personTitle } = splitPersonNameAndTitle(pRaw);
 					const clean = personName.trim();
-					// Skip title-only rows ("CEO", "Senior Vice President") — not people.
+					// Skip title-only / legal-role-only rows ("CEO", "UBO") — not people.
 					if (!clean || clean.length < 4 || clean.length > 60 || !clean.includes(' ')) continue;
-					if (/^(chairman|ceo|president|director|executive|founder)/i.test(clean)) continue;
+					if (/^(chairman|ceo|president|director|executive|founder|ubo|trustee|grantor|grantee)/i.test(clean)) continue;
+					// Never mint person stubs whose cleaned name still embeds role tokens
+					// (scraper/NER false positives like "Nikita Prudnikov UBO").
+					if (/\b(ubo|beneficial\s+owner|trustee|grantor|grantee)\b/i.test(clean)) continue;
 					const personProf = upsertProfile(
 						{
 							profileType: 'person',
@@ -1239,11 +1355,16 @@ function applyValidatedWikipediaEnrichment(
 					const roleLabel = k.startsWith('founder')
 						? 'Founder'
 						: personTitle || 'Key executive';
+					// Prefer employed_by for Key executive / UBO-style titles so Ownership stays clean.
+					const relationType =
+						/^(ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner)$/i.test(roleLabel)
+							? 'business_tie'
+							: 'affiliated_with';
 					upsertProfileLink(
 						{
 							fromProfileId: personProf.id,
 							toProfileId: profileId,
-							relationType: 'affiliated_with',
+							relationType,
 							roleLabel,
 							status: 'verified',
 							confidence: 0.9,
@@ -1372,7 +1493,7 @@ function applyValidatedWikipediaEnrichment(
 				tx,
 			);
 			counts.timelineEntries += 1;
-		} else if (foundedDate) {
+		} else if (foundedDate && !successorRedirect) {
 			upsertTimelineEntry(
 				{
 					profileId,
@@ -1388,7 +1509,7 @@ function applyValidatedWikipediaEnrichment(
 				tx,
 			);
 			counts.timelineEntries += 1;
-		} else if (profileType !== 'person' && article.birthDate) {
+		} else if (profileType !== 'person' && article.birthDate && !successorRedirect) {
 			// Mis-tagged org "birth" → founding milestone (never "Born:").
 			upsertTimelineEntry(
 				{
@@ -1423,7 +1544,7 @@ function applyValidatedWikipediaEnrichment(
 				tx,
 			);
 			counts.timelineEntries += 1;
-		} else if (profileType !== 'person' && defunctDate) {
+		} else if (profileType !== 'person' && defunctDate && !successorRedirect) {
 			upsertTimelineEntry(
 				{
 					profileId,
@@ -1444,7 +1565,21 @@ function applyValidatedWikipediaEnrichment(
 			counts.timelineEntries += 1;
 		}
 
+		// Clamp Wikipedia body milestones to the predecessor profile's end_date so
+		// redirect targets (Ernst & Whinney → Ernst & Young) cannot dump Capgemini /
+		// Wirecard / FRC-fine eras onto the historical stub.
+		const nameNeedle = normalizeText(profileName);
 		for (const ms of article.datedMilestones) {
+			const msYear = extractYear4FromDate(ms.date);
+			if (profileEndYear != null && msYear != null && msYear > profileEndYear) continue;
+			if (
+				successorRedirect &&
+				nameNeedle.length >= 6 &&
+				!normalizeText(ms.summary || '').includes(nameNeedle) &&
+				!normalizeText(ms.title || '').includes(nameNeedle)
+			) {
+				continue;
+			}
 			upsertTimelineEntry(
 				{
 					profileId,

@@ -8,6 +8,11 @@ import {
 	tickerListingKey,
 } from '@/lib/research/profiles/tickerListing';
 import {
+	encodeChineseUsccSourceId,
+	isCnUsccSourceId,
+	stripUsccPrefix,
+} from '@/lib/research/profiles/chineseUscc';
+import {
 	countryToIsoAbbrev,
 	detectProfileCountryCodes,
 	getCountryFilterHints,
@@ -60,6 +65,7 @@ import {
 	deduplicateLocations,
 	formatCompactCityStateLocation,
 	formatPersonNameFirstLast,
+	isAcademicDegreeOnlyToken,
 	isJunkLocationRaw,
 	isTooGenericLocation,
 	differsOnlyByLegalEntitySuffix,
@@ -2200,10 +2206,31 @@ export function addIdentifier(
 	}
 	const scheme = resolved.scheme;
 	const schemeLower = scheme;
+	const remappedFrom =
+		'remappedFrom' in resolved && typeof resolved.remappedFrom === 'string'
+			? resolved.remappedFrom
+			: undefined;
 	const digitSchemes = new Set(['finra_crd', 'sec_cik', 'parent_sec_cik', 'irs_ein', 'us_ssn', 'us_itin', 'npi']);
+
+	// Mainland USCC → canonical source_id `cn-uscc:{18}` with mod-31 check.
+	let cleanValue = clean;
+	const fromUsccAlias =
+		remappedFrom === 'cn_uscc' || remappedFrom === 'uscc' || remappedFrom === 'usci';
+	if (schemeLower === 'source_id' && (isCnUsccSourceId(clean) || fromUsccAlias)) {
+		const encoded = encodeChineseUsccSourceId(clean);
+		if (!encoded) {
+			return {
+				ok: false,
+				error: `Invalid Chinese USCC checksum or charset (${stripUsccPrefix(clean)})`,
+				scheme,
+			};
+		}
+		cleanValue = encoded;
+	}
+
 	const norm = digitSchemes.has(schemeLower)
-		? clean.replace(/\D/g, '') || clean.toLowerCase().replace(/\s+/g, '')
-		: clean.toLowerCase().replace(/\s+/g, '');
+		? cleanValue.replace(/\D/g, '') || cleanValue.toLowerCase().replace(/\s+/g, '')
+		: cleanValue.toLowerCase().replace(/\s+/g, '');
 
 	// Same-kind FINRA/SEC CRD already on another profile → merge content into that holder.
 	// skipDuplicateCheck + later addIdentifier was minting Pershing-style twins.
@@ -2329,7 +2356,12 @@ export function addIdentifier(
 					db.prepare(`DELETE FROM profile_identifiers WHERE id = ?`).run(existingRow.id);
 					continue;
 				}
-				// Same listing already stored in an equally qualified form.
+				// Same listing — rewrite to canonical padded form (HKEX 02008 vs 2008).
+				if (existingRow.value !== tickerValue) {
+					db.prepare(
+						`UPDATE profile_identifiers SET value = ?, normalized_value = ? WHERE id = ?`,
+					).run(tickerValue, tickerNorm, existingRow.id);
+				}
 				return { ok: true, skipped: true, scheme };
 			}
 		}
@@ -2344,7 +2376,7 @@ export function addIdentifier(
 		id,
 		input.profileId,
 		scheme,
-		schemeLower === 'ticker' ? tickerValue : clean,
+		schemeLower === 'ticker' ? tickerValue : cleanValue,
 		schemeLower === 'ticker' ? tickerNorm : norm,
 		input.sourceCorpus || null,
 	);
@@ -5223,6 +5255,10 @@ export function addPersonEmployment(input: {
 
 	const orgName = String(input.orgName || '').trim();
 	if (!orgName) throw new Error('orgName is required');
+
+	// Academic degree abbreviations (BCom, MBA, J.D., …) are not institutions.
+	// Reject before upsertProfile so Wikipedia education scrapes cannot mint education:bcom stubs.
+	if (isAcademicDegreeOnlyToken(orgName)) return null;
 
 	const allowedOrgCategories: ProfileType[] = [
 		'firm',

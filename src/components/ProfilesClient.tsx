@@ -13,7 +13,10 @@ import { applyProfileDetailFont, loadProfileDetailFontId } from '@/lib/research/
 import type { ProfileFinraDisclosures } from '@/lib/research/finraDisclosuresShared';
 import { AI_CHAT_POPUP_WIDTH, openAppPopup } from '@/lib/research/openAppPopup';
 import { TOP_CHROME_BTN, TOP_CHROME_ICON_BTN } from '@/lib/research/uiTheme';
-import { brokercheckOwnerNamesMatch } from '@/lib/research/profiles/brokercheckDirectOwnersMatch';
+import {
+	brokercheckOwnerNamesMatch,
+	looksLikeBrokercheckPersonOwnerName,
+} from '@/lib/research/profiles/brokercheckDirectOwnersMatch';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
 import {
 	detectFirmActiveFinraOrHoldingScope,
@@ -1142,7 +1145,89 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	us_rssd: 'RSSD',
 	lei: 'LEI',
 	aba_routing: 'ABA',
+	isin: 'ISIN',
+	hk_cr: 'HK CR',
+	hk_brn: 'HK BRN',
+	ky_cr: 'Cayman CR',
+	vg_bvi: 'BVI',
+	cn_uscc: 'CN USCC',
+	tw_ubn: 'TW UBN',
+	sg_acra: 'SG ACRA',
+	jp_houjin: 'JP Corp #',
+	uk_companies_house: 'UK CH',
+	ie_cro: 'IE CRO',
+	de_hrb: 'DE HRB',
+	fr_siren: 'FR SIREN',
+	fr_siret: 'FR SIRET',
+	ch_uid: 'CH UID',
+	nl_kvk: 'NL KvK',
+	dk_cvr: 'DK CVR',
+	au_acn: 'AU ACN',
+	au_abn: 'AU ABN',
+	nz_nzbn: 'NZ NZBN',
+	ca_bn: 'CA BN',
+	in_cin: 'IN CIN',
+	ny_cpa: 'NY CPA',
 };
+
+/**
+ * Promote country-specific corp / tax `source_id` prefixes into Identifiers chips
+ * (HK CR, Cayman CR, CN USCC, ISIN, …). Underlying rows stay `source_id`.
+ */
+function countryRegistryDisplayFromSourceId(
+	value: string,
+): { scheme: string; value: string; label: string } | null {
+	const v = String(value || '').trim();
+	if (!v) return null;
+	const m = v.match(
+		/^(hk-cr|hk-brn|hk-f|ky-cr|cayman|vg-bvi|cn-uscc|tw-ubn|sg-acra|jp-houjin|jp-corporate-number|uk-companies-house|uk-ch|ie-cro|de-hrb|de-hra|fr-siren|fr-siret|ch-uid|nl-kvk|dk-cvr|se-orgnr|no-orgnr|fi-ytunnus|au-acn|au-abn|nz-nzbn|ca-bn|ca-corporations|ca-corp|in-cin|in-llpin|in-pan|isin|lei|ny-cpa):(.+)$/i,
+	);
+	if (!m) return null;
+	const kind = m[1].toLowerCase();
+	const num = String(m[2] || '').trim();
+	if (!num) return null;
+	const map: Record<string, { scheme: string; label: string }> = {
+		'hk-cr': { scheme: 'hk_cr', label: 'HK CR' },
+		'hk-brn': { scheme: 'hk_brn', label: 'HK BRN' },
+		'hk-f': { scheme: 'hk_cr', label: 'HK CR' },
+		'ky-cr': { scheme: 'ky_cr', label: 'Cayman CR' },
+		cayman: { scheme: 'ky_cr', label: 'Cayman CR' },
+		'vg-bvi': { scheme: 'vg_bvi', label: 'BVI' },
+		'cn-uscc': { scheme: 'cn_uscc', label: 'CN USCC' },
+		'tw-ubn': { scheme: 'tw_ubn', label: 'TW UBN' },
+		'sg-acra': { scheme: 'sg_acra', label: 'SG ACRA' },
+		'jp-houjin': { scheme: 'jp_houjin', label: 'JP Corp #' },
+		'jp-corporate-number': { scheme: 'jp_houjin', label: 'JP Corp #' },
+		'uk-companies-house': { scheme: 'uk_companies_house', label: 'UK CH' },
+		'uk-ch': { scheme: 'uk_companies_house', label: 'UK CH' },
+		'ie-cro': { scheme: 'ie_cro', label: 'IE CRO' },
+		'de-hrb': { scheme: 'de_hrb', label: 'DE HRB' },
+		'de-hra': { scheme: 'de_hrb', label: 'DE HRA' },
+		'fr-siren': { scheme: 'fr_siren', label: 'FR SIREN' },
+		'fr-siret': { scheme: 'fr_siret', label: 'FR SIRET' },
+		'ch-uid': { scheme: 'ch_uid', label: 'CH UID' },
+		'nl-kvk': { scheme: 'nl_kvk', label: 'NL KvK' },
+		'dk-cvr': { scheme: 'dk_cvr', label: 'DK CVR' },
+		'se-orgnr': { scheme: 'se_orgnr', label: 'SE Org.nr' },
+		'no-orgnr': { scheme: 'no_orgnr', label: 'NO Org.nr' },
+		'fi-ytunnus': { scheme: 'fi_ytunnus', label: 'FI Y-tunnus' },
+		'au-acn': { scheme: 'au_acn', label: 'AU ACN' },
+		'au-abn': { scheme: 'au_abn', label: 'AU ABN' },
+		'nz-nzbn': { scheme: 'nz_nzbn', label: 'NZ NZBN' },
+		'ca-bn': { scheme: 'ca_bn', label: 'CA BN' },
+		'ca-corporations': { scheme: 'ca_corp', label: 'CA Corp' },
+		'ca-corp': { scheme: 'ca_corp', label: 'CA Corp' },
+		'in-cin': { scheme: 'in_cin', label: 'IN CIN' },
+		'in-llpin': { scheme: 'in_llpin', label: 'IN LLPIN' },
+		'in-pan': { scheme: 'in_pan', label: 'IN PAN' },
+		isin: { scheme: 'isin', label: 'ISIN' },
+		lei: { scheme: 'lei', label: 'LEI' },
+		'ny-cpa': { scheme: 'ny_cpa', label: 'NY CPA' },
+	};
+	const hit = map[kind];
+	if (!hit) return null;
+	return { scheme: hit.scheme, value: num, label: hit.label };
+}
 
 /**
  * Promote state SOS / DOS `source_id` values (e.g. de-sos:4515491, ny-dos:…) into Identifiers
@@ -2935,7 +3020,11 @@ function formatDirectOwnersCopyAscii(detail: ProfileDetail): string {
 		if (!peerItems) {
 			for (const items of byPeer.values()) {
 				const pType = peerTypeOf(items);
-				if (crd) {
+				// Person-shaped Schedule A names (with or without Individual CRD) match person peers
+				// and skip firm/structure (avoids "Judith Schultz" ⊆ trust titles). Entity owners
+				// (no CRD, corporate legal name) match firm/structure peers only.
+				const personShaped = Boolean(crd) || looksLikeBrokercheckPersonOwnerName(owner.legalName);
+				if (personShaped) {
 					if (pType === 'firm' || pType === 'structure') continue;
 				} else if (pType === 'person') {
 					continue;
@@ -3181,8 +3270,11 @@ function buildProfileDossierCopyText(
 		if (!scheme || !value) continue;
 		// Wikipedia "list of federal agencies" pages are corpus provenance, not the entity URL.
 		if (scheme.toLowerCase() === 'url' && isGenericAgencyListUrl(value)) continue;
-		// Promote bank regulatory source_id prefixes to readable ID lines.
-		const promoted = scheme.toLowerCase() === 'source_id' ? bankRegulatoryDisplayFromSourceId(value) : null;
+		// Promote bank / country registry source_id prefixes to readable ID lines.
+		const promoted =
+			scheme.toLowerCase() === 'source_id'
+				? bankRegulatoryDisplayFromSourceId(value) || countryRegistryDisplayFromSourceId(value)
+				: null;
 		const line = promoted ? `${promoted.label}: ${promoted.value}` : `${scheme}: ${value}`;
 		const key = line.toLowerCase();
 		if (seenId.has(key)) continue;
@@ -15258,6 +15350,33 @@ export default function ProfilesClient({
 																value: promoted.value,
 															});
 														}
+														// Promote HK/Cayman/CN/ISIN/… country registry source_id rows into Identifiers.
+														const seenCountryReg = new Set(
+															out
+																.filter((idItem) =>
+																	/^(hk_cr|hk_brn|ky_cr|vg_bvi|cn_uscc|tw_ubn|sg_acra|jp_houjin|uk_companies_house|ie_cro|de_hrb|fr_siren|fr_siret|ch_uid|nl_kvk|dk_cvr|au_acn|au_abn|nz_nzbn|ca_bn|ca_corp|in_cin|isin|lei|ny_cpa)$/i.test(
+																		String(idItem.scheme || ''),
+																	),
+																)
+																.map(
+																	(idItem) =>
+																		`${String(idItem.scheme).toLowerCase()}:${String(idItem.value).trim().toLowerCase()}`,
+																),
+														);
+														for (const idItem of detail.identifiers) {
+															if (String(idItem.scheme || '').toLowerCase() !== 'source_id') continue;
+															if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) continue;
+															const promoted = countryRegistryDisplayFromSourceId(idItem.value);
+															if (!promoted) continue;
+															const key = `${promoted.scheme}:${promoted.value}`.toLowerCase();
+															if (seenCountryReg.has(key) || seenBankReg.has(key)) continue;
+															seenCountryReg.add(key);
+															out.push({
+																...idItem,
+																scheme: promoted.scheme as typeof idItem.scheme,
+																value: promoted.value,
+															});
+														}
 														return out;
 													})();
 													const hasMetaOnlyCrd = Boolean(
@@ -16120,10 +16239,12 @@ export default function ProfilesClient({
 													const getConnStatus = (l: ProfileDetail['links'][number]): 'current' | 'old' | null => {
 														const role = (l.roleLabel || '').toLowerCase();
 														const note = (l.evidenceNote || '').toLowerCase();
-														if (/\bcurrent\b/.test(role) || note.includes('status=current')) return 'current';
-														if (/\b(?:previous|former|past|old)\b/.test(role) || note.includes('status=previous') || Boolean(l.endDate)) {
+														// Hard endDate wins over stale status=current tags in evidence notes
+														// (e.g. terminated FINRA firms whose Schedule A rows still say status=current).
+														if (Boolean(l.endDate) || /\b(?:previous|former|past|old)\b/.test(role) || note.includes('status=previous')) {
 															return 'old';
 														}
+														if (/\bcurrent\b/.test(role) || note.includes('status=current')) return 'current';
 														if ((l.relationType === 'employed_by' || l.relationType === 'registered_at') && l.startDate && !l.endDate) {
 															return 'current';
 														}
@@ -16277,10 +16398,12 @@ export default function ProfilesClient({
 															if (!peerItems) {
 																for (const items of byPeer.values()) {
 																	const pType = peerTypeOf(items);
-																	// Entity Schedule A rows (no Individual CRD) match firm/structure peers only.
-																	// Person CRD rows that fall through to name match skip firm trusts
-																	// (avoids "Judith Schultz" ⊆ "Article 6th Trust … Judith Schultz TTEE").
-																	if (crd) {
+																	// Person-shaped Schedule A names (with or without Individual CRD) match
+																	// person peers and skip firm/structure (avoids "Judith Schultz" ⊆ trust).
+																	// Entity owners (no CRD, corporate legal name) match firm/structure only.
+																	const personShaped =
+																		Boolean(crd) || looksLikeBrokercheckPersonOwnerName(owner.legalName);
+																	if (personShaped) {
 																		if (pType === 'firm' || pType === 'structure') continue;
 																	} else if (pType === 'person') {
 																		continue;

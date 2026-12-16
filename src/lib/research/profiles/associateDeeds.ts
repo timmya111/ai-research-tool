@@ -23,6 +23,7 @@ import {
 	MAX_DEED_COPARTY_CLIQUE,
 	collapseTruncatedDeedPartyNames,
 	extractDeedInstrumentId,
+	isOklahomaCountyMultiGrantorBoilerplate,
 	isWeakDeedDocKey,
 } from '@/lib/research/profiles/landDeedLinkGuards';
 import { buildDenseDeedSummary } from '@/lib/research/profiles/deedDenseSummary';
@@ -64,7 +65,11 @@ const DEED_GENERIC_NAME_SKIP = new Set([
 	'county',
 	'city',
 	'trust',
+	'trust co',
+	'trust company',
 	'bank',
+	'company',
+	'co',
 	'grantor',
 	'grantee',
 	'et al',
@@ -76,6 +81,21 @@ const DEED_GENERIC_NAME_SKIP = new Set([
 	'owner',
 	'estate',
 	'heirs',
+	// OKCR comma-uninverted bare banks (no city/charter) — never fuzzy-match
+	'industrial bank',
+	'commercial bank',
+	'national bank',
+	'national bank of',
+	'bank of national',
+	'federal bank',
+	'community bank',
+	'merchants bank',
+	'peoples bank',
+	'farmers bank',
+	'citizens bank',
+	'security bank',
+	'central bank',
+	'union bank',
 ]);
 
 export type AssociateDeedsOptions = {
@@ -265,6 +285,14 @@ function linkMatchedDeedParties(
 
 	let writes = 0;
 	const evidenceNote = buildDeedEvidenceNote(meta);
+	// Block Oklahoma Tax Commission / multi-grantor bulk dumps without a real instrument id
+	if (
+		isOklahomaCountyMultiGrantorBoilerplate(evidenceNote, meta.instrument || meta.county || '') ||
+		(!extractDeedInstrumentId(meta.instrument || '', evidenceNote) &&
+			isOklahomaCountyMultiGrantorBoilerplate(evidenceNote))
+	) {
+		return 0;
+	}
 	for (let i = 0; i < distinct.length; i++) {
 		for (let j = i + 1; j < distinct.length; j++) {
 			const a = distinct[i]!;
@@ -1084,9 +1112,14 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 			continue;
 		}
 		// Require a real instrument id — generic "Oklahoma County: Instrument" buckets
-		// previously pairwise-linked hundreds of unrelated co-parties onto MSPBNA.
+		// previously pairwise-linked hundreds of unrelated co-parties onto MSPBNA /
+		// UBS Bank USA / Love Beal & Nixon.
 		const instrumentId = extractDeedInstrumentId(baseTitle, r.summary);
-		if (!instrumentId || isWeakDeedDocKey(baseTitle, r.summary)) {
+		if (
+			!instrumentId ||
+			isWeakDeedDocKey(baseTitle, r.summary) ||
+			isOklahomaCountyMultiGrantorBoilerplate(r.summary, baseTitle)
+		) {
 			skippedWeakDocKeys += 1;
 			continue;
 		}
@@ -1305,6 +1338,10 @@ export function syncExistingLandDeedLinks(opts?: { dryRun?: boolean }): {
 				.filter(Boolean)
 				.join('\n\n')
 				.slice(0, 2000);
+			if (isOklahomaCountyMultiGrantorBoilerplate(evidenceNote)) {
+				skippedWeakDocKeys += 1;
+				continue;
+			}
 			const roleLabels = [...new Set(ordered.map((d) => d.roleLabel).filter(Boolean))];
 			upsertProfileLink(
 				{

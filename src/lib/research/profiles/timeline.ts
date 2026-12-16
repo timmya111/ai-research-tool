@@ -1177,7 +1177,21 @@ function loadMatchingKnowledgeDeedsForTimeline(
 		.all(profile.id) as Array<{ value: string }>;
 
 	const nameWords = normalizeText(profile.name).split(' ').filter(Boolean);
-	const phrases: Array<{ raw: string; fts: string; exactCase: boolean; re: RegExp }> = [];
+		const metaSkip = (() => {
+		try {
+			const raw = db
+				.prepare(`SELECT metadata_json FROM profiles WHERE id = ?`)
+				.get(profile.id) as { metadata_json?: string } | undefined;
+			const meta = JSON.parse(String(raw?.metadata_json || '{}')) as Record<string, unknown>;
+			if (meta.landDeedAssociateSkip || meta.okcrCountyDeedSkip || meta.deedCopartySkip) return true;
+		} catch {
+			/* ignore */
+		}
+		return false;
+	})();
+	if (metaSkip) return [];
+
+const phrases: Array<{ raw: string; fts: string; exactCase: boolean; re: RegExp }> = [];
 	const seen = new Set<string>();
 	const addPhrase = (raw: string, optsIn?: { exactCase?: boolean; requireEntitySuffix?: boolean }) => {
 		const clean = String(raw || '')
@@ -1327,6 +1341,21 @@ function loadMatchingKnowledgeDeedsForTimeline(
 			// employee FCU / credit-union parties) to the corporate card.
 			const profileIsCreditUnion = /\b(federal\s+)?credit\s+union\b|\bfcu\b/i.test(profile.name);
 			if (!profileIsCreditUnion && /\b(federal\s+)?credit\s+union\b|\bfcu\b/i.test(partyLine)) {
+				continue;
+			}
+			// Qualified "Commercial Bank of Texas…" must not absorb bare OKCR "COMMERCIAL BANK"
+			// parties (Bryan/Adair/Delaware OK, etc.). Swiss ICB is landDeedAssociateSkip.
+			if (
+				/commercial\s+bank\s+of\s+texas/i.test(profile.name) &&
+				/\bcommercial\s+bank\b/i.test(partyLine) &&
+				!/commercial\s+bank\s+of\s+texas|\bcbtx\b|nacogdoches/i.test(partyLine)
+			) {
+				continue;
+			}
+			if (
+				/commercial\s+bank\s*\(\s*oklahoma\s*\)/i.test(profile.name) &&
+				/commercial\s+bank\s+of\s+texas|\bcbtx\b|nacogdoches/i.test(partyLine)
+			) {
 				continue;
 			}
 

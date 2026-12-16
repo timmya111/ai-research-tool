@@ -934,15 +934,23 @@ export function formatPersonNameFirstLast(raw: string): string {
 }
 
 /**
- * Employment / board titles that Wikipedia "key people" and similar sources often
- * append to a person string ("David Rainbolt, chairman"). These belong on the
- * employment/affiliation edge, never in the person profile name.
+ * Employment / board / legal-role titles that Wikipedia "key people" and scrapers
+ * often append (or prepend) to a person string ("David Rainbolt, chairman";
+ * "Nikita Prudnikov, UBO"). These belong on the employment/affiliation edge,
+ * never in the person profile name or slug (never mint `person:*-ubo`).
  */
+const PERSON_LEGAL_ROLE_TOKEN_RE =
+	/^(?:ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|director|trustee|grantor|grantee)$/i;
+
+/** Leading legal-role prefix: "UBO Nikita Prudnikov" / "Beneficial Owner Jane Doe". */
+const PERSON_LEADING_ROLE_PREFIX_RE =
+	/^(?:ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)\s*[:\-–—,]?\s+/i;
+
 const PERSON_EMPLOYMENT_TITLE_RE =
-	/^(?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ceo\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|vice\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|executive\s+vice\s+president(?:,\s*[\w\-]+(?:\s+[\w\-]+){0,6})?)$/i;
+	/^(?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ceo\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|vice\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|executive\s+vice\s+president(?:,\s*[\w\-]+(?:\s+[\w\-]+){0,6})?|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)$/i;
 
 const PERSON_NAME_TITLE_SPLIT_RE =
-	/^(.+?)(?:\s*[,:]\s*|\s+[—–\-]\s+|\s+)((?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo)(?:\s+[\w\-./]+(?:\s+[\w\-./]+){0,6})?)\s*$/i;
+	/^(.+?)(?:\s*[,:]\s*|\s+[—–\-]\s+|\s+)((?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)(?:\s+[\w\-./]+(?:\s+[\w\-./]+){0,6})?)\s*$/i;
 
 function titleCaseEmploymentTitle(title: string): string {
 	const t = String(title || '').replace(/\s+/g, ' ').trim();
@@ -962,9 +970,10 @@ function titleCaseEmploymentTitle(title: string): string {
 }
 
 /**
- * Split "David Rainbolt, chairman" / "Ayman Antoun CEO" into a clean person name
- * plus an employment title for the link roleLabel. Title-only strings return
- * name="" so callers can skip creating a person stub.
+ * Split "David Rainbolt, chairman" / "Ayman Antoun CEO" / "Nikita Prudnikov, UBO"
+ * into a clean person name plus an employment/legal-role title for the link
+ * roleLabel. Title-only strings and role-token-only residue return name="" so
+ * callers can skip creating a person stub (never mint `person:*-ubo`).
  */
 export function splitPersonNameAndTitle(raw: string): { name: string; title: string | null } {
 	let cleaned = String(raw || '')
@@ -975,22 +984,34 @@ export function splitPersonNameAndTitle(raw: string): { name: string; title: str
 		.replace(/[,\s:]+$/g, '');
 	if (!cleaned) return { name: '', title: null };
 
-	if (PERSON_EMPLOYMENT_TITLE_RE.test(cleaned)) {
+	// Strip leading legal-role prefixes before other splits ("UBO Nikita Prudnikov").
+	let leadingTitle: string | null = null;
+	const lead = cleaned.match(PERSON_LEADING_ROLE_PREFIX_RE);
+	if (lead) {
+		leadingTitle = titleCaseEmploymentTitle(lead[0].replace(/[:\-–—,]+$/, '').trim());
+		cleaned = cleaned.slice(lead[0].length).replace(/^[,\s:]+/, '').trim();
+		if (!cleaned) return { name: '', title: leadingTitle };
+	}
+
+	if (PERSON_EMPLOYMENT_TITLE_RE.test(cleaned) || PERSON_LEGAL_ROLE_TOKEN_RE.test(cleaned)) {
 		return { name: '', title: titleCaseEmploymentTitle(cleaned) };
 	}
 
 	const m = cleaned.match(PERSON_NAME_TITLE_SPLIT_RE);
-	if (!m) return { name: cleaned, title: null };
+	if (!m) {
+		if (leadingTitle) return { name: cleaned, title: leadingTitle };
+		return { name: cleaned, title: null };
+	}
 
 	const name = String(m[1] || '')
 		.replace(/[,\s:]+$/g, '')
 		.trim();
 	const titleRaw = String(m[2] || '').trim();
 	if (!name || name.split(/\s+/).filter(Boolean).length < 2) {
-		return { name: cleaned, title: null };
+		return { name: cleaned, title: leadingTitle };
 	}
-	// Avoid stripping generational suffixes mistaken as titles (none in the title set today).
-	return { name, title: titleCaseEmploymentTitle(titleRaw) };
+	const trailing = titleCaseEmploymentTitle(titleRaw);
+	return { name, title: trailing || leadingTitle };
 }
 
 /** Internal route/slug strings — never show in Names / alias UI lists. */
@@ -1150,9 +1171,154 @@ export function pickBestLocation<
 }
 
 /**
- * Return true when a location string is too generic to be useful as a location row
- * (e.g. bare "USA", "United States", "U.S.", "US" with no city, county, state, or street).
+ * Academic degree abbreviations that must never mint education:/firm: stubs
+ * when scraped from Wikipedia infobox `education` / `alma mater` fields
+ * (e.g. "University of New South Wales (BCom)" wrongly spawned education:bcom).
  */
+export const DEGREE_ONLY_RE =
+	/^(B\.?A\.?S\.?|B\.?A\.?|B\.?S\.?|B\.?Sc\.?|B\.?Com\.?|B\.?B\.?A\.?|B\.?Eng\.?|LL\.?B\.?|M\.?A\.?|M\.?S\.?|M\.?Sc\.?|M\.?B\.?A\.?|M\.?Com\.?|M\.?Ed\.?|M\.?P\.?A\.?|M\.?P\.?P\.?|MPAP|LL\.?M\.?|J\.?D\.?|M\.?D\.?|Ph\.?D\.?|D\.?Phil\.?|Ed\.?D\.?|C\.?P\.?A\.?)$/i;
+
+/** Expanded / spelled-out degree phrases that are also not institutions. */
+const DEGREE_PHRASE_RE =
+	/^(bachelor(?:'s)?(?:\s+of\s+(?:arts|science|applied\s+science|commerce|business(?:\s+administration)?|engineering|laws?))?|master(?:'s)?(?:\s+of\s+(?:arts|science|commerce|business(?:\s+administration)?|education|public\s+administration|public\s+policy|public\s+affairs(?:\s+and\s+policy)?|laws?))?|doctor(?:ate)?(?:\s+of\s+(?:philosophy|medicine|laws?|education))?|juris\s+doctor|doctor\s+of\s+philosophy)$/i;
+
+const DEGREE_LABELS: Record<string, string> = {
+	ba: 'Bachelor of Arts (B.A.)',
+	'b.a': 'Bachelor of Arts (B.A.)',
+	'b.a.': 'Bachelor of Arts (B.A.)',
+	bas: 'Bachelor of Applied Science (B.A.S.)',
+	'b.a.s': 'Bachelor of Applied Science (B.A.S.)',
+	'b.a.s.': 'Bachelor of Applied Science (B.A.S.)',
+	bs: 'Bachelor of Science (B.S.)',
+	'b.s': 'Bachelor of Science (B.S.)',
+	'b.s.': 'Bachelor of Science (B.S.)',
+	bsc: 'Bachelor of Science (B.Sc.)',
+	'b.sc': 'Bachelor of Science (B.Sc.)',
+	'b.sc.': 'Bachelor of Science (B.Sc.)',
+	bcom: 'Bachelor of Commerce (BCom)',
+	'b.com': 'Bachelor of Commerce (BCom)',
+	'b.com.': 'Bachelor of Commerce (BCom)',
+	bba: 'Bachelor of Business Administration (BBA)',
+	'b.b.a': 'Bachelor of Business Administration (BBA)',
+	'b.b.a.': 'Bachelor of Business Administration (BBA)',
+	beng: 'Bachelor of Engineering (B.Eng)',
+	'b.eng': 'Bachelor of Engineering (B.Eng)',
+	'b.eng.': 'Bachelor of Engineering (B.Eng)',
+	llb: 'Bachelor of Laws (LL.B.)',
+	'll.b': 'Bachelor of Laws (LL.B.)',
+	'll.b.': 'Bachelor of Laws (LL.B.)',
+	ma: 'Master of Arts (M.A.)',
+	'm.a': 'Master of Arts (M.A.)',
+	'm.a.': 'Master of Arts (M.A.)',
+	ms: 'Master of Science (M.S.)',
+	'm.s': 'Master of Science (M.S.)',
+	'm.s.': 'Master of Science (M.S.)',
+	msc: 'Master of Science (M.Sc.)',
+	'm.sc': 'Master of Science (M.Sc.)',
+	'm.sc.': 'Master of Science (M.Sc.)',
+	mba: 'Master of Business Administration (MBA)',
+	'm.b.a': 'Master of Business Administration (MBA)',
+	'm.b.a.': 'Master of Business Administration (MBA)',
+	mcom: 'Master of Commerce (MCom)',
+	'm.com': 'Master of Commerce (MCom)',
+	'm.com.': 'Master of Commerce (MCom)',
+	med: 'Master of Education (M.Ed.)',
+	'm.ed': 'Master of Education (M.Ed.)',
+	'm.ed.': 'Master of Education (M.Ed.)',
+	mpa: 'Master of Public Administration (MPA)',
+	'm.p.a': 'Master of Public Administration (MPA)',
+	'm.p.a.': 'Master of Public Administration (MPA)',
+	mpp: 'Master of Public Policy (MPP)',
+	'm.p.p': 'Master of Public Policy (MPP)',
+	'm.p.p.': 'Master of Public Policy (MPP)',
+	mpap: 'Master of Public Administration and Policy (MPAP)',
+	llm: 'Master of Laws (LL.M.)',
+	'll.m': 'Master of Laws (LL.M.)',
+	'll.m.': 'Master of Laws (LL.M.)',
+	jd: 'Juris Doctor (J.D.)',
+	'j.d': 'Juris Doctor (J.D.)',
+	'j.d.': 'Juris Doctor (J.D.)',
+	md: 'Doctor of Medicine (M.D.)',
+	'm.d': 'Doctor of Medicine (M.D.)',
+	'm.d.': 'Doctor of Medicine (M.D.)',
+	phd: 'Doctor of Philosophy (Ph.D.)',
+	'ph.d': 'Doctor of Philosophy (Ph.D.)',
+	'ph.d.': 'Doctor of Philosophy (Ph.D.)',
+	dphil: 'Doctor of Philosophy (D.Phil.)',
+	'd.phil': 'Doctor of Philosophy (D.Phil.)',
+	'd.phil.': 'Doctor of Philosophy (D.Phil.)',
+	edd: 'Doctor of Education (Ed.D.)',
+	'ed.d': 'Doctor of Education (Ed.D.)',
+	'ed.d.': 'Doctor of Education (Ed.D.)',
+	cpa: 'Certified Public Accountant (CPA)',
+	'c.p.a': 'Certified Public Accountant (CPA)',
+	'c.p.a.': 'Certified Public Accountant (CPA)',
+};
+
+function degreeLookupKey(raw: string): string {
+	return String(raw || '')
+		.trim()
+		.toLowerCase()
+		.replace(/\s+/g, '');
+}
+
+/** True when `name` is only an academic degree token/phrase, not an institution. */
+export function isAcademicDegreeOnlyToken(name: string): boolean {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return true;
+	if (DEGREE_ONLY_RE.test(s)) return true;
+	if (DEGREE_PHRASE_RE.test(s)) return true;
+	return false;
+}
+
+/** Pretty label for a degree abbreviation, e.g. BCom → "Bachelor of Commerce (BCom)". */
+export function formatAcademicDegreeLabel(raw: string): string {
+	const s = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return '';
+	const mapped = DEGREE_LABELS[degreeLookupKey(s)];
+	if (mapped) return mapped;
+	if (DEGREE_PHRASE_RE.test(s)) {
+		return s.replace(/\b\w/g, (c) => c.toUpperCase());
+	}
+	return s;
+}
+
+/**
+ * Pull parenthetical degree tokens from an education infobox item
+ * ("University of New South Wales (BCom)" → ["BCom"]).
+ */
+export function extractParentheticalDegrees(raw: string): string[] {
+	const out: string[] = [];
+	const re = /\(([^)]+)\)/g;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(String(raw || '')))) {
+		for (const part of String(m[1] || '').split(/[,;/|]+/)) {
+			const tok = part.trim();
+			if (tok && isAcademicDegreeOnlyToken(tok)) out.push(tok);
+		}
+	}
+	return out;
+}
+
+/** Strip parenthetical degree suffixes; leave other parentheticals to the caller. */
+export function stripParentheticalDegrees(raw: string): string {
+	return String(raw || '')
+		.replace(/\(([^)]+)\)/g, (_whole, inner: string) => {
+			const parts = String(inner || '')
+				.split(/[,;/|]+/)
+				.map((p) => p.trim())
+				.filter(Boolean);
+			if (parts.length && parts.every((p) => isAcademicDegreeOnlyToken(p))) return ' ';
+			return _whole;
+		})
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
 /** Literal null/empty address artifacts (e.g. auto-profile-pipeline raw `"Null"`). */
 export function isJunkLocationRaw(raw?: string | null): boolean {
 	const t = String(raw || '')

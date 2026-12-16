@@ -1024,6 +1024,10 @@ function isStrongCorporateOwnershipRole(position: string): boolean {
 function ownedByRoleLabelFromFinraPosition(position: string): string {
 	const r = String(position || '').trim();
 	if (/\b100%\b/i.test(r) || /\bwholly\b/i.test(r) || /\bsole\b/i.test(r)) return 'Wholly owned subsidiary';
+	// Preserve distinctive Schedule A titles (e.g. HOLDING COMPANY OF MEMBERSHIP INTERESTS).
+	if (/\bholding\s+compan(?:y|ies)\s+of\s+membership\b/i.test(r)) {
+		return `Holding company of membership interests (FINRA Form BD Schedule A)`;
+	}
 	if (/\bparent\b/i.test(r) || /\bholding\b/i.test(r)) return 'Subsidiary of parent company';
 	return 'Subsidiary (ownership reported in FINRA filing)';
 }
@@ -1410,6 +1414,7 @@ export function ingestFirmDetailPayloadIntoDb(
 				}
 			}
 
+			// Form BD Schedule A/B: owner (org or person) → filing firm as business_tie / employed_by.
 			upsertProfileLink(
 				{
 					fromProfileId: ownerProfileId,
@@ -1425,7 +1430,9 @@ export function ingestFirmDetailPayloadIntoDb(
 				},
 				tx,
 			);
-			// Strong corporate owners also get owned_by (subsidiary → parent) for Ownership / Group trees.
+			// Schedule A/B organization owners: filing broker-dealer is ALWAYS the child;
+			// Schedule A/B entity is ALWAYS the parent (owned_by: subsidiary → parent).
+			// Never invert to owner → owned_by → filing firm — that puts HoldCos under the OpCo.
 			if (isCorp && isStrongCorporateOwnershipRole(position)) {
 				upsertProfileLink(
 					{
@@ -1438,7 +1445,7 @@ export function ingestFirmDetailPayloadIntoDb(
 						angle: 'corporate',
 						sourceCorpus: CORPUS,
 						sourceRecordId: srId,
-						evidenceNote: `FINRA direct owner ${position}${ownerCrd ? `; CRD# ${ownerCrd}` : ''} → owned_by parent ${rawName}`,
+						evidenceNote: `FINRA Form BD Schedule A/B direct/indirect owner ${position}${ownerCrd ? `; CRD# ${ownerCrd}` : ''} → filing firm owned_by parent ${rawName}`,
 					},
 					tx,
 				);

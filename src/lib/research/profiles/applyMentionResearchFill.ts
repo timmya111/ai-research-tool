@@ -180,11 +180,16 @@ export function looksLikeDefinitionOrCategoryPhrase(name: string): boolean {
 	return false;
 }
 
+/** Calendar date phrases must never mint firm/person stubs (e.g. "4 July 1994"). */
+const CALENDAR_DATE_NAME_RE =
+	/^(?:\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}|\d{4}([-\/]\d{2}){0,2}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4})$/i;
+
 function isValidMentionName(name: string): boolean {
 	if (!name || name.length < 3 || name.length > 90) return false;
 	if (STOP_BOLD.has(name.toLowerCase())) return false;
 	if (looksLikeDefinitionOrCategoryPhrase(name)) return false;
-	if (/^\d{4}([-\/]\d{2}){0,2}$/.test(name)) return false;
+	if (looksLikeSectionOrPlaceLabel(name)) return false;
+	if (CALENDAR_DATE_NAME_RE.test(name.trim())) return false;
 	if (/^(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/i.test(name)) {
 		return false;
 	}
@@ -212,12 +217,49 @@ function isValidMentionName(name: string): boolean {
 	return true;
 }
 
+/**
+ * Strip markdown structure that must never feed mention fan-out:
+ * headings (`#### Entity type…`) and bold lead-in labels (`**Satellite & cable channels.**`).
+ */
+export function stripMentionFanOutNoise(content: string): string {
+	return String(content || '')
+		.replace(/^#{1,6}\s+.*$/gm, ' ')
+		.replace(/^\*\*[^*]{1,120}\*\*\.?\s*$/gm, ' ')
+		.replace(/\n{3,}/g, '\n\n');
+}
+
+/** Section / taxonomy / place phrases that look like bold headings, not entities. */
+function looksLikeSectionOrPlaceLabel(name: string): boolean {
+	const n = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!n) return true;
+	// Markdown-ish taxonomy / dossier section titles
+	if (
+		/\b(?:entity type|governance|classification|core operations|overview|timeline|aliases?|identifiers?|locations?|stakeholders?|shareholders?|leadership|satellite\s*&\s*cable|cable channels|channels?)\b/i.test(
+			n,
+		) &&
+		!/\b(?:Inc\.?|LLC|Ltd\.?|Holdings|Corporation|Company|Group|Bank|Limited)\b/i.test(n)
+	) {
+		return true;
+	}
+	if (/^(?:state[- ]controlled|publicly traded|privately held|joint venture)$/i.test(n)) return true;
+	// City, Region / City, Province place labels (Tai Po, Hong Kong · Shenzhen, Guangdong)
+	if (
+		/^[A-Z][\p{L}.'\-]+(?:\s+[A-Z][\p{L}.'\-]+){0,3},\s+[A-Z][\p{L}.'\-]+(?:\s+[A-Z][\p{L}.'\-]+){0,3}$/u.test(
+			n,
+		) &&
+		!/\b(?:Inc|LLC|Ltd|Holdings|Corporation|Company|Group|Bank|Limited|PLC)\b/i.test(n)
+	) {
+		return true;
+	}
+	return false;
+}
+
 /** Extract profile-worthy names from applied summary / edit content. */
 export function extractMentionCandidatesFromContent(
 	content: string,
 	opts?: { max?: number },
 ): MentionCandidate[] {
-	const text = String(content || '');
+	const text = stripMentionFanOutNoise(content);
 	if (!text.trim()) return [];
 	const max = Math.max(1, Math.min(40, opts?.max ?? 15));
 	const out: MentionCandidate[] = [];
@@ -226,6 +268,7 @@ export function extractMentionCandidatesFromContent(
 	const push = (raw: string, source: MentionCandidate['source'], slugHint?: string | null) => {
 		const name = cleanMentionName(raw);
 		if (!isValidMentionName(name)) return;
+		if (looksLikeSectionOrPlaceLabel(name)) return;
 		const key = normalizeText(name);
 		if (!key || seen.has(key)) return;
 		seen.add(key);
@@ -247,9 +290,10 @@ export function extractMentionCandidatesFromContent(
 
 	for (const m of text.matchAll(/\*\*([^*]{2,100}?)\*\*/g)) {
 		const inner = m[1]!.trim();
-		// Skip dated bullets / label: value
+		// Skip dated bullets / label: value / section lead-ins
 		if (/^\d{4}/.test(inner)) continue;
 		if (/:\s*$/.test(inner)) continue;
+		if (/\.\s*$/.test(inner) && inner.split(/\s+/).length <= 6) continue;
 		if (/^[A-Z0-9 _\-\/]{2,40}$/.test(inner) && !/[a-z]/.test(inner) && inner.includes(' ')) {
 			// ALL CAPS multi-word might be org acronym expansion — allow if 2+ tokens
 		}

@@ -129,7 +129,8 @@ function seedThinOwnerSummary(
 	// firm card when dated_expressive upgrades keep the stub. Use affiliate prose instead.
 	let next: string;
 	if (p.profileType === 'firm') {
-		next = `${p.name} is listed on FINRA Form BD Schedule A of ${firmName} as ${pos}.`;
+		// Make equity direction explicit so auto-research does not treat the filing BD as the HoldCo's parent.
+		next = `${p.name} is a Form BD Schedule A organization owner of ${firmName} (${pos}). ${firmName} is owned by ${p.name} for Ownership / Group purposes.`;
 	} else {
 		const crdBit = ownerCrd ? `; Individual CRD# ${ownerCrd}` : '';
 		next = `${p.name} — ${pos} at ${firmName} (FINRA Direct Owner / Executive Officer${crdBit}).`;

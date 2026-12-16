@@ -16,6 +16,25 @@ function flipLastFirstCommaName(name: string): string | null {
 	return `${m[2].trim()} ${m[1].trim()}`;
 }
 
+/**
+ * True when a Form BD Schedule A `legalName` looks like a person in BrokerCheck
+ * `LAST, FIRST [MIDDLE]` order (often with no Individual CRD). Entity owners such as
+ * `FOO HOLDINGS, INC.` / trusts stay false so they still name-match firm peers only.
+ */
+export function looksLikeBrokercheckPersonOwnerName(name: string): boolean {
+	const raw = String(name || '').trim();
+	const m = raw.match(/^([^,]+),\s*(.+)$/);
+	if (!m) return false;
+	const last = m[1].trim();
+	const rest = m[2].trim();
+	if (!last || !rest) return false;
+	// Corporate comma forms: "ACME, INC." / "ACME HOLDINGS, LLC"
+	if (/^(INC|LLC|LLP|CORP|LTD|LP|PLC|CO|COMPANY)\.?$/i.test(rest)) return false;
+	if (/\b(INC|LLC|LLP|CORP|LTD|LP|PLC|TRUST|HOLDINGS|FUND|COMPANY)\b/i.test(raw)) return false;
+	// Given-name side: one to a few alphabetic tokens (FIRST [MIDDLE…])
+	return /^[A-Za-z][A-Za-z.'\-]*(?:\s+[A-Za-z][A-Za-z.'\-]*){0,4}$/.test(rest);
+}
+
 export function brokercheckOwnerNamesMatch(a: string, b: string): boolean {
 	const variants = (name: string) => {
 		const out = [name];

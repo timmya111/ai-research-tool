@@ -92,5 +92,6 @@ export function loadBrokercheckDirectOwnersForFirm(
 
 export {
 	brokercheckOwnerNamesMatch,
+	looksLikeBrokercheckPersonOwnerName,
 	normalizeBrokercheckOwnerName,
 } from '@/lib/research/profiles/brokercheckDirectOwnersMatch';

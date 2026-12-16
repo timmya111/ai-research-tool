@@ -63,6 +63,9 @@ function roleLabelForOwnedBy(role: string | null | undefined): string {
 	if (/\b100%\b/i.test(r) || /\bwholly\b/i.test(r) || /\bsole\b/i.test(r)) {
 		return 'Wholly owned subsidiary';
 	}
+	if (/\bholding\s+compan(?:y|ies)\s+of\s+membership\b/i.test(r)) {
+		return 'Holding company of membership interests (FINRA Form BD Schedule A)';
+	}
 	if (/\bparent\b/i.test(r) || /\bholding\b/i.test(r)) {
 		return 'Subsidiary of parent company';
 	}

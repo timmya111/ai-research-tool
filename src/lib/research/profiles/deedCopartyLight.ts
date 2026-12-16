@@ -38,7 +38,11 @@ const GENERIC = new Set([
 	'county',
 	'city',
 	'trust',
+	'trust co',
+	'trust company',
 	'bank',
+	'company',
+	'co',
 	'grantor',
 	'grantee',
 	'et al',
@@ -51,6 +55,97 @@ const GENERIC = new Set([
 	'estate',
 	'heirs',
 ]);
+
+/**
+ * Bare generic clerk tokens (≤2 non-suffix words) that must never fuzzy-match
+ * onto real institutions (e.g. "TRUST CO." → First United Bank and Trust Company).
+ */
+const BARE_GENERIC_PARTY_RE =
+	/^(?:trust\s+co\.?|trust\s+company|the\s+bank|a\s+bank|bank|company|co\.?|assoc\.?|association|et\s+al\.?|et\s+ux\.?|et\s+vir\.?)$/i;
+
+/** Left/right head tokens that mark an OKCR comma-inverted corporate index entry. */
+const CORP_HEAD_TOKENS = new Set([
+	'BANK',
+	'TRUST',
+	'MORTGAGE',
+	'SAVINGS',
+	'CREDIT',
+	'INSURANCE',
+	'COMPANY',
+	'CORPORATION',
+	'ASSOCIATION',
+	'NATIONAL',
+	'FEDERAL',
+	'FIRST',
+	'STATE',
+	'CITIZENS',
+	'FARMERS',
+	'AMERICAN',
+	'UNITED',
+	'CENTRAL',
+	'SECURITY',
+	'PEOPLES',
+	'INDUSTRIAL',
+	'COMMERCIAL',
+	'COMMUNITY',
+	'MERCHANTS',
+	'UNION',
+]);
+
+/**
+ * Bare adjective+BANK names lacking city/charter specificity — do not mint as global firms.
+ * Covers post-uninversion forms: "INDUSTRIAL BANK", "COMMERCIAL BANK", "BANK OF NATIONAL".
+ */
+const BARE_GENERIC_BANK_RE =
+	/^(?:INDUSTRIAL|COMMERCIAL|NATIONAL|FEDERAL|FIRST|STATE|CITIZENS|FARMERS|PEOPLES|SECURITY|CENTRAL|UNION|COMMUNITY|MERCHANTS)\s+(?:BANK|TRUST|SAVINGS|MORTGAGE|BANK OF)$/i;
+
+/**
+ * Un-inverts OKCR corporate index entries like:
+ *   "BANK, INDUSTRIAL" → "INDUSTRIAL BANK"
+ *   "COMMERCIAL, BANK" → "COMMERCIAL BANK"
+ *   "NATIONAL, BANK OF" → "BANK OF NATIONAL" (then rejected as truncated generic)
+ *   "1ST, BANK" / "TD, BANK" → "1ST BANK" / "TD BANK" (qualifier left, head right)
+ */
+export function normalizeInvertedCorporateIndex(raw: string): string {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s || !s.includes(',')) return s;
+	const m = s.match(/^([^,]+),\s*(.+)$/);
+	if (!m) return s;
+	const left = m[1]!.trim();
+	const right = m[2]!.trim();
+	const leftU = left.toUpperCase();
+	const rightU = right.toUpperCase();
+	const leftFirst = leftU.split(/\s+/)[0] || '';
+	const rightFirst = rightU.split(/\s+/)[0] || '';
+	if (!(CORP_HEAD_TOKENS.has(leftFirst) || CORP_HEAD_TOKENS.has(rightFirst))) return s;
+
+	// "QUALIFIER, BANK|TRUST|MORTGAGE|SAVINGS" → "QUALIFIER BANK" (1ST, BANK / TD, BANK / COMMERCIAL, BANK)
+	if (/^(BANK|TRUST|MORTGAGE|SAVINGS)(?:\s+OF)?$/i.test(rightU)) {
+		return `${left} ${right}`.replace(/\s+/g, ' ').trim();
+	}
+	// "BANK|NATIONAL|…, ADJECTIVE" → "ADJECTIVE BANK…" (BANK, INDUSTRIAL)
+	return `${right} ${left}`.replace(/\s+/g, ' ').trim();
+}
+
+/** True when un-inverted name is still too generic to mint/match as a firm. */
+export function isBareGenericBankName(name: string): boolean {
+	const n = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!n) return true;
+	if (BARE_GENERIC_BANK_RE.test(n)) return true;
+	if (/^BANK OF\s+\w+$/i.test(n)) return true; // BANK OF NATIONAL
+	if (/^(?:BANK|TRUST|MORTGAGE)\s+OF$/i.test(n)) return true;
+	if (/^(?:BANK|TRUST|MORTGAGE)\s+OF\s*$/i.test(n)) return true;
+	const norm = normalizeText(n);
+	if (
+		/^(industrial|commercial|national|federal|community|merchants|peoples|farmers|citizens|security|central|union)\s+bank$/.test(
+			norm,
+		)
+	) {
+		return true;
+	}
+	if (/^bank of national$/.test(norm) || /^national bank of$/.test(norm)) return true;
+	return false;
+}
 
 export type DeedCopartyLightReport = {
 	deedsScanned: number;
@@ -87,6 +182,8 @@ function isOkcrMoreTruncationParty(raw: string): boolean {
 function isSafeParty(norm: string): boolean {
 	if (!norm || norm.length < 3) return false;
 	if (GENERIC.has(norm)) return false;
+	if (BARE_GENERIC_PARTY_RE.test(norm)) return false;
+	if (isBareGenericBankName(norm)) return false;
 	if (/\b\d+\s*more\b/i.test(norm)) return false;
 	if (/^\d+$/.test(norm)) return false;
 	// Fragment tokens from bad LAST,FIRST / title splits ("of university", "ozarks the", "systems inc")
@@ -95,6 +192,8 @@ function isSafeParty(norm: string): boolean {
 	}
 	const toks = norm.split(' ').filter(Boolean);
 	if (toks.length === 1 && toks[0]!.length < 5) return false;
+	// Bare two-token generics: "trust co", "the bank", "a company"
+	if (toks.length <= 2 && BARE_GENERIC_PARTY_RE.test(toks.join(' '))) return false;
 	return true;
 }
 
@@ -102,9 +201,32 @@ function isSafeParty(norm: string): boolean {
 const FIRM_SUFFIX_RE =
 	/\b(llc|l\.l\.c\.?|inc\.?|corp\.?|corporation|company|co\.|bank|n\.?\s*a\.?|fsb|association|assn|partners|l\.?p\.?|llp|pllc|p\.?c\.?|ltd|holdings|realty|title|mortgage|servicing|credit\s+union|national\s+association|bancshares|capital|enterprises|group|properties|ventures)\b/i;
 
-/** Religious / civic / nonprofit keywords — never classify as person. */
-const NONPROFIT_ORG_RE =
-	/\b(church|baptist|methodist|catholic|lutheran|presbyterian|ministries|parish|diocese|temple|synagogue|mosque|foundation|charities|hospital|clinic|university|college|school\s+district|isd|hoa|homeowners)\b/i;
+/**
+ * Religious / school / civic / institutional keywords — never classify as person.
+ * Expanded gate ahead of First-Middle-Last person heuristic (Westside Baptist Church
+ * was previously minted as person: because it lacked LLC/Inc/Corp).
+ */
+const NON_PERSON_INSTITUTION_RE =
+	/\b(CHURCH|BAPTIST|METHODIST|UNITED\s+METHODIST|PRESBYTERIAN|LUTHERAN|EPISCOPAL|CATHOLIC|PARISH|DIOCESE|ASSEMBLY\s+OF\s+GOD|PENTECOSTAL|NAZARENE|CHURCH\s+OF\s+CHRIST|CHURCH\s+OF\s+GOD|FIRST\s+CHRISTIAN|TEMPLE|SYNAGOGUE|MOSQUE|CONGREGATION|MINISTRIES|MINISTRY|CHAPEL|TABERNACLE|FELLOWSHIP|CEMETERY|LODGE|POST\s+\d+|AMERICAN\s+LEGION|VFW|MASONIC|GRANGE|SCHOOLS?|DISTRICT|ACADEMY|COLLEGE|UNIVERSITY|HOSPITAL|CLINIC|AUTHORITY|WATER\s+DISTRICT|RURAL\s+WATER|FOUNDATION|CHARITIES|SCHOOL\s+DISTRICT|ISD|HOA|HOMEOWNERS|RHODE\s+ISLAND|HOSPITAL\s+TRUST|FLEET\s+NATIONAL|NATIONAL\s+FLEET|TRUST\s+NATIONAL\s+BANK)\b/i;
+
+/** @deprecated alias — prefer NON_PERSON_INSTITUTION_RE */
+const NONPROFIT_ORG_RE = NON_PERSON_INSTITUTION_RE;
+
+/** Anchors that confirm an institutional (not personal) use of a denomination token. */
+const INSTITUTION_ANCHOR_RE =
+	/\b(church|parish|diocese|temple|synagogue|mosque|congregation|ministries|ministry|chapel|tabernacle|fellowship|cemetery|lodge|post\s+\d+|american\s+legion|vfw|masonic|grange|schools?|school\s+district|academy|college|university|hospital|clinic|authority|water\s+district|rural\s+water|assembly\s+of\s+god|church\s+of\s+christ|church\s+of\s+god|first\s+christian|united\s+methodist|foundation|charities|hoa|homeowners|isd)\b/i;
+
+/** Denomination-only tokens that can also appear as middle names (e.g. JOHN BAPTIST SMITH). */
+const DENOMINATION_TOKEN_RE =
+	/\b(baptist|methodist|presbyterian|lutheran|episcopal|catholic|pentecostal|nazarene)\b/i;
+
+/** Civic / utility / medical tokens that stay firm: (not education:). */
+const CIVIC_FIRM_INSTITUTION_RE =
+	/\b(hospital|clinic|authority|water\s+district|rural\s+water|cemetery|lodge|post\s+\d+|american\s+legion|vfw|masonic|grange|hoa|homeowners|foundation|charities)\b/i;
+
+/** Religious / school tokens → education: stubs (taxonomy currently buckets churches here). */
+const EDUCATION_INSTITUTION_RE =
+	/\b(church|baptist|methodist|united\s+methodist|presbyterian|lutheran|episcopal|catholic|parish|diocese|assembly\s+of\s+god|pentecostal|nazarene|church\s+of\s+christ|church\s+of\s+god|first\s+christian|temple|synagogue|mosque|congregation|ministries|ministry|chapel|tabernacle|fellowship|schools?|school\s+district|academy|college|university|isd)\b/i;
 
 /** Trust / estate markers — keep as whole firm units; never cleave at TRUST. */
 const TRUST_MARK_RE =
@@ -117,25 +239,45 @@ const QUALIFIER_RE =
 /** Brand / org prefixes that are never LAST,FIRST person surnames. */
 const ORG_BRAND_PREFIX_RE = /^(?:interlinc)\b/i;
 
+/** True when a denomination hit is likely a personal middle name, not an institution. */
+function isDenominationPersonName(name: string): boolean {
+	const s = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!s || !DENOMINATION_TOKEN_RE.test(s)) return false;
+	if (INSTITUTION_ANCHOR_RE.test(s)) return false;
+	if (FIRM_SUFFIX_RE.test(s) || TRUST_MARK_RE.test(s)) return false;
+	// LAST, FIRST MIDDLE with denomination as middle — keep person.
+	if (/^[A-Za-z][A-Za-z'’.-]*,\s+[A-Za-z]/.test(s)) return true;
+	// 2–4 alphabetic tokens, optional middle initial: JOHN BAPTIST SMITH / JOHN B. METHODIST
+	const tokens = s.split(/\s+/).filter(Boolean);
+	if (tokens.length < 2 || tokens.length > 4) return false;
+	return tokens.every((t) => /^[A-Za-z][A-Za-z'’.-]*\.?$/.test(t));
+}
+
 function isFirmish(name: string): boolean {
+	if (isDenominationPersonName(name)) return false;
 	return (
 		FIRM_SUFFIX_RE.test(name) ||
-		NONPROFIT_ORG_RE.test(name) ||
+		NON_PERSON_INSTITUTION_RE.test(name) ||
 		TRUST_MARK_RE.test(name) ||
 		ORG_BRAND_PREFIX_RE.test(name)
 	);
 }
 
+export type DeedPartyStubType = 'firm' | 'person' | 'education';
+
 /** Deterministic entity type before person fallback. */
-function classifyDeedPartyType(name: string): 'firm' | 'person' {
+function classifyDeedPartyType(name: string): DeedPartyStubType {
 	const s = String(name || '').trim();
 	if (!s) return 'person';
-	if (
-		NONPROFIT_ORG_RE.test(s) ||
-		FIRM_SUFFIX_RE.test(s) ||
-		TRUST_MARK_RE.test(s) ||
-		ORG_BRAND_PREFIX_RE.test(s)
-	) {
+	if (isDenominationPersonName(s)) return 'person';
+	if (FIRM_SUFFIX_RE.test(s) || TRUST_MARK_RE.test(s) || ORG_BRAND_PREFIX_RE.test(s)) {
+		return 'firm';
+	}
+	if (NON_PERSON_INSTITUTION_RE.test(s)) {
+		// Civic/utility/medical before education so "… Rural Water District" stays firm:.
+		if (CIVIC_FIRM_INSTITUTION_RE.test(s)) return 'firm';
+		// Churches / schools → education: (taxonomy currently buckets churches here).
+		if (EDUCATION_INSTITUTION_RE.test(s)) return 'education';
 		return 'firm';
 	}
 	return 'person';
@@ -429,7 +571,7 @@ function extractProtectedFirms(raw: string): { firms: string[]; residual: string
 	return { firms, residual: residual.replace(/^[\s,;\/&]+|[\s,;\/&]+$/g, '').trim() };
 }
 
-function slugify(prefix: 'firm' | 'person', name: string): string {
+function slugify(prefix: DeedPartyStubType, name: string): string {
 	return (
 		`${prefix}:` +
 		normalizeText(name)
@@ -717,10 +859,52 @@ function splitConcatenatedFirmNames(raw: string): string[] {
 	return [s];
 }
 
+/**
+ * Split concatenated OKCR strings like:
+ *   "LUTTON, GIL M LUTTON, DEBORAH K COMMERCIAL BANK"
+ * → ["LUTTON, GIL M", "LUTTON, DEBORAH K", "COMMERCIAL BANK"]
+ *
+ * OKCR HTML tables often put multiple grantors/grantees in one <td> via <br>/<div>;
+ * .textContent joins them with a single space. Also covers already-scraped legacy rows.
+ */
+export function splitConcatenatedOkcrParties(raw: string): string[] {
+	const s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s) return [];
+	return s
+		// Break between two "LAST, FIRST [MI]" person tokens
+		.replace(/([A-Za-z]{2,},\s+[A-Za-z]+(?:\s+[A-Za-z]\.?)?)\s+(?=[A-Za-z]{2,},\s+[A-Za-z]+)/g, '$1; ')
+		// Break between a "LAST, FIRST [MI]" person token and a trailing corporate/bank name
+		.replace(
+			/([A-Za-z]{2,},\s+[A-Za-z]+(?:\s+[A-Za-z]\.?)?)\s+(?=(?:[A-Za-z0-9&'.-]+\s+){0,4}(?:BANK|TRUST|LLC|INC|CORP|COMPANY|CO\.?|ASSOC|ASSOCIATION|MORTGAGE|CREDIT\s+UNION|N\.?\s*A\.?)\b)/gi,
+			'$1; ',
+		)
+		.split(/\s*;\s*/)
+		.map((part) => part.trim())
+		.filter(Boolean);
+}
+
 /** Person-list split first, then firm-entity split on each piece. */
 function splitPartyNames(raw: string): string[] {
-	const stripped = stripDeedQualifiers(stripOkcrMoreTruncation(raw));
-	if (!stripped || isOkcrMoreTruncationParty(raw)) return [];
+	const stripped0 = stripDeedQualifiers(stripOkcrMoreTruncation(raw));
+	if (!stripped0 || isOkcrMoreTruncationParty(raw)) return [];
+	// Un-invert "BANK, INDUSTRIAL" / "COMMERCIAL, BANK" before further splits.
+	const stripped = normalizeInvertedCorporateIndex(stripped0);
+	if (isBareGenericBankName(stripped)) return [];
+	// Pre-split OKCR person+person / person+firm concatenations before protected-firm extract.
+	const preSplit = splitConcatenatedOkcrParties(stripped);
+	if (preSplit.length > 1) {
+		const out: string[] = [];
+		const seen = new Set<string>();
+		for (const chunk of preSplit) {
+			for (const name of splitPartyNames(chunk)) {
+				const key = normalizeText(name);
+				if (!key || seen.has(key)) continue;
+				seen.add(key);
+				out.push(name);
+			}
+		}
+		return out;
+	}
 	const { firms, residual } = extractProtectedFirms(stripped);
 	const out: string[] = [...firms];
 	if (!residual) return out;
@@ -773,7 +957,7 @@ function parsePartiesFromText(text: string): Array<{ role: string; name: string 
 			if (isOkcrMoreTruncationParty(chunk)) continue;
 			for (const name of splitPartyNames(chunk)) {
 				const cleaned = name.replace(/\s+/g, ' ').trim();
-				const firmish = classifyDeedPartyType(cleaned) === 'firm';
+				const firmish = classifyDeedPartyType(cleaned) !== 'person';
 				const display = firmish ? cleaned : formatPersonNameFirstLast(cleaned) || cleaned;
 				const norm = normalizeText(display);
 				if (!isSafeParty(norm)) continue;
@@ -832,16 +1016,18 @@ function ensureStub(
 	rawName: string,
 ): { id: string; slug: string; created: boolean } | null {
 	if (isOkcrMoreTruncationParty(rawName)) return null;
-	const cleanedRaw = stripOkcrMoreTruncation(rawName);
-	if (!cleanedRaw) return null;
+	const cleanedRaw0 = stripOkcrMoreTruncation(rawName);
+	if (!cleanedRaw0) return null;
+	const cleanedRaw = normalizeInvertedCorporateIndex(cleanedRaw0);
+	if (isBareGenericBankName(cleanedRaw)) return null;
 	const norm = normalizeText(cleanedRaw);
 	if (!isSafeParty(norm)) return null;
 	const existing = findByNormName(db, norm);
 	if (existing) return { id: existing.id, slug: existing.slug, created: false };
 
 	const partyType = classifyDeedPartyType(cleanedRaw);
-	const firm = partyType === 'firm';
-	const slug = slugify(firm ? 'firm' : 'person', cleanedRaw);
+	const isPerson = partyType === 'person';
+	const slug = slugify(partyType, cleanedRaw);
 	const bySlug = db.prepare(`SELECT id, slug FROM profiles WHERE slug = ?`).get(slug) as
 		| { id: string; slug: string }
 		| undefined;
@@ -849,18 +1035,21 @@ function ensureStub(
 
 	const id = crypto.randomUUID();
 	const displayRaw = cleanedRaw.replace(/\s+/g, ' ').trim();
-	const display = firm ? displayRaw : formatPersonNameFirstLast(displayRaw) || displayRaw;
-	const summary = firm
-		? `**${display}** — land-records counterparty stub (${CORPUS}).`
-		: `${display} — named party on county deed filings (${CORPUS}). Thin stub pending identity confirm.`;
+	const display = isPerson ? formatPersonNameFirstLast(displayRaw) || displayRaw : displayRaw;
+	const summary = isPerson
+		? `${display} — named party on county deed filings (${CORPUS}). Thin stub pending identity confirm.`
+		: partyType === 'education'
+			? `**${display}** — institutional land-records counterparty stub (${CORPUS}; education/religious taxonomy).`
+			: `**${display}** — land-records counterparty stub (${CORPUS}).`;
 	const now = new Date().toISOString();
+	const firmLike = partyType === 'firm';
 	db.prepare(
 		`INSERT INTO profiles (id, slug, profile_type, name, normalized_name, summary, metadata_json, status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
 	).run(
 		id,
 		slug,
-		firm ? 'firm' : 'person',
+		partyType,
 		display,
 		norm,
 		summary,
@@ -868,9 +1057,9 @@ function ensureStub(
 			sourceCorpus: CORPUS,
 			deedCopartyStub: true,
 			// Bare "[Word] Mortgage/Lending/…" without LLC/Inc/Corp collides across NMLS charters.
-			ambiguousDba: firm && /^(?:[A-Za-z][A-Za-z''.-]+)(?:\s+[A-Za-z][A-Za-z''.-]+)?\s+(?:Mortgage|Lending|Finance|Funding)$/i.test(display)
+			ambiguousDba: firmLike && /^(?:[A-Za-z][A-Za-z''.-]+)(?:\s+[A-Za-z][A-Za-z''.-]+)?\s+(?:Mortgage|Lending|Finance|Funding)$/i.test(display)
 				&& !/\b(?:llc|l\.l\.c\.|inc\.?|corp\.?|ltd\.?|n\.?\s*a\.?|limited|company|co\.|lp|llp|pllc)\b/i.test(display),
-			doNotMergeWithoutNmlsOrAddress: firm && /^(?:[A-Za-z][A-Za-z''.-]+)(?:\s+[A-Za-z][A-Za-z''.-]+)?\s+(?:Mortgage|Lending|Finance|Funding)$/i.test(display)
+			doNotMergeWithoutNmlsOrAddress: firmLike && /^(?:[A-Za-z][A-Za-z''.-]+)(?:\s+[A-Za-z][A-Za-z''.-]+)?\s+(?:Mortgage|Lending|Finance|Funding)$/i.test(display)
 				&& !/\b(?:llc|l\.l\.c\.|inc\.?|corp\.?|ltd\.?|n\.?\s*a\.?|limited|company|co\.|lp|llp|pllc)\b/i.test(display),
 			createdAt: now,
 		}),
@@ -884,12 +1073,16 @@ function ensureStub(
 export const deedCopartyParseForTest = {
 	parsePartiesFromText,
 	splitPartyNames,
+	splitConcatenatedOkcrParties,
+	normalizeInvertedCorporateIndex,
+	isBareGenericBankName,
 	expandSharedSurnameSpouses,
 	extractTrustParty,
 	peelTrustSegments,
 	classifyDeedPartyType,
 	dedupeInstrumentPersonParties,
 	isFirmish,
+	isSafeParty,
 };
 
 /**
@@ -1016,7 +1209,7 @@ export function enrichDeedCopartiesForProfile(
 		if (partyM) {
 			for (const name of splitPartyNames(partyM[1]!.trim())) {
 				const cleaned = name.replace(/\s+/g, ' ').trim();
-				const firmish = classifyDeedPartyType(cleaned) === 'firm';
+				const firmish = classifyDeedPartyType(cleaned) !== 'person';
 				const display = firmish ? cleaned : formatPersonNameFirstLast(cleaned) || cleaned;
 				deedParties.push({ role: titleRoleM?.[1] || 'Party', name: display });
 			}

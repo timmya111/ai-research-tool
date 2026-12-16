@@ -58,6 +58,33 @@ export function isWeakDeedDocKey(title: string, summary?: string | null): boolea
 }
 
 /**
+ * Oklahoma County (and similar) bulk-ingestion dumps that concatenate dozens of
+ * grantors (`Grantor: OKLAHOMA TAX COMMISSION; Grantor: MIDFIRST BANK; Grantor:
+ * BANK OF AMERICA…`) without a specific instrument id. These must never create
+ * pairwise Connected Profiles (MSPBNA / UBS Bank USA / Love Beal & Nixon fan-outs).
+ */
+export function isOklahomaCountyMultiGrantorBoilerplate(
+	evidence: string,
+	title?: string | null,
+): boolean {
+	const blob = `${String(title || '')}\n${String(evidence || '')}`;
+	if (!blob.trim()) return false;
+	const hasTaxMidfirst =
+		/OKLAHOMA\s+TAX\s+COMMISSION/i.test(blob) && /MIDFIRST/i.test(blob);
+	if (hasTaxMidfirst) return true;
+	const grantorHits = blob.match(/\bGrantor\s*:/gi);
+	if ((grantorHits?.length || 0) >= 3 && isWeakDeedDocKey(blob, blob)) return true;
+	if (
+		/Oklahoma\s+County\s*:\s*Instrument\b/i.test(blob) &&
+		isWeakDeedDocKey(blob, blob) &&
+		/MIDFIRST|BANCFIRST|BANK OF AMERICA|OKLAHOMA TAX/i.test(blob)
+	) {
+		return true;
+	}
+	return false;
+}
+
+/**
  * Evidence for a land-deed edge must name the bank/person being linked when the
  * evidence is a county instrument dump. Used to refuse Oklahoma Tax Commission–
  * style boilerplate edges that never mention the profile.
@@ -96,7 +123,7 @@ export function evidenceNamesDeedParty(
 export function collapseTruncatedDeedPartyNames<T extends { name: string }>(
 	parties: T[],
 ): T[] {
-	if (!parties.length) return parties;
+	if (parties.length < 2) return parties;
 	const norms = parties.map((p) =>
 		String(p.name || '')
 			.toUpperCase()
@@ -104,31 +131,14 @@ export function collapseTruncatedDeedPartyNames<T extends { name: string }>(
 			.replace(/\s+/g, ' ')
 			.trim(),
 	);
-	// Rewrite clerk OCR "US AG" → "UBS AG" when UBS Bank USA (or UBS AG) is on the instrument
-	const hasUbsBank = norms.some((n) => /\bUBS\s+BANK(\s+USA)?\b/.test(n) || n === 'UBS AG');
-	const next = parties.map((p, i) => {
-		const n = norms[i]!;
-		if (hasUbsBank && /^US\s+AG$/.test(n)) {
-			return { ...p, name: 'UBS AG' };
-		}
-		return p;
-	});
-	const norms2 = next.map((p) =>
-		String(p.name || '')
-			.toUpperCase()
-			.replace(/[.,]/g, ' ')
-			.replace(/\s+/g, ' ')
-			.trim(),
-	);
-	const hasFullMorganPrivate = norms2.some((n) =>
+	const hasFullMorganPrivate = norms.some((n) =>
 		/\bMORGAN\s+STANLEY\s+PRIVATE\s+BANK\b/.test(n),
 	);
-	if (!hasFullMorganPrivate) return next;
-	return next.filter((_p, i) => {
-		const n = norms2[i]!;
+	if (!hasFullMorganPrivate) return parties;
+	return parties.filter((p, i) => {
+		const n = norms[i]!;
 		// Truncation that dropped leading "MORGAN "
 		if (/^STANLEY\s+PRIVATE\s+BANK(\s+NA|\s+N\.?\s*A\.?)?$/.test(n)) return false;
 		return true;
 	});
 }
-

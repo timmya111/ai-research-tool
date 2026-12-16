@@ -526,6 +526,25 @@ async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise
 
 	const cleanName = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
 	if (cleanName.length < 3) return null;
+	// Bare 2-word generic bank names (Commercial Bank, National Bank, …) must not
+	// fuzzy-match Wikipedia/Wikidata (ICB Banking Group / Q5969372 collision).
+	{
+		const bankNorm = cleanName.replace(/[,.]/g, ' ').replace(/\s+/g, ' ').trim();
+		const bareGenericBank =
+			/^(?:the\s+)?(?:industrial|commercial|national|federal|first|state|citizens|farmers|peoples|security|central|union|community|merchants)\s+(?:bank|trust|savings)$/i.test(
+				bankNorm,
+			);
+		if (bareGenericBank && detail.profile.profileType === 'firm') {
+			const hasDisambiguator =
+				detail.identifiers.some((i) =>
+					[wikidata, finra_crd, sec_cik, source_id, ticker].includes(i.scheme),
+				) ||
+				/\b(?:texas|oklahoma|nacogdoches|muskogee|dallas|of\s+[A-Z]|n\.?\s*a\.?|national association|fdic|cert)\b/i.test(
+					cleanName + ' ' + (detail.profile.summary || '').slice(0, 400),
+				);
+			if (!hasDisambiguator) return null;
+		}
+	}
 	const search = (await fetchJsonSafe(
 		`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanName)}&srlimit=3&format=json`,
 		10_000,
@@ -2059,6 +2078,12 @@ function refineFirmOwnershipRelation(entity: DiscoveredEntity): DiscoveredEntity
 /**
  * owned_by convention: from = subsidiary / OpCo, to = parent / HoldCo.
  * Discovered peers labeled parent/owner link subject→peer; subsidiary/OpCo peers link peer→subject.
+ *
+ * Form BD Schedule A / B guard: when the subject is described as a holding company /
+ * membership-interest owner *of* the peer (or the peer is the filing broker-dealer the
+ * subject appears on as Direct/Indirect Owner), the peer is ALWAYS the child OpCo — never
+ * the parent. Prevents HoldCo stubs like "HOLDING COMPANY OF MEMBERSHIP INTERESTS at X"
+ * from emitting inverted X←owned_by←HoldCo edges during auto-research.
  */
 function discoveredEntityLinkEndpoints(
 	subjectProfileId: string,
@@ -2075,13 +2100,24 @@ function discoveredEntityLinkEndpoints(
 	const role = String(entity.role || '');
 	const mile = String(entity.milestone || '');
 	const hay = `${role} ${mile}`;
-	const peerIsParent =
-		/\b(ultimate\s+parent|parent(?:\s+compan(?:y|ies))?|holdco|holding\s+compan|owner|acquir(?:ed|er)|controlling)\b/i.test(
-			hay,
-		) || /\bowned\s+by\b/i.test(mile);
+	// Subject HoldCo / Schedule A org owner of peer OpCo/BD → peer is child.
+	const subjectIsScheduleAOwnerOfPeer =
+		/\bholding\s+compan(?:y|ies)\s+of\s+membership\b/i.test(hay) ||
+		/\bmembership\s+interests?\b/i.test(hay) ||
+		/\b(?:form\s+bd\s+)?schedule\s+[ab]\b/i.test(hay) ||
+		/\bdirect\s+owner\b/i.test(hay) ||
+		/\bindirect\s+owner\b/i.test(hay);
 	const peerIsSub =
-		/\b(subsidiar(?:y|ies)|opco|operating\s+compan|division|wholly\s+owned|affiliate\s+opco)\b/i.test(hay);
-	if (peerIsParent && !peerIsSub) {
+		/\b(subsidiar(?:y|ies)|opco|operating\s+compan|division|wholly\s+owned|affiliate\s+opco|broker[- ]?dealer|finra[- ]?registered)\b/i.test(
+			hay,
+		) || subjectIsScheduleAOwnerOfPeer;
+	const peerIsParent =
+		!peerIsSub &&
+		(/\b(ultimate\s+parent|parent(?:\s+compan(?:y|ies))?|holdco|holding\s+compan|owner|acquir(?:ed|er)|controlling)\b/i.test(
+			hay,
+		) ||
+			/\bowned\s+by\b/i.test(mile));
+	if (peerIsParent) {
 		return {
 			fromProfileId: subjectProfileId,
 			toProfileId: peerProfileId,
@@ -2294,6 +2330,7 @@ FIRM / CORPORATE STRUCTURE FORMAT (CRITICAL):
 - "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, charter conversions, IPOs, bankruptcies, major divestitures). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary".
 - "entities": ALWAYS extract the corporate tree peers named in the evidence — bank holding companies / BHCs / one-bank HoldCos, parents, subsidiaries/OpCos, acquired banks that were merged in, former charter/legal names, predecessors, and successors. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Bancshares/Bank/N.A.).
 - LIVE EQUITY ONLY → relationType **"owned_by"**: set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** / **"bank holding company"** / **"one-bank holding company"** when the peer owns or parents "${p.name}", or **"subsidiary"** / **"OpCo"** / **"division"** when "${p.name}" owns the peer. U.S. community banks almost always sit under a BHC (e.g. Vision Bancshares, Inc. → Vision Bank) — extract that HoldCo when named.
+- FINRA Form BD Schedule A/B: if "${p.name}" is listed as a Direct/Indirect Owner / HOLDING COMPANY OF MEMBERSHIP INTERESTS of a broker-dealer peer, that peer is the **subsidiary/OpCo** (role **"subsidiary"**), NEVER the parent. The Schedule A organization is the parent HoldCo.
 - MERGED PREDECESSORS (acquired banks absorbed into "${p.name}") → relationType **"business_tie"** with role **"MERGED_INTO"** (include the merger/effective date in milestone). NEVER use owned_by for a bank that was merged away — it is not a live subsidiary.
 - FORMER CHARTER / LEGAL NAMES (renames, national→state conversions, N.A. → state member) → relationType **"affiliated_with"** with role **"FORMER_LEGAL_NAME_OF"** and dated start/end in milestone. Keep the live card as the equity node; historic names are stubs, not parents.
 - Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, merger parties, or former legal names.${ambiguousLenderInstructions}`

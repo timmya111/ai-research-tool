@@ -98,6 +98,10 @@ export const IDENTIFIER_SCHEME_ALIASES: Record<string, IdentifierScheme> = {
 	crd: 'finra_crd',
 	parent_cik: 'parent_sec_cik',
 	parentcik: 'parent_sec_cik',
+	// Mainland China USCC taxonomy aliases → live source_id (value must be cn-uscc:{18})
+	cn_uscc: 'source_id',
+	uscc: 'source_id',
+	usci: 'source_id',
 	texas_sos: 'tx_sos_file',
 	texas_sos_file: 'tx_sos_file',
 	texas_taxpayer: 'tx_taxpayer',

@@ -21,6 +21,8 @@ import type { ProfileRelationType, ProfileType } from '@/lib/research/profiles/t
 export type RelationshipEdgeType =
 	| 'REPRESENTS_CREDITOR_OR_DEBT_BUYER'
 	| 'CO_DEFENDANT_IN_LITIGATION'
+	| 'PLAINTIFF_IN_LITIGATION'
+	| 'DEFENDANT_IN_LITIGATION'
 	| 'GARNISHMENT_COUNTERPARTY_EMPLOYER'
 	| 'GARNISHMENT_COUNTERPARTY_BANK'
 	| 'CO_COUNSEL_IN_LITIGATION'
@@ -500,15 +502,22 @@ export function extractEdgesFromCourtDocument(input: {
 		pushEdge(known.canonical, known.type, edgeType, detailDesc);
 	}
 
-	// 2. Also extract corporate co-party from "X v. Y" case caption when it ends with LLC/Inc/Corp/Bank/LP
+	// 2. Extract parties from "X v. Y" captions. Left of "v." is plaintiff; right is defendant.
+	// Never label the caption plaintiff as CO_DEFENDANT_IN_LITIGATION (Homestead↔Belfor false positive).
 	const captionM = cleanTitle.match(/^(.+?)\s+v\.?\s+(.+)$/i);
 	if (captionM) {
-		for (const side of [captionM[1]!, captionM[2]!]) {
-			const cleaned = side.replace(/\bet\s+al\.?$/i, '').replace(/,\s*and$/i, '').trim();
+		const sides: Array<{ raw: string; edgeType: RelationshipEdgeType }> = [
+			{ raw: captionM[1]!, edgeType: 'PLAINTIFF_IN_LITIGATION' },
+			{ raw: captionM[2]!, edgeType: 'DEFENDANT_IN_LITIGATION' },
+		];
+		for (const { raw, edgeType: captionRole } of sides) {
+			const cleaned = raw.replace(/\bet\s+al\.?$/i, '').replace(/,\s*and$/i, '').trim();
 			if (
 				cleaned.length >= 4 &&
 				cleaned.length <= 75 &&
-				/\b(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Corporation|Bank|L\.P\.|LP|Partners|Funding|Financial|Recovery|Credit|Broadcasting|Communications)\b/i.test(cleaned) &&
+				/\b(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Corporation|Bank|L\.P\.|LP|Partners|Funding|Financial|Recovery|Credit|Broadcasting|Communications|Group)\b/i.test(
+					cleaned,
+				) &&
 				!/love,?\s+beal/i.test(cleaned)
 			) {
 				const kind = classifyEntityKind(cleaned, full);
@@ -517,14 +526,20 @@ export function extractEdgesFromCourtDocument(input: {
 						? 'GARNISHMENT_COUNTERPARTY_EMPLOYER'
 						: kind === 'bank' && isGarnishmentDoc
 							? 'GARNISHMENT_COUNTERPARTY_BANK'
-							: isFdcpaCoDef
+							: isFdcpaCoDef && captionRole === 'DEFENDANT_IN_LITIGATION'
 								? 'CO_DEFENDANT_IN_LITIGATION'
-								: 'REPRESENTS_CREDITOR_OR_DEBT_BUYER';
+								: captionRole;
+				const roleWord =
+					edgeType === 'PLAINTIFF_IN_LITIGATION'
+						? 'Plaintiff'
+						: edgeType === 'DEFENDANT_IN_LITIGATION' || edgeType === 'CO_DEFENDANT_IN_LITIGATION'
+							? 'Defendant'
+							: 'Named party';
 				pushEdge(
 					cleaned,
 					kind,
 					edgeType,
-					`Named party in ${cleanTitle} (${input.caseOrRecordId}, ${input.courtOrSource}).`,
+					`${roleWord} in ${cleanTitle} (${input.caseOrRecordId}, ${input.courtOrSource}).`,
 				);
 			}
 		}
@@ -1421,6 +1436,10 @@ function edgeTypeToProfileRelation(edgeType: RelationshipEdgeType): {
 			return { relationType: 'business_tie', rolePrefix: 'Represented creditor / debt buyer' };
 		case 'CO_DEFENDANT_IN_LITIGATION':
 			return { relationType: 'business_tie', rolePrefix: 'Co-defendant in litigation' };
+		case 'PLAINTIFF_IN_LITIGATION':
+			return { relationType: 'business_tie', rolePrefix: 'Plaintiff in litigation' };
+		case 'DEFENDANT_IN_LITIGATION':
+			return { relationType: 'business_tie', rolePrefix: 'Defendant in litigation' };
 		case 'CO_COUNSEL_IN_LITIGATION':
 			return { relationType: 'business_tie', rolePrefix: 'Co-counsel in litigation' };
 		case 'AMICUS_CURIAE_IN_LITIGATION':

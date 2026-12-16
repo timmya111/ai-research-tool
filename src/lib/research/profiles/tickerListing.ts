@@ -148,11 +148,39 @@ function pickVenue(parsed: Venue | null, hint: Venue | null): Venue | null {
 }
 
 /**
+ * Venue-specific numeric padding so `HK:HKEX:2008` and `HK:HKEX:02008`
+ * collapse to one listing key (HKEX is always 5-digit zero-padded; SSE/SZSE/BSE 6).
+ */
+export function normalizeListingSymbol(market: string, symbol: string): string {
+	const m = String(market || '')
+		.trim()
+		.toUpperCase();
+	const s = String(symbol || '')
+		.trim()
+		.toUpperCase()
+		.replace(/\s+/g, '');
+	if (!s) return s;
+	if (m === 'HKEX' && /^\d{1,5}$/.test(s)) return s.padStart(5, '0');
+	// Mainland A-shares (SSE / SZSE). Indian BSE stays unpadded (different venue).
+	if ((m === 'SSE' || m === 'SZSE') && /^\d{1,6}$/.test(s)) return s.padStart(6, '0');
+	return s;
+}
+
+function listing(symbol: string, market: string, country: string): TickerListing {
+	return {
+		symbol: normalizeListingSymbol(market, symbol),
+		market,
+		country,
+	};
+}
+
+/**
  * Resolve a ticker value plus an optional exchange hint (metadata.exchange)
  * to one listing. Returns null when the country or market is missing,
  * or when the value and the hint name different venues.
  *
  * Accepts `ARE`, `NYSE:ARE`, and `US:NYSE:ARE` (country:market:symbol).
+ * HKEX numeric codes are canonicalized to 5-digit zero-padded form (`02008`).
  */
 export function resolveTickerListing(
 	symbol: string,
@@ -173,7 +201,7 @@ export function resolveTickerListing(
 				venue.country ||
 				(/^[A-Z]{2}$/.test(countryTok) ? countryTok : null);
 			if (country) {
-				return { symbol: sym, market: venue.market, country };
+				return listing(sym, venue.market, country);
 			}
 		}
 		// Fall through if the middle token is not a known market.
@@ -196,7 +224,7 @@ export function resolveTickerListing(
 	const hint = venueFromExchangeHint(exchangeHint);
 	const venue = pickVenue(parsed, hint);
 	if (!venue?.country) return null;
-	return { symbol: raw, market: venue.market, country: venue.country };
+	return listing(raw, venue.market, venue.country);
 }
 
 /** Stable identity key. Empty when the listing is not fully known. */

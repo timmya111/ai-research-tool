@@ -211,6 +211,14 @@ LIMIT 8`.trim();
 	}
 
 	// Fallback: wbsearchentities when exact label miss
+	// Never fuzzy-resolve bare 2-word generic bank names (Commercial Bank → ICB Q5969372).
+	const bareGenericBankLabel =
+		/^(?:the\s+)?(?:industrial|commercial|national|federal|first|state|citizens|farmers|peoples|security|central|union|community|merchants)\s+(?:bank|trust|savings)$/i.test(
+			String(label || '').replace(/[,.]/g, ' ').replace(/\s+/g, ' ').trim(),
+		);
+	if (!best.qid && bareGenericBankLabel) {
+		return best;
+	}
 	if (!best.qid) {
 		const searchUrl =
 			'https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=5&search=' +
