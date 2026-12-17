@@ -81,6 +81,7 @@ import {
 	inferDeedStateFromCountyInstrument,
 	isOkcrInstrumentId,
 	isTexasStyleInstrumentId,
+	landLegalMapsQueryFromParts,
 	normalizeDeedLegalDescription,
 	parseCleanDeedParties,
 } from '@/lib/research/profiles/deedPlaceInfer';
@@ -890,6 +891,19 @@ const TYPE_FILTER_STORAGE_KEY = 'profiles.typeFilter.v1';
 const HISTORY_LIMIT = 10_000;
 const TYPE_FILTER_ALLOWED = new Set<string>(['all', HISTORY_FILTER, BOOKMARKS_FILTER, 'actors', 'narratives', ...ALL_TYPES]);
 
+/** Research & Fill scope from the selected top tab (History → all). */
+function researchFillScopeFromTypeFilter(typeFilter: string): { type: string; label: string } {
+	if (typeFilter === BOOKMARKS_FILTER) return { type: 'bookmarks', label: 'Bookmarks' };
+	if (typeFilter === 'actors') return { type: 'actors', label: 'Actors' };
+	if (typeFilter === 'narratives') return { type: 'narratives', label: 'Narratives' };
+	if (typeFilter === HISTORY_FILTER || typeFilter === 'all' || !typeFilter) {
+		return { type: 'all', label: 'All Profiles' };
+	}
+	const meta = TYPE_META[typeFilter as ProfileType];
+	if (meta) return { type: typeFilter, label: meta.plural };
+	return { type: 'all', label: 'All Profiles' };
+}
+
 function readStoredTypeFilter(): string {
 	if (typeof window === 'undefined') return 'all';
 	try {
@@ -1292,6 +1306,7 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	lei: 'LEI',
 	aba_routing: 'ABA',
 	isin: 'ISIN',
+	swift: 'SWIFT',
 	hk_cr: 'HK CR',
 	hk_brn: 'HK BRN',
 	ky_cr: 'Cayman CR',
@@ -1313,6 +1328,10 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	nz_nzbn: 'NZ NZBN',
 	ca_bn: 'CA BN',
 	in_cin: 'IN CIN',
+	my_ssm: 'MY SSM',
+	my_bursa_code: 'Bursa Code',
+	id_bi: 'BI Code',
+	id_ojk: 'OJK',
 	ny_cpa: 'NY CPA',
 };
 
@@ -1326,7 +1345,7 @@ function countryRegistryDisplayFromSourceId(
 	const v = String(value || '').trim();
 	if (!v) return null;
 	const m = v.match(
-		/^(hk-cr|hk-brn|hk-f|ky-cr|cayman|vg-bvi|cn-uscc|tw-ubn|sg-acra|jp-houjin|jp-corporate-number|uk-companies-house|uk-ch|ie-cro|de-hrb|de-hra|fr-siren|fr-siret|ch-uid|nl-kvk|dk-cvr|se-orgnr|no-orgnr|fi-ytunnus|au-acn|au-abn|nz-nzbn|ca-bn|ca-corporations|ca-corp|in-cin|in-llpin|in-pan|isin|lei|ny-cpa):(.+)$/i,
+		/^(hk-cr|hk-brn|hk-f|ky-cr|cayman|vg-bvi|cn-uscc|tw-ubn|sg-acra|jp-houjin|jp-corporate-number|uk-companies-house|uk-ch|ie-cro|de-hrb|de-hra|fr-siren|fr-siret|ch-uid|nl-kvk|dk-cvr|se-orgnr|no-orgnr|fi-ytunnus|au-acn|au-abn|nz-nzbn|ca-bn|ca-corporations|ca-corp|in-cin|in-llpin|in-pan|my-ssm|my-ssm-old|my-bursa-code|id-bi|id-ojk|isin|lei|swift|bic|ny-cpa):(.+)$/i,
 	);
 	if (!m) return null;
 	const kind = m[1].toLowerCase();
@@ -1366,8 +1385,15 @@ function countryRegistryDisplayFromSourceId(
 		'in-cin': { scheme: 'in_cin', label: 'IN CIN' },
 		'in-llpin': { scheme: 'in_llpin', label: 'IN LLPIN' },
 		'in-pan': { scheme: 'in_pan', label: 'IN PAN' },
+		'my-ssm': { scheme: 'my_ssm', label: 'MY SSM' },
+		'my-ssm-old': { scheme: 'my_ssm', label: 'MY SSM (old)' },
+		'my-bursa-code': { scheme: 'my_bursa_code', label: 'Bursa Code' },
+		'id-bi': { scheme: 'id_bi', label: 'BI Code' },
+		'id-ojk': { scheme: 'id_ojk', label: 'OJK' },
 		isin: { scheme: 'isin', label: 'ISIN' },
 		lei: { scheme: 'lei', label: 'LEI' },
+		swift: { scheme: 'swift', label: 'SWIFT' },
+		bic: { scheme: 'swift', label: 'SWIFT' },
 		'ny-cpa': { scheme: 'ny_cpa', label: 'NY CPA' },
 	};
 	const hit = map[kind];
@@ -1409,7 +1435,7 @@ function stateSosDisplayFromSourceId(value: string): { scheme: string; value: st
 function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; value: string; label: string } | null {
 	const v = String(value || '').trim();
 	if (!v) return null;
-	const m = v.match(/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing|occ_charter|nmls):(.+)$/i);
+	const m = v.match(/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing|occ_charter|nmls|swift|bic):(.+)$/i);
 	if (!m) return null;
 	const kind = m[1].toLowerCase();
 	const num = String(m[2] || '').trim();
@@ -1422,6 +1448,8 @@ function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; val
 		aba_routing: { scheme: 'aba_routing', label: 'ABA' },
 		occ_charter: { scheme: 'occ_charter', label: 'OCC Charter' },
 		nmls: { scheme: 'nmls', label: 'NMLS' },
+		swift: { scheme: 'swift', label: 'SWIFT' },
+		bic: { scheme: 'swift', label: 'SWIFT' },
 	};
 	const hit = map[kind];
 	if (!hit) return null;
@@ -4574,6 +4602,11 @@ function expandUsStateNameClient(raw: string | null | undefined): string {
 	if (!s) return '';
 	const upper = s.toUpperCase();
 	if (US_STATE_ABBR_TO_NAME_CLIENT[upper]) return US_STATE_ABBR_TO_NAME_CLIENT[upper]!;
+	// Canonicalize ALL-CAPS / odd-case full names ("OKLAHOMA" → "Oklahoma") so
+	// company strings like "… OF OKLAHOMA INC" cannot leak into place prefixes.
+	for (const name of Object.values(US_STATE_ABBR_TO_NAME_CLIENT)) {
+		if (name.toUpperCase() === upper) return name;
+	}
 	if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*$/.test(s)) return s;
 	return US_STATE_ABBR_TO_NAME_CLIENT[s.replace(/\./g, '').toUpperCase()] || s;
 }
@@ -4596,7 +4629,10 @@ function deedStateFromEntry(entry: {
 		if (expanded) return expanded;
 	}
 	const blob = `${entry.title || ''}\n${entry.summary || ''}`;
-	const named = blob.match(/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\b/i)?.[1];
+	// Prefer explicit place cues; avoid matching "… OF OKLAHOMA INC" inside party names.
+	const named =
+		blob.match(/\b(?:State\s+of\s+)?(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\s*(?:·|•|,|\s+County)\b/i)?.[1] ||
+		blob.match(/(?<!\bOF\s)\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\b/i)?.[1];
 	if (named) return expandUsStateNameClient(named);
 	const corpus = String(entry.sourceCorpus || meta.sourceCorpus || '').toLowerCase();
 	if (
@@ -5868,7 +5904,7 @@ type SummaryLandDeedPresentation = {
 	mapQuery: string | null;
 };
 
-/** Expand PLSS shorthand for Maps search (mirrors deedSummaryPins.landLegalMapsQuery). */
+/** Expand PLSS shorthand for Maps search (shared canonicalize → human + IM for OK). */
 function landLegalMapsQueryClient(
 	legal: string,
 	county: string | null,
@@ -5876,17 +5912,11 @@ function landLegalMapsQueryClient(
 ): string | null {
 	const raw = normalizeDeedLegalDescription(legal);
 	if (!raw) return null;
-	const expanded = raw.replace(
-		/\bS(?:ec(?:tion)?)?\.?\s*(\d{1,2})\s+T(?:wp|ownship)?\.?\s*(\d{1,2})\s*([NnSs])\s+R(?:ange)?\.?\s*(\d{1,2})\s*([EeWw])\b/gi,
-		(_m, sec, twp, ns, rng, ew) =>
-			`Section ${sec} Township ${twp} ${/n/i.test(ns) ? 'North' : 'South'} Range ${rng} ${/e/i.test(ew) ? 'East' : 'West'}`,
-	);
 	const inferred =
 		expandUsStateNameClient(state) ||
 		inferDeedStateFromCountyInstrument({ county, blob: `${county || ''} ${raw}` }) ||
 		'';
-	const place = [expanded, county || null, inferred || null].filter(Boolean).join(', ');
-	return place.length >= 8 ? place : null;
+	return landLegalMapsQueryFromParts(raw, county, inferred || 'Oklahoma');
 }
 
 /**
@@ -6655,9 +6685,13 @@ function promoteOverviewTimeline(items: SummaryBlock[]): SummaryBlock[] {
 		break;
 	}
 
-	// Lead may include prose, grids, year cards, etc. — skip all of that so Timeline
-	// stays under the intro. Stop before any heading (Timeline itself or an earlier ##).
+	// Lead may include an opening # title, prose, grids, year cards, etc. — skip all of
+	// that so Timeline stays under the intro. An opening H1 is the document title, not a
+	// burying chapter (without this, `# Name` + lead + `## Timeline` promoted Timeline above the lead).
 	let insertAt = 0;
+	if (items[0]?.kind === 'heading' && (items[0].level ?? 2) === 1) {
+		insertAt = 1;
+	}
 	while (insertAt < start) {
 		const b = items[insertAt];
 		if (!b || b.kind === 'heading' || b.kind === 'timeline') break;
@@ -11061,11 +11095,12 @@ export default function ProfilesClient({
 		if (researchFillAllStarting || researchFillAllRunning) return;
 		setResearchFillAllStarting(true);
 		setError(null);
+		const scope = researchFillScopeFromTypeFilter(typeFilter);
 		try {
 			const res = await fetch('/api/profiles/research-fill-all', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ action: 'start' }),
+				body: JSON.stringify({ action: 'start', type: scope.type }),
 			});
 			const data = await res.json().catch(() => null);
 			if (!res.ok || !data?.ok) {
@@ -11075,8 +11110,8 @@ export default function ProfilesClient({
 			setResearchFillAllRunning(true);
 			setBanner(
 				data.alreadyRunning
-					? 'Research & Fill all details is already running (OK banks → oil → real estate → thin stubs). Stop from the Ollama strip.'
-					: 'Research & Fill all details started — OK banks (Bryan first), then oil/energy + wells/minerals, real estate, then thin stubs. Stop anytime from the Ollama strip.',
+					? `Research & Fill is already running (${data.scopeLabel || scope.label}). Stop from the Ollama strip.`
+					: `Research & Fill started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
 			);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -13162,17 +13197,17 @@ export default function ProfilesClient({
 										type='button'
 										role='menuitem'
 										disabled={researchFillAllStarting || researchFillAllRunning}
-										title='Prioritized Research & Fill: OK banks (Bryan→statewide), oil/energy (wells/minerals/geomagnetic), real estate, then thin stubs — plus deed co-party matching. Non-blocking; stop from the Ollama strip.'
+										title={`Research & Fill the current category (${researchFillScopeFromTypeFilter(typeFilter).label}) newest → oldest, staying in this tab only. Non-blocking; stop from the Ollama strip.`}
 										onClick={() => {
 											setShowChromeMenu(false);
 											void handleResearchFillAll();
 										}}
 										className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
 										{researchFillAllRunning
-											? 'Research & Fill all details (running…)'
+											? `Research & Fill ${researchFillScopeFromTypeFilter(typeFilter).label} (running…)`
 											: researchFillAllStarting
-												? 'Starting Research & Fill all…'
-												: 'Research & Fill all details'}
+												? 'Starting Research & Fill…'
+												: `Research & Fill ${researchFillScopeFromTypeFilter(typeFilter).label}`}
 									</button>
 										<div className='p-chrome-menu__font'>
 											<AppFontPicker variant='panel' scope='profile-detail' className='p-chrome-menu__font-picker' />
@@ -17825,11 +17860,22 @@ export default function ProfilesClient({
 																};
 
 																const renderPointCard = (entry: (typeof displayEntries)[number], showInlineMeta = false) => {
-																	const display = formatResearchDriveTimelineEntry({
-																		title: entry.title,
-																		summary: entry.summary,
-																		sourceCorpus: entry.sourceCorpus,
-																	});
+																	const isLandDeedEntry = String(entry.angle || '').toLowerCase() === 'land_records';
+																	// OKCR / PublicSearch land_records often use knowledge-sqlite corpus; do not
+																	// run Research Drive OCR digest formatting on them (it flattens Grantor/Legal
+																	// into one non-clickable summary line).
+																	const display =
+																		isLandDeedEntry ?
+																			{
+																				title: String(entry.title || '').trim(),
+																				summary: String(entry.summary || '').trim(),
+																				isResearchDrive: false,
+																			}
+																		:	formatResearchDriveTimelineEntry({
+																				title: entry.title,
+																				summary: entry.summary,
+																				sourceCorpus: entry.sourceCorpus,
+																			});
 																	const displayTitle = scrubTimelineEntryText(
 																		formatLandDeedDisplayTitle(entry, display.title || entry.title || ''),
 																	);
@@ -17965,13 +18011,26 @@ export default function ProfilesClient({
 																						:	null;
 																				}
 																				// Match Overview deed cards: parties summary + clickable Legal parcels.
+																				// Prefer metadata.legal when present; else parse Legal: from summary.
+																				const metaLegal = normalizeDeedLegalDescription(
+																					String((entry.metadata as { legal?: string } | null)?.legal || ''),
+																				);
 																				const legalRaw =
+																					metaLegal ||
 																					String(displaySummary || '')
 																						.match(/\bLegal:\s*(.+?)(?:\s*(?:[-–—·•]\s*)?(?:Filing fees:|Book:|Pages?:|Mortgage|Consideration|Images:)|$)/i)?.[1]
 																						?.replace(/\s+/g, ' ')
-																						.trim() || '';
+																						.trim() ||
+																					'';
 																				const extracted = extractDeedPartiesFromSummary(displaySummary || '');
-																				const partySummary = extracted.parties;
+																				// Never leave "Legal: S30…" inside the parties line — that text is
+																				// highlight-only and looks clickable but does not open Maps.
+																				const partySummary = extracted.parties
+																					? extracted.parties
+																							.replace(/\s*(?:[-–—·•]\s*)?Legal\s*:.*$/i, '')
+																							.replace(/\s*(?:[-–—·•]\s*)?(?:Filing fees|Mortgage|Consideration|Images?)\s*:.*$/i, '')
+																							.trim()
+																					: null;
 																				const parcels = legalRaw ? splitDeedLegalParcels(legalRaw) : [];
 																				const deedState =
 																					deedStateFromEntry({

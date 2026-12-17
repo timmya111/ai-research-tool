@@ -29,7 +29,7 @@ import {
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import { preferLandRecordsSummary } from '@/lib/research/profiles/deedDenseSummary';
-import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
+import { isDirectoryContactLeadLink, isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
 import {
 	collectOwnershipGroupFirmIds,
@@ -67,8 +67,10 @@ import {
 	formatPersonNameFirstLast,
 	isAcademicDegreeOnlyToken,
 	isJunkLocationRaw,
+	isSelfCanonicalAlias,
 	isTooGenericLocation,
 	differsOnlyByLegalEntitySuffix,
+	looksLikeBrandSubsidiaryAlias,
 	makeProfileSlug,
 	normalizeCorporateLegalName,
 	normalizeIsoDate,
@@ -2100,6 +2102,12 @@ export function shouldSkipFirmAliasAlignment(
 	dbOverride?: DatabaseSync,
 ): boolean {
 	if (differsOnlyByLegalEntitySuffix(leftName, rightName)) return true;
+	if (
+		looksLikeBrandSubsidiaryAlias(leftName, rightName) ||
+		looksLikeBrandSubsidiaryAlias(rightName, leftName)
+	) {
+		return true;
+	}
 	return firmsLinkedByOwnership(leftProfileId, rightProfileId, dbOverride);
 }
 
@@ -2129,8 +2137,17 @@ export function addAlias(
 	const norm = normalizeText(clean);
 	if (!clean || norm.length < 2) return false;
 
-	// Case / punctuation duplicate of the canonical profile name — never store as alias.
-	if (kind !== 'slug' && kind !== 'crd' && kind !== 'ticker' && row?.normalized_name && norm === row.normalized_name) {
+	// Case / punctuation / whitespace duplicate of the canonical profile name —
+	// never store as alias (legacy rows still filtered in getProfileDetail).
+	if (
+		isSelfCanonicalAlias({
+			alias: clean,
+			normalizedAlias: norm,
+			aliasKind: kind,
+			canonicalName: row?.name,
+			normalizedCanonicalName: row?.normalized_name,
+		})
+	) {
 		return false;
 	}
 
@@ -2144,6 +2161,31 @@ export function addAlias(
 		shouldRejectLegalSuffixTwinAlias(input.profileId, row.name, clean, norm, db)
 	) {
 		return false;
+	}
+
+	// Brand + Finance/Indonesia/Securities… is a distinct OpCo, not a parent alias
+	// (classic collapse: "Maybank Finance" onto "Maybank" / Malayan Banking Berhad).
+	if (
+		row?.profile_type === 'firm' &&
+		row.name &&
+		kind !== 'slug' &&
+		kind !== 'crd' &&
+		kind !== 'ticker' &&
+		kind !== 'dba'
+	) {
+		const brandBases = new Set<string>([row.name]);
+		const trading = db
+			.prepare(
+				`SELECT alias FROM profile_aliases
+         WHERE profile_id = ? AND alias_kind IN ('name', 'other_name', 'former_name', 'dba', 'acronym')`,
+			)
+			.all(input.profileId) as Array<{ alias?: string }>;
+		for (const t of trading) {
+			if (t.alias) brandBases.add(t.alias);
+		}
+		for (const base of brandBases) {
+			if (looksLikeBrandSubsidiaryAlias(base, clean)) return false;
+		}
 	}
 
 	const id = crypto.randomUUID();
@@ -2474,6 +2516,20 @@ export function updateAlias(
 	const nextNorm = normalizeText(nextAlias);
 	if (!nextAlias || nextNorm.length < 2) return false;
 	const nextKind = (input.aliasKind || String(existing.alias_kind || 'name')) as AliasKind;
+	const profileRow = db
+		.prepare(`SELECT name, normalized_name FROM profiles WHERE id = ?`)
+		.get(profileId) as { name?: string; normalized_name?: string } | undefined;
+	if (
+		isSelfCanonicalAlias({
+			alias: nextAlias,
+			normalizedAlias: nextNorm,
+			aliasKind: nextKind,
+			canonicalName: profileRow?.name,
+			normalizedCanonicalName: profileRow?.normalized_name,
+		})
+	) {
+		return false;
+	}
 
 	try {
 		db.prepare(
@@ -3952,15 +4008,26 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 	const aliasRows = db
 		.prepare('SELECT * FROM profile_aliases WHERE profile_id = ? ORDER BY confidence DESC, alias ASC')
 		.all(profile.id) as Array<Record<string, unknown>>;
-	const aliases: ProfileAlias[] = aliasRows.map((r) => ({
-		id: String(r.id),
-		profileId: String(r.profile_id),
-		alias: String(r.alias),
-		normalizedAlias: String(r.normalized_alias),
-		aliasKind: String(r.alias_kind || 'name') as AliasKind,
-		confidence: Number(r.confidence ?? 1),
-		sourceCorpus: r.source_corpus != null ? String(r.source_corpus) : null,
-	}));
+	const aliases: ProfileAlias[] = aliasRows
+		.filter(
+			(r) =>
+				!isSelfCanonicalAlias({
+					alias: String(r.alias || ''),
+					normalizedAlias: String(r.normalized_alias || ''),
+					aliasKind: String(r.alias_kind || 'name'),
+					canonicalName: profile.name,
+					normalizedCanonicalName: profile.normalizedName,
+				}),
+		)
+		.map((r) => ({
+			id: String(r.id),
+			profileId: String(r.profile_id),
+			alias: String(r.alias),
+			normalizedAlias: String(r.normalized_alias),
+			aliasKind: String(r.alias_kind || 'name') as AliasKind,
+			confidence: Number(r.confidence ?? 1),
+			sourceCorpus: r.source_corpus != null ? String(r.source_corpus) : null,
+		}));
 
 	const identRows = db
 		.prepare('SELECT * FROM profile_identifiers WHERE profile_id = ? ORDER BY scheme ASC, value ASC')
@@ -4265,6 +4332,17 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 					roleLabel: l.roleLabel,
 					sourceCorpus: l.sourceCorpus,
 					angle: l.angle,
+				})
+			) {
+				continue;
+			}
+			// Directory contact leads (county clerk VFD/civic listings) are not employment.
+			if (
+				isDirectoryContactLeadLink({
+					relationType: l.relationType,
+					roleLabel: l.roleLabel,
+					evidenceNote: l.evidenceNote,
+					status: (l as { status?: string | null }).status,
 				})
 			) {
 				continue;

@@ -6,7 +6,13 @@ import { getOllamaBaseUrl } from '@/lib/research/ollama';
 import { getOcrModelCandidates } from '@/lib/research/ollamaVision';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { resolveEntityStartEndDates } from '@/lib/research/profiles/dateResolver';
-import { normalizeIsoDate, normalizeText, sha256Key, stripLegalSuffixes } from '@/lib/research/profiles/normalize';
+import {
+	isWeakGeographicOcrMatchName,
+	normalizeIsoDate,
+	normalizeText,
+	sha256Key,
+	stripLegalSuffixes,
+} from '@/lib/research/profiles/normalize';
 import {
 	findExistingProfileDuplicate,
 	getProfile,
@@ -1906,8 +1912,10 @@ function buildCrossMatchNeedles(profileId: string, name: string, profileType: Pr
 			.replace(/\s+/g, ' ')
 			.trim();
 		if (!clean) return;
+		// "OF, OKLAHOMA INC" / "of oklahoma" must never substring-match State of Oklahoma dockets.
+		if (profileType !== 'person' && isWeakGeographicOcrMatchName(clean)) return;
 		const norm = normalizeText(clean);
-		if (norm.length >= 4 && !GENERIC_CROSSMATCH_SKIP.has(norm)) {
+		if (norm.length >= 4 && !GENERIC_CROSSMATCH_SKIP.has(norm) && !isWeakGeographicOcrMatchName(norm)) {
 			normKeys.add(norm);
 			if (profileType === 'person') {
 				if (norm.split(' ').length >= 2 && norm.length >= 7) rawPhrases.add(clean);
@@ -1920,6 +1928,7 @@ function buildCrossMatchNeedles(profileId: string, name: string, profileType: Pr
 			if (
 				stripped.length >= 5 &&
 				!GENERIC_CROSSMATCH_SKIP.has(stripped) &&
+				!isWeakGeographicOcrMatchName(stripped) &&
 				(stripped.includes(' ') || stripped.length >= 7)
 			) {
 				normKeys.add(stripped);

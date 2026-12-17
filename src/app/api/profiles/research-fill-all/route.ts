@@ -30,6 +30,7 @@ function paths() {
 		script: path.join(projectRoot(), 'scripts', 'research-fill-all.mjs'),
 		pidfile: path.join(lrbt, 'research_fill_all.pid'),
 		stop: path.join(lrbt, 'research_fill_all.STOP'),
+		paused: path.join(lrbt, 'research_fill_all.PAUSED'),
 		state: path.join(lrbt, 'research_fill_all.state.json'),
 		log: path.join(lrbt, 'research_fill_all.log'),
 		ollamaMon: path.join(os.tmpdir(), 'ai-research-ollama-monitors', 'research-fill-all-ollama.json'),
@@ -79,11 +80,16 @@ function statusPayload() {
 	const state = readJson(p.state) || {};
 	const mon = readJson(p.ollamaMon) || {};
 	const fileState = String(state.state || mon.state || 'idle');
+	const paused = fs.existsSync(p.paused) || state.pauseRequested === true;
+	let liveState = fileState;
+	if (pid != null) liveState = paused ? 'paused' : 'running';
+	else if (fileState === 'running') liveState = 'stopped';
 	return {
 		ok: true,
 		running: pid != null,
+		paused: pid != null && paused,
 		pid,
-		state: pid != null ? 'running' : (fileState === 'running' ? 'stopped' : fileState),
+		state: liveState,
 		lastSlug: state.lastSlug || mon.currentItem || null,
 		done: Number(state.done ?? mon.enrichedTotal ?? 0) || 0,
 		filled: Number(state.filled ?? mon.filled ?? 0) || 0,
@@ -92,7 +98,56 @@ function statusPayload() {
 		runStartedAt: state.runStartedAt || mon.runStartedAt || null,
 		updatedAt: state.updatedAt || mon.updatedAt || null,
 		currentStep: mon.currentStep || state.lastReason || null,
+		scopeType: state.scopeType || mon.scopeType || null,
+		scopeLabel: state.scopeLabel || mon.scopeLabel || null,
+		priorityPhase: state.priorityPhase || mon.priorityPhase || null,
 	};
+}
+
+function pauseWorker(): { ok: boolean; paused?: boolean; error?: string } {
+	const p = paths();
+	const pid = runningPid();
+	if (pid == null) return { ok: false, error: 'not running' };
+	try {
+		fs.mkdirSync(p.lrbt, { recursive: true });
+		fs.writeFileSync(p.paused, new Date().toISOString());
+		const prev = readJson(p.state) || {};
+		fs.writeFileSync(
+			p.state,
+			JSON.stringify(
+				{ ...prev, pauseRequested: true, state: 'paused', updatedAt: new Date().toISOString() },
+				null,
+				2,
+			),
+		);
+		return { ok: true, paused: true };
+	} catch (e) {
+		return { ok: false, error: e instanceof Error ? e.message : String(e) };
+	}
+}
+
+function resumeWorker(): { ok: boolean; resumed?: boolean; error?: string } {
+	const p = paths();
+	try {
+		if (fs.existsSync(p.paused)) fs.unlinkSync(p.paused);
+		const prev = readJson(p.state) || {};
+		fs.writeFileSync(
+			p.state,
+			JSON.stringify(
+				{
+					...prev,
+					pauseRequested: false,
+					state: runningPid() != null ? 'running' : prev.state || 'stopped',
+					updatedAt: new Date().toISOString(),
+				},
+				null,
+				2,
+			),
+		);
+		return { ok: true, resumed: true };
+	} catch (e) {
+		return { ok: false, error: e instanceof Error ? e.message : String(e) };
+	}
 }
 
 function startWorker(extraArgs: string[] = []): { ok: boolean; error?: string; pid?: number } {
@@ -245,13 +300,46 @@ export async function POST(request: Request) {
 			);
 		}
 
+		if (action === 'pause') {
+			const result = pauseWorker();
+			if (!result.ok) {
+				return NextResponse.json(
+					{ ok: false, error: result.error || 'failed to pause' },
+					{ status: 400 },
+				);
+			}
+			return NextResponse.json(
+				{ ...statusPayload(), ...result },
+				{ headers: { 'Cache-Control': 'no-store' } },
+			);
+		}
+
+		if (action === 'resume') {
+			const result = resumeWorker();
+			return NextResponse.json(
+				{ ...statusPayload(), ...result },
+				{ headers: { 'Cache-Control': 'no-store' } },
+			);
+		}
+
 		if (action === 'start') {
+			const p = paths();
 			const extra: string[] = [];
+			const rawType = body.type != null ? String(body.type) : body.scopeType != null ? String(body.scopeType) : '';
+			const typeArg = rawType.trim().toLowerCase();
+			if (typeArg) extra.push(`--type=${typeArg}`);
 			if (body.delayMs != null) extra.push(`--delay-ms=${Number(body.delayMs)}`);
 			if (body.skipRecentHours != null) {
 				extra.push(`--skip-recent-hours=${Number(body.skipRecentHours)}`);
 			}
 			if (body.noLegal === true) extra.push('--no-legal');
+			if (body.legacyPriority === true) extra.push('--legacy-priority');
+			// Clear leftover pause marker so a fresh start is not stuck idle.
+			try {
+				if (fs.existsSync(p.paused)) fs.unlinkSync(p.paused);
+			} catch {
+				/* ignore */
+			}
 			const started = startWorker(extra);
 			if (!started.ok) {
 				return NextResponse.json(
@@ -265,6 +353,7 @@ export async function POST(request: Request) {
 					started: true,
 					alreadyRunning: started.error === 'already running',
 					pid: started.pid,
+					type: typeArg || 'all',
 					...statusPayload(),
 					running: true,
 				},
@@ -273,7 +362,7 @@ export async function POST(request: Request) {
 		}
 
 		return NextResponse.json(
-			{ ok: false, error: 'action must be start | stop | status' },
+			{ ok: false, error: 'action must be start | stop | pause | resume | status' },
 			{ status: 400 },
 		);
 	} catch (error: unknown) {

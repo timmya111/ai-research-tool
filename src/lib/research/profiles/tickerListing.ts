@@ -73,6 +73,12 @@ const VENUES: Record<string, Venue> = {
 	SAUDI: { market: 'TADAWUL', country: 'SA' },
 	AIM: { market: 'AIM', country: 'GB' },
 	TWSE: { market: 'TWSE', country: 'TW' },
+	IDX: { market: 'IDX', country: 'ID' },
+	BEI: { market: 'IDX', country: 'ID' },
+	JSX: { market: 'IDX', country: 'ID' },
+	BURSA: { market: 'BURSA', country: 'MY' },
+	KLSE: { market: 'BURSA', country: 'MY' },
+	MYX: { market: 'BURSA', country: 'MY' },
 	// Multi-country labels. A country must come from somewhere else.
 	EURONEXT: { market: 'EURONEXT', country: null },
 	OMX: { market: 'OMX', country: null },
@@ -130,6 +136,8 @@ export function venueFromExchangeHint(hint: string | null | undefined): Venue | 
 	if (/HONG\s*KONG|\bSEHK\b|\bHKEX\b/.test(raw)) return VENUES.HKEX;
 	if (/NEW\s*YORK|\bNYSE\b/.test(raw)) return VENUES.NYSE;
 	if (/\bNASDAQ\b/.test(raw)) return VENUES.NASDAQ;
+	if (/BURSA\s*MALAYSIA|\bKLSE\b|\bMYX\b/.test(raw)) return VENUES.BURSA;
+	if (/INDONESIA\s*STOCK\s*EXCHANGE|\bBEI\b|\bIDX\b/.test(raw)) return VENUES.IDX;
 	const first = raw.split(/[\s,/|-]+/).find(Boolean) || '';
 	return venueFromToken(first);
 }

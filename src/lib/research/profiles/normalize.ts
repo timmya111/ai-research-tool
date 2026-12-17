@@ -11,6 +11,33 @@ export function normalizeText(input: string): string {
 		.trim();
 }
 
+/**
+ * True when an alias is just the profile's canonical name after case/punctuation
+ * normalization (e.g. "David O. Beal" on person:david-o-beal). Those rows are
+ * redundant with `profiles.name` / `normalized_name` and must not be stored or shown.
+ * Identifier-style kinds (slug / crd / ticker) are exempt.
+ */
+export function isSelfCanonicalAlias(input: {
+	alias?: string | null;
+	normalizedAlias?: string | null;
+	aliasKind?: string | null;
+	canonicalName?: string | null;
+	normalizedCanonicalName?: string | null;
+}): boolean {
+	const kind = String(input.aliasKind || 'name').trim().toLowerCase();
+	if (kind === 'slug' || kind === 'crd' || kind === 'ticker') return false;
+	const aliasNorm =
+		(input.normalizedAlias != null && String(input.normalizedAlias).trim()) ||
+		normalizeText(String(input.alias || ''));
+	if (!aliasNorm || aliasNorm.length < 2) return false;
+	const canonNorms = new Set<string>();
+	const stored = String(input.normalizedCanonicalName || '').trim();
+	if (stored) canonNorms.add(stored);
+	const fromName = normalizeText(String(input.canonicalName || ''));
+	if (fromName) canonNorms.add(fromName);
+	return canonNorms.has(aliasNorm);
+}
+
 export function slugifyPart(input: string, maxLen = 84): string {
 	const s = normalizeText(input).replace(/\s+/g, '-');
 	if (!s) return 'unknown';
@@ -145,6 +172,32 @@ export function differsOnlyByLegalEntitySuffix(a: string, b: string): boolean {
 	const aBase = normalizeCorporateLegalName(a);
 	const bBase = normalizeCorporateLegalName(b);
 	return Boolean(aBase) && aBase === bBase;
+}
+
+/**
+ * Extra segments that mark a distinct OpCo / country subsidiary rather than a
+ * trading-name alias of the parent brand (e.g. "Maybank Finance", "Maybank Indonesia").
+ * Do not collapse these onto the parent via addAlias / same_entity merge.
+ */
+const BRAND_SUBSIDIARY_SEGMENT_RE =
+	/\b(?:finance|multifinance|indonesia|securities|leasing|insurance|assurance|factoring|asset\s+management|investment\s+bank|investment|capital|holdings|ibg|bank\s+indonesia)\b/i;
+
+/**
+ * True when `aliasCandidate` looks like `<Brand> <SubsidiarySegment…>` of `baseName`
+ * (or of a short trading name), e.g. base "Maybank" + alias "Maybank Finance".
+ * Used to keep Brand Finance / Brand Indonesia cards as separate firms.
+ */
+export function looksLikeBrandSubsidiaryAlias(
+	baseName: string,
+	aliasCandidate: string,
+): boolean {
+	const base = normalizeText(baseName);
+	const alias = normalizeText(aliasCandidate);
+	if (!base || !alias || alias === base) return false;
+	if (!(alias === base || alias.startsWith(`${base} `))) return false;
+	const rest = alias.slice(base.length).trim();
+	if (!rest) return false;
+	return BRAND_SUBSIDIARY_SEGMENT_RE.test(rest);
 }
 
 const SEC_JURISDICTION_SUFFIXES = new Set([
@@ -1169,6 +1222,155 @@ export function pickBestLocation<
 	if (!locs.length) return null;
 	return [...locs].sort((a, b) => scoreLocationCompleteness(b) - scoreLocationCompleteness(a))[0] || null;
 }
+
+/**
+ * Calendar / timeline date labels that must never become profile names
+ * (Apply mention fan-out + create API). Examples: "Sep 1976", "Jul 2002",
+ * "September 1976", "4 July 1994", "1976-09", "1976".
+ */
+const CALENDAR_MONTH_TOKEN =
+	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+
+export function looksLikeCalendarDateName(raw: string | null | undefined): boolean {
+	const name = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!name) return false;
+	// Bare year
+	if (/^(?:1[6-9]|20)\d{2}$/.test(name)) return true;
+	// ISO-ish YYYY / YYYY-MM / YYYY-MM-DD
+	if (/^(?:1[6-9]|20)\d{2}(?:[-/]\d{1,2}){0,2}$/.test(name)) return true;
+	// Mon YYYY / Month YYYY (Sep 1976, July 2002)
+	if (new RegExp(`^${CALENDAR_MONTH_TOKEN}\\.?\\s+(?:1[6-9]|20)\\d{2}$`, 'i').test(name)) return true;
+	// Mon D, YYYY / Month D, YYYY
+	if (
+		new RegExp(
+			`^${CALENDAR_MONTH_TOKEN}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+(?:1[6-9]|20)\\d{2}$`,
+			'i',
+		).test(name)
+	) {
+		return true;
+	}
+	// D Mon YYYY / D Month YYYY (4 July 1994)
+	if (
+		new RegExp(
+			`^\\d{1,2}(?:st|nd|rd|th)?\\s+${CALENDAR_MONTH_TOKEN}\\.?\\s+(?:1[6-9]|20)\\d{2}$`,
+			'i',
+		).test(name)
+	) {
+		return true;
+	}
+	// MM/YYYY or MM-YYYY
+	if (/^(0?[1-9]|1[0-2])[-/](?:1[6-9]|20)\d{2}$/.test(name)) return true;
+	return false;
+}
+
+/** Leading particles that mark a truncated deed/OCR firm fragment when followed by a state. */
+const LEADING_PREPOSITION_PARTICLE_RE = /^(?:of|the|and|for|in|by|at|to)\b/i;
+
+const LEGAL_SUFFIX_NAME_TOKENS = new Set([
+	'inc',
+	'llc',
+	'l.l.c',
+	'corp',
+	'corporation',
+	'co',
+	'company',
+	'ltd',
+	'lp',
+	'llp',
+	'pllc',
+	'pc',
+	'p.c',
+	'na',
+	'n.a',
+]);
+
+const US_STATE_NAME_SET = new Set(
+	Object.keys(US_STATE_ABBR).filter((k) => k.length > 2 && !k.includes('.')),
+);
+
+/**
+ * Truncated deed co-party fragments like "OF, OKLAHOMA INC" / "AND, TEXAS LLC" /
+ * "THE, BANK OF" — leading preposition/article + U.S. state (or bare "bank of") +
+ * optional corporate suffix. Never mint these as firm: stubs.
+ */
+export function looksLikePrepositionStateFragmentName(raw: string | null | undefined): boolean {
+	const name = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!name) return false;
+	if (!LEADING_PREPOSITION_PARTICLE_RE.test(name)) return false;
+	const norm = normalizeText(name);
+	if (!norm || !LEADING_PREPOSITION_PARTICLE_RE.test(norm)) return false;
+	const toks = norm.split(/\s+/).filter(Boolean);
+	if (toks.length < 2 || toks.length > 5) return false;
+	const rest = toks.slice(1).filter((t) => !LEGAL_SUFFIX_NAME_TOKENS.has(t.replace(/\./g, '')));
+	if (rest.length === 0) return true;
+	// of oklahoma / of oklahoma inc → rest ["oklahoma"]
+	if (rest.length === 1 && (US_STATE_NAME_SET.has(rest[0]!) || rest[0] === 'bank')) return true;
+	// of new york / the new mexico → multi-word state
+	if (rest.length === 2 && US_STATE_NAME_SET.has(`${rest[0]} ${rest[1]}`)) return true;
+	// the bank of / of bank → truncated bank fragment
+	if (rest.length <= 2 && rest[0] === 'bank') return true;
+	// of oklahoma city — still a geo fragment, not a distinctive brand
+	if (
+		rest.length === 2 &&
+		US_STATE_NAME_SET.has(rest[0]!) &&
+		(rest[1] === 'city' || rest[1] === 'county' || rest[1] === 'state')
+	) {
+		return true;
+	}
+	return false;
+}
+
+/** Stopwords / geo tokens that do not identify a distinctive firm for OCR cross-match. */
+const OCR_WEAK_GEO_STOPWORDS = new Set([
+	'of',
+	'the',
+	'and',
+	'for',
+	'in',
+	'by',
+	'at',
+	'to',
+	'a',
+	'an',
+	'state',
+	'city',
+	'county',
+	'bank',
+	'nation',
+	'band',
+	'tribe',
+	'district',
+	'united',
+	'states',
+	...US_STATE_NAME_SET,
+]);
+
+/**
+ * True when a firm name, after stripping legal suffixes, is only stopwords +
+ * geographic tokens (e.g. "of oklahoma", "state of texas"). Such needles must
+ * not attach unrelated court/OCR dockets via substring match.
+ */
+export function isWeakGeographicOcrMatchName(raw: string | null | undefined): boolean {
+	const cleaned = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!cleaned) return true;
+	if (looksLikePrepositionStateFragmentName(cleaned)) return true;
+	const stripped = stripLegalSuffixes(cleaned) || cleaned;
+	const norm = normalizeText(stripped);
+	if (!norm) return true;
+	if (GENERIC_PLACE_PHRASE_RE.test(norm)) return true;
+	const toks = norm.split(/\s+/).filter(Boolean);
+	const distinctive = toks.filter((t) => !OCR_WEAK_GEO_STOPWORDS.has(t) && t.length > 1);
+	return distinctive.length < 1;
+}
+
+const GENERIC_PLACE_PHRASE_RE =
+	/^(?:of|state of|city of|county of|bank of|nation of|band of)\s+[a-z]+(?:\s+[a-z]+)?$/i;
 
 /**
  * Academic degree abbreviations that must never mint education:/firm: stubs

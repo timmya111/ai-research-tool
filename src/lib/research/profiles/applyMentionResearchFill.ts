@@ -4,7 +4,12 @@
  */
 import { runAutoProfileResearchPipeline } from '@/lib/research/profiles/autoResearchPipeline';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
-import { makeProfileSlug, normalizeText } from '@/lib/research/profiles/normalize';
+import {
+	looksLikeCalendarDateName,
+	looksLikePrepositionStateFragmentName,
+	makeProfileSlug,
+	normalizeText,
+} from '@/lib/research/profiles/normalize';
 import {
 	findExistingOrgByNameOrAlias,
 	findExistingProfileDuplicate,
@@ -180,17 +185,20 @@ export function looksLikeDefinitionOrCategoryPhrase(name: string): boolean {
 	return false;
 }
 
-/** Calendar date phrases must never mint firm/person stubs (e.g. "4 July 1994"). */
-const CALENDAR_DATE_NAME_RE =
-	/^(?:\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}|\d{4}([-\/]\d{2}){0,2}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?\s+\d{4})$/i;
-
 function isValidMentionName(name: string): boolean {
 	if (!name || name.length < 3 || name.length > 90) return false;
 	if (STOP_BOLD.has(name.toLowerCase())) return false;
 	if (looksLikeDefinitionOrCategoryPhrase(name)) return false;
 	if (looksLikeSectionOrPlaceLabel(name)) return false;
-	if (CALENDAR_DATE_NAME_RE.test(name.trim())) return false;
-	if (/^(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/i.test(name)) {
+	// Reject "Sep 1976" / "Jul 2002" / bare years — timeline labels, not firms
+	if (looksLikeCalendarDateName(name)) return false;
+	// Reject "OF, OKLAHOMA INC" / "of oklahoma" deed truncations
+	if (looksLikePrepositionStateFragmentName(name)) return false;
+	if (
+		/^(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b/i.test(
+			name,
+		)
+	) {
 		return false;
 	}
 	if (/^(?:a|an|the|and|of|or|to|for|from|with|by)\b/i.test(name)) return false;

@@ -96,6 +96,14 @@ const DEED_GENERIC_NAME_SKIP = new Set([
 	'security bank',
 	'central bank',
 	'union bank',
+	'first bank',
+	'1st bank',
+	'2nd bank',
+	'second bank',
+	'3rd bank',
+	'third bank',
+	'state bank',
+	'american bank',
 ]);
 
 export type AssociateDeedsOptions = {

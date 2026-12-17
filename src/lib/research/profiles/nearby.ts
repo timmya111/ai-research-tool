@@ -3,7 +3,6 @@ import { detectProfileCountryCodes } from '@/lib/research/profiles/countries';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import {
 	classifyLinkProximityCue,
-	cleanAddressForProximity,
 	extractAddressProximityKeys,
 	extractSuiteFloorToken,
 } from '@/lib/research/profiles/edgeWeights';
@@ -60,6 +59,28 @@ export type ProfileNearbyResult = {
 
 const PO_BOX_RE = /\bp\.?\s*o\.?\s*box\b|\bpost\s+office\s+box\b/i;
 const ZIP5_RE = /\b(\d{5})(?:-\d{4})?\b/;
+
+/** Dummy / placeholder US ZIPs that must never drive Nearby ZIP collisions. */
+const SENTINEL_ZIP5 = new Set(['00000', '99999', '12345']);
+
+export function isSentinelPostalCode(zip: string | null | undefined): boolean {
+	const z = String(zip || '')
+		.trim()
+		.replace(/\s+/g, '');
+	if (!z) return true;
+	const five = z.match(/^(\d{5})(?:-\d{4})?$/);
+	if (five && SENTINEL_ZIP5.has(five[1]!)) return true;
+	if (/^00000(?:-0000)?$/i.test(z)) return true;
+	return false;
+}
+
+/** Extract a usable 5-digit ZIP from raw address text; returns null for sentinels. */
+export function extractNearbyZip5(raw: string): string | null {
+	const m = String(raw || '').match(ZIP5_RE);
+	if (!m) return null;
+	const zip = m[1]!;
+	return isSentinelPostalCode(zip) ? null : zip;
+}
 
 /** Org / registration edges already on Employment / Ownership — omit from Same Building & Nearby. */
 const DIRECT_ORG_RELATIONS = new Set(['registered_at', 'employed_by', 'owned_by']);
@@ -236,8 +257,7 @@ function parseLocationFingerprint(row: {
 	const city = norm.city ? norm.city.trim() : row.city ? String(row.city).trim() : null;
 	const state = norm.state ? norm.state.trim().toUpperCase() : row.state ? String(row.state).trim().toUpperCase() : null;
 	const country = norm.country ? norm.country.trim() : row.country ? String(row.country).trim() : null;
-	const zipM = raw.match(ZIP5_RE);
-	const zip = zipM ? zipM[1]! : null;
+	const zip = extractNearbyZip5(raw);
 	const keys = extractAddressProximityKeys(raw, row.geo_key);
 	const suiteToken = extractSuiteFloorToken(raw);
 
@@ -303,7 +323,15 @@ function sameLocale(a: ParsedLocFingerprint, b: ParsedLocFingerprint): boolean {
 			a.state.toUpperCase() === b.state.toUpperCase()
 		);
 	}
-	if (a.zip && b.zip && a.zip === b.zip) return true;
+	if (
+		a.zip &&
+		b.zip &&
+		!isSentinelPostalCode(a.zip) &&
+		!isSentinelPostalCode(b.zip) &&
+		a.zip === b.zip
+	) {
+		return true;
+	}
 	if (a.geoKey && b.geoKey && a.geoKey === b.geoKey && !/^country:/i.test(a.geoKey)) return true;
 	return false;
 }
@@ -324,74 +352,6 @@ function formatSuiteLabel(suiteToken: string | null): string | null {
 	const [kind, val] = suiteToken.split(':');
 	if (!kind || !val) return null;
 	return `${kind.charAt(0).toUpperCase() + kind.slice(1)} ${val.toUpperCase()}`;
-}
-
-/** Drop filler articles so "camino de la reina" ≈ "camino del la reina". */
-function streetCanonKey(canon: string | null): string {
-	if (!canon) return '';
-	return canon
-		.split(/\s+/)
-		.filter((t) => t && !['de', 'del', 'la', 'las', 'el', 'los', 'the', 'of', 'and', 'a', 'an'].includes(t))
-		.join(' ');
-}
-
-function coreTokenOverlap(a: string[], b: string[]): string[] {
-	const setB = new Set(b);
-	return a.filter((t) => setB.has(t));
-}
-
-/**
- * True same-street identity. A single shared weak token ("camino") must not glue
- * unrelated streets (El Camino Real / Camino del Rio ≠ Camino de la Reina).
- */
-function streetsLooselyMatch(src: ParsedLocFingerprint, peer: ParsedLocFingerprint): boolean {
-	if (src.isPoBox || peer.isPoBox) return false;
-	if (src.streetCanon && peer.streetCanon && src.streetCanon === peer.streetCanon) return true;
-	const srcKey = streetCanonKey(src.streetCanon);
-	const peerKey = streetCanonKey(peer.streetCanon);
-	if (srcKey && peerKey && srcKey === peerKey) return true;
-	const overlap = coreTokenOverlap(src.streetCoreTokens, peer.streetCoreTokens);
-	if (overlap.length >= 2) return true;
-	if (
-		overlap.length === 1 &&
-		src.streetCoreTokens.length === 1 &&
-		peer.streetCoreTokens.length === 1 &&
-		src.streetCoreTokens[0] === peer.streetCoreTokens[0]
-	) {
-		return true;
-	}
-	return false;
-}
-
-/** House number must sit on the street token — Suite/Unit digits never count. */
-function peerMentionsHouseOnSourceStreet(src: ParsedLocFingerprint, peerRaw: string): boolean {
-	if (!src.houseNumber || src.streetCoreTokens.length === 0) return false;
-	const cleaned = cleanAddressForProximity(peerRaw);
-	if (!cleaned) return false;
-	for (const tok of src.streetCoreTokens) {
-		const re = new RegExp(`\\b${src.houseNumber}\\s+(?:[nsewb.]{1,4}\\s+)?${tok}\\b`, 'i');
-		if (re.test(cleaned)) return true;
-	}
-	return false;
-}
-
-function nearbyProximityKindTier(kind: NearbyProximityKind): number {
-	switch (kind) {
-		case 'nearby_coords':
-			return 0;
-		case 'same_street':
-			return 1;
-		case 'linked_nearby':
-			return 2;
-		case 'same_zip':
-			return 3;
-		case 'same_city':
-			return 4;
-		case 'same_building':
-			return 0;
-		default:
-			return 5;
-	}
 }
 
 /**
@@ -558,7 +518,7 @@ export function findNearbyProfilesForProfile(
 	const seenHouse = new Set<string>();
 
 	for (const s of srcParsed) {
-		if (s.zip && !seenZips.has(s.zip)) {
+		if (s.zip && !isSentinelPostalCode(s.zip) && !seenZips.has(s.zip)) {
 			seenZips.add(s.zip);
 			tightClauses.push('pl.raw LIKE ?');
 			tightParams.push(`%${s.zip}%`);
@@ -741,7 +701,6 @@ export function findNearbyProfilesForProfile(
 			const makeItem = (
 				proximity: NearbyProximityKind,
 				proximityLabel: string,
-				opts?: { sortMiles?: number | null },
 			): NearbyProfileItem => {
 				let meta: Record<string, unknown> = {};
 				try {
@@ -779,10 +738,7 @@ export function findNearbyProfilesForProfile(
 					proximity,
 					proximityLabel,
 					suiteToken: peerLoc.suiteToken,
-					distanceMiles:
-						distMiles != null ? distMiles
-						: opts?.sortMiles != null && Number.isFinite(opts.sortMiles) ? Number(opts.sortMiles)
-						: null,
+					distanceMiles: distMiles,
 					alreadyConnected: connectedIds.has(row.id),
 					linkId: linkInfo?.linkId || null,
 					linkRoleLabel: linkInfo?.roleLabel || null,
@@ -828,36 +784,40 @@ export function findNearbyProfilesForProfile(
 				continue;
 			}
 
-			// Same street or corridor (same city/state). Require real street identity —
-			// a lone shared token like "camino" must not merge El Camino Real / Camino del Rio
-			// with Camino de la Reina. Suite digits must not count as the house number.
+			// Same street or corridor mention in the same city/state (e.g. "6525 N. Meridian" vs "6621 N. Meridian")
 			const exactStreetMatch =
 				!src.isPoBox &&
 				!peerLoc.isPoBox &&
 				localeMatches &&
-				streetsLooselyMatch(src, peerLoc);
+				Boolean(src.streetCanon && peerLoc.streetCanon && src.streetCanon === peerLoc.streetCanon);
+			const coreStreetTokenMatch =
+				!src.isPoBox &&
+				localeMatches &&
+				src.streetCoreTokens.length > 0 &&
+				src.streetCoreTokens.some(
+					(tok) =>
+						peerLoc.streetCoreTokens.includes(tok) ||
+						new RegExp(`\\b${tok}\\b`, 'i').test(peerRawLow),
+				);
 			const mentionsSourceHouseOnCorridor =
 				!src.isPoBox &&
 				localeMatches &&
-				exactStreetMatch &&
-				peerMentionsHouseOnSourceStreet(src, peerLoc.raw);
+				Boolean(src.houseNumber) &&
+				src.streetCoreTokens.some((tok) => new RegExp(`\\b${tok}\\b`, 'i').test(peerRawLow)) &&
+				new RegExp(`\\b${src.houseNumber}\\b`).test(peerRawLow);
 
-			if (exactStreetMatch || mentionsSourceHouseOnCorridor) {
+			if (exactStreetMatch || coreStreetTokenMatch || mentionsSourceHouseOnCorridor) {
 				const streetLabel = src.streetCanon
 					? formatStreetLabel(src.streetCanon)
 					: src.streetCoreTokens[0] || 'same street';
 				const srcNum = parseNum(src.houseNumber);
-				// House number sitting directly before a matching street token
-				// (e.g. "Lake Park Tower, 6525 N. Meridian")
+				// Also extract a street number sitting directly before a matching street token in free-text locations (e.g. "Lake Park Tower, 6525 N. Meridian")
 				let peerNum = parseNum(peerLoc.houseNumber);
 				if (peerNum == null && src.streetCoreTokens.length > 0) {
-					const cleanedPeer = cleanAddressForProximity(peerLoc.raw);
 					for (const tok of src.streetCoreTokens) {
-						const hm = cleanedPeer.match(
-							new RegExp(`\\b(\\d{2,6})\\s+(?:[nsewb.]{1,4}\\s+)?${tok}\\b`, 'i'),
-						);
-						if (hm) {
-							peerNum = Number(hm[1]);
+						const m = peerRawLow.match(new RegExp(`\\b(\\d{2,6})\\s+(?:[nsewb.]{1,4}\\s+)?${tok}\\b`, 'i'));
+						if (m) {
+							peerNum = Number(m[1]);
 							break;
 						}
 					}
@@ -870,57 +830,54 @@ export function findNearbyProfilesForProfile(
 						? Math.max(0.08, Math.min(4.5, Number((blockDelta / 1000).toFixed(2))))
 						: src.zip && peerLoc.zip === src.zip
 							? 0.55
-							: 1.1;
+							: exactStreetMatch
+								? 1.1
+								: 1.35;
 				const label = mentionsSourceHouseOnCorridor
 					? `Same corridor · near ${src.houseNumber} ${streetLabel}`
 					: blockDelta != null && blockDelta <= 250
 						? `Same block · ${streetLabel}`
 						: `Same street · ${streetLabel}`;
 				recordMatch(bestNearby, {
-					item: makeItem('same_street', label, { sortMiles: estMiles }),
+					item: makeItem('same_street', label),
 					distanceRank: estMiles,
-					subRank:
-						(isPinned ? 20 : 0) +
-						(connectedIds.has(row.id) ? 12 : 0) +
-						(hasStreetAddress ? 10 : 0) +
-						(blockDelta != null ? Math.max(0, 8 - Math.floor(blockDelta / 50)) : 0),
+					subRank: (isPinned ? 20 : 0) + (connectedIds.has(row.id) ? 12 : 0) + (hasStreetAddress ? 10 : 0),
 				});
 				continue;
 			}
 
-			// Same 5-digit ZIP code in same state — street addresses before ZIP-only stubs
-			if (src.zip && peerLoc.zip && src.zip === peerLoc.zip && (!src.state || !peerLoc.state || src.state === peerLoc.state)) {
-				const srcNumZip = parseNum(src.houseNumber);
-				const peerNumZip = parseNum(peerLoc.houseNumber);
-				let estMiles =
-					linkInfo?.proximityCue === 'nearby' ? 0.7
-					: hasStreetAddress ? 1.05
-					: 1.55;
-				// Soft house-number proximity within the ZIP so nearer blocks float up
-				if (hasStreetAddress && srcNumZip != null && peerNumZip != null) {
-					estMiles = Number(
-						Math.min(1.45, Math.max(0.85, 0.85 + Math.abs(srcNumZip - peerNumZip) / 4000)).toFixed(2),
-					);
-				}
+			// Same 5-digit ZIP code in same state (never on sentinel placeholders like 00000)
+			if (
+				src.zip &&
+				peerLoc.zip &&
+				!isSentinelPostalCode(src.zip) &&
+				!isSentinelPostalCode(peerLoc.zip) &&
+				src.zip === peerLoc.zip &&
+				(!src.state || !peerLoc.state || src.state === peerLoc.state)
+			) {
+				const estMiles = linkInfo?.proximityCue === 'nearby' ? 0.7 : hasStreetAddress ? 1.05 : 1.55;
 				recordMatch(bestNearby, {
-					item: makeItem('same_zip', `Same ZIP · ${src.zip}`, { sortMiles: estMiles }),
+					item: makeItem('same_zip', `Same ZIP · ${src.zip}`),
 					distanceRank: estMiles,
-					subRank:
-						(isPinned ? 20 : 0) +
-						(connectedIds.has(row.id) ? 12 : 0) +
-						(peerLoc.isPoBox ? -15 : 0) +
-						(hasStreetAddress ? 8 : 0),
+					subRank: (isPinned ? 20 : 0) + (connectedIds.has(row.id) ? 12 : 0) + (peerLoc.isPoBox ? -15 : 0),
 				});
 				continue;
 			}
 
 			// Nearby ZIP code in the same city & state (e.g. 73116 <-> 73118, 73112, 73132)
-			if (localeMatches && src.zip && peerLoc.zip && hasStreetAddress) {
+			if (
+				localeMatches &&
+				src.zip &&
+				peerLoc.zip &&
+				hasStreetAddress &&
+				!isSentinelPostalCode(src.zip) &&
+				!isSentinelPostalCode(peerLoc.zip)
+			) {
 				const zipDiff = Math.abs(Number(src.zip) - Number(peerLoc.zip));
 				if (Number.isFinite(zipDiff) && zipDiff > 0 && zipDiff <= 20) {
 					const estMiles = Number((1.75 + zipDiff * 0.08).toFixed(2));
 					recordMatch(bestNearby, {
-						item: makeItem('same_zip', `Nearby · ZIP ${peerLoc.zip}`, { sortMiles: estMiles }),
+						item: makeItem('same_zip', `Nearby · ZIP ${peerLoc.zip}`),
 						distanceRank: estMiles,
 						subRank: (isPinned ? 20 : 0) + (connectedIds.has(row.id) ? 12 : 0) + (row.summary?.length || 0) / 1000,
 					});
@@ -1029,13 +986,12 @@ export function findNearbyProfilesForProfile(
 			proximity: info.proximityCue === 'same_building' ? 'same_building' : 'linked_nearby',
 			proximityLabel: info.proximityCue === 'same_building' ? 'Same building' : 'Nearby',
 			suiteToken: topLoc?.raw ? extractSuiteFloorToken(topLoc.raw) : null,
-			distanceMiles: zipEstMiles,
+			distanceMiles: null,
 			alreadyConnected: true,
 			linkId: info.linkId,
 			linkRoleLabel: info.roleLabel,
 		};
 		if (info.proximityCue === 'same_building') {
-			item.distanceMiles = 0.04;
 			recordMatch(bestSameBuilding, {
 				item,
 				distanceRank: 0.04,
@@ -1064,7 +1020,6 @@ export function findNearbyProfilesForProfile(
 
 	const sortClosestFirst = (a: ScoredMatch, b: ScoredMatch) =>
 		a.distanceRank - b.distanceRank ||
-		nearbyProximityKindTier(a.item.proximity) - nearbyProximityKindTier(b.item.proximity) ||
 		b.subRank - a.subRank ||
 		a.item.name.localeCompare(b.item.name);
 

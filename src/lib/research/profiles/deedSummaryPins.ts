@@ -14,6 +14,7 @@ import {
 	inferDeedStateFromCountyInstrument,
 	isOkcrInstrumentId,
 	isTexasStyleInstrumentId,
+	landLegalMapsQueryFromParts,
 	parseCleanDeedParties,
 } from '@/lib/research/profiles/deedPlaceInfer';
 import {
@@ -409,6 +410,10 @@ export function expandUsStateName(raw: string | null | undefined): string {
 	if (!s) return '';
 	const upper = s.toUpperCase();
 	if (US_STATE_ABBR_TO_NAME[upper]) return US_STATE_ABBR_TO_NAME[upper]!;
+	// Canonicalize ALL-CAPS full names ("OKLAHOMA" → "Oklahoma")
+	for (const name of Object.values(US_STATE_ABBR_TO_NAME)) {
+		if (name.toUpperCase() === upper) return name;
+	}
 	// Already a full name (or close) — title-case lightly if all-caps
 	if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*$/.test(s)) return s;
 	const fromAbbr = US_STATE_ABBR_TO_NAME[s.replace(/\./g, '').toUpperCase()];
@@ -505,22 +510,15 @@ export function formatDeedPlacePrefix(state: string, county: string): string {
 
 /**
  * Expand PLSS / keep subdivision text for a Maps search query.
- * Example: S32 T10N R22W → Section 32 Township 10 North Range 22 West
+ * Uses normalizePlssCanonical / formatPlssHumanReadable so
+ * `S30 T06S R09E NE` → `Northeast 1/4 of Section 30, Township 6 South, Range 9 East, Indian Meridian, …`
  */
 export function landLegalMapsQuery(legal: string, county: string, state = 'Oklahoma'): string | null {
-	const raw = String(legal || '')
-		.replace(/\s+/g, ' ')
-		.trim();
-	if (!raw) return null;
-	let expanded = raw;
-	expanded = expanded.replace(
-		/\bS(?:ec(?:tion)?)?\.?\s*(\d{1,2})\s+T(?:wp|ownship)?\.?\s*(\d{1,2})\s*([NnSs])\s+R(?:ange)?\.?\s*(\d{1,2})\s*([EeWw])\b/gi,
-		(_m, sec, twp, ns, rng, ew) =>
-			`Section ${sec} Township ${twp} ${/n/i.test(ns) ? 'North' : 'South'} Range ${rng} ${/e/i.test(ew) ? 'East' : 'West'}`,
-	);
-	const place = [expanded, county || null, expandUsStateName(state) || state || null].filter(Boolean).join(', ');
-	return place.length >= 8 ? place : null;
+	return landLegalMapsQueryFromParts(legal, county, expandUsStateName(state) || state || 'Oklahoma');
 }
+
+/** Re-export PLSS exact-match key for callers that import from deedSummaryPins. */
+export { normalizePlssCanonical, plssLegalsMatch } from '@/lib/research/profiles/deedPlaceInfer';
 
 export function formatPinClaim(input: {
 	title: string;

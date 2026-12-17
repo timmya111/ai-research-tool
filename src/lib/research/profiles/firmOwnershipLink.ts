@@ -19,6 +19,14 @@ const LEGAL_SUFFIX_RE =
 const CHARTER_FORM_REMAINDER_RE =
 	/^(?:national association|n\.?\s*a\.?|federal savings(?: bank)?|f\.?\s*s\.?\s*b\.?|state bank|savings bank|trust company)$/i;
 
+/**
+ * Generic banking / charter prefixes that are never corporate parents.
+ * "National Bank of Middlebury" must not nest under a synthetic "National Bank"
+ * (or OKCR invert "NATIONAL, BANK") shared with unrelated geographic banks.
+ */
+const GENERIC_BANK_CHARTER_PREFIX_RE =
+	/^(?:(?:the\s+)?(?:first\s+)?(?:national|state|citizens|farmers|commercial|community|peoples|people'?s|security|central|union|industrial|federal|merchants)\s+bank(?:\s+of)?|bank\s+of)$/i;
+
 const PLATFORM_RE =
 	/\b(?:ventures|venture|credit|private equity|public equity|real estate|life sciences?|tech opportunities|double impact|capital markets|securities|asset management|investment management|advisors?|advisory|partners|holdings|bank|bancorp|asia|china|europe|japan|india|americas|international|global|group|north|south|east|west|pacific|emea|latam|uk|canada|australia|hong kong|singapore|korea|taiwan|brazil|mexico|middle east)\b/i;
 
@@ -78,8 +86,24 @@ function stripTrailingLegal(tokens: string[]): string[] {
 	return out;
 }
 
+/** True when a candidate parent name is a generic bank/charter designation, not a HoldCo. */
+export function isGenericBankCharterPrefix(norm: string): boolean {
+	const n = String(norm || '')
+		.trim()
+		.toLowerCase()
+		.replace(/\s+/g, ' ');
+	if (!n) return true;
+	if (GENERIC_BANK_CHARTER_PREFIX_RE.test(n)) return true;
+	// Comma-inverted deed stubs ("national, bank") normalize to the same tokens.
+	if (/^(?:national|state|citizens|farmers|commercial|community|federal|industrial)\s*,\s*bank$/i.test(n)) {
+		return true;
+	}
+	return false;
+}
+
 function isJunkParentName(norm: string): boolean {
 	if (!norm || norm.length < 10) return true;
+	if (isGenericBankCharterPrefix(norm)) return true;
 	const parts = norm.split(/\s+/).filter(Boolean);
 	if (parts.length < 2) return true;
 	const last = parts[parts.length - 1]!;
@@ -106,6 +130,8 @@ function remainderLooksLikeUnit(remainder: string): boolean {
 	const r = String(remainder || '').trim();
 	if (!r) return false;
 	if (CHARTER_FORM_REMAINDER_RE.test(r)) return false;
+	// "National Bank of Middlebury" → remainder "of middlebury" is a place name, not an OpCo.
+	if (/^of\b/i.test(r)) return false;
 	const tokens = stripTrailingLegal(r.split(/\s+/).filter(Boolean));
 	if (!tokens.length) return false;
 	const text = tokens.join(' ');
@@ -320,12 +346,17 @@ function linkNamePrefixForFirm(db: DatabaseSync, firmId: string): {
 
 	const tryLinkChildToParent = (
 		child: { id: string; name: string; normalized_name: string },
-		parent: { id: string; name: string },
+		parent: { id: string; name: string; normalized_name?: string },
 		remainder: string,
 	) => {
 		if (isFormerNameOrInactiveFirm(db, child.id)) return false;
 		if (hasFormerLegalNameEdge(db, child.id, parent.id)) return false;
 		if (CHARTER_FORM_REMAINDER_RE.test(String(remainder || '').trim())) return false;
+		const parentNorm = String(
+			parent.normalized_name || normalizeText(parent.name) || '',
+		).trim();
+		if (isGenericBankCharterPrefix(parentNorm) || isJunkParentName(parentNorm)) return false;
+		if (/^of\b/i.test(String(remainder || '').trim())) return false;
 		const role = PLATFORM_RE.test(remainder)
 			? `Operating / platform unit (${remainder})`
 			: `Name-family subsidiary (${remainder})`;

@@ -16,7 +16,11 @@ import { pinTimelineEntryToSummary } from '@/lib/research/profiles/deedSummaryPi
 import {
 	isOklahomaCountyMultiGrantorBoilerplate,
 } from '@/lib/research/profiles/landDeedLinkGuards';
-import { formatPersonNameFirstLast, normalizeText } from '@/lib/research/profiles/normalize';
+import {
+	formatPersonNameFirstLast,
+	looksLikePrepositionStateFragmentName,
+	normalizeText,
+} from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import {
 	getProfile,
@@ -93,14 +97,20 @@ const CORP_HEAD_TOKENS = new Set([
 	'COMMUNITY',
 	'MERCHANTS',
 	'UNION',
+	'1ST',
+	'2ND',
+	'SECOND',
+	'3RD',
+	'THIRD',
 ]);
 
 /**
  * Bare adjective+BANK names lacking city/charter specificity — do not mint as global firms.
- * Covers post-uninversion forms: "INDUSTRIAL BANK", "COMMERCIAL BANK", "BANK OF NATIONAL".
+ * Covers post-uninversion forms: "INDUSTRIAL BANK", "COMMERCIAL BANK", "1ST BANK", "BANK OF NATIONAL".
+ * Ordinal/adjective forms (1ST/FIRST/2ND/SECOND/…) collide heavily across Oklahoma counties.
  */
 const BARE_GENERIC_BANK_RE =
-	/^(?:INDUSTRIAL|COMMERCIAL|NATIONAL|FEDERAL|FIRST|STATE|CITIZENS|FARMERS|PEOPLES|SECURITY|CENTRAL|UNION|COMMUNITY|MERCHANTS)\s+(?:BANK|TRUST|SAVINGS|MORTGAGE|BANK OF)$/i;
+	/^(?:INDUSTRIAL|COMMERCIAL|NATIONAL|FEDERAL|FIRST|1ST|2ND|SECOND|3RD|THIRD|STATE|CITIZENS|FARMERS|PEOPLES|SECURITY|CENTRAL|UNION|COMMUNITY|MERCHANTS|AMERICAN)\s+(?:BANK|TRUST|SAVINGS|MORTGAGE|BANK OF)$/i;
 
 /**
  * Un-inverts OKCR corporate index entries like:
@@ -132,7 +142,8 @@ export function normalizeInvertedCorporateIndex(raw: string): string {
 
 /** True when un-inverted name is still too generic to mint/match as a firm. */
 export function isBareGenericBankName(name: string): boolean {
-	const n = String(name || '').replace(/\s+/g, ' ').trim();
+	// Accept raw OKCR forms ("1ST, BANK") as well as post-uninversion ("1ST BANK").
+	const n = normalizeInvertedCorporateIndex(String(name || '').replace(/\s+/g, ' ').trim());
 	if (!n) return true;
 	if (BARE_GENERIC_BANK_RE.test(n)) return true;
 	if (/^BANK OF\s+\w+$/i.test(n)) return true; // BANK OF NATIONAL
@@ -140,7 +151,7 @@ export function isBareGenericBankName(name: string): boolean {
 	if (/^(?:BANK|TRUST|MORTGAGE)\s+OF\s*$/i.test(n)) return true;
 	const norm = normalizeText(n);
 	if (
-		/^(industrial|commercial|national|federal|community|merchants|peoples|farmers|citizens|security|central|union)\s+bank$/.test(
+		/^(industrial|commercial|national|federal|community|merchants|peoples|farmers|citizens|security|central|union|american|first|1st|2nd|second|3rd|third|state)\s+bank$/.test(
 			norm,
 		)
 	) {
@@ -187,6 +198,7 @@ function isSafeParty(norm: string): boolean {
 	if (GENERIC.has(norm)) return false;
 	if (BARE_GENERIC_PARTY_RE.test(norm)) return false;
 	if (isBareGenericBankName(norm)) return false;
+	if (looksLikePrepositionStateFragmentName(norm)) return false;
 	if (/\b\d+\s*more\b/i.test(norm)) return false;
 	if (/^\d+$/.test(norm)) return false;
 	// Fragment tokens from bad LAST,FIRST / title splits ("of university", "ozarks the", "systems inc")
@@ -1023,6 +1035,7 @@ function ensureStub(
 	if (!cleanedRaw0) return null;
 	const cleanedRaw = normalizeInvertedCorporateIndex(cleanedRaw0);
 	if (isBareGenericBankName(cleanedRaw)) return null;
+	if (looksLikePrepositionStateFragmentName(cleanedRaw)) return null;
 	const norm = normalizeText(cleanedRaw);
 	if (!isSafeParty(norm)) return null;
 	const existing = findByNormName(db, norm);
@@ -1086,6 +1099,7 @@ export const deedCopartyParseForTest = {
 	dedupeInstrumentPersonParties,
 	isFirmish,
 	isSafeParty,
+	looksLikePrepositionStateFragmentName,
 };
 
 /**

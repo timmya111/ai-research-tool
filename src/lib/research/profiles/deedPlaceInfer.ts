@@ -200,8 +200,13 @@ export function parseCleanDeedParties(summary: string): { grantor: string; grant
 		return { grantor, grantee };
 	}
 
-	const mg = body.match(/\bGrantor\s*:\s*([^.\n]+)/i);
-	const mr = body.match(/\bGrantee\s*:\s*([^.\n]+)/i);
+	// Stop before the next labeled field so "Grantor: X - Grantee: Y - Legal: …"
+	// does not swallow Legal/Book into the party name (which made plot text look
+	// like a highlight but not a Maps link on Timeline land cards).
+	const partyStop =
+		'(?=\\s*(?:[-–—·•]\\s*)?(?:Grantor|Grantee|Legal|Book|Pages?|Type|County|Recorded|Instrument|Filing fees|Mortgage|Consideration|Images?|Detail)\\s*:|$)';
+	const mg = body.match(new RegExp(`\\bGrantor\\s*:\\s*(.+?)${partyStop}`, 'i'));
+	const mr = body.match(new RegExp(`\\bGrantee\\s*:\\s*(.+?)${partyStop}`, 'i'));
 	if (mg) grantor = splitDeedCoParties(mg[1]!).join('; ');
 	if (mr) grantee = splitDeedCoParties(mr[1]!).join('; ');
 	return { grantor, grantee };
@@ -231,4 +236,164 @@ export function normalizeDeedLegalDescription(legal: string | null | undefined):
 	s = s.replace(/\b(?:Reference|Subdivision|Lot|Block|Section)\s*[-–—:]?\s*$/i, '').trim();
 	s = s.replace(/\bSubdivi\.?$/i, '').trim();
 	return s.slice(0, 480);
+}
+
+/** Parsed Oklahoma/Texas-style PLSS section-township-range (+ optional quarters). */
+export type PlssParts = {
+	section: number;
+	township: number;
+	townshipDir: 'N' | 'S';
+	range: number;
+	rangeDir: 'E' | 'W';
+	/** Canonical quarter tokens: NE4, NW4, SE4, SW4, N2, S2, E2, W2 (order preserved). */
+	quarters: string[];
+};
+
+const PLSS_QTR_TOKEN_RE = /\b((?:NE|NW|SE|SW)\s*1?\s*\/?\s*4|(?:NE|NW|SE|SW)4?|[NSEW]2|¼)\b/gi;
+
+/** Canonicalize a quarter token: NE / NE/4 / NE1/4 / ¼ → NE4; N2 stays N2. */
+export function canonicalizePlssQuarter(raw: string): string | null {
+	let t = String(raw || '')
+		.toUpperCase()
+		.replace(/\s+/g, '')
+		.replace(/¼/g, '1/4')
+		.replace(/1\/4|\/4/g, '4');
+	if (/^(NE|NW|SE|SW)$/.test(t)) return `${t}4`;
+	if (/^(NE|NW|SE|SW)4$/.test(t)) return t;
+	if (/^[NSEW]2$/.test(t)) return t;
+	return null;
+}
+
+/**
+ * Parse common PLSS spellings into parts:
+ * - OKCR: `S30 T06S R09E NE`
+ * - Deed: `NE/4 S30-T6S-R9E, IM` / `NE1/4 Sec 30, T6S, R9E, IM`
+ * - Compact: `30-06S-09E NE`
+ */
+export function parsePlssParts(raw: string): PlssParts | null {
+	const text = normalizeDeedLegalDescription(raw)
+		.toUpperCase()
+		.replace(/¼/g, '1/4')
+		.replace(/,/g, ' ')
+		.replace(/\bINDIAN\s+MERIDIAN\b|\bIM\b/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!text) return null;
+
+	const quarters: string[] = [];
+	const collectQuarters = (chunk: string) => {
+		PLSS_QTR_TOKEN_RE.lastIndex = 0;
+		let qm: RegExpExecArray | null;
+		while ((qm = PLSS_QTR_TOKEN_RE.exec(chunk))) {
+			const c = canonicalizePlssQuarter(qm[1] || '');
+			if (c && !quarters.includes(c)) quarters.push(c);
+		}
+	};
+
+	// STR core: S/Sec 30 … T/Twp 06 S … R/Rng 09 E  (dirs optional on letter)
+	const strRe =
+		/(?:(?:SEC(?:TION)?\.?|S)\s*)?(\d{1,2})\s*[-–—]?\s*(?:T(?:WP|OWNSHIP)?\.?\s*)?0?(\d{1,2})\s*([NS])\s*[-–—]?\s*(?:R(?:NG|ANGE)?\.?\s*)?0?(\d{1,2})\s*([EW])\b/;
+	let m = text.match(strRe);
+	if (!m) {
+		// Compact 30-06S-09E
+		m = text.match(/\b(\d{1,2})\s*[-–—]\s*0?(\d{1,2})([NS])\s*[-–—]\s*0?(\d{1,2})([EW])\b/);
+	}
+	if (!m) return null;
+
+	const section = Number(m[1]);
+	const township = Number(m[2]);
+	const townshipDir = m[3] as 'N' | 'S';
+	const range = Number(m[4]);
+	const rangeDir = m[5] as 'E' | 'W';
+	if (!section || !township || !range) return null;
+
+	// Quarters may lead (`NE/4 S30…`) or trail (`… R09E NE`)
+	const before = text.slice(0, m.index ?? 0);
+	const after = text.slice((m.index ?? 0) + m[0].length);
+	collectQuarters(before);
+	collectQuarters(after);
+
+	return { section, township, townshipDir, range, rangeDir, quarters };
+}
+
+/**
+ * Exact-match key across recorder spellings.
+ * `S30 T06S R09E NE` / `NE/4 S30-T6S-R9E IM` → `30-T6S-R9E-NE4`
+ */
+export function normalizePlssCanonical(raw: string): string | null {
+	const p = parsePlssParts(raw);
+	if (!p) return null;
+	const q = p.quarters.length ? `-${p.quarters.join('')}` : '';
+	return `${p.section}-T${p.township}${p.townshipDir}-R${p.range}${p.rangeDir}${q}`;
+}
+
+/** True when two legal strings resolve to the same PLSS canonical key. */
+export function plssLegalsMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+	const ca = normalizePlssCanonical(String(a || ''));
+	const cb = normalizePlssCanonical(String(b || ''));
+	if (ca && cb) return ca === cb;
+	const na = normalizeDeedLegalDescription(a).toUpperCase();
+	const nb = normalizeDeedLegalDescription(b).toUpperCase();
+	return Boolean(na && nb && na === nb);
+}
+
+/**
+ * Human / Maps search form.
+ * Example: `NE 1/4 of Section 30, Township 6 South, Range 9 East, Indian Meridian`
+ * (Indian Meridian appended for Oklahoma).
+ */
+export function formatPlssHumanReadable(
+	raw: string,
+	opts?: { county?: string | null; state?: string | null },
+): string | null {
+	const p = parsePlssParts(raw);
+	if (!p) return null;
+	const twpDir = p.townshipDir === 'N' ? 'North' : 'South';
+	const rngDir = p.rangeDir === 'E' ? 'East' : 'West';
+	const qLabels = p.quarters.map((q) => {
+		if (/^[NSEW]2$/.test(q)) {
+			const d = q[0] === 'N' ? 'North' : q[0] === 'S' ? 'South' : q[0] === 'E' ? 'East' : 'West';
+			return `${d} 1/2`;
+		}
+		const d = q.slice(0, 2);
+		const name =
+			d === 'NE' ? 'Northeast'
+			: d === 'NW' ? 'Northwest'
+			: d === 'SE' ? 'Southeast'
+			: 'Southwest';
+		return `${name} 1/4`;
+	});
+	const head = qLabels.length ? `${qLabels.join(' of ')} of ` : '';
+	const core = `${head}Section ${p.section}, Township ${p.township} ${twpDir}, Range ${p.range} ${rngDir}`;
+	const state = String(opts?.state || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	const isOk = !state || /^OK(?:LAHOMA)?$/i.test(state);
+	const withMeridian = isOk ? `${core}, Indian Meridian` : core;
+	const county = String(opts?.county || '')
+		.replace(/,\s*[A-Za-z]{2}$/i, '')
+		.trim();
+	const stNice =
+		/^OK$/i.test(state) ? 'Oklahoma'
+		: /^TX$/i.test(state) ? 'Texas'
+		: state;
+	return [withMeridian, county || null, stNice || null].filter(Boolean).join(', ');
+}
+
+/**
+ * Maps query for a Legal parcel: prefer expanded PLSS (+ IM for OK); else raw + place.
+ */
+export function landLegalMapsQueryFromParts(
+	legal: string,
+	county: string | null | undefined,
+	state: string | null | undefined = 'Oklahoma',
+): string | null {
+	const raw = normalizeDeedLegalDescription(legal);
+	if (!raw) return null;
+	const human = formatPlssHumanReadable(raw, { county, state });
+	if (human && human.length >= 8) return human;
+	const st = String(state || '').trim();
+	const stNice = /^OK$/i.test(st) ? 'Oklahoma' : /^TX$/i.test(st) ? 'Texas' : st;
+	const place = [raw, county || null, stNice || null].filter(Boolean).join(', ');
+	return place.length >= 8 ? place : null;
 }

@@ -137,10 +137,17 @@ export function formatResearchDriveTimelineEntry(opts: {
 }): FormattedResearchDriveTimeline {
 	const title = String(opts.title || '').trim();
 	const summary = String(opts.summary || '').trim();
+	// County recorder / OKCR land filings often share knowledge-sqlite with true
+	// Research Drive digests — keep their Grantor/Legal structure intact.
+	const looksLikeCountyLandFiling =
+		/\b(?:OKCR filing|Grantor\s*:|Grantee\s*:|Legal\s*:)\b/i.test(summary) &&
+		/\b(?:I-\d{4}-\d+|Book\s*:|Pages?\s*:|UCC|MTG|QCD|WD)\b/i.test(`${title} ${summary}`);
+
 	const isRd =
-		isResearchDriveTimelineTitle(title) ||
-		isResearchDriveCorpus(opts.sourceCorpus) ||
-		/\*\*Source path:\*\*|##\s*Extracted text/i.test(summary);
+		!looksLikeCountyLandFiling &&
+		(isResearchDriveTimelineTitle(title) ||
+			isResearchDriveCorpus(opts.sourceCorpus) ||
+			/\*\*Source path:\*\*|##\s*Extracted text/i.test(summary));
 
 	if (!isRd) {
 		return { title, summary, isResearchDrive: false };

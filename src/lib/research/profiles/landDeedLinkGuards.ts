@@ -145,3 +145,26 @@ export function collapseTruncatedDeedPartyNames<T extends { name: string }>(
 		return true;
 	});
 }
+
+/**
+ * County clerk / public-directory contact leads (VFD, civic boards, etc.) are
+ * listed relationships — not paid employment stints. Keep them out of
+ * Employment History (Current/Previous) so they do not look like terminated jobs.
+ * Edges remain on Connected Profiles via employed_by / affiliated_with.
+ */
+export function isDirectoryContactLeadLink(input: {
+	relationType?: string | null;
+	roleLabel?: string | null;
+	evidenceNote?: string | null;
+	status?: string | null;
+}): boolean {
+	const role = String(input.roleLabel || "");
+	const note = String(input.evidenceNote || "");
+	const status = String(input.status || "");
+	if (/DIRECTORY_CONTACT_LEAD|CONTACT_LEAD_LISTED|directory_contact_lead/i.test(role)) return true;
+	if (/status\s*=\s*listed/i.test(note) && /directory|clerk|contact.?lead|fire.?department/i.test(`${role}\n${note}`)) {
+		return true;
+	}
+	if (status === "listed" && /directory|contact.?lead/i.test(role)) return true;
+	return false;
+}

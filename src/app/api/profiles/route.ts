@@ -4,10 +4,14 @@ import {
 	runAutoProfileResearchPipeline,
 	shouldScheduleAutoResearch,
 } from '@/lib/research/profiles/autoResearchPipeline';
-import { fanOutHistoricEventToRelatedProfiles } from '@/lib/research/profiles/appendMatchedMilestones';
 import { resolveEntityStartEndDates } from '@/lib/research/profiles/dateResolver';
 import { resolveFirmIdentityOnCreate } from '@/lib/research/profiles/firmIdentityFilter';
-import { clampStartDateNotAfterToday, normalizeIsoDate } from '@/lib/research/profiles/normalize';
+import {
+	clampStartDateNotAfterToday,
+	looksLikeCalendarDateName,
+	looksLikePrepositionStateFragmentName,
+	normalizeIsoDate,
+} from '@/lib/research/profiles/normalize';
 import {
 	addAlias,
 	addIdentifier,
@@ -17,7 +21,6 @@ import {
 	getProfileDetail,
 	getProfileStats,
 	listProfiles,
-	profileHasStrictIdentity,
 	recordDuplicateAlignmentCandidates,
 	updateProfileFields,
 	upsertProfile,
@@ -141,6 +144,29 @@ export async function POST(request: Request) {
 				{ status: 400 },
 			);
 		}
+		// Timeline date labels ("Sep 1976", "Jul 2002") are never profile names.
+		if (looksLikeCalendarDateName(name)) {
+			return NextResponse.json(
+				{
+					ok: false,
+					error:
+						'Calendar date labels (e.g. Sep 1976, Jul 2002, 1976-09) cannot be profile names — use timeline entries instead.',
+				},
+				{ status: 400 },
+			);
+		}
+		// Truncated deed fragments ("OF, OKLAHOMA INC") are never firm names.
+		if (looksLikePrepositionStateFragmentName(name)) {
+			return NextResponse.json(
+				{
+					ok: false,
+					error:
+						'Preposition/state fragments (e.g. OF, OKLAHOMA INC) cannot be profile names — keep the full legal party name.',
+				},
+				{ status: 400 },
+			);
+		}
+
 		// Reject bare single-word names for person / region / historic_event profiles unless forceCreate is set.
 		if (body.forceCreate !== true) {
 			if (profileType === 'person') {
@@ -494,45 +520,20 @@ export async function POST(request: Request) {
 			body.autoResearch === 1 ||
 			body.autoResearch === '1' ||
 			body.autoResearch === 'true';
-		const skipEventFanOut =
-			body.skipEventFanOut === true ||
-			body.skipEventFanOut === 1 ||
-			body.skipEventFanOut === '1' ||
-			body.skipEventFanOut === 'true';
-		// Strict IDs (CRD/CIK/ticker/EIN/ORCID/Wikidata/…) → Research & Fill automatically.
-		const hasStrictIds = profileHasStrictIdentity(profile.id);
 		const autoResearchScheduled =
 			!skipAutoResearch &&
-			(sourceCorpusStr === 'manual' ||
-				sourceCorpusStr.startsWith('news_rss') ||
-				forceAutoResearch ||
-				hasStrictIds) &&
-			shouldScheduleAutoResearch(profile.id, { force: forceAutoResearch || hasStrictIds });
-		const shouldFanOutEvent =
-			profile.profileType === 'historic_event' && !skipEventFanOut;
-		if (autoResearchScheduled || shouldFanOutEvent) {
+			(sourceCorpusStr === 'manual' || sourceCorpusStr.startsWith('news_rss') || forceAutoResearch) &&
+			shouldScheduleAutoResearch(profile.id, { force: forceAutoResearch });
+		if (autoResearchScheduled) {
 			const pid = profile.id;
-			const runResearch = autoResearchScheduled;
-			const runFanOut = shouldFanOutEvent;
 			after(async () => {
 				try {
-					if (runFanOut) {
-						const fan = fanOutHistoricEventToRelatedProfiles(pid);
-						console.info(
-							'[event-fanout] create',
-							pid,
-							`links=${fan.links} appended=${fan.appended} proposed=${fan.proposed}`,
-							fan.skipped || '',
-						);
-					}
-					if (runResearch) {
-						await runAutoProfileResearchPipeline(pid, {
-							trigger: 'create',
-							force: forceAutoResearch || hasStrictIds,
-						});
-					}
+					await runAutoProfileResearchPipeline(pid, {
+						trigger: 'create',
+						force: forceAutoResearch,
+					});
 				} catch (err) {
-					console.error('[auto-research] create pipeline / event fan-out failed', err);
+					console.error('[auto-research] create pipeline failed', err);
 				}
 			});
 		}
@@ -543,16 +544,8 @@ export async function POST(request: Request) {
 				profile,
 				...(timelineSync ? { timelineSync, autoFormattedHistoric } : {}),
 				...(autoResearchScheduled
-					? {
-							autoResearch: {
-								scheduled: true,
-								trigger: 'create',
-								profileId: profile.id,
-								reason: hasStrictIds ? 'strict_ids' : forceAutoResearch ? 'forced' : sourceCorpusStr,
-							},
-						}
+					? { autoResearch: { scheduled: true, trigger: 'create', profileId: profile.id } }
 					: {}),
-				...(shouldFanOutEvent ? { eventFanOut: { scheduled: true, profileId: profile.id } } : {}),
 				...(identity
 					? {
 							identityFilter: {

@@ -4,7 +4,7 @@
  */
 
 import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/db';
-import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
+import { isDirectoryContactLeadLink, isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
 import { upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { ProfileRelationType, ProfileType } from '@/lib/research/profiles/types';
@@ -110,6 +110,7 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
          pl.end_date,
          pl.evidence_note,
          pl.source_corpus,
+         pl.status,
          pl.angle,
          pl.from_profile_id,
          pl.to_profile_id,
@@ -141,6 +142,14 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
 		const sourceCorpus = String(r.source_corpus || '');
 		const angle = r.angle != null ? String(r.angle) : null;
 		if (isLandDeedBusinessTie({ relationType, roleLabel, sourceCorpus, angle })) continue;
+		if (
+			isDirectoryContactLeadLink({
+				relationType,
+				roleLabel,
+				evidenceNote: String(r.evidence_note || ""),
+				status: r.status != null ? String(r.status) : null,
+			})
+		) continue;
 		// Prefer firm registrations / jobs over loose affiliations when undated noise
 		out.push({
 			linkId: String(r.link_id || ''),
