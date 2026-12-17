@@ -45,6 +45,9 @@ export function extractDeedInstrumentId(
 		const v = labeled[1]!.replace(/[^\dA-Za-z-]/g, '');
 		if (/\d{6,}/.test(v)) return v.toUpperCase();
 	}
+	// Tarrant / some Tyler letter-prefixed ids (e.g. D225237104)
+	const letterPrefixed = blob.match(/\b([A-Z]\d{6,14})\b/i);
+	if (letterPrefixed && !/^I-/i.test(letterPrefixed[1]!)) return letterPrefixed[1]!.toUpperCase();
 	const longDigit = blob.match(/\b(20\d{2}\d{6,14})\b/);
 	if (longDigit) return longDigit[1]!;
 	const midDigit = blob.match(/\b(\d{8,14})\b/);

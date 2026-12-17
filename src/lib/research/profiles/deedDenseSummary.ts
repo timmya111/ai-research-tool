@@ -4,6 +4,12 @@
  * so re-hydrate never downgrades an already-enriched filing summary.
  */
 
+import {
+	cleanDeedPartyName,
+	normalizeDeedLegalDescription,
+	splitDeedCoParties,
+} from '@/lib/research/profiles/deedPlaceInfer';
+
 export type DenseDeedSummaryInput = {
 	docType?: string | null;
 	grantors?: string | null;
@@ -65,13 +71,17 @@ export function preferLandRecordsSummary(
 }
 
 function cleanLegal(legal: string | null | undefined): string {
-	const t = String(legal || '')
-		.replace(/\s+/g, ' ')
-		.trim();
+	const t = normalizeDeedLegalDescription(legal);
 	if (!t || /^unknown$/i.test(t) || /^long description$/i.test(t) || /^see instrument$/i.test(t)) {
 		return '';
 	}
 	return t.slice(0, 320);
+}
+
+function cleanPartySide(raw: string | null | undefined): string {
+	const parts = splitDeedCoParties(String(raw || ''));
+	if (parts.length) return parts.join('; ');
+	return cleanDeedPartyName(String(raw || ''));
 }
 
 function bookBit(book?: string | null, pages?: string | null): string {
@@ -94,8 +104,8 @@ function bookBit(book?: string | null, pages?: string | null): string {
 export function buildDenseDeedSummary(input: DenseDeedSummaryInput): string {
 	const maxLen = input.maxLen && input.maxLen > 0 ? input.maxLen : 1200;
 	const docType = String(input.docType || '').trim() || 'Filing';
-	const grantors = String(input.grantors || '').trim();
-	const grantees = String(input.grantees || '').trim();
+	const grantors = cleanPartySide(input.grantors);
+	const grantees = cleanPartySide(input.grantees);
 	const legal = cleanLegal(input.legal);
 	const book = bookBit(input.book, input.pages);
 	const recorded = String(input.recorded || '').trim();

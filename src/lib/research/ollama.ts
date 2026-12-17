@@ -14,8 +14,9 @@ export const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
  * - Heavy reason: deepseek-r1:14b / phi4-reasoning (~9 GB) on 5060 Ti;
  *   qwen3.8:27b (vision+thinking, ~18 GB) when both GPUs free
  * - Image gen: ComfyUI :8188 (not Ollama); related images via find_related_images tool
- * - Fast agentic planner: glm-4.7-flash / nemotron-3.5-lightning (~18 GB split)
+ * - Decision / entity-match: nemotron-3.5-decision:8b (~8 GB, single-pass yes/no)
  * - Embeddings: nomic-embed-text (~0.3 GB)
+ * - Avoid ≥17 GB tags on this host (Thunderbolt split / Warm Core eviction)
  *
  * DEFAULT_RESEARCH_MODEL should stay near the top of PREFERRED_TOOLS_MODELS.
  * Vision/OCR tags stay out of chat lists (see orchestrator NON_CHAT_MODEL_RE).
@@ -28,8 +29,6 @@ export const PREFERRED_CHAT_MODELS: readonly string[] = [
 	'deepseek-r1:14b',
 	'phi4-reasoning:latest',
 	'phi4-reasoning:14b',
-	'glm-4.7-flash:latest',
-	'nemotron-3.5-lightning:latest',
 	'qwen3.8:27b',
 	'qwen3.8:latest',
 	'lfm2.5:8b',
@@ -37,10 +36,8 @@ export const PREFERRED_CHAT_MODELS: readonly string[] = [
 	'qwen2.5:14b',
 	'llama3.1:8b',
 	'bonsai-2:latest',
-	'muse-glimmer:latest',
 	'qwen3.6:latest',
 	'llama3.2:latest',
-	'gemma4:26b',
 ];
 
 /** Fast/reliable tool-calling workers (GPU-resident when possible). */
@@ -68,14 +65,9 @@ export const PREFERRED_REASON_MODELS: readonly string[] = [
 	'phi4-reasoning:14b',
 	'qwen3.8:27b',
 	'qwen3.8:latest',
-	'glm-4.7-flash:latest',
-	'nemotron-3.5-lightning:latest',
 	'qwen2.5:14b',
 	'qwen3.5:9b',
 	'ornith:latest',
-	'flint:latest',
-	'muse-glimmer:latest',
-	'gemma4:26b',
 	'qwen3.6:latest',
 	'qwen2.5:7b',
 ];
@@ -109,13 +101,14 @@ export const PREFERRED_FACTCHECK_MODELS: readonly string[] = ['bespoke-minicheck
 
 /** Optional local decision models usable with Ollama `/v1/systemone` (TypeSafe Jev API). */
 export const PREFERRED_DECISION_MODELS: readonly string[] = [
+	'nemotron-3.5-decision:8b',
+	'nemotron-3.5-decision:latest',
 	'nimble:latest',
 	'autotrust-jev:9b',
 	'autotrust-jev:latest',
 	'clef-flash:latest',
 	'd3:latest',
 	'tev1:latest',
-	'pplx-decider:latest',
 ];
 
 /**
@@ -362,27 +355,6 @@ export async function warmCoreOllamaStack(options?: {
 		preloadOllamaModel(embedModel, { baseUrl, keepAlive: -1, embed: true }),
 	]);
 	return { ok: results.every((r) => r.ok), results };
-}
-
-/** Unload one resident model (`keep_alive: 0`). */
-export async function unloadOllamaModel(
-	model: string,
-	options?: { baseUrl?: string; embed?: boolean; timeoutMs?: number },
-): Promise<OllamaPreloadResult> {
-	const name = String(model || '').trim();
-	if (!name) {
-		return { ok: false, model: '', error: 'model required' };
-	}
-	const embed =
-		options?.embed === true ||
-		/^nomic-embed/i.test(name) ||
-		/embed/i.test(name.split(':')[0] || '');
-	return preloadOllamaModel(name, {
-		baseUrl: options?.baseUrl,
-		keepAlive: 0,
-		embed,
-		timeoutMs: options?.timeoutMs ?? 60_000,
-	});
 }
 
 /** Unload every resident model (`keep_alive: 0`). */
@@ -840,8 +812,8 @@ export type OllamaDecisionAnswer = {
 };
 
 /**
- * Resolve an installed local decision model (`nimble`, `autotrust-jev`, `clef-flash`, `d3`, etc.)
- * suitable for Ollama `/v1/systemone`. Returns `null` if none are installed locally.
+ * Resolve an installed local decision model (`nemotron-3.5-decision:8b`, `nimble`, `clef-flash`, `d3`, etc.)
+ * suitable for Ollama `/v1/systemone`. Honors `RESEARCH_DECISION_MODEL` when set. Returns `null` if none installed.
  */
 export async function findInstalledDecisionModel(
 	installed?: readonly string[],

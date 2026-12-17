@@ -213,7 +213,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 
 		const cadenceMs = (data: OllamaActivitySnapshot | null): number => {
 			if (!data) return 2500;
-			if (data.activeWork) return 1200;
+			// During Research & Fill / Sync / auto-research, poll slower so the
+			// UI does not hammer /api/ollama/activity + SQLite while Ollama runs.
+			if (data.activeWork) return 4500;
 			if (data.loadedModels.length > 0) return 2000;
 			return 2500;
 		};

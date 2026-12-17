@@ -480,8 +480,8 @@ Use mode "pipeline" only when the question needs both tool facts AND analysis/cr
 
 For Bryan County filings, charts, mortgages, grantor/grantee, or knowledge-store questions: workers[0] must be tools/fetch with useTools true (prefer ornith:latest or granite4.2:8b/qwen3.5:9b). Never answer filing facts without tools.
 
-Worker roles: tools|fetch (useTools true, prefer ornith:latest or qwen3.5:9b/granite4.2/qwen2.5:7b), reason|critique (useTools false, prefer deepseek-r1:14b or glm-4.7-flash / nemotron-3.5-lightning / qwen3.8:27b when installed).
-mergeModel should be a strong free model (prefer deepseek-r1:14b or glm-4.7-flash / nemotron-3.5-lightning). Use exact candidate names from the list.
+Worker roles: tools|fetch (useTools true, prefer ornith:latest or qwen3.5:9b/granite4.2/qwen2.5:7b), reason|critique (useTools false, prefer deepseek-r1:14b or phi4-reasoning / qwen3.8:27b when installed).
+mergeModel should be a strong free model (prefer deepseek-r1:14b or phi4-reasoning). Use exact candidate names from the list.
 
 Reply JSON only, one of:
 {"mode":"single","model":"<name>","reason":"<short>"}

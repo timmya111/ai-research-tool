@@ -11,6 +11,12 @@ import { getProfilesDb } from '@/lib/research/profiles/db';
 import { extractDeedInstrumentId } from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeText } from '@/lib/research/profiles/normalize';
 import {
+	inferDeedStateFromCountyInstrument,
+	isOkcrInstrumentId,
+	isTexasStyleInstrumentId,
+	parseCleanDeedParties,
+} from '@/lib/research/profiles/deedPlaceInfer';
+import {
 	appendOverviewTimelineBullet,
 	parseTimelineDateLabel,
 	reorderSummaryTimelineNewestFirst,
@@ -142,20 +148,7 @@ export function splitDeedPartySegments(raw: string): string[] {
 }
 
 export function extractDeedSides(summary: string): { grantor: string; grantee: string } {
-	const body = String(summary || '');
-	let grantor = '';
-	let grantee = '';
-	const arrow = body.match(/Grantor:\s*(.+?)\s*→\s*Grantee:\s*(.+)/i);
-	if (arrow) {
-		grantor = arrow[1]!.trim();
-		grantee = arrow[2]!.split(/\n/)[0]!.trim();
-		return { grantor, grantee };
-	}
-	const mg = body.match(/^Grantor:\s*(.+)$/im);
-	const mr = body.match(/^Grantee:\s*(.+)$/im);
-	if (mg) grantor = mg[1]!.trim();
-	if (mr) grantee = mr[1]!.trim();
-	return { grantor, grantee };
+	return parseCleanDeedParties(summary);
 }
 
 function partyKeysForMatch(raw: string): string[] {
@@ -472,16 +465,26 @@ export function extractDeedState(
 	if (fromSummaryCountyLine) return expandUsStateName(fromSummaryCountyLine);
 	const fromSummaryState = String(summary || '').match(/\b(Oklahoma|Texas|California|Kansas|Arkansas|New Mexico|Colorado)\b/i)?.[1];
 	if (fromSummaryState) return expandUsStateName(fromSummaryState);
+	const blob = `${title}\n${summary}`;
 	const corpus = String(opts?.sourceCorpus || '').toLowerCase();
 	if (
 		corpus.startsWith('publicsearch') ||
 		corpus.startsWith('tyler-deeds') ||
-		/\bPublicSearch\b/i.test(`${title}\n${summary}`)
+		/\bPublicSearch\b/i.test(blob)
 	) {
 		return 'Texas';
 	}
+	const instrument = extractDeedInstrumentId(title, summary);
+	const inferred = inferDeedStateFromCountyInstrument({
+		county: opts?.county || extractDeedCounty(title, summary, opts?.county, opts?.geoLabel),
+		instrument,
+		blob,
+	});
+	if (inferred) return inferred;
 	// OKCountyRecords / OKCR instruments (I-YYYY-NNNNNN) are Oklahoma unless geo says otherwise
-	if (/\bI-\d{4}-\d+\b/i.test(`${title}\n${summary}`)) return 'Oklahoma';
+	if (isOkcrInstrumentId(instrument) || /\bI-\d{4}-\d+\b/i.test(blob)) return 'Oklahoma';
+	// Never treat bare TX-style numeric / D-prefix instruments as Oklahoma
+	if (isTexasStyleInstrumentId(instrument)) return 'Texas';
 	if (corpus.includes('okcr') || corpus.includes('knowledge-sqlite') || corpus.includes('fill-all-deed')) {
 		return 'Oklahoma';
 	}
