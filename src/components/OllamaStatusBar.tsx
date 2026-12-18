@@ -193,6 +193,12 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	const requestStopAll = () => {
 		if (stopping) return;
 		setStopping(true);
+		// Let ProfilesClient hold focus-jumps / clear hydrate watch immediately.
+		try {
+			window.dispatchEvent(new CustomEvent('ai-research-stop-all'));
+		} catch {
+			/* ignore */
+		}
 		void fetch('/api/ollama/control', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },

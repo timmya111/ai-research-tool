@@ -54,6 +54,111 @@ export function clearAllOllamaActivities(): number {
 	return n;
 }
 
+/** Bumped by status-strip Stop so in-flight auto-research / chat can abort between stages. */
+let researchStopGeneration = 0;
+/**
+ * Latched by Stop until the user explicitly starts Research & Fill / enrich / fill-all.
+ * Blocks mention-fanout peers and other background auto-research from starting after Stop
+ * (generation alone is not enough — each new peer would capture the post-Stop generation).
+ * Disk-backed so Next HMR / route reloads cannot clear a user Stop.
+ */
+let researchStopLatch = false;
+
+function stopStatePath(): string {
+	return path.join(os.tmpdir(), 'ai-research-ollama-monitors', 'global-research.stop.json');
+}
+
+function readPersistedStopState(): { generation: number; latched: boolean } {
+	try {
+		const file = stopStatePath();
+		if (!fs.existsSync(file)) return { generation: 0, latched: false };
+		const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+			generation?: unknown;
+			latched?: unknown;
+		};
+		return {
+			generation: Number(raw.generation) || 0,
+			latched: raw.latched === true,
+		};
+	} catch {
+		return { generation: 0, latched: false };
+	}
+}
+
+function hydrateResearchStopStateFromDisk(): void {
+	const s = readPersistedStopState();
+	researchStopGeneration = Math.max(researchStopGeneration, s.generation);
+	if (s.latched) researchStopLatch = true;
+}
+
+hydrateResearchStopStateFromDisk();
+
+function persistResearchStopState(): void {
+	try {
+		const dir = path.dirname(stopStatePath());
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(
+			stopStatePath(),
+			JSON.stringify(
+				{
+					generation: researchStopGeneration,
+					latched: researchStopLatch,
+					at: new Date().toISOString(),
+					reason: researchStopLatch ? 'Stopped by user' : 'cleared',
+				},
+				null,
+				2,
+			),
+		);
+	} catch {
+		/* ignore */
+	}
+}
+
+export function bumpResearchStopGeneration(): number {
+	hydrateResearchStopStateFromDisk();
+	researchStopGeneration += 1;
+	researchStopLatch = true;
+	persistResearchStopState();
+	return researchStopGeneration;
+}
+
+/** Clear after an intentional Research & Fill / enrich / fill-all start. */
+export function clearResearchStopLatch(): void {
+	researchStopLatch = false;
+	persistResearchStopState();
+}
+
+export function isResearchStopLatched(): boolean {
+	if (researchStopLatch) return true;
+	// Survive HMR: disk stays latched until clearResearchStopLatch writes false.
+	const s = readPersistedStopState();
+	if (s.latched) {
+		researchStopLatch = true;
+		researchStopGeneration = Math.max(researchStopGeneration, s.generation);
+		return true;
+	}
+	return false;
+}
+
+export function getResearchStopGeneration(): number {
+	const s = readPersistedStopState();
+	researchStopGeneration = Math.max(researchStopGeneration, s.generation);
+	return researchStopGeneration;
+}
+
+/** True when Stop ran after `startedAtGeneration` was captured. */
+export function isResearchStopGenerationStale(startedAtGeneration: number): boolean {
+	return researchStopGeneration > startedAtGeneration;
+}
+
+export class ResearchStopAbortError extends Error {
+	constructor(message = 'Stopped by user') {
+		super(message);
+		this.name = 'ResearchStopAbortError';
+	}
+}
+
 function signalPid(pid: number, signal: NodeJS.Signals): boolean {
 	if (!Number.isInteger(pid) || pid <= 1) return false;
 	// Never signal our own process tree root by accident.
@@ -133,8 +238,10 @@ export function stopAllOllamaWork(): {
 	clearedTasks: number;
 	signaledPids: number[];
 	killedPids: number[];
+	stopGeneration: number;
 } {
 	requestResearchFillAllStopFile();
+	const stopGeneration = bumpResearchStopGeneration(); // also latches until explicit R&F
 	const clearedTasks = clearAllOllamaActivities();
 	const workers = listBackgroundWorkers();
 	const signaledPids: number[] = [];
@@ -193,7 +300,7 @@ export function stopAllOllamaWork(): {
 
 	markMonitorStopped('research-fill-all-ollama.json');
 	invalidateActivitySnapshotCache();
-	return { ok: true, clearedTasks, signaledPids, killedPids };
+	return { ok: true, clearedTasks, signaledPids, killedPids, stopGeneration };
 }
 
 const execFileAsync = promisify(execFile);

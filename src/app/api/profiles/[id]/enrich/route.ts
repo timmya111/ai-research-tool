@@ -21,6 +21,7 @@ import {
 	updateProfileFields,
 } from '@/lib/research/profiles/store';
 import type { EnrichSourceOutcome } from '@/lib/research/profiles/types';
+import { clearResearchStopLatch } from '@/lib/research/ollamaActivity';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -152,6 +153,8 @@ export async function POST(request: Request, context: Ctx) {
 		let autoResearch: AutoResearchStatus | { scheduled: true; status: 'queued' } | null = null;
 		let mentionFanOutPreview: ReturnType<typeof resolveMentionsFromContent> | null = null;
 		if (scheduleFullFlow) {
+			// Explicit Research & Fill — clear Stop latch so this run (and its mention peers) may proceed.
+			clearResearchStopLatch();
 			const beforeBg = getProfileDetail(profileId);
 			const queuedAt = new Date().toISOString();
 			const queuedMeta = {

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
+import { clearResearchStopLatch } from '@/lib/research/ollamaActivity';
 import { finishOllamaActivity } from '@/lib/research/ollamaActivityStore';
 
 export const dynamic = 'force-dynamic';
@@ -84,6 +85,8 @@ function statusPayload() {
 	let liveState = fileState;
 	if (pid != null) liveState = paused ? 'paused' : 'running';
 	else if (fileState === 'running') liveState = 'stopped';
+	const stopFile = fs.existsSync(p.stop);
+	const stopRequested = state.stopRequested === true || stopFile;
 	return {
 		ok: true,
 		running: pid != null,
@@ -101,6 +104,9 @@ function statusPayload() {
 		scopeType: state.scopeType || mon.scopeType || null,
 		scopeLabel: state.scopeLabel || mon.scopeLabel || null,
 		priorityPhase: state.priorityPhase || mon.priorityPhase || null,
+		/** Intentional user Stop (STOP file / stopRequested). Babysitters must not auto-restart. */
+		stopRequested,
+		userStopped: stopRequested && liveState !== 'running',
 	};
 }
 
@@ -340,6 +346,8 @@ export async function POST(request: Request) {
 			} catch {
 				/* ignore */
 			}
+			// Explicit gear/API start — clear Stop latch so nested auto-research may run.
+			clearResearchStopLatch();
 			const started = startWorker(extra);
 			if (!started.ok) {
 				return NextResponse.json(

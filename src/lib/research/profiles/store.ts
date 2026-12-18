@@ -4113,12 +4113,38 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 	}
 	// Surface preferred website in metadata for UI "Website ↗" when missing.
 	// Skip news RSS historic events — their url identifiers are article citations.
+	// BrokerCheck / AdvisorInfo registry pages are not company websites when a CRD is already on file.
 	if (!isNewsRssHistoricProfile(profile.profileType, profile.metadata)) {
-		const preferredWebsite = pickPreferredWebsiteUrl([
-			typeof profile.metadata.website === 'string' ? profile.metadata.website : null,
-			typeof profile.metadata.companyUrl === 'string' ? profile.metadata.companyUrl : null,
-			...identifiers.filter((i) => i.scheme === 'url').map((i) => i.value),
-		]);
+		const hasFinraCrd =
+			identifiers.some((i) => String(i.scheme || '').toLowerCase() === 'finra_crd' && String(i.value || '').trim()) ||
+			(typeof profile.metadata.finraCrd === 'string' && /^\d{1,10}$/.test(profile.metadata.finraCrd.trim()));
+		const urlCandidates = identifiers
+			.filter((i) => i.scheme === 'url')
+			.map((i) => i.value)
+			.filter((u) => {
+				if (!hasFinraCrd) return true;
+				const host = (() => {
+					try {
+						return new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).hostname.replace(/^www\./i, '').toLowerCase();
+					} catch {
+						return '';
+					}
+				})();
+				if (host === 'brokercheck.finra.org' || host.endsWith('.brokercheck.finra.org')) return false;
+				if (host === 'adviserinfo.sec.gov' || host.endsWith('.adviserinfo.sec.gov')) return false;
+				return true;
+			});
+		const metaWebsite =
+			typeof profile.metadata.website === 'string' &&
+			(!hasFinraCrd || !/brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.website))
+				? profile.metadata.website
+				: null;
+		const metaCompanyUrl =
+			typeof profile.metadata.companyUrl === 'string' &&
+			(!hasFinraCrd || !/brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.companyUrl))
+				? profile.metadata.companyUrl
+				: null;
+		const preferredWebsite = pickPreferredWebsiteUrl([metaWebsite, metaCompanyUrl, ...urlCandidates]);
 		if (preferredWebsite) {
 			if (profile.metadata.website !== preferredWebsite) {
 				profile.metadata = { ...profile.metadata, website: preferredWebsite };
@@ -4126,6 +4152,15 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			if (!profile.metadata.companyUrl) {
 				profile.metadata = { ...profile.metadata, companyUrl: preferredWebsite };
 			}
+		} else if (
+			hasFinraCrd &&
+			((typeof profile.metadata.website === 'string' && /brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.website)) ||
+				(typeof profile.metadata.companyUrl === 'string' && /brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.companyUrl)))
+		) {
+			const nextMeta = { ...profile.metadata };
+			delete nextMeta.website;
+			delete nextMeta.companyUrl;
+			profile.metadata = nextMeta;
 		}
 	} else if (profile.metadata.website || profile.metadata.companyUrl) {
 		// Drop stale article URLs promoted earlier so Sources & Identifiers stays domain-only.

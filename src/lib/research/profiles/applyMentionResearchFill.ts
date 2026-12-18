@@ -447,6 +447,11 @@ function resolveOrCreateMention(
 }
 
 async function researchFillOne(profileId: string): Promise<void> {
+	const { isResearchStopLatched } = await import('@/lib/research/ollamaActivity');
+	if (isResearchStopLatched()) {
+		console.info('[apply-mention] skip peer research — Stop latched', profileId);
+		return;
+	}
 	try {
 		await enrichProfile(profileId, {
 			includeWikipedia: true,
@@ -457,6 +462,10 @@ async function researchFillOne(profileId: string): Promise<void> {
 		});
 	} catch (e) {
 		console.warn('[apply-mention] enrich failed', profileId, e);
+	}
+	if (isResearchStopLatched()) {
+		console.info('[apply-mention] stop latched after enrich — skip autoResearch', profileId);
+		return;
 	}
 	try {
 		await runAutoProfileResearchPipeline(profileId, {
@@ -531,7 +540,12 @@ export async function fanOutMentionResearchFill(
 	}
 
 	if (opts?.runPeerResearch !== false) {
+		const { isResearchStopLatched } = await import('@/lib/research/ollamaActivity');
 		for (const peerId of peerIds) {
+			if (isResearchStopLatched()) {
+				errors.push('Stopped by user — remaining mention peers not researched');
+				break;
+			}
 			try {
 				await researchFillOne(peerId);
 			} catch (e) {

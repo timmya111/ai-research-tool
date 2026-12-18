@@ -1,5 +1,6 @@
 import { after, NextResponse } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
+import { clearResearchStopLatch } from '@/lib/research/ollamaActivity';
 import {
 	runAutoProfileResearchPipeline,
 	shouldScheduleAutoResearch,
@@ -631,6 +632,7 @@ export async function PATCH(request: Request, context: Ctx) {
 			shouldScheduleAutoResearch(updated.id, { force: true });
 		if (autoResearchScheduled) {
 			const pid = updated.id;
+			clearResearchStopLatch();
 			after(async () => {
 				try {
 					await runAutoProfileResearchPipeline(pid, {

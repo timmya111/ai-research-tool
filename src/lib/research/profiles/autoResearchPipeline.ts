@@ -122,6 +122,10 @@ import {
 } from '@/lib/research/ollama';
 import {
 	finishOllamaActivity,
+	getResearchStopGeneration,
+	isResearchStopLatched,
+	isResearchStopGenerationStale,
+	ResearchStopAbortError,
 	startOllamaActivity,
 	updateOllamaActivity,
 } from '@/lib/research/ollamaActivity';
@@ -317,7 +321,7 @@ const DATA_LAYER_URL_RE =
 const PDF_URL_RE = /\.pdf(?:$|\?|#)/i;
 
 export type AutoResearchStatus = {
-	status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped';
+	status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled';
 	trigger: 'create' | 'update' | 'manual';
 	startedAt: string;
 	finishedAt?: string;
@@ -3578,6 +3582,63 @@ export async function runAutoProfileResearchPipeline(
 ): Promise<AutoResearchStatus | null> {
 	const state = getGlobalState();
 	if (state.running.has(profileId)) return null;
+	// Status-strip Stop latches until an explicit Research & Fill / enrich / fill-all start.
+	// Prevents mention-fanout peers from starting a new hydrate after the user stopped.
+	if (isResearchStopLatched()) {
+		const cancelled: AutoResearchStatus = {
+			status: 'cancelled',
+			trigger: opts.trigger || 'update',
+			startedAt: new Date().toISOString(),
+			finishedAt: new Date().toISOString(),
+			model: null,
+			currentStep: null,
+			stepNumber: 0,
+			totalSteps: 6,
+			stages: {
+				localValidation: {
+					enrichValidatedSources: 0,
+					duplicateAlignments: 0,
+					rssEventsLinked: 0,
+					rssFeedHits: 0,
+				},
+				apiLookup: {
+					wikipedia: false,
+					wikidataQid: null,
+					propublica: false,
+					fdicBankFind: false,
+				},
+				internetCrawl: {
+					queriesRun: 0,
+					urlsCrawled: 0,
+					pdfsExtracted: 0,
+					dataLayersFound: 0,
+					milestonesAdded: 0,
+					agentFallbackUsed: false,
+				},
+				entitiesDiscovered: {
+					extracted: 0,
+					matchedUpdated: 0,
+					created: 0,
+					skippedAmbiguous: 0,
+					slugs: [],
+				},
+				identifiersFromModel: {
+					extracted: 0,
+					persisted: 0,
+					heldBack: 0,
+					schemes: [],
+				},
+				summaryUpgraded: false,
+			},
+			error: 'Stopped by user',
+		};
+		try {
+			saveStatusMetadata(profileId, cancelled);
+		} catch {
+			/* best-effort */
+		}
+		return cancelled;
+	}
 	state.running.add(profileId);
 
 	const status: AutoResearchStatus = {
@@ -3636,7 +3697,12 @@ export async function runAutoProfileResearchPipeline(
 		totalSteps: 6,
 		targetSlug: initialDetail?.profile?.slug || null,
 	});
+	// Capture Stop generation so status-strip Stop aborts this run between stages.
+	const startedAtStopGeneration = getResearchStopGeneration();
 	const setStep = (stepNumber: number, stepLabel: string, model?: string | null) => {
+		if (isResearchStopGenerationStale(startedAtStopGeneration)) {
+			throw new ResearchStopAbortError();
+		}
 		status.stepNumber = stepNumber;
 		status.totalSteps = 6;
 		status.currentStep = stepLabel;
@@ -4603,7 +4669,8 @@ export async function runAutoProfileResearchPipeline(
 		saveStatusMetadata(profileId, status);
 		return status;
 	} catch (error: unknown) {
-		status.status = 'failed';
+		const stopped = error instanceof ResearchStopAbortError;
+		status.status = stopped ? 'cancelled' : 'failed';
 		status.currentStep = null;
 		status.error = error instanceof Error ? error.message : String(error);
 		status.finishedAt = new Date().toISOString();

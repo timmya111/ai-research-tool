@@ -1680,6 +1680,13 @@ function truncateDisplayUrl(raw: string, maxLen = 56): string {
 	return `${s.slice(0, Math.max(1, maxLen - 1))}…`;
 }
 
+/** BrokerCheck individual/firm HTML pages — redundant when a CRD identifier (or header CRD tag) is already shown. */
+function isBrokerCheckHostUrl(raw: string): boolean {
+	const host = hostnameFromUrl(raw);
+	if (!host) return false;
+	return host === 'brokercheck.finra.org' || host.endsWith('.brokercheck.finra.org');
+}
+
 function sourceLabelFromUrl(raw: string): string | null {
 	const host = hostnameFromUrl(raw);
 	if (!host) return null;
@@ -5313,7 +5320,8 @@ const LOT_NUM_SRC = '(?:\\d+[A-Z]?|[A-Z]\\d*)(?:\\s*-\\s*(?:\\d+[A-Z]?|[A-Z]\\d*
 const LOT_LIST_SRC = `${LOT_NUM_SRC}(?:(?:\\s*,\\s*|\\s+(?:and|AND|&amp;|&)\\s+)(?:[Ll](?:ots?)?\\s*)?${LOT_NUM_SRC})*`;
 const SUBDIV_LOT_WORD_SRC =
 	"(?!Partial\\b|Part\\b|PART\\b|Legal\\b|Book\\b|Pages\\b|BOKF\\b|GRANTOR\\b|GRANTEE\\b|NOTICE\\b|MTG\\b|QCD\\b|WD\\b|REL\\b|OG\\b|UCC\\b|SEE\\b|INST\\b|AND\\b|B\\d+[A-Z]?\\b|L\\d+[A-Z]?\\b|Blots?\\b)[A-Z][A-Z0-9'’./#-]{0,18}";
-const SUBDIV_LOT_AREA_SRC = `(?<![A-Za-z0-9])(?:${SUBDIV_LOT_WORD_SRC}\\s+){1,5}(?:(?:B\\d+[A-Z]?\\s+(?:L|Blots?\\s*)${LOT_LIST_SRC})|(?:BLK\\.?\\s*\\d+[A-Z]?\\s+LOTS?\\s*${LOT_LIST_SRC})|(?:(?:L|Blots?\\s+)${LOT_LIST_SRC}))(?:\\s+(?:Partial|partial|Part|PART|E2|W2|N2|S2|NE|NW|SE|SW|[NSEW]\\s+\\d+['"]?)){0,3}(?![A-Za-z0-9])`;
+// Require a digit after bare "L" lot markers so firm suffixes like "CO LP" / "L.P." are not treated as Lot P.
+const SUBDIV_LOT_AREA_SRC = `(?<![A-Za-z0-9])(?:${SUBDIV_LOT_WORD_SRC}\\s+){1,5}(?:(?:B\\d+[A-Z]?\\s+(?:L(?=\\d)|Blots?\\s*)${LOT_LIST_SRC})|(?:BLK\\.?\\s*\\d+[A-Z]?\\s+LOTS?\\s*${LOT_LIST_SRC})|(?:(?:L(?=\\d)|Blots?\\s+)${LOT_LIST_SRC}))(?:\\s+(?:Partial|partial|Part|PART|E2|W2|N2|S2|NE|NW|SE|SW|[NSEW]\\s+\\d+['"]?)){0,3}(?![A-Za-z0-9])`;
 const LOT_KW_SRC = '(?:[Ll][Oo][Tt][Ss]?)';
 const BLK_KW_SRC = '(?:[Bb][Ll][Kk]\\.?|[Bb][Ll][Oo][Cc][Kk])';
 const LOT_PREFIX_KW_SRC = '(?:(?:[Aa][Ll][Ll]\\s+[Oo][Ff]|[Pp][Aa][Rr][Tt]\\s+[Oo][Ff]|[Pp][Tt]\\.?)\\s+)';
@@ -5869,8 +5877,10 @@ function collectHighlightSpans(
 	}
 
 	if (candidates.length === 0) return [];
+	// Prefer profile peer/active links over PLSS/lot area marks when spans tie
+	// (e.g. "CO LP" must not steal "Devon Energy Production Co LP" as Lot P).
 	const kindRank = (k: HighlightSpan['kind']) =>
-		k === 'area' ? 0
+		k === 'peer' ? 0
 		: k === 'active' ? 1
 		: 2;
 	candidates.sort((a, b) => {
@@ -6122,6 +6132,34 @@ function landLegalMapsQueryClient(
 		inferDeedStateFromCountyInstrument({ county, blob: `${county || ''} ${raw}` }) ||
 		'';
 	return landLegalMapsQueryFromParts(raw, county, inferred || 'Oklahoma');
+}
+
+/** Party names from Grantor/Grantee lines for overview peer resolve (skip PUBLIC / noise). */
+function extractDeedPartyNameCandidates(text: string): string[] {
+	const out: string[] = [];
+	const push = (raw: string) => {
+		const t = cleanDeedPartyName(String(raw || ''))
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (t.length < 3 || t.length > 100) return;
+		if (/^(?:PUBLIC|N\/?A|SEE INSTRUMENT|UNKNOWN|NONE|—|-)$/i.test(t)) return;
+		if (/^https?:\/\//i.test(t)) return;
+		if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
+	};
+	const cleaned = parseCleanDeedParties(text);
+	for (const side of [cleaned.grantor, cleaned.grantee]) {
+		if (!side) continue;
+		for (const seg of side.split(/\s*;\s*/)) push(seg);
+	}
+	// Overview pin shape: "Grantor: A; B → Grantee: C (note)."
+	const labeled = String(text || '').match(
+		/\bGrantor\s*:\s*(.+?)\s*→\s*Grantee\s*:\s*(.+?)(?=\s*(?:\(|Legal:|Book:|Pages?:|$))/i,
+	);
+	if (labeled) {
+		for (const seg of labeled[1]!.split(/\s*;\s*/)) push(seg);
+		for (const seg of labeled[2]!.split(/\s*;\s*/)) push(seg.replace(/\s*\([^)]*\)\s*$/g, ''));
+	}
+	return out;
 }
 
 /**
@@ -6678,6 +6716,54 @@ function historicLinkShouldInheritPeerDates(link: HistoricEventRegionLink): bool
 	return true;
 }
 
+/**
+ * Short plain blurb from a peer profile summary for Timeline fold-in.
+ * Full peer markdown (### headings, tables, ## Timeline) must not dump into the rail.
+ */
+function peerSummaryBlurb(raw: string | null | undefined, maxLen = 280): string | null {
+	let s = String(raw || '').trim();
+	if (!s) return null;
+	// Drop fenced blocks, pipe tables, and horizontal rules.
+	s = s.replace(/```[\s\S]*?```/g, '\n');
+	s = s.replace(/^\|.+\|[ \t]*$/gm, '');
+	s = s.replace(/^[-*_]{3,}\s*$/gm, '');
+	// Cut at Timeline / Sources chapters — those belong on the peer page.
+	s = s.replace(/\n#{1,3}\s+(?:Timeline|Chronolog(?:y|ies)|Milestones?|Key dates|History|Sources?|References?)\b[\s\S]*$/i, '\n');
+	// Strip remaining markdown headings to plain lines.
+	s = s.replace(/^#{1,6}\s+/gm, '');
+	// Prefer the first non-empty prose paragraph after optional title line.
+	const paras = s
+		.split(/\n\s*\n/)
+		.map((p) =>
+			p
+				.replace(/^[-*•]\s+/gm, '')
+				.replace(/\*\*|__/g, '')
+				.replace(/^[ \t]+|[ \t]+$/gm, '')
+				.replace(/\s+/g, ' ')
+				.trim(),
+		)
+		.filter((p) => p.length >= 24 && !/^\|/.test(p));
+	let blurb = paras[0] || '';
+	if (!blurb) {
+		blurb = s
+			.replace(/\*\*|__/g, '')
+			.replace(/\s+/g, ' ')
+			.trim();
+	}
+	if (blurb.length < 24) return null;
+	if (blurb.length > maxLen) {
+		const cut = blurb.slice(0, maxLen - 1);
+		const at = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '), cut.lastIndexOf(', '), cut.lastIndexOf(' '));
+		blurb = `${(at > 80 ? cut.slice(0, at) : cut).trim()}…`;
+	}
+	return blurb;
+}
+
+function historicPeerDetailText(link: HistoricEventRegionLink): string | null {
+	const noteClean = scrubEvidenceNoteSourceTags(link.evidenceNote || '');
+	if (noteClean) return noteClean;
+	return peerSummaryBlurb(link.peerSummary);
+}
 
 function historicLinksToSummaryTimelineEntries(
 	links: HistoricEventRegionLink[],
@@ -6689,8 +6775,7 @@ function historicLinksToSummaryTimelineEntries(
 		const date = inheritPeer
 			? l.startDate || l.peerStartDate || l.endDate || l.peerEndDate || ''
 			: l.startDate || l.endDate || '';
-		const noteClean = scrubEvidenceNoteSourceTags(l.evidenceNote || '');
-		const detail = noteClean || String(l.peerSummary || '').trim() || null;
+		const detail = historicPeerDetailText(l);
 		const typeLabel = TYPE_META[peer.type]?.label || peer.type;
 		return {
 			date: date || 'Undated',
@@ -6709,8 +6794,7 @@ function historicLinksToTimelineEntries(links: HistoricEventRegionLink[], profil
 		const inheritPeer = historicLinkShouldInheritPeerDates(l);
 		const eventDate = inheritPeer ? l.startDate || l.peerStartDate || null : l.startDate || null;
 		const endDate = inheritPeer ? l.endDate || l.peerEndDate || null : l.endDate || null;
-		const noteClean = scrubEvidenceNoteSourceTags(l.evidenceNote || '');
-		const summary = noteClean || String(l.peerSummary || '').trim() || '';
+		const summary = historicPeerDetailText(l) || '';
 		const role = String(l.roleLabel || '');
 		const angle: TimelineAngle = /land\s*deed/i.test(role) ? 'land_records' : 'general';
 		const created = l.createdAt || l.updatedAt || new Date().toISOString();
@@ -6978,23 +7062,33 @@ function sectionProseByYears(text: string): SummaryBlock[] {
 
 	const years = allYears.filter((y) => isYearSectionAnchor(src, y.index));
 
-	// Single trailing parenthetical range with no sentence anchors:
+	// Single trailing parenthetical *range/tenure* with no sentence anchors:
 	// e.g. "Secretary of State (Reagan administration, 1982–1989)."
-	// Only when the paren closes at/near end of the string — mid-sentence citations
-	// like "(Construction Dive, 2026-11-24). Fact-checked…" stay inline prose.
+	// Bare citation years stay inline: "(Young Center 2024)." / "(Construction Dive, 2026-11-24)."
+	// Only when the paren closes at/near end of the string.
 	if (years.length === 0 && allYears.length === 1) {
 		const y = allYears[0];
+		const isRangeYear = /[–—-]/.test(y.year);
 		const open = src.lastIndexOf('(', y.index);
 		const close = src.indexOf(')', y.index);
 		const afterClose = close >= 0 ? src.slice(close + 1).trim() : '';
 		const trailingOk = afterClose === '' || /^[.;,!?]["'\u201c\u201d]?$/.test(afterClose);
-		if (open >= 0 && close > y.index && trailingOk && !src.slice(open + 1, y.index).includes(')')) {
+		const parenInner = open >= 0 && close > open ? src.slice(open + 1, close) : '';
+		const looksLikeTenure =
+			isRangeYear || /\b(?:administration|tenure|term|served|office|era|period)\b/i.test(parenInner);
+		if (
+			looksLikeTenure &&
+			open >= 0 &&
+			close > y.index &&
+			trailingOk &&
+			!src.slice(open + 1, y.index).includes(')')
+		) {
 			const lead = src
 				.slice(0, open)
 				.trim()
 				.replace(/[,;:\-\u2013\u2014\s]+$/g, '')
 				.trim();
-			let paren = src.slice(open + 1, close).trim();
+			let paren = parenInner.trim();
 			paren = paren
 				.replace(new RegExp(`(?:,\\s*)?${escapeRegExp(y.year)}`), '')
 				.replace(/^[,;\s]+|[,;\s]+$/g, '')
@@ -8862,6 +8956,8 @@ export default function ProfilesClient({
 	 */
 	const [focusOnEnrichComplete, setFocusOnEnrichComplete] = useState(true);
 	const focusOnEnrichCompleteRef = useRef(true);
+	/** After strip Stop, hold focus-jumps until explicit Research & Fill / enrich. */
+	const researchStopHoldRef = useRef(false);
 	const [lastEnrichReport, setLastEnrichReport] = useState<EnrichProfileReport | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -9102,14 +9198,11 @@ export default function ProfilesClient({
 	const refreshHistNav = useCallback(() => {
 		if (typeof window === 'undefined') return;
 		const nav = (window as Window & { navigation?: { canGoBack?: boolean; canGoForward?: boolean } }).navigation;
-		if (nav && typeof nav.canGoBack === 'boolean' && typeof nav.canGoForward === 'boolean') {
-			setHistNav({ back: Boolean(nav.canGoBack), forward: Boolean(nav.canGoForward) });
-			return;
-		}
-		setHistNav({
-			back: histIdxRef.current > 0,
-			forward: histIdxRef.current < histMaxRef.current,
-		});
+		const next =
+			nav && typeof nav.canGoBack === 'boolean' && typeof nav.canGoForward === 'boolean'
+				? { back: Boolean(nav.canGoBack), forward: Boolean(nav.canGoForward) }
+				: { back: histIdxRef.current > 0, forward: histIdxRef.current < histMaxRef.current };
+		setHistNav((prev) => (prev.back === next.back && prev.forward === next.forward ? prev : next));
 	}, []);
 
 	const syncUrl = useCallback((next: { profile?: string | null; view?: 'profile' | 'alignments' }, mode: 'push' | 'replace' = 'push') => {
@@ -9182,10 +9275,16 @@ export default function ProfilesClient({
 		}
 		const onPop = () => applyFromLocation();
 		window.addEventListener('popstate', onPop);
+		let active = true;
 		const nav = (window as Window & { navigation?: EventTarget }).navigation;
-		const onNavChange = () => refreshHistNav();
+		const onNavChange = () => {
+			queueMicrotask(() => {
+				if (active) refreshHistNav();
+			});
+		};
 		nav?.addEventListener?.('currententrychange', onNavChange);
 		return () => {
+			active = false;
 			window.removeEventListener('popstate', onPop);
 			nav?.removeEventListener?.('currententrychange', onNavChange);
 		};
@@ -9957,6 +10056,16 @@ export default function ProfilesClient({
 
 	const jumpToProfileRef = useRef<(id: string) => void>(() => {});
 	focusOnEnrichCompleteRef.current = focusOnEnrichComplete;
+
+	// Strip Stop → hold focus-jumps and drop hydrate watch so tab clicks stay quiet.
+	useEffect(() => {
+		const onStop = () => {
+			researchStopHoldRef.current = true;
+			setAutoResearchWatchKey(null);
+		};
+		window.addEventListener('ai-research-stop-all', onStop);
+		return () => window.removeEventListener('ai-research-stop-all', onStop);
+	}, []);
 	const selectionMenuRef = useRef<HTMLDivElement | null>(null);
 	const [selectionMenu, setSelectionMenu] = useState<{
 		x: number;
@@ -10948,7 +11057,11 @@ export default function ProfilesClient({
 					await loadTimeline(prof.id || key, {
 						includeLinkedEvents: false,
 					});
-				} else if (focusOnEnrichCompleteRef.current && focusTarget) {
+				} else if (
+					!researchStopHoldRef.current &&
+					focusOnEnrichCompleteRef.current &&
+					focusTarget
+				) {
 					const label = String(prof?.name || '').trim();
 					jumpToProfileRef.current(focusTarget);
 					setBanner(
@@ -11119,8 +11232,18 @@ export default function ProfilesClient({
 				extractInlineEntityCandidates(b.text);
 			}
 			if (b.kind === 'timeline') {
-				for (const e of b.entries) extractInlineEntityCandidates(e.text);
+				for (const e of b.entries) {
+					extractInlineEntityCandidates(e.text);
+					for (const party of extractDeedPartyNameCandidates(e.text)) pushQ(party);
+				}
 			}
+		}
+
+		// Timeline-tab land_records parties (same peer matcher drives Overview + Timeline highlights).
+		for (const entry of detail.recentTimeline || []) {
+			if (String(entry.angle || '').toLowerCase() !== 'land_records') continue;
+			const blob = `${entry.title || ''}\n${entry.summary || ''}`;
+			for (const party of extractDeedPartyNameCandidates(blob)) pushQ(party);
 		}
 
 		if (Object.keys(initial).length) {
@@ -11158,7 +11281,14 @@ export default function ProfilesClient({
 			cancelled = true;
 			clearTimeout(timer);
 		};
-	}, [detail?.profile?.id, detail?.profile?.summary, detail?.profile?.startDate, detail?.links, mainView]);
+	}, [
+		detail?.profile?.id,
+		detail?.profile?.summary,
+		detail?.profile?.startDate,
+		detail?.links,
+		detail?.recentTimeline,
+		mainView,
+	]);
 
 	/** Historic Events & Regions peers → Overview summary Timeline + Timeline tab.
 	 * Actor cards (firm/person/…) keep their own chronology scoped; ecosystem hubs
@@ -11298,6 +11428,7 @@ export default function ProfilesClient({
 
 	async function handleResearchFillAll() {
 		if (researchFillAllStarting || researchFillAllRunning) return;
+		researchStopHoldRef.current = false;
 		setResearchFillAllStarting(true);
 		setError(null);
 		const scope = researchFillScopeFromTypeFilter(typeFilter);
@@ -12800,6 +12931,7 @@ export default function ProfilesClient({
 	async function handleEnrichProfile() {
 		if (!selectedId) return;
 		const enrichKey = selectedId;
+		researchStopHoldRef.current = false;
 		setEnriching(true);
 		setAutoResearchWatchKey(enrichKey);
 		setError(null);
@@ -12870,7 +13002,12 @@ export default function ProfilesClient({
 				markHydratedUnread([watchSlug, watchId, enrichKey, detailOut?.profile?.slug, detailOut?.profile?.id]);
 			}
 			// Immediate enrich (no background auto-research): focus if you left the card.
-			if (!autoQueued && !stillOnTarget && focusOnEnrichCompleteRef.current) {
+			if (
+				!autoQueued &&
+				!stillOnTarget &&
+				!researchStopHoldRef.current &&
+				focusOnEnrichCompleteRef.current
+			) {
 				jumpToProfileRef.current(watchSlug || watchId || enrichKey);
 				setBanner(`${summaryMsg}${noteMsg} Focused “${profileName}”.`);
 			}
@@ -15902,11 +16039,14 @@ export default function ProfilesClient({
 														(typeof meta.website === 'string' && /^https?:\/\//i.test(meta.website) ? meta.website : null) ||
 														(typeof meta.companyUrl === 'string' && /^https?:\/\//i.test(meta.companyUrl) ? meta.companyUrl : null);
 													// News RSS citations are not org websites; don't duplicate Wikipedia as a separate website entry.
+													// BrokerCheck is not a website when CRD is already shown (header tag + CRD identifier).
 													const preferredWebsiteHostRaw = preferredWebsiteRaw ? hostnameFromUrl(preferredWebsiteRaw) : null;
 													const isDupWikiWebsite =
 														Boolean(preferredWebsiteRaw) &&
 														((wikiNorm && normalizeHref(preferredWebsiteRaw!) === wikiNorm) || (wikiHost && preferredWebsiteHostRaw && preferredWebsiteHostRaw === wikiHost));
-													const preferredWebsite = isNewsRssHistoric || isDupWikiWebsite ? null : preferredWebsiteRaw;
+													const isBrokerCheckWebsite = Boolean(preferredWebsiteRaw && finraCrd && isBrokerCheckHostUrl(preferredWebsiteRaw));
+													const preferredWebsite =
+														isNewsRssHistoric || isDupWikiWebsite || isBrokerCheckWebsite ? null : preferredWebsiteRaw;
 													const preferredWebsiteHost = preferredWebsite ? hostnameFromUrl(preferredWebsite) : null;
 													const preferredWebsiteNorm = preferredWebsite ? normalizeHref(preferredWebsite) : '';
 													// Drop URL chips already covered by the Wikipedia meta entry or the profile's own website.
@@ -15922,6 +16062,8 @@ export default function ProfilesClient({
 														if (wikiNorm && normalizeHref(href) === wikiNorm) return false;
 														if (isNewsRssHistoric) return false;
 														if (preferredWebsiteNorm && normalizeHref(href) === preferredWebsiteNorm) return false;
+														// CRD identifier + header CRD tag are enough; drop redundant BrokerCheck host chips.
+														if (finraCrd && isBrokerCheckHostUrl(href)) return false;
 														const host = hostnameFromUrl(href);
 														if (host && seenUrlHosts.has(host)) return false;
 														if (host) seenUrlHosts.add(host);
@@ -16297,6 +16439,8 @@ export default function ProfilesClient({
 																				if (short) coveredLabels.add(short);
 																			}
 																			const extraLabels = [...newsDomainLabels, ...sourceLabels.filter((label) => !coveredLabels.has(label) && !newsDomainLabels.includes(label))];
+																			const visibleUrlIds = urlIds.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id));
+																			if (extraLabels.length === 0 && visibleUrlIds.length === 0) return null;
 																			return (
 																				<div
 																					className={`p-sources__extra ${
@@ -16307,28 +16451,25 @@ export default function ProfilesClient({
 																							<span className='p-sources__label'>Sources:</span> {extraLabels.join(', ')}
 																						</p>
 																					:	null}
-																					{urlIds.length > 0 ?
+																					{visibleUrlIds.length > 0 ?
 																						<ul className={`p-sources__url-list ${extraLabels.length > 0 ? 'p-sources__url-list--mt' : ''}`.trim()}>
-																							{urlIds
-																								.filter((idItem) => !pendingDeleteIdentIds.includes(idItem.id))
-																								.slice(0, 8)
-																								.map((idItem) => {
-																									const href = String(idItem.value || '').trim();
-																									const label = hostnameFromUrl(href) || href.slice(0, 48);
-																									return (
-																										<li key={idItem.id} className='p-section-card__row'>
-																											<span title={href}>{label}</span>
-																											{profileEditing ?
-																												<button
-																													type='button'
-																													onClick={() => setPendingDeleteIdentIds((ids) => (ids.includes(idItem.id) ? ids : [...ids, idItem.id]))}
-																													className='p-btn p-btn--2xs p-btn--dismiss'>
-																													Remove
-																												</button>
-																											:	null}
-																										</li>
-																									);
-																								})}
+																							{visibleUrlIds.slice(0, 8).map((idItem) => {
+																								const href = String(idItem.value || '').trim();
+																								const label = hostnameFromUrl(href) || href.slice(0, 48);
+																								return (
+																									<li key={idItem.id} className='p-section-card__row'>
+																										<span title={href}>{label}</span>
+																										{profileEditing ?
+																											<button
+																												type='button'
+																												onClick={() => setPendingDeleteIdentIds((ids) => (ids.includes(idItem.id) ? ids : [...ids, idItem.id]))}
+																												className='p-btn p-btn--2xs p-btn--dismiss'>
+																												Remove
+																											</button>
+																										:	null}
+																									</li>
+																								);
+																							})}
 																						</ul>
 																					:	null}
 																				</div>
