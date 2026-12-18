@@ -83,6 +83,38 @@ const ALLOWED_IDENTIFIER_SCHEMES = new Set<IdentifierScheme>([
 	'driver_license',
 ]);
 
+
+function normalizeIdentifierScheme(raw: string): IdentifierScheme | null {
+	const k = String(raw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+	if (!k) return null;
+	if (ALLOWED_IDENTIFIER_SCHEMES.has(k as IdentifierScheme)) return k as IdentifierScheme;
+	const map: Record<string, IdentifierScheme> = {
+		ein: "irs_ein",
+		fein: "irs_ein",
+		tax_id: "irs_ein",
+		cik: "sec_cik",
+		crd: "finra_crd",
+		brokercheck: "finra_crd",
+		website: "url",
+		web: "url",
+		homepage: "url",
+		site: "url",
+		domain: "url",
+		link: "url",
+		stock: "ticker",
+		symbol: "ticker",
+		charity: "source_id",
+		charity_number: "source_id",
+		uk_charity: "source_id",
+		charity_commission: "source_id",
+		amuta: "source_id",
+		edrpou: "source_id",
+		reg_no: "source_id",
+		registration: "source_id",
+	};
+	return map[k] || null;
+}
+
 const ALLOWED_RELATIONS = new Set<ProfileRelationType>([
 	'owned_by',
 	'business_tie',
@@ -885,10 +917,24 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 					: String(args.endDate).trim();
 
 		const summaryRaw = args.summary != null ? String(args.summary).trim() : undefined;
-		let summary =
-			summaryRaw != null
-				? preserveTimelineSectionsInSummary(existing?.summary, summaryRaw)
-				: undefined;
+		let summary: string | undefined;
+		if (summaryRaw != null) {
+			const existingSum = String(existing?.summary || "").trim();
+			const isLikelyAdditiveNote =
+				existingSum.length >= 120 &&
+				summaryRaw.length < existingSum.length * 0.75 &&
+				!existingSum.toLowerCase().includes(summaryRaw.slice(0, 60).toLowerCase());
+			if (isLikelyAdditiveNote) {
+				const timelineIdx = existingSum.search(/\n##\s+Timeline\b/i);
+				const merged =
+					timelineIdx >= 0
+						? `${existingSum.slice(0, timelineIdx).trimEnd()}\n\n${summaryRaw}\n\n${existingSum.slice(timelineIdx).trimStart()}`
+						: `${existingSum}\n\n${summaryRaw}`;
+				summary = preserveTimelineSectionsInSummary(existing?.summary, merged);
+			} else {
+				summary = preserveTimelineSectionsInSummary(existing?.summary, summaryRaw);
+			}
+		}
 		const metaIn = coerceUpsertMetadata(args.metadata);
 		let effectiveStartDate = startDate;
 		if (finalProfileType === 'historic_event' && summary) {
@@ -1075,7 +1121,7 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 				city: parts.city,
 				county: parts.county,
 				state: parts.state,
-				country: parts.country || 'US',
+				country: parts.country || (parts.state && /^[A-Z]{2}$/.test(parts.state) && !/\b(ukraine|uk|united kingdom|israel|canada|spain|germany|france|poland|england|scotland|wales)\b/i.test(raw) ? 'US' : null),
 				role,
 				sourceCorpus: corpus,
 			});
@@ -1084,9 +1130,9 @@ export async function upsertProfileTool(args: UpsertProfileToolArgs): Promise<{
 
 		const firmCrdsToSync: string[] = [];
 		for (const id of args.identifiers || []) {
-			const scheme = String(id?.scheme || '').trim().toLowerCase() as IdentifierScheme;
+			const scheme = normalizeIdentifierScheme(String(id?.scheme || ''));
 			const value = String(id?.value || '').trim();
-			if (!value || !ALLOWED_IDENTIFIER_SCHEMES.has(scheme)) continue;
+			if (!value || !scheme) continue;
 			addIdentifier({
 				profileId: profile.id,
 				scheme,

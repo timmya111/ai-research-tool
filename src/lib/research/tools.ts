@@ -417,7 +417,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 				properties: {
 					profileType: {
 						type: 'string',
-						description: 'person | firm | education | nonprofit | medical_hospital | government | historic_event (default firm)',
+						description: 'person | firm | education | nonprofit | medical_hospital | government | region | structure | historic_event (default firm)',
 					},
 					name: {
 						type: 'string',
@@ -2062,20 +2062,37 @@ export async function runResearchTool(
 				})
 			: undefined;
 		const locations = Array.isArray(args.locations)
-			? (args.locations as Array<Record<string, unknown>>).map((l) => ({
-					raw: String(l.raw || ''),
-					role: l.role != null ? String(l.role) : undefined,
-					city: l.city != null ? String(l.city) : undefined,
-					county: l.county != null ? String(l.county) : undefined,
-					state: l.state != null ? String(l.state) : undefined,
-					country: l.country != null ? String(l.country) : undefined,
-				}))
+			? (args.locations as unknown[]).map((l) => {
+					if (typeof l === "string") return { raw: l.trim() };
+					const o = (l && typeof l === "object" ? l : {}) as Record<string, unknown>;
+					const raw = String(o.raw || o.address || o.location || [o.city, o.state, o.country].filter(Boolean).join(", ") || "").trim();
+					return {
+						raw,
+						role: o.role != null ? String(o.role) : undefined,
+						city: o.city != null ? String(o.city) : undefined,
+						county: o.county != null ? String(o.county) : undefined,
+						state: o.state != null ? String(o.state) : undefined,
+						country: o.country != null ? String(o.country) : undefined,
+					};
+				})
 			: undefined;
 		const identifiers = Array.isArray(args.identifiers)
-			? (args.identifiers as Array<Record<string, unknown>>).map((i) => ({
-					scheme: String(i.scheme || ''),
-					value: String(i.value || ''),
-				}))
+			? (args.identifiers as unknown[]).map((i) => {
+					if (typeof i === "string") {
+						const s = i.trim();
+						if (/^https?:\/\//i.test(s) || /^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(s)) {
+							return { scheme: "url", value: s };
+						}
+						const m = s.match(/^([a-zA-Z0-9_ -]{2,24}):\s*(.+)$/);
+						if (m) return { scheme: m[1].trim(), value: m[2].trim() };
+						return { scheme: "source_id", value: s };
+					}
+					const o = (i && typeof i === "object" ? i : {}) as Record<string, unknown>;
+					return {
+						scheme: String(o.scheme || o.type || o.kind || "").trim(),
+						value: String(o.value || o.id || o.url || "").trim(),
+					};
+				})
 			: undefined;
 		const links = Array.isArray(args.links)
 			? (args.links as Array<Record<string, unknown>>).map((l) => ({

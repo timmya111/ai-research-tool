@@ -62,6 +62,7 @@ function isNewsRssHistoricProfile(
 }
 import {
 	buildSafeFtsQuery,
+	buildStrictFtsQuery,
 	deduplicateLocations,
 	formatCompactCityStateLocation,
 	formatPersonNameFirstLast,
@@ -3696,7 +3697,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	}
 
 	if (q) {
-		const fts = buildSafeFtsQuery(q);
+		const fts = buildStrictFtsQuery(q) || buildSafeFtsQuery(q);
 		const normQ = normalizeText(q);
 		const compactQ = q.toLowerCase().replace(/\s+/g, '');
 		if (fts && normQ) {

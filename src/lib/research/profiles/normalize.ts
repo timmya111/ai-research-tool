@@ -2014,6 +2014,20 @@ export function formatIrsEin(value: string | null | undefined): string {
 	return String(value || '').trim();
 }
 
+const FTS_STOPWORDS = new Set(["in", "of", "the", "and", "for", "to", "at", "by", "on", "or", "an", "as", "is", "de", "la", "le", "el"]);
+export function buildStrictFtsQuery(query: string): string {
+	const rawTokens = String(query || "")
+		.replace(/["'*^(){}[\]:]/g, " ")
+		.split(/[^a-zA-Z0-9-]+/)
+		.map((t) => t.trim())
+		.filter((t) => t.length >= 2);
+	const filtered = rawTokens.filter((t) => !FTS_STOPWORDS.has(t.toLowerCase()));
+	const tokens = filtered.length > 0 ? filtered : rawTokens;
+	const unique = [...new Set(tokens)].slice(0, 8);
+	if (!unique.length) return "";
+	return unique.map((t) => `"${t}"`).join(" AND ");
+}
+
 export function buildSafeFtsQuery(query: string): string {
 	const rawTokens = String(query || '')
 		.replace(/["'*^(){}[\]:]/g, ' ')
