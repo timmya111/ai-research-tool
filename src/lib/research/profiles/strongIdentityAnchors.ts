@@ -22,7 +22,10 @@ export type StrongAnchorKind =
 	| 'us_rssd'
 	| 'lei'
 	| 'occ_charter'
-	| 'fdic_uninum';
+	| 'fdic_uninum'
+	| 'wikidata'
+	| 'nrhp'
+	| 'nps_unit';
 
 export type StrongAnchor = {
 	kind: StrongAnchorKind;
@@ -157,6 +160,30 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 			priority: 91,
 		});
 	};
+	const pushNrhp = (raw: string | null | undefined) => {
+		const d = digitsOnly(String(raw || ''));
+		if (d.length < 7 || d.length > 10) return;
+		anchors.push({
+			kind: 'nrhp',
+			value: d,
+			matchTokens: [d, `NRHP ${d}`, `NRHP #${d}`, `nrhp:${d}`, `National Register ${d}`],
+			label: `NRHP ${d}`,
+			priority: 94,
+		});
+	};
+	const pushNpsUnit = (raw: string | null | undefined) => {
+		const code = String(raw || '')
+			.trim()
+			.toUpperCase();
+		if (!/^[A-Z]{4,6}$/.test(code)) return;
+		anchors.push({
+			kind: 'nps_unit',
+			value: code,
+			matchTokens: [code, `NPS ${code}`, `nps-unit:${code}`, `nps.gov/${code.toLowerCase()}`],
+			label: `NPS unit ${code}`,
+			priority: 94,
+		});
+	};
 
 	for (const id of detail.identifiers || []) {
 		const scheme = String(id.scheme || '');
@@ -199,7 +226,7 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 			}
 		} else if (scheme === 'source_id') {
 			const m = value.match(
-				/^(fdic_cert|fdic_uninum|us-rssd|lei|occ_charter|aba_routing):(.+)$/i,
+				/^(fdic_cert|fdic_uninum|us-rssd|lei|occ_charter|aba_routing|nrhp|nps-unit|nps_unit):(.+)$/i,
 			);
 			if (m) {
 				const kind = m[1]!.toLowerCase();
@@ -209,6 +236,19 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 				else if (kind === 'lei') pushLei(num);
 				else if (kind === 'occ_charter') pushOcc(num);
 				else if (kind === 'fdic_uninum') pushUninum(num);
+				else if (kind === 'nrhp') pushNrhp(num);
+				else if (kind === 'nps-unit' || kind === 'nps_unit') pushNpsUnit(num);
+			}
+		} else if (scheme === 'wikidata') {
+			const q = value.toUpperCase().match(/\b(Q\d{1,12})\b/)?.[1];
+			if (q) {
+				anchors.push({
+					kind: 'wikidata',
+					value: q,
+					matchTokens: [q, `Wikidata ${q}`, `wikidata.org/wiki/${q}`],
+					label: `Wikidata ${q}`,
+					priority: 93,
+				});
 			}
 		} else if (scheme === 'fdic_cert') pushFdic(value);
 		else if (scheme === 'us_rssd' || scheme === 'us-rssd') pushRssd(value);
@@ -221,6 +261,12 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 	if (meta.lei != null) pushLei(String(meta.lei));
 	if (meta.occCharter != null) pushOcc(String(meta.occCharter));
 	if (meta.fdicUninum != null) pushUninum(String(meta.fdicUninum));
+	if (meta.npsUnitCode != null) pushNpsUnit(String(meta.npsUnitCode));
+	if (Array.isArray(meta.nrhpRefs)) {
+		for (const ref of meta.nrhpRefs) pushNrhp(String(ref));
+	} else if (meta.nrhpRef != null) {
+		pushNrhp(String(meta.nrhpRef));
+	}
 	const isPersonEarly = detail.profile.profileType === 'person';
 	// Firm/org metadata CIK/ticker is fine; on persons only trust explicit identifier rows
 	// (summary/metadata often cite the sponsoring firm's CIK/ticker).
@@ -342,6 +388,8 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 		if (!haveKind('lei')) for (const l of fromSum.leis.slice(0, 1)) pushLei(l);
 		if (!haveKind('occ_charter')) for (const o of fromSum.occCharters.slice(0, 1)) pushOcc(o);
 		if (!haveKind('fdic_uninum')) for (const u of fromSum.fdicUninums.slice(0, 1)) pushUninum(u);
+		if (!haveKind('nrhp')) for (const n of fromSum.nrhpRefs.slice(0, 2)) pushNrhp(n);
+		if (!haveKind('nps_unit')) for (const u of fromSum.npsUnitCodes.slice(0, 1)) pushNpsUnit(u);
 	}
 	for (const m of sum.matchAll(STREET_RE)) {
 		const raw = m[1]!.replace(/\s+/g, ' ').trim();
@@ -458,6 +506,17 @@ export function buildStrongAnchorDeepenQueries(
 				preferKind: 'website',
 				anchorKind: a.kind,
 			});
+		} else if (a.kind === 'wikidata') {
+			out.push({
+				q: `${a.value} OR site:wikidata.org/wiki/${a.value} ${quoted}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"${a.value}" ${quoted} Wikipedia OR Wikidata OR museum OR furniture OR company`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
 		} else if (a.kind === 'street_address') {
 			const streetLine = a.matchTokens[1] || a.value.split(',')[0] || a.value;
 			out.push({
@@ -526,6 +585,31 @@ export function buildStrongAnchorDeepenQueries(
 				preferKind: 'website',
 				anchorKind: a.kind,
 			});
+		} else if (a.kind === 'nrhp') {
+			out.push({
+				q: `${quoted} (NRHP OR "National Register") ${a.value}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"${a.value}" "National Register" OR NRHP ${quoted}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+		} else if (a.kind === 'nps_unit') {
+			out.push({
+				q: `${quoted} (NPS OR "National Park") ${a.value} OR site:nps.gov/${a.value.toLowerCase()}`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `site:nps.gov/${a.value.toLowerCase()} ${quoted}`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
 		}
 	}
 
@@ -577,6 +661,19 @@ export function discoverStrongAnchorsFromText(text: string): StrongAnchor[] {
 			priority: 90,
 		});
 	}
+	for (const m of src.matchAll(/\b(?:Wikidata|WikiData)\s*(?:QID|ID)?\s*[:|#]?\s*`?(Q\d{1,12})`?\b|\bwikidata\.org\/wiki\/(Q\d{1,12})\b/gi)) {
+		const q = String(m[1] || m[2] || '')
+			.trim()
+			.toUpperCase();
+		if (!/^Q\d{1,12}$/.test(q)) continue;
+		anchors.push({
+			kind: 'wikidata',
+			value: q,
+			matchTokens: [q, `Wikidata ${q}`, `wikidata.org/wiki/${q}`],
+			label: `Wikidata ${q}`,
+			priority: 93,
+		});
+	}
 	for (const m of src.matchAll(/\b(?:NYSE|NASDAQ|AMEX)\s*:\s*([A-Z]{1,5})\b/g)) {
 		const t = m[1]!;
 		anchors.push({
@@ -600,6 +697,24 @@ export function discoverStrongAnchorsFromText(text: string): StrongAnchor[] {
 	}
 
 	const reg = extractRegulatoryIdsFromText(src);
+	for (const n of reg.nrhpRefs) {
+		anchors.push({
+			kind: 'nrhp',
+			value: n,
+			matchTokens: [n, `NRHP ${n}`, `nrhp:${n}`, `National Register ${n}`],
+			label: `NRHP ${n}`,
+			priority: 94,
+		});
+	}
+	for (const u of reg.npsUnitCodes) {
+		anchors.push({
+			kind: 'nps_unit',
+			value: u,
+			matchTokens: [u, `NPS ${u}`, `nps-unit:${u}`, `nps.gov/${u.toLowerCase()}`],
+			label: `NPS unit ${u}`,
+			priority: 94,
+		});
+	}
 	for (const c of reg.fdicCerts) {
 		anchors.push({
 			kind: 'fdic_cert',

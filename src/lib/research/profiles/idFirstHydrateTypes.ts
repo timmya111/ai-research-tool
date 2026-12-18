@@ -37,6 +37,10 @@ export type IdFirstAnchorIds = {
 	txTaxpayer: string | null;
 	okMl: string | null;
 	wikidataQid: string | null;
+	/** NRHP reference numbers (source_id nrhp:…). */
+	nrhpRefs: string[];
+	/** NPS unit / park code (source_id nps-unit:…). */
+	npsUnitCode: string | null;
 	/** Extra source_id / scheme pairs already on the profile. */
 	other: Array<{ scheme: string; value: string }>;
 };
@@ -58,6 +62,10 @@ export type IdFirstIdentifiersMap = {
 	tx_taxpayer: string | null;
 	ok_ml: string | null;
 	wikidata_qid: string | null;
+	/** National Register ref(s); comma-joined when multiple, else null. */
+	us_nrhp: string | null;
+	/** NPS unit / park code (e.g. EDIS). */
+	nps_unit_code: string | null;
 };
 
 export type IdFirstAnchorCard = {

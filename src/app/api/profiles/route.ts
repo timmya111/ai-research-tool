@@ -8,8 +8,10 @@ import { resolveEntityStartEndDates } from '@/lib/research/profiles/dateResolver
 import { resolveFirmIdentityOnCreate } from '@/lib/research/profiles/firmIdentityFilter';
 import {
 	clampStartDateNotAfterToday,
+	looksLikeBareFunctionWordName,
 	looksLikeCalendarDateName,
 	looksLikePrepositionStateFragmentName,
+	looksLikeRegistryIdOnlyName,
 	normalizeIsoDate,
 } from '@/lib/research/profiles/normalize';
 import {
@@ -162,6 +164,28 @@ export async function POST(request: Request) {
 					ok: false,
 					error:
 						'Preposition/state fragments (e.g. OF, OKLAHOMA INC) cannot be profile names — keep the full legal party name.',
+				},
+				{ status: 400 },
+			);
+		}
+		// Bare function words ("not", "the", "inc") are never profile names — even forceCreate.
+		if (looksLikeBareFunctionWordName(name)) {
+			return NextResponse.json(
+				{
+					ok: false,
+					error:
+						'Function words and bare legal suffixes (e.g. not, the, and, Inc, LLC) cannot be profile names — need a validated entity.',
+				},
+				{ status: 400 },
+			);
+		}
+		// Raw NMLS / CRD / EIN / CIK / LEI strings are identifiers, not firms — even forceCreate.
+		if (looksLikeRegistryIdOnlyName(name)) {
+			return NextResponse.json(
+				{
+					ok: false,
+					error:
+						'Registry ID strings (e.g. NMLS ID 3274, CRD #7350, EIN, CIK, LEI) cannot be profile names — attach them as identifiers on the operating company.',
 				},
 				{ status: 400 },
 			);

@@ -43,8 +43,15 @@ export type CareerStreamItem<T extends NestableTimelineEntry = NestableTimelineE
 	| { kind: 'point'; date: string; entry: T };
 
 function isSpan(entry: NestableTimelineEntry): boolean {
-	if (String(entry.entryKind || '') === 'employment') return true;
-	return String(entry.metadata?.kind || '') === 'employment_span';
+	const kind = String(entry.metadata?.kind || '');
+	// Point milestones for tenure start / end / current — never wrap as chapters.
+	if (kind === 'employment_start' || kind === 'employment_end' || kind === 'employment_current') {
+		return false;
+	}
+	if (kind === 'employment_span') return true;
+	// Legacy range cards: employment entryKind with an endDate.
+	if (String(entry.entryKind || '') === 'employment' && entry.endDate) return true;
+	return false;
 }
 
 /** Normalize to YYYY-MM-DD (or far-future) for range compares. */

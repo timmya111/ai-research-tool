@@ -19,6 +19,7 @@ function normalizeCrd(raw: unknown): string {
 /**
  * On-demand Redis ↔ live BrokerCheck/AdviserInfo validation for a firm or person CRD.
  * Intended for profile click — not for bulk cron re-validation of known IDs.
+ * Upserts coverage-gated finra:/sec: Redis keys from the live by-id responses.
  */
 export async function POST(request: Request) {
 	const blocked = rejectUnlessLocalKnowledge(request);

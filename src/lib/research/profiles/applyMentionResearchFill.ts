@@ -5,8 +5,10 @@
 import { runAutoProfileResearchPipeline } from '@/lib/research/profiles/autoResearchPipeline';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import {
+	looksLikeBareFunctionWordName,
 	looksLikeCalendarDateName,
 	looksLikePrepositionStateFragmentName,
+	looksLikeRegistryIdOnlyName,
 	makeProfileSlug,
 	normalizeText,
 } from '@/lib/research/profiles/normalize';
@@ -78,6 +80,29 @@ const STOP_BOLD = new Set(
 		'aka',
 		'née',
 		'nee',
+		// Function-word / negation stubs (e.g. firm:not from bold "not" in prose)
+		'not',
+		'nor',
+		'but',
+		'if',
+		'as',
+		'at',
+		'in',
+		'on',
+		'up',
+		'no',
+		'yes',
+		'all',
+		'any',
+		'own',
+		'per',
+		'via',
+		'etc',
+		'inc',
+		'llc',
+		'ltd',
+		'corp',
+		'co',
 	].map((s) => s.toLowerCase()),
 );
 
@@ -187,7 +212,12 @@ export function looksLikeDefinitionOrCategoryPhrase(name: string): boolean {
 
 function isValidMentionName(name: string): boolean {
 	if (!name || name.length < 3 || name.length > 90) return false;
-	if (STOP_BOLD.has(name.toLowerCase())) return false;
+	const lower = name.toLowerCase().trim();
+	if (STOP_BOLD.has(lower)) return false;
+	// Single-token stopwords / legal suffixes ("not", "inc", …) — never mint firm:not
+	if (looksLikeBareFunctionWordName(name)) return false;
+	// "NMLS ID 3274" / "CRD #7350" are identifiers, not entities
+	if (looksLikeRegistryIdOnlyName(name)) return false;
 	if (looksLikeDefinitionOrCategoryPhrase(name)) return false;
 	if (looksLikeSectionOrPlaceLabel(name)) return false;
 	// Reject "Sep 1976" / "Jul 2002" / bare years — timeline labels, not firms
@@ -201,7 +231,7 @@ function isValidMentionName(name: string): boolean {
 	) {
 		return false;
 	}
-	if (/^(?:a|an|the|and|of|or|to|for|from|with|by)\b/i.test(name)) return false;
+	if (/^(?:a|an|the|and|of|or|to|for|from|with|by|not|nor|but|if|as|at|in|on)\b/i.test(name)) return false;
 	if (/^https?:\/\//i.test(name)) return false;
 	// Avoid pure labels like "CIF / NIF"
 	if (/^[A-Z]{2,6}(?:\s*\/\s*[A-Z]{2,6})+$/.test(name)) return false;

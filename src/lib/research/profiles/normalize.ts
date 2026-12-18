@@ -1324,6 +1324,92 @@ export function looksLikePrepositionStateFragmentName(raw: string | null | undef
 	return false;
 }
 
+/**
+ * Bare function words / legal suffixes that must never become profiles
+ * (e.g. apply-mention fan-out bolding "not" → firm:not).
+ */
+const BARE_FUNCTION_WORD_NAME_SET = new Set([
+	'a',
+	'an',
+	'the',
+	'and',
+	'or',
+	'of',
+	'to',
+	'for',
+	'from',
+	'with',
+	'by',
+	'as',
+	'at',
+	'in',
+	'on',
+	'up',
+	'not',
+	'nor',
+	'but',
+	'if',
+	'no',
+	'yes',
+	'all',
+	'any',
+	'own',
+	'per',
+	'via',
+	'etc',
+	'inc',
+	'llc',
+	'ltd',
+	'corp',
+	'co',
+	'plc',
+	'lp',
+	'llp',
+]);
+
+export function looksLikeBareFunctionWordName(raw: string | null | undefined): boolean {
+	const name = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.toLowerCase();
+	if (!name) return false;
+	if (BARE_FUNCTION_WORD_NAME_SET.has(name)) return true;
+	const toks = name.split(/\s+/).filter(Boolean);
+	if (toks.length === 0) return false;
+	if (toks.length === 1 && BARE_FUNCTION_WORD_NAME_SET.has(toks[0]!)) return true;
+	return toks.every((t) => BARE_FUNCTION_WORD_NAME_SET.has(t));
+}
+
+/**
+ * Raw registry / license ID strings are identifiers, not firm names
+ * (e.g. "NMLS ID 3274", "CRD #7350", "EIN 12-3456789", "CIK 0001821160", "LEI 5493…").
+ * Never promote these to standalone profiles when they already resolve to an OpCo.
+ */
+const REGISTRY_ID_ONLY_NAME_RE =
+	/^(?:(?:nmls|nmlsr|crd|finra\s*crd|sec\s*cik|cik|ein|irs\s*ein|lei|rssd|fdic(?:\s*cert(?:ificate)?)?|occ|aba|cvr|org\.?\s*nr\.?|company\s*number)\s*(?:id|no\.?|number|#)?\s*[:#-]?\s*)?[A-Z]?\d[\d-]{2,24}[A-Z]?$/i;
+
+export function looksLikeRegistryIdOnlyName(raw: string | null | undefined): boolean {
+	const name = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!name || name.length > 64) return false;
+	const compact = name.replace(/[,\s]+/g, ' ').trim();
+	if (REGISTRY_ID_ONLY_NAME_RE.test(compact)) return true;
+	// Digits-only / EIN-shaped with optional scheme prefix already stripped above
+	const digitsish = compact.replace(/^(?:ein|irs\s*ein|cik|sec\s*cik|crd|nmls)\s*[:#-]?\s*/i, '');
+	if (/^\d{2}-\d{7}$/.test(digitsish)) return true; // US EIN
+	if (/^0*\d{6,10}$/.test(digitsish) && /^(?:cik|sec\s*cik|crd|nmls)/i.test(compact)) return true;
+	// Slug-shaped: firm:nmls-id-3274 / firm:crd-7350 / firm:ein-12-3456789
+	if (
+		/^(?:firm|person|structure):(?:nmls|nmlsr|crd|cik|ein|lei|rssd|fdic)(?:-id)?-[\d-]{3,24}$/i.test(
+			compact,
+		)
+	) {
+		return true;
+	}
+	return false;
+}
+
 /** Stopwords / geo tokens that do not identify a distinctive firm for OCR cross-match. */
 const OCR_WEAK_GEO_STOPWORDS = new Set([
 	'of',
@@ -1553,6 +1639,32 @@ const LOCATION_ROLE_PRIORITY: Record<string, number> = {
 	corridor: 2,
 	associated: 1,
 };
+
+/**
+ * Collapse key for near-identical street addresses that differ only by trailing
+ * country name/ISO, punctuation, or whitespace (e.g. Shelbourne…D04 A4E0 vs
+ * Shelbourne…D04 A4E0, Ireland). Used by addLocation and header display dedupe.
+ */
+const TRAILING_COUNTRY_TOKEN_RE =
+	/(?:,\s*)?\b(?:united states(?: of america)?|u\.?s\.?a?\.?|republic of ireland|ireland|united kingdom|great britain|england|scotland|wales|northern ireland|canada|australia|germany|france|japan|china|hong kong|singapore|switzerland|luxembourg|netherlands|belgium|spain|italy|sweden|norway|denmark|finland|austria|new zealand|ie|gb|uk|us|usa|ca|au|de|fr|jp|cn|hk|sg|ch|lu|nl|be|es|it|se|no|dk|fi|at|nz)\b\s*/gi;
+
+export function nearAddressCollapseKey(raw: string | null | undefined): string {
+	let s = String(raw || '')
+		.toLowerCase()
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return '';
+	for (let i = 0; i < 4; i++) {
+		const next = s
+			.replace(TRAILING_COUNTRY_TOKEN_RE, ' ')
+			.replace(/[,\s]+$/g, '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (next === s) break;
+		s = next;
+	}
+	return normalizeText(s);
+}
 
 /**
  * Deduplicate locations consistently:

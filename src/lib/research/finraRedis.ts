@@ -66,6 +66,11 @@ export function decompressRedisPayload(value: string): string {
 	return value;
 }
 
+/** Canvas-compatible brotli Redis payload (`br:<base64>`). */
+export function compressRedisPayload(raw: string): string {
+	return 'br:' + zlib.brotliCompressSync(Buffer.from(raw, 'utf8')).toString('base64');
+}
+
 async function redisGetRaw(key: string): Promise<string | null> {
 	const r = getFinraRedis();
 	if (!r) return null;
@@ -244,6 +249,141 @@ function mergeIndividualDetails(
 	detail.hasSecData = Boolean(secDetail || bi.iaScope || detail.currentIAEmployments || detail.previousIAEmployments);
 	return detail;
 }
+
+
+function isNotInScopeValue(value: unknown): boolean {
+	return (
+		String(value || '')
+			.trim()
+			.toLowerCase()
+			.replace(/\s+/g, '') === 'notinscope'
+	);
+}
+
+function isInScopeValue(value: unknown): boolean {
+	const n = String(value || '')
+		.trim()
+		.toLowerCase()
+		.replace(/\s+/g, '');
+	return Boolean(n) && n !== 'notinscope';
+}
+
+/** Canvas sourceTruth.hasFirmSourceCoverage (detail object). */
+export function hasFirmSourceCoverage(detail: Record<string, unknown> | null, source: 'finra' | 'sec'): boolean {
+	if (!detail) return false;
+	const basic = asRecord(detail.basicInformation) || {};
+	const scope = source === 'finra' ? (detail.bcScope ?? basic.bcScope) : (detail.iaScope ?? basic.iaScope);
+	if (isNotInScopeValue(scope)) return false;
+	if (isInScopeValue(scope)) return true;
+	if (source === 'finra') {
+		if (String(detail.isLegacy || basic.isLegacy || '').trim().toUpperCase() === 'Y') return true;
+		if (Array.isArray(detail.selfRegulatoryOrgs) && detail.selfRegulatoryOrgs.length > 0) return true;
+		if (String(detail.districtName || basic.districtName || '').trim()) return true;
+		if (String(detail.bdSECNumber || detail.bdSecNumber || basic.bdSECNumber || basic.bdSecNumber || '').trim())
+			return true;
+		return false;
+	}
+	const orgFlags = asRecord(detail.orgScopeStatusFlags) || asRecord(basic.orgScopeStatusFlags) || {};
+	const secReg = String(orgFlags.isSECRegistered ?? orgFlags.isSecRegistered ?? '')
+		.trim()
+		.toLowerCase();
+	if (['n', 'no', 'false', '0'].includes(secReg)) return false;
+	if (String(detail.iaSECNumber || detail.iaSecNumber || basic.iaSECNumber || basic.iaSecNumber || '').trim())
+		return true;
+	if (String(detail.secNumber || detail.sec_number || basic.secNumber || basic.sec_number || '').trim()) return true;
+	if (Array.isArray(detail.noticeFilings) && detail.noticeFilings.length > 0) return true;
+	if (Array.isArray(basic.noticeFilings) && basic.noticeFilings.length > 0) return true;
+	if (Array.isArray(detail.brochures) && detail.brochures.length > 0) return true;
+	if (Array.isArray(basic.brochures) && basic.brochures.length > 0) return true;
+	if (asRecord(detail.crs) || asRecord(basic.crs)) return true;
+	return false;
+}
+
+/** Canvas sourceTruth.hasIndividualSourceCoverage. */
+export function hasIndividualSourceCoverage(
+	detail: Record<string, unknown> | null,
+	source: 'finra' | 'sec',
+): boolean {
+	if (!detail) return false;
+	const basic = asRecord(detail.basicInformation) || {};
+	const scope = source === 'finra' ? (detail.bcScope ?? basic.bcScope) : (detail.iaScope ?? basic.iaScope);
+	const registrationCount = asRecord(detail.registrationCount) || {};
+	if (source === 'finra') {
+		if (isNotInScopeValue(scope)) return false;
+		if (isInScopeValue(scope)) return true;
+		if (Number(registrationCount.approvedFinraRegistrationCount || 0) > 0) return true;
+		if (Number(registrationCount.approvedSRORegistrationCount || 0) > 0) return true;
+		if (Array.isArray(detail.currentEmployments) && detail.currentEmployments.length > 0) return true;
+		if (Array.isArray(detail.previousEmployments) && detail.previousEmployments.length > 0) return true;
+		if (
+			Array.isArray(detail.registeredStates) &&
+			(detail.registeredStates as Array<Record<string, unknown>>).some((s) => s?.regScope === 'BC')
+		)
+			return true;
+		if (Array.isArray(detail.stateExamCategory) && detail.stateExamCategory.length > 0) return true;
+		if (Array.isArray(detail.productExamCategory) && detail.productExamCategory.length > 0) return true;
+		if (Array.isArray(detail.principalExamCategory) && detail.principalExamCategory.length > 0) return true;
+		return false;
+	}
+	if (isInScopeValue(scope)) return true;
+	if (Number(registrationCount.approvedIAStateRegistrationCount || 0) > 0) return true;
+	if (Array.isArray(detail.currentIAEmployments) && detail.currentIAEmployments.length > 0) return true;
+	if (Array.isArray(detail.previousIAEmployments) && detail.previousIAEmployments.length > 0) return true;
+	if (Array.isArray(detail.iaDisclosures) && detail.iaDisclosures.length > 0) return true;
+	if (
+		Array.isArray(detail.registeredStates) &&
+		(detail.registeredStates as Array<Record<string, unknown>>).some((s) => s?.regScope === 'IA')
+	)
+		return true;
+	if (isNotInScopeValue(scope)) return false;
+	return false;
+}
+
+export type RedisLiveWriteStatus =
+	| 'written'
+	| 'skipped:out-of-scope'
+	| 'skipped:empty'
+	| 'skipped:disabled'
+	| 'error';
+
+/**
+ * Write a live BrokerCheck/AdviserInfo by-id hits shell into Redis with source-coverage gate.
+ * Deletes the key when the live payload is empty or out-of-scope for that host.
+ */
+export async function upsertLiveHitsShellToRedis(opts: {
+	source: 'finra' | 'sec';
+	kind: 'firm' | 'individual';
+	crd: string;
+	liveJson: unknown;
+}): Promise<RedisLiveWriteStatus> {
+	const { source, kind, crd, liveJson } = opts;
+	const id = String(crd || '').replace(/\D/g, '');
+	if (!id) return 'skipped:empty';
+	if (kind === 'firm' && Number(id) > 999_999) return 'skipped:empty';
+	if (!isFinraRedisEnabled()) return 'skipped:disabled';
+
+	const contentKey = source === 'finra' ? 'content' : 'iacontent';
+	const detail = parseDetailPayload(liveJson, contentKey);
+	const key = `${source}:${kind}:${id}`;
+	const covered =
+		kind === 'firm' ? hasFirmSourceCoverage(detail, source) : hasIndividualSourceCoverage(detail, source);
+
+	const r = getFinraRedis();
+	if (!r) return 'error';
+	try {
+		if (r.status !== 'ready') await r.connect().catch(() => undefined);
+		if (!detail || !covered) {
+			await r.del(key);
+			return detail ? 'skipped:out-of-scope' : 'skipped:empty';
+		}
+		const raw = typeof liveJson === 'string' ? liveJson : JSON.stringify(liveJson);
+		await r.set(key, compressRedisPayload(raw));
+		return 'written';
+	} catch {
+		return 'error';
+	}
+}
+
 
 export type FinraRedisFirmResult = {
 	found: boolean;
@@ -458,6 +598,8 @@ export type FinraLiveValidationResult = {
 	status: 'match' | 'mismatch' | 'redis_only' | 'live_only' | 'missing' | 'error';
 	checkedAt: string;
 	docs: string;
+	/** Per-host Redis write outcomes from this live check (updated content path). */
+	redisWrites?: { finra: RedisLiveWriteStatus; sec: RedisLiveWriteStatus };
 	error?: string;
 };
 
@@ -507,7 +649,6 @@ export async function validateFirmRedisAgainstLiveApis(firmCrd: string): Promise
 	const docs =
 		'finra-sec-data-visualizer-canvas/.github/instructions/finra-sec-api-patterns.instructions.md';
 	try {
-		const redis = await getMergedFirmFromRedis(id);
 		const headers = {
 			Accept: 'application/json',
 			'User-Agent': 'ai-research-tool/finra-redis-validate',
@@ -517,15 +658,32 @@ export async function validateFirmRedisAgainstLiveApis(firmCrd: string): Promise
 				headers,
 				cache: 'no-store',
 				signal: AbortSignal.timeout(20000),
-			}).then((r) => r.json()),
+			}).then((r) => (r.ok ? r.json() : null)),
 			fetch(FINRA_SEC_LIVE_VALIDATE_URLS.firmSec(id), {
 				headers,
 				cache: 'no-store',
 				signal: AbortSignal.timeout(20000),
-			}).then((r) => r.json()),
+			}).then((r) => (r.ok ? r.json() : null)),
 		]);
-		const liveFinra = finraRes.status === 'fulfilled' ? parseDetailPayload(finraRes.value, 'content') : null;
-		const liveSec = secRes.status === 'fulfilled' ? parseDetailPayload(secRes.value, 'iacontent') : null;
+		const liveFinraJson = finraRes.status === 'fulfilled' ? finraRes.value : null;
+		const liveSecJson = secRes.status === 'fulfilled' ? secRes.value : null;
+		const liveFinra = liveFinraJson ? parseDetailPayload(liveFinraJson, 'content') : null;
+		const liveSec = liveSecJson ? parseDetailPayload(liveSecJson, 'iacontent') : null;
+		const redisWrites = {
+			finra: await upsertLiveHitsShellToRedis({
+				source: 'finra',
+				kind: 'firm',
+				crd: id,
+				liveJson: liveFinraJson,
+			}),
+			sec: await upsertLiveHitsShellToRedis({
+				source: 'sec',
+				kind: 'firm',
+				crd: id,
+				liveJson: liveSecJson,
+			}),
+		};
+		const redis = await getMergedFirmFromRedis(id);
 		const redisBi = asRecord(redis?.merged?.basicInformation) || {};
 		const liveBi = mergeBasicInformation(liveFinra, liveSec);
 		const redisName = (redisBi.firmName || redisBi.iaFirmName || null) as string | null;
@@ -564,6 +722,7 @@ export async function validateFirmRedisAgainstLiveApis(firmCrd: string): Promise
 			status,
 			checkedAt,
 			docs,
+			redisWrites,
 		};
 	} catch (e: unknown) {
 		return {
@@ -600,7 +759,6 @@ export async function validateIndividualRedisAgainstLiveApis(
 	const docs =
 		'finra-sec-data-visualizer-canvas/.github/instructions/finra-sec-api-patterns.instructions.md';
 	try {
-		const redis = await getMergedIndividualFromRedis(id);
 		const headers = {
 			Accept: 'application/json',
 			'User-Agent': 'ai-research-tool/finra-redis-validate',
@@ -610,15 +768,32 @@ export async function validateIndividualRedisAgainstLiveApis(
 				headers,
 				cache: 'no-store',
 				signal: AbortSignal.timeout(20000),
-			}).then((r) => r.json()),
+			}).then((r) => (r.ok ? r.json() : null)),
 			fetch(FINRA_SEC_LIVE_VALIDATE_URLS.individualSec(id), {
 				headers,
 				cache: 'no-store',
 				signal: AbortSignal.timeout(20000),
-			}).then((r) => r.json()),
+			}).then((r) => (r.ok ? r.json() : null)),
 		]);
-		const liveFinra = finraRes.status === 'fulfilled' ? parseDetailPayload(finraRes.value, 'content') : null;
-		const liveSec = secRes.status === 'fulfilled' ? parseDetailPayload(secRes.value, 'iacontent') : null;
+		const liveFinraJson = finraRes.status === 'fulfilled' ? finraRes.value : null;
+		const liveSecJson = secRes.status === 'fulfilled' ? secRes.value : null;
+		const liveFinra = liveFinraJson ? parseDetailPayload(liveFinraJson, 'content') : null;
+		const liveSec = liveSecJson ? parseDetailPayload(liveSecJson, 'iacontent') : null;
+		const redisWrites = {
+			finra: await upsertLiveHitsShellToRedis({
+				source: 'finra',
+				kind: 'individual',
+				crd: id,
+				liveJson: liveFinraJson,
+			}),
+			sec: await upsertLiveHitsShellToRedis({
+				source: 'sec',
+				kind: 'individual',
+				crd: id,
+				liveJson: liveSecJson,
+			}),
+		};
+		const redis = await getMergedIndividualFromRedis(id);
 		const redisBi = asRecord(redis?.merged?.basicInformation) || {};
 		const liveBi = mergeBasicInformation(liveFinra, liveSec);
 		const redisName = personLiveName(redisBi);
@@ -653,6 +828,7 @@ export async function validateIndividualRedisAgainstLiveApis(
 			status,
 			checkedAt,
 			docs,
+			redisWrites,
 		};
 	} catch (e: unknown) {
 		return {

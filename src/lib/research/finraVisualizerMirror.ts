@@ -1285,7 +1285,58 @@ export function ingestFirmDetailPayloadIntoDb(
 		const firmSummaryText =
 			existingFirmSummary.length >= 40 ? existingFirmSummary : summaryParts.join(' · ');
 
-		updateProfileFields(
+		
+		// IA-only firms lack BrokerCheck district/type/size. Derive header fact chips from
+		// AdviserInfo registration + office address so SEC: ACTIVE rows still get Status/State/Type
+		// like BD chrome (without inventing FINRA: ACTIVE / District).
+		const iaOffice = (iaAddr.officeAddress || null) as Record<string, unknown> | null;
+		const iaStateRaw = String(iaOffice?.state || '').trim();
+		const IA_STATE_ABBR: Record<string, string> = {
+			AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado',
+			CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho',
+			IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana',
+			ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota',
+			MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada',
+			NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina',
+			ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania',
+			RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas',
+			UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia',
+			WI: 'Wisconsin', WY: 'Wyoming', DC: 'District of Columbia',
+		};
+		const iaFormedState =
+			IA_STATE_ABBR[iaStateRaw.toUpperCase()] ||
+			(iaStateRaw.length > 2 ? iaStateRaw : '') ||
+			'';
+		const iaRegRows = Array.isArray(node.registrationStatus)
+			? (node.registrationStatus as Array<Record<string, unknown>>)
+			: [];
+		const iaSecReg =
+			iaRegRows.find((r) => String(r.secJurisdiction || '').toUpperCase() === 'SEC') || iaRegRows[0] || null;
+		const iaFirmStatus = String(iaSecReg?.status || '').trim();
+		const iaApprovedRaw = typeof iaSecReg?.effectiveDate === 'string' ? String(iaSecReg.effectiveDate) : '';
+		const iaApprovedDate = iaApprovedRaw
+			? normalizeIsoDate(iaApprovedRaw.includes('/')
+					? (() => {
+							const [m, d, y] = iaApprovedRaw.split('/');
+							return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+					  })()
+					: iaApprovedRaw.slice(0, 10)
+			  ).date
+			: null;
+		const otherNameBlob = [
+			...(Array.isArray(bi.otherNames) ? bi.otherNames.map(String) : []),
+			typeof bi.firmName === 'string' ? bi.firmName : '',
+			typeof bi.iaFirmName === 'string' ? bi.iaFirmName : '',
+		].join(' | ');
+		const iaFirmType =
+			/\bL\.?L\.?C\.?\b/i.test(otherNameBlob) ? 'LLC'
+			: /\bL\.?L\.?P\.?\b/i.test(otherNameBlob) ? 'LLP'
+			: /\bINC\.?\b|\bINCORPORATED\b/i.test(otherNameBlob) ? 'Corporation'
+			: /\bCORP\.?\b|\bCORPORATION\b/i.test(otherNameBlob) ? 'Corporation'
+			: /\bLP\b|\bL\.?P\.?\b/i.test(otherNameBlob) ? 'LP'
+			: '';
+
+updateProfileFields(
 			profileId,
 			{
 				summary: firmSummaryText,
@@ -1301,14 +1352,14 @@ export function ingestFirmDetailPayloadIntoDb(
 					iaSecNumber: bi.iaSECNumber || prevMeta.iaSecNumber || null,
 					isIAFirm: bi.isIAFirm || prevMeta.isIAFirm || undefined,
 					isBDFirm: bi.isBDFirm || bi.isBdFirm || prevMeta.isBDFirm || undefined,
-					finraFirmType: bi.firmType || undefined,
-					finraFormedState: bi.formedState || undefined,
-					finraFirmSize: bi.firmSize || undefined,
-					finraFirmStatus: bi.firmStatus || undefined,
+					finraFirmType: bi.firmType || iaFirmType || prevMeta.finraFirmType || undefined,
+					finraFormedState: bi.formedState || iaFormedState || prevMeta.finraFormedState || undefined,
+					finraFirmSize: bi.firmSize || prevMeta.finraFirmSize || undefined,
+					finraFirmStatus: bi.firmStatus || iaFirmStatus || prevMeta.finraFirmStatus || undefined,
 					finraFirmStatusDate: statusDate || prevMeta.finraFirmStatusDate || undefined,
 					finraFormedDate: formedDate || prevMeta.finraFormedDate || undefined,
-					finraDistrict: bi.districtName || undefined,
-					finraApprovedDate: approvedDate || prevMeta.finraApprovedDate || undefined,
+					finraDistrict: bi.districtName || prevMeta.finraDistrict || undefined,
+					finraApprovedDate: approvedDate || iaApprovedDate || prevMeta.finraApprovedDate || undefined,
 					finraPhone: firmAddr.businessPhoneNumber || undefined,
 					finraDisclosureCount: disclosures.length || undefined,
 					finraRegisteredStates: stateList.length ? stateList : undefined,

@@ -277,6 +277,30 @@ export async function PATCH(request: Request, context: Ctx) {
 					sourceCorpus: 'manual',
 				});
 			}
+			for (const nrhp of extractedIds.nrhpRefs) {
+				addIdentifier({
+					profileId: updated.id,
+					scheme: 'source_id',
+					value: `nrhp:${nrhp}`,
+					sourceCorpus: 'manual',
+				});
+			}
+			for (const nps of extractedIds.npsUnitCodes) {
+				addIdentifier({
+					profileId: updated.id,
+					scheme: 'source_id',
+					value: `nps-unit:${nps}`,
+					sourceCorpus: 'manual',
+				});
+			}
+			for (const secFile of extractedIds.secReportingFiles) {
+				addIdentifier({
+					profileId: updated.id,
+					scheme: 'source_id',
+					value: `sec-file:${secFile}`,
+					sourceCorpus: 'manual',
+				});
+			}
 		}
 
 		if (typeof body.addAlias === 'string' && body.addAlias.trim()) {

@@ -29,7 +29,7 @@ import {
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import { preferLandRecordsSummary } from '@/lib/research/profiles/deedDenseSummary';
-import { isDirectoryContactLeadLink, isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
+import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
 import {
 	collectOwnershipGroupFirmIds,
@@ -72,6 +72,7 @@ import {
 	differsOnlyByLegalEntitySuffix,
 	looksLikeBrandSubsidiaryAlias,
 	makeProfileSlug,
+	nearAddressCollapseKey,
 	normalizeCorporateLegalName,
 	normalizeIsoDate,
 	normalizeLocationRecord,
@@ -2676,6 +2677,66 @@ export function addLocation(
 		}
 		return norm.geoKey;
 	}
+
+	// Near-duplicate street+role (different geo_key): e.g. FINRA visualizer HQ without
+	// country vs confirmed HQ with ", Ireland". Collapse instead of inserting a twin.
+	const nearKey = nearAddressCollapseKey(raw);
+	if (nearKey && /\d/.test(raw)) {
+		const siblings = db
+			.prepare(
+				`SELECT id, raw, confirmed, geo_key, city, county, state, country
+         FROM profile_locations
+         WHERE profile_id = ? AND role = ?`,
+			)
+			.all(input.profileId, role) as Array<{
+			id: string;
+			raw?: string;
+			confirmed?: number;
+			geo_key?: string;
+			city?: string | null;
+			county?: string | null;
+			state?: string | null;
+			country?: string | null;
+		}>;
+		const nearHit = siblings.find((s) => nearAddressCollapseKey(String(s.raw || '')) === nearKey);
+		if (nearHit?.id) {
+			const oldRaw = String(nearHit.raw || '');
+			const oldConfirmed = Boolean(nearHit.confirmed);
+			const newHasCountry = Boolean(norm.country) || /,\s*[A-Za-z][A-Za-z .]+$/.test(raw);
+			const oldHasCountry =
+				Boolean(nearHit.country) || /,\s*[A-Za-z][A-Za-z .]+$/.test(oldRaw);
+			const shouldUpgradeRaw =
+				(raw.length > oldRaw.length && (!oldConfirmed || Boolean(input.confirmed))) ||
+				(Boolean(input.confirmed) && !oldConfirmed) ||
+				(newHasCountry && !oldHasCountry);
+			if (shouldUpgradeRaw || (input.confirmed && !oldConfirmed)) {
+				db.prepare(
+					`UPDATE profile_locations
+           SET raw = CASE WHEN ? THEN ? ELSE raw END,
+               city = COALESCE(?, city), county = COALESCE(?, county),
+               state = COALESCE(?, state), country = COALESCE(?, country),
+               lat = COALESCE(?, lat), lon = COALESCE(?, lon),
+               source_corpus = COALESCE(?, source_corpus),
+               confirmed = CASE WHEN ? THEN 1 ELSE confirmed END
+           WHERE id = ?`,
+				).run(
+					shouldUpgradeRaw ? 1 : 0,
+					raw,
+					norm.city,
+					norm.county,
+					norm.state,
+					norm.country,
+					lat,
+					lon,
+					sourceCorpus,
+					confirmed,
+					nearHit.id,
+				);
+			}
+			return String(nearHit.geo_key || norm.geoKey);
+		}
+	}
+
 	db.prepare(
 		`INSERT INTO profile_locations(
        id, profile_id, raw, city, county, state, country, geo_key, lat, lon, role, source_corpus, confirmed
@@ -4332,17 +4393,6 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 					roleLabel: l.roleLabel,
 					sourceCorpus: l.sourceCorpus,
 					angle: l.angle,
-				})
-			) {
-				continue;
-			}
-			// Directory contact leads (county clerk VFD/civic listings) are not employment.
-			if (
-				isDirectoryContactLeadLink({
-					relationType: l.relationType,
-					roleLabel: l.roleLabel,
-					evidenceNote: l.evidenceNote,
-					status: (l as { status?: string | null }).status,
 				})
 			) {
 				continue;

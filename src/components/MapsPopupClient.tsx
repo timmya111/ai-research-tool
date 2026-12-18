@@ -33,7 +33,8 @@ function osmEmbedUrl(lat: number, lon: number, zoomDelta = 0.35): string {
  * reuse when opened directly.
  *
  * Google’s legacy `output=embed` iframe URL now 404s / blocks framing, so the
- * embedded view uses OpenStreetMap. “Map ↗” still goes to Google Maps.
+ * embedded view uses OpenStreetMap. The header “Map” control navigates this
+ * same popup window to Google Maps (no extra tab).
  */
 export default function MapsPopupClient() {
 	const searchParams = useSearchParams();
@@ -171,9 +172,14 @@ export default function MapsPopupClient() {
 				{fullMapsUrl ?
 					<a
 						href={fullMapsUrl}
-						target='_blank'
-						rel='noopener noreferrer'
-						className='maps-popup__open-link'>
+						className='maps-popup__open-link'
+						title='Open Google Maps in this window'
+						onClick={(event) => {
+							// Stay in the maps-popup window (same as engine=google deed path).
+							if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+							event.preventDefault();
+							window.location.assign(fullMapsUrl);
+						}}>
 						Map
 					</a>
 				:	null}

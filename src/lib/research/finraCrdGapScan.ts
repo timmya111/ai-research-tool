@@ -19,6 +19,8 @@ import {
 	getFinraRedis,
 	isFinraRedisEnabled,
 	parseDetailPayload,
+	upsertLiveHitsShellToRedis,
+	type RedisLiveWriteStatus,
 } from '@/lib/research/finraRedis';
 
 /** Firm CRDs above this are treated as pollution (individual IDs leaked into firm lists). */
@@ -237,7 +239,13 @@ function firmDisplayName(bi: Record<string, unknown> | null | undefined): string
 async function probeLiveCrd(
 	kind: CrdKind,
 	crd: number,
-): Promise<{ hit: boolean; name: string | null; source: string; error?: string }> {
+): Promise<{
+	hit: boolean;
+	name: string | null;
+	source: string;
+	error?: string;
+	redisWrites?: { finra: RedisLiveWriteStatus; sec: RedisLiveWriteStatus };
+}> {
 	const id = String(crd);
 	const headers = {
 		Accept: 'application/json',
@@ -246,17 +254,19 @@ async function probeLiveCrd(
 	const urls =
 		kind === 'firm'
 			? [
-					{ source: 'brokercheck', url: FINRA_SEC_LIVE_VALIDATE_URLS.firmFinra(id), contentKey: 'content' as const },
-					{ source: 'adviserinfo', url: FINRA_SEC_LIVE_VALIDATE_URLS.firmSec(id), contentKey: 'iacontent' as const },
+					{ source: 'finra' as const, host: 'brokercheck', url: FINRA_SEC_LIVE_VALIDATE_URLS.firmFinra(id), contentKey: 'content' as const },
+					{ source: 'sec' as const, host: 'adviserinfo', url: FINRA_SEC_LIVE_VALIDATE_URLS.firmSec(id), contentKey: 'iacontent' as const },
 				]
 			: [
 					{
-						source: 'brokercheck',
+						source: 'finra' as const,
+						host: 'brokercheck',
 						url: FINRA_SEC_LIVE_VALIDATE_URLS.individualFinra(id),
 						contentKey: 'content' as const,
 					},
 					{
-						source: 'adviserinfo',
+						source: 'sec' as const,
+						host: 'adviserinfo',
 						url: FINRA_SEC_LIVE_VALIDATE_URLS.individualSec(id),
 						contentKey: 'iacontent' as const,
 					},
@@ -268,27 +278,46 @@ async function probeLiveCrd(
 			if (!res.ok) throw new Error(`HTTP ${res.status}`);
 			const json = await res.json();
 			const detail = parseDetailPayload(json, u.contentKey);
-			return { ...u, detail };
+			return { ...u, detail, json };
 		}),
 	);
 
 	const errors: string[] = [];
+	let hitName: string | null = null;
+	let hitSource = '';
+	let finraJson: unknown = null;
+	let secJson: unknown = null;
+
 	for (const s of settled) {
 		if (s.status === 'rejected') {
-			errors.push(String(s.reason?.message || s.reason || 'fetch failed'));
+			errors.push(String((s.reason as Error)?.message || s.reason || 'fetch failed'));
 			continue;
 		}
+		if (s.value.source === 'finra') finraJson = s.value.json;
+		if (s.value.source === 'sec') secJson = s.value.json;
 		const bi = (s.value.detail?.basicInformation || null) as Record<string, unknown> | null;
 		if (!s.value.detail || !bi) continue;
 		const name = kind === 'firm' ? firmDisplayName(bi) : personDisplayName(bi);
 		if (name || bi.bcScope || bi.iaScope || bi.firmId || bi.individualId) {
-			return { hit: true, name, source: s.value.source };
+			if (!hitName) {
+				hitName = name;
+				hitSource = s.value.host;
+			}
 		}
 	}
-	if (errors.length === settled.length) {
-		return { hit: false, name: null, source: '', error: errors[0] };
+
+	const redisWrites = {
+		finra: await upsertLiveHitsShellToRedis({ source: 'finra', kind, crd: id, liveJson: finraJson }),
+		sec: await upsertLiveHitsShellToRedis({ source: 'sec', kind, crd: id, liveJson: secJson }),
+	};
+
+	if (hitName || redisWrites.finra === 'written' || redisWrites.sec === 'written') {
+		return { hit: true, name: hitName, source: hitSource || 'redis-write', redisWrites };
 	}
-	return { hit: false, name: null, source: '' };
+	if (errors.length === settled.length) {
+		return { hit: false, name: null, source: '', error: errors[0], redisWrites };
+	}
+	return { hit: false, name: null, source: '', redisWrites };
 }
 
 function sleep(ms: number) {
@@ -561,7 +590,7 @@ export async function runFinraCrdGapScan(options: FinraCrdGapScanOptions = {}): 
 			stateJson: STATE_FILE,
 		},
 		note:
-			'Living Redis inventory scan. Discovery = CRDs above high-water; gaps = unknown numbers walking backward. Known CRDs are not re-validated here — open the firm/person profile to validate against live BrokerCheck/AdviserInfo. True employment history remains on person profiles.',
+			'Living Redis inventory scan. Discovery = CRDs above high-water; gaps = unknown numbers walking backward. Known CRDs are not re-validated here — open the firm/person profile to validate against live BrokerCheck/AdviserInfo (which also upserts Redis). New/gap probes write coverage-gated Redis keys. True employment history remains on person profiles.',
 	};
 
 	fs.writeFileSync(LATEST_FILE, JSON.stringify(report, null, 2));

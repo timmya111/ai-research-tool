@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-shot news RSS ingest for historic_event profiles.
-# Invoked by systemd timer (every 4h) or: pnpm news:rss:cron
+# Invoked by systemd timer (once daily at 06:00) or: pnpm news:rss:cron
 #
 # Requires the app API at BASE_URL (default http://127.0.0.1:3333).
 set -euo pipefail

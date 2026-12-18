@@ -29,6 +29,7 @@ import {
 	formatPersonNameFirstLast,
 	formatProfileDisplayName,
 	isInternalProfileSlugAlias,
+	nearAddressCollapseKey,
 	normalizeIsoDate,
 	normalizeText,
 } from '@/lib/research/profiles/normalize';
@@ -235,7 +236,7 @@ function mapsTargetFromRichLocationText(raw: string): { address?: string; lat?: 
 }
 
 /**
- * Labels that should show a separate Map control beside the value.
+ * Labels that should show a maps-linked address value.
  * Excludes notes/corrections that merely mention an address.
  */
 function isLocationMapLabel(label: string | null | undefined): boolean {
@@ -244,7 +245,7 @@ function isLocationMapLabel(label: string | null | undefined): boolean {
 	if (/\b(note|notes|correction|corrections|errata|warning|disclaimer|remove|removed|belongs to|do not use)\b/i.test(s)) {
 		return false;
 	}
-	return /\b(address|addresses|coordinates?|location|locations|headquarters|\bhq\b|campus|campuses|site|facility|street|map)\b/i.test(s);
+	return /\b(address|addresses|coordinates?|location|locations|headquarters|\bhq\b|campus|campuses|site|facility|street|map|branch|office|offices)\b/i.test(s);
 }
 
 /** True when the cell already has an inline Map link (avoid a second Map tag). */
@@ -258,9 +259,77 @@ function textAlreadyHasInlineMapLink(raw: string): boolean {
 }
 
 /**
- * Render overview location text as normal copy, with Map as a separate control
- * only when the value does not already include an inline Map link/tag.
- * Keeps coordinates visible in the summary chart cell.
+ * Split a location cell that accidentally concatenates two street addresses
+ * (e.g. "HQ street…. OKC branch includes 499 W Sheridan Ave").
+ */
+function splitRichLocationAddresses(raw: string): string[] {
+	const cleaned = stripMarkdownInline(raw)
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/[.]+$/g, '');
+	if (!cleaned) return [];
+
+	const branchIncludes = cleaned.match(
+		/^(.*?)\.\s+(?:(?:[A-Za-z .]{2,40}?)\s+)?branch\s+includes?\s+(.+)$/i,
+	);
+	if (branchIncludes) {
+		const first = branchIncludes[1]!.trim();
+		const second = branchIncludes[2]!.trim();
+		const out: string[] = [];
+		if (first) out.push(first);
+		if (second) out.push(second);
+		if (out.length >= 2) return out;
+	}
+
+	const pieces = cleaned
+		.split(/\.\s+(?=[A-Za-z0-9])/)
+		.map((p) => p.trim())
+		.filter(Boolean);
+	if (pieces.length >= 2) {
+		const streetPieces = pieces.filter((p) => isFullStreetAddress(p));
+		if (streetPieces.length >= 2) return streetPieces;
+	}
+
+	return [cleaned];
+}
+
+function renderOneMapsAddressLink(opts: {
+	addressText: string;
+	name?: string | null;
+	className?: string;
+}): ReactNode {
+	const target = mapsTargetFromRichLocationText(opts.addressText);
+	if (!target) {
+		return <span className='overview-summary-panel__loc-text'>{opts.addressText}</span>;
+	}
+	const mapsOpts = {
+		name: opts.name || null,
+		address: target.address || opts.addressText,
+		lat: target.lat ?? null,
+		lon: target.lon ?? null,
+	};
+	const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+	if (!mapsUrl) {
+		return <span className='overview-summary-panel__loc-text'>{opts.addressText}</span>;
+	}
+	const titleHint = target.address || `${target.lat}, ${target.lon}`;
+	return (
+		<GoogleMapsLink
+			opts={mapsOpts}
+			href={mapsUrl}
+			title={`Open map popup: ${titleHint}`}
+			className={opts.className || 'overview-summary-panel__maps-link overview-summary-panel__maps-link--address'}>
+			<span className='overview-summary-panel__loc-text'>{opts.addressText}</span>
+			<span aria-hidden className='overview-summary-panel__maps-icon' title='Opens map popup'>
+				⌖
+			</span>
+		</GoogleMapsLink>
+	);
+}
+
+/**
+ * Render overview location text as a clickable address (popup maps shell) with a
+ * compact popup icon. No separate Map pill. Splits multi-address cells.
  */
 function renderLocationMapsLinkedText(opts: {
 	text: string;
@@ -270,33 +339,38 @@ function renderLocationMapsLinkedText(opts: {
 	/** When false, never attach a Map control (caller already decided). */
 	showMap?: boolean;
 }): ReactNode {
-	const body = opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
-	if (opts.showMap === false) return body;
+	if (opts.showMap === false) {
+		return opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
+	}
+	if (textAlreadyHasInlineMapLink(opts.text)) {
+		return opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
+	}
 
-	if (textAlreadyHasInlineMapLink(opts.text)) return body;
+	const parts = splitRichLocationAddresses(opts.text);
+	if (parts.length === 0) {
+		return opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
+	}
 
-	const target = mapsTargetFromRichLocationText(opts.text);
-	if (!target) return body;
+	// Single non-mappable blob → keep markdown/plain body.
+	if (parts.length === 1 && !mapsTargetFromRichLocationText(parts[0]!)) {
+		return opts.inlineMarkdown ? <SummaryMarkdown text={opts.text} inline /> : stripMarkdownInline(opts.text);
+	}
 
-	const mapsOpts = {
-		name: opts.name || null,
-		address: target.address || null,
-		lat: target.lat ?? null,
-		lon: target.lon ?? null,
-	};
-	const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
-	if (!mapsUrl) return body;
+	if (parts.length === 1) {
+		return (
+			<span className='overview-summary-panel__loc-with-map'>
+				{renderOneMapsAddressLink({ addressText: parts[0]!, name: opts.name, className: opts.className })}
+			</span>
+		);
+	}
 
 	return (
-		<span className='overview-summary-panel__loc-with-map'>
-			<span className='overview-summary-panel__loc-text'>{body}</span>{' '}
-			<GoogleMapsLink
-				opts={mapsOpts}
-				href={mapsUrl}
-				title={`Map: ${target.address || `${target.lat}, ${target.lon}`}`}
-				className={opts.className || 'overview-summary-panel__maps-link overview-summary-panel__maps-link--separate'}>
-				<span className='overview-summary-panel__maps-pill'>Map</span>
-			</GoogleMapsLink>
+		<span className='overview-summary-panel__loc-stack'>
+			{parts.map((part, i) => (
+				<span key={`loc-${i}`} className='overview-summary-panel__loc-with-map'>
+					{renderOneMapsAddressLink({ addressText: part, name: opts.name, className: opts.className })}
+				</span>
+			))}
 		</span>
 	);
 }
@@ -313,13 +387,18 @@ function isFullStreetAddress(address: string | null | undefined): boolean {
 	const raw = String(address || '').trim();
 	if (raw.length < 8) return false;
 	if (/\bp\.?\s*o\.?\s*box\b/i.test(raw)) return false;
+	// Reject prose / phone-glued cells that only happen to contain a street token
+	// (e.g. "Coral Gables (4425 Ponce…) is a mailing…" or "5887 Copley… · 858-560-6330").
+	if (/\b(is a|mailing|servicing|shared with|not the|entities)\b/i.test(raw)) return false;
+	if (/[·•]\s*\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/.test(raw)) return false;
+	if (raw.split(/\s+/).length > 16) return false;
 
 	const hasStreetNumber = /\b\d{1,6}[A-Za-z]?\b/.test(raw) || /^\s*(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third)\b/i.test(raw);
 	if (!hasStreetNumber) return false;
 
 	// Road type required — suite/unit/floor alone is not enough.
 	const hasRoadType =
-		/\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|cir|circle|hwy|highway|pkwy|parkway|pl|place|ter|terrace|trl|trail|broadway|row)\b/i.test(raw);
+		/\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|cir|circle|hwy|highway|pkwy|parkway|pl|place|ter|terrace|trl|trail|broadway|row|center|centre|plaza|square|tower|building|complex)\b/i.test(raw);
 	if (!hasRoadType) return false;
 
 	const parts = raw
@@ -351,14 +430,20 @@ function buildGoogleMapsSearchQuery(opts: { name?: string | null; address?: stri
 	return null;
 }
 
-function buildGoogleMapsSearchUrl(opts: { name?: string | null; address?: string | null; lat?: number | null; lon?: number | null }): string | null {
-	const query = buildGoogleMapsSearchQuery(opts);
+function buildGoogleMapsSearchUrl(opts: GoogleMapsLaunchOpts): string | null {
+	const query = buildGoogleMapsSearchQuery(opts) || (opts.softQuery ? String(opts.softQuery).trim() || null : null);
 	if (!query) return null;
 	// `q=…&z=` is often ignored (Maps zooms to the pin). With coordinates, pin + @zoom sticks.
 	if (isValidCoordinatePair(opts.lat, opts.lon)) {
 		const lat = Number(opts.lat);
 		const lon = Number(opts.lon);
 		return `https://www.google.com/maps/place/${lat},${lon}/@${lat},${lon},${GOOGLE_MAPS_DEFAULT_ZOOM}z`;
+	}
+	// Full street addresses: /place/ path (cleaner than ?q=), address-only when we already
+	// have a street line — avoid "Firm Name, 123 Main…" soft queries that break place lookup.
+	const addressOnly = String(opts.address || '').trim();
+	if (isFullStreetAddress(addressOnly) && !opts.softQuery) {
+		return `https://www.google.com/maps/place/${encodeURIComponent(addressOnly).replace(/%20/g, '+')}`;
 	}
 	return `https://www.google.com/maps?q=${encodeURIComponent(query)}&z=${GOOGLE_MAPS_DEFAULT_ZOOM}`;
 }
@@ -368,6 +453,8 @@ type GoogleMapsLaunchOpts = {
 	address?: string | null;
 	lat?: number | null;
 	lon?: number | null;
+	/** Soft city/state (or other) query when address is not a full street. */
+	softQuery?: string | null;
 };
 
 /** How long the Maps button keeps its spinner after click (app launch lag). */
@@ -387,13 +474,95 @@ async function openGoogleMapsApp(opts: GoogleMapsLaunchOpts): Promise<void> {
 	const query =
 		isValidCoordinatePair(opts.lat, opts.lon) ?
 			`${Number(opts.lat)},${Number(opts.lon)}`
-		:	buildGoogleMapsSearchQuery(opts);
+		:	buildGoogleMapsSearchQuery(opts) || (opts.softQuery ? String(opts.softQuery).trim() || null : null);
 	if (!query) return;
 	openAppPopup(`/maps-popup?q=${encodeURIComponent(query)}`, 'google-maps-popup', {
 		width: 1100,
 		height: 800,
 		scrollbars: true,
 	});
+}
+
+function headerLocationMapsLaunch(
+	loc: { raw: string; city?: string | null; state?: string | null; country?: string | null; lat?: number | null; lon?: number | null },
+	profileName: string,
+): { opts: GoogleMapsLaunchOpts; href: string } | null {
+	const raw = String(loc.raw || '').trim();
+	if (!raw) return null;
+	if (isValidCoordinatePair(loc.lat, loc.lon)) {
+		const opts: GoogleMapsLaunchOpts = { name: profileName, address: raw, lat: loc.lat, lon: loc.lon };
+		const href = buildGoogleMapsSearchUrl(opts);
+		return href ? { opts, href } : null;
+	}
+	if (isFullStreetAddress(raw)) {
+		// Street HQ/branch: place URL from the address alone (cleaner Maps pin).
+		const opts: GoogleMapsLaunchOpts = { name: null, address: raw };
+		const href = buildGoogleMapsSearchUrl(opts);
+		return href ? { opts, href } : null;
+	}
+	if (/\bp\.?\s*o\.?\s*box\b/i.test(raw)) return null;
+	const soft =
+		[loc.city, loc.state, loc.country].filter(Boolean).join(', ').trim() ||
+		raw;
+	if (!soft || soft.length < 3) return null;
+	const opts: GoogleMapsLaunchOpts = { name: null, address: null, softQuery: soft };
+	const href = buildGoogleMapsSearchUrl(opts);
+	return href ? { opts, href } : null;
+}
+
+function renderHeaderConfirmedLocationLink(opts: {
+	loc: { id?: string; raw: string; role: string; city?: string | null; state?: string | null; country?: string | null; lat?: number | null; lon?: number | null; confirmed?: boolean };
+	profileName: string;
+}): ReactNode {
+	const raw = String(opts.loc.raw || '').trim();
+	const launch = headerLocationMapsLaunch(opts.loc, opts.profileName);
+	const role = String(opts.loc.role || '').trim();
+	const isConfirmed = Boolean(opts.loc.confirmed);
+	const roleBadge =
+		role === 'residence' && isConfirmed ?
+			<span className='p-badge p-badge--upper p-badge--emerald' title='Residence confirmed from strong evidence'>
+				Residence · confirmed
+			</span>
+		: role === 'residence' ?
+			<span className='p-badge p-badge--upper p-crd-tag--fact'>Residence</span>
+		: role === 'hq' && isConfirmed ?
+			<span className='p-badge p-badge--upper p-badge--emerald'>HQ · confirmed</span>
+		: role === 'hq' ?
+			<span className='p-badge p-badge--upper p-crd-tag--fact'>HQ</span>
+		: role && role !== 'associated' ?
+			<span className='p-badge p-badge--upper p-crd-tag--fact'>
+				{role.replace(/_/g, ' ')}
+				{isConfirmed ? ' · confirmed' : ''}
+			</span>
+		: isConfirmed ?
+			<span className='p-badge p-badge--upper p-badge--emerald'>Confirmed</span>
+		:	null;
+
+	if (!launch) {
+		return (
+			<div className='p-detail-head__loc-item'>
+				<span aria-hidden>📍</span>
+				<span className='p-detail-head__loc-text'>{raw}</span>
+				{roleBadge}
+			</div>
+		);
+	}
+	return (
+		<div className='p-detail-head__loc-item'>
+			<span aria-hidden>📍</span>
+			<GoogleMapsLink
+				opts={launch.opts}
+				href={launch.href}
+				title={`Open map popup: ${raw}`}
+				className='p-detail-head__loc-maps-link'>
+				<span className='p-detail-head__loc-text'>{raw}</span>
+				<span aria-hidden className='overview-summary-panel__maps-icon' title='Opens map popup'>
+					⌖
+				</span>
+			</GoogleMapsLink>
+			{roleBadge}
+		</div>
+	);
 }
 
 function GoogleMapsLink({ opts, href, title, className, children }: { opts: GoogleMapsLaunchOpts; href: string; title?: string; className?: string; children: ReactNode }) {
@@ -1274,7 +1443,7 @@ const PUBLIC_IDENTIFIER_SCHEMES = new Set([
 ]);
 
 const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
-	finra_crd: 'FINRA CRD',
+	finra_crd: 'CRD',
 	sec_cik: 'CIK',
 	parent_sec_cik: 'Parent CIK',
 	ticker: 'Ticker',
@@ -1333,7 +1502,34 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	id_bi: 'BI Code',
 	id_ojk: 'OJK',
 	ny_cpa: 'NY CPA',
+	nrhp: 'NRHP',
+	nps_unit: 'NPS unit',
+	sec_file: 'SEC File',
 };
+
+/**
+ * Promote historic-site `source_id` prefixes (nrhp:, nps-unit:) into Identifiers chips.
+ * Underlying rows stay `source_id`; UI maps them to labeled NRHP / NPS unit chips.
+ */
+function historicSiteDisplayFromSourceId(
+	value: string,
+): { scheme: string; value: string; label: string } | null {
+	const v = String(value || '').trim();
+	if (!v) return null;
+	const nrhp = v.match(/^nrhp:(.+)$/i);
+	if (nrhp) {
+		const num = String(nrhp[1] || '').trim();
+		if (!num) return null;
+		return { scheme: 'nrhp', value: num, label: 'NRHP' };
+	}
+	const nps = v.match(/^nps-unit:(.+)$/i) || v.match(/^nps_unit:(.+)$/i);
+	if (nps) {
+		const code = String(nps[1] || '').trim();
+		if (!code) return null;
+		return { scheme: 'nps_unit', value: code.toUpperCase(), label: 'NPS unit' };
+	}
+	return null;
+}
 
 /**
  * Promote country-specific corp / tax `source_id` prefixes into Identifiers chips
@@ -1345,7 +1541,7 @@ function countryRegistryDisplayFromSourceId(
 	const v = String(value || '').trim();
 	if (!v) return null;
 	const m = v.match(
-		/^(hk-cr|hk-brn|hk-f|ky-cr|cayman|vg-bvi|cn-uscc|tw-ubn|sg-acra|jp-houjin|jp-corporate-number|uk-companies-house|uk-ch|ie-cro|de-hrb|de-hra|fr-siren|fr-siret|ch-uid|nl-kvk|dk-cvr|se-orgnr|no-orgnr|fi-ytunnus|au-acn|au-abn|nz-nzbn|ca-bn|ca-corporations|ca-corp|in-cin|in-llpin|in-pan|my-ssm|my-ssm-old|my-bursa-code|id-bi|id-ojk|isin|lei|swift|bic|ny-cpa):(.+)$/i,
+		/^(hk-cr|hk-brn|hk-f|ky-cr|cayman|vg-bvi|cn-uscc|tw-ubn|sg-acra|jp-houjin|jp-corporate-number|uk-companies-house|uk-ch|uk_company_number|uk-company-number|ie-cro|de-hrb|de-hra|fr-siren|fr-siret|ch-uid|nl-kvk|dk-cvr|se-orgnr|no-orgnr|fi-ytunnus|au-acn|au-abn|nz-nzbn|ca-bn|ca-corporations|ca-corp|in-cin|in-llpin|in-pan|my-ssm|my-ssm-old|my-bursa-code|id-bi|id-ojk|isin|lei|swift|bic|ny-cpa):(.+)$/i,
 	);
 	if (!m) return null;
 	const kind = m[1].toLowerCase();
@@ -1365,6 +1561,8 @@ function countryRegistryDisplayFromSourceId(
 		'jp-corporate-number': { scheme: 'jp_houjin', label: 'JP Corp #' },
 		'uk-companies-house': { scheme: 'uk_companies_house', label: 'UK CH' },
 		'uk-ch': { scheme: 'uk_companies_house', label: 'UK CH' },
+		uk_company_number: { scheme: 'uk_companies_house', label: 'UK CH' },
+		'uk-company-number': { scheme: 'uk_companies_house', label: 'UK CH' },
 		'ie-cro': { scheme: 'ie_cro', label: 'IE CRO' },
 		'de-hrb': { scheme: 'de_hrb', label: 'DE HRB' },
 		'de-hra': { scheme: 'de_hrb', label: 'DE HRA' },
@@ -1435,7 +1633,9 @@ function stateSosDisplayFromSourceId(value: string): { scheme: string; value: st
 function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; value: string; label: string } | null {
 	const v = String(value || '').trim();
 	if (!v) return null;
-	const m = v.match(/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing|occ_charter|nmls|swift|bic):(.+)$/i);
+	const m = v.match(
+		/^(fdic_cert|fdic_uninum|us-rssd|lei|aba_routing|occ_charter|nmls|swift|bic|sec-file|sec_file):(.+)$/i,
+	);
 	if (!m) return null;
 	const kind = m[1].toLowerCase();
 	const num = String(m[2] || '').trim();
@@ -1450,6 +1650,8 @@ function bankRegulatoryDisplayFromSourceId(value: string): { scheme: string; val
 		nmls: { scheme: 'nmls', label: 'NMLS' },
 		swift: { scheme: 'swift', label: 'SWIFT' },
 		bic: { scheme: 'swift', label: 'SWIFT' },
+		'sec-file': { scheme: 'sec_file', label: 'SEC File' },
+		sec_file: { scheme: 'sec_file', label: 'SEC File' },
 	};
 	const hit = map[kind];
 	if (!hit) return null;
@@ -3444,10 +3646,13 @@ function buildProfileDossierCopyText(
 		if (!scheme || !value) continue;
 		// Wikipedia "list of federal agencies" pages are corpus provenance, not the entity URL.
 		if (scheme.toLowerCase() === 'url' && isGenericAgencyListUrl(value)) continue;
-		// Promote bank / country registry source_id prefixes to readable ID lines.
+		// Promote bank / country / historic-site source_id prefixes to readable ID lines.
 		const promoted =
 			scheme.toLowerCase() === 'source_id'
-				? bankRegulatoryDisplayFromSourceId(value) || countryRegistryDisplayFromSourceId(value)
+				? bankRegulatoryDisplayFromSourceId(value) ||
+					countryRegistryDisplayFromSourceId(value) ||
+					historicSiteDisplayFromSourceId(value) ||
+					stateSosDisplayFromSourceId(value)
 				: null;
 		const line = promoted ? `${promoted.label}: ${promoted.value}` : `${scheme}: ${value}`;
 		const key = line.toLowerCase();
@@ -14631,19 +14836,15 @@ export default function ProfilesClient({
 														into.push(cleaned);
 													};
 													const altNames: string[] = [];
+													// Prefer other_name, then former_name / name — list ALL (CRD firms can have 100+).
 													for (const a of detail.aliases) {
 														if (isInternalProfileSlugAlias(a.alias) || a.aliasKind === 'slug') continue;
 														if (a.aliasKind === 'other_name') pushUnique(a.alias, altNames);
 													}
-													if (altNames.length === 0) {
-														for (const a of detail.aliases) {
-															if (isInternalProfileSlugAlias(a.alias) || a.aliasKind === 'slug') continue;
-															if (a.aliasKind !== 'former_name' && a.aliasKind !== 'name') {
-																continue;
-															}
-															pushUnique(a.alias, altNames);
-															if (altNames.length >= 4) break;
-														}
+													for (const a of detail.aliases) {
+														if (isInternalProfileSlugAlias(a.alias) || a.aliasKind === 'slug') continue;
+														if (a.aliasKind !== 'former_name' && a.aliasKind !== 'name') continue;
+														pushUnique(a.alias, altNames);
 													}
 
 													const headerCrd = resolveProfileFinraCrd(detail.profile.profileType, meta, detail.identifiers);
@@ -14685,7 +14886,7 @@ export default function ProfilesClient({
 															[
 																{
 																	kind: 'crd' as const,
-																	label: `FINRA CRD ${issuerCrd}`,
+																	label: `CRD ${issuerCrd}`,
 																	title: issuerCrdTitle,
 																	className: 'p-crd-tag p-crd-tag--sky',
 																},
@@ -14931,7 +15132,6 @@ export default function ProfilesClient({
 														);
 													})()
 												:	(() => {
-														const primary = detail.profile.primaryLocation;
 														const primaryCoords = getProfilePrimaryCoords(detail);
 														const landLayers = getProfileLandMapLayers(detail);
 														const landUrl = buildLandMapUrl({
@@ -14940,55 +15140,78 @@ export default function ProfilesClient({
 															lon: primaryCoords?.lon,
 															layers: landLayers,
 														});
-														if (!primary && !primaryCoords && !landUrl) return null;
-														const match =
-															primary ? detail.locations.find((l) => l.raw === primary) || detail.locations.find((l) => primary.includes(l.raw) || l.raw.includes(primary)) : null;
-														const isConfirmedResidence = match?.role === 'residence' && Boolean(match.confirmed);
-														const isConfirmedHq = match?.role === 'hq' && Boolean(match.confirmed);
-														const mapsOpts = {
-															name: detail.profile.name,
-															address: primary || match?.raw || null,
-															lat: primaryCoords?.lat,
-															lon: primaryCoords?.lon,
+														const roleRank = (role: string) => {
+															if (role === 'hq' || role === 'residence') return 0;
+															if (role === 'branch' || role === 'office') return 1;
+															if (role === 'event_site') return 2;
+															return 3;
 														};
-														const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
+														const primaryRaw = String(detail.profile.primaryLocation || '').trim();
+														const seenLoc = new Set<string>();
+														// Confirmed addresses, plus HQ/residence/primary so campus HQs stay visible.
+														// Near-dedupe collapses street twins that differ only by trailing country/ISO
+														// (e.g. Shelbourne…D04 A4E0 vs Shelbourne…D04 A4E0, Ireland).
+														const confirmedLocs = [...detail.locations]
+															.filter((l) => {
+																const raw = String(l.raw || '').trim();
+																if (!raw) return false;
+																if (/\bp\.?\s*o\.?\s*box\b/i.test(raw)) return false;
+																const role = String(l.role || '');
+																// Mailing / registered-agent / agent sinks stay out of the primary HQ header
+																// (e.g. Guild Coral Gables mailing must not render as a second HQ).
+																if (
+																	role === 'mailing' ||
+																	role === 'registered_agent' ||
+																	role === 'agent'
+																) {
+																	return false;
+																}
+																if (l.confirmed) return true;
+																if (role === 'hq' || role === 'residence') return true;
+																if (primaryRaw && (raw === primaryRaw || primaryRaw.includes(raw) || raw.includes(primaryRaw))) {
+																	return true;
+																}
+																return false;
+															})
+															.sort(
+																(a, b) =>
+																	roleRank(String(a.role || '')) - roleRank(String(b.role || '')) ||
+																	Number(Boolean(b.confirmed)) - Number(Boolean(a.confirmed)) ||
+																	String(b.raw || '').length - String(a.raw || '').length ||
+																	String(a.raw || '').localeCompare(String(b.raw || '')),
+															)
+															.filter((l) => {
+																const raw = String(l.raw || '').trim();
+																const near = nearAddressCollapseKey(raw);
+																const key =
+																	near ||
+																	raw
+																		.toLowerCase()
+																		.replace(/\s+/g, ' ')
+																		.trim();
+																if (!key || seenLoc.has(key)) return false;
+																seenLoc.add(key);
+																return true;
+															});
+														if (confirmedLocs.length === 0 && !landUrl) return null;
 														return (
-															<div className='p-detail-head__loc-row'>
-																{primary ?
-																	<span className='p-detail-head__loc-text'>
-																		📍 <strong>{primary}</strong>
-																		{detail.locations.length > 1 ? ` (+${detail.locations.length - 1} more location${detail.locations.length === 2 ? '' : 's'})` : ''}
+															<div className='p-detail-head__locs'>
+																{confirmedLocs.map((loc) => (
+																	<span key={loc.id || loc.raw}>
+																		{renderHeaderConfirmedLocationLink({ loc, profileName: detail.profile.name })}
 																	</span>
-																:	null}
-																{isConfirmedResidence ?
-																	<span className='p-badge p-badge--upper p-badge--emerald' title='Residence confirmed from strong evidence'>
-																		Residence · confirmed
-																	</span>
-																: isConfirmedHq ?
-																	<span className='p-badge p-badge--upper p-badge--emerald'>HQ · confirmed</span>
-																: match?.role && match.role !== 'associated' ?
-																	<span className='p-badge p-badge--upper p-crd-tag--fact'>{match.role.replace(/_/g, ' ')}</span>
-																:	null}
-																{mapsUrl ?
-																	<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open in Google Maps' className='p-detail-head__gmaps-btn'>
-																		<span>🗺️ Google Maps</span>
-																		{primaryCoords ?
-																			<span className='p-detail-head__gmaps-coords'>
-																				({primaryCoords.lat.toFixed(5)}, {primaryCoords.lon.toFixed(5)})
-																			</span>
-																		:	null}
-																		<span aria-hidden>↗</span>
-																	</GoogleMapsLink>
-																:	null}
+																))}
 																{landUrl ?
-																	<button
-																		type='button'
-																		className='p-detail-head__gmaps-btn'
-																		title='Open land outline / parcel sample map'
-																		onClick={() => openAppPopup(landUrl, 'land-map-popup', { width: 1100, height: 800, scrollbars: true })}>
-																		<span>🗺️ Land outline</span>
-																		<span aria-hidden>↗</span>
-																	</button>
+																	<div className='p-detail-head__loc-item'>
+																		<button
+																			type='button'
+																			className='p-detail-head__gmaps-btn'
+																			title='Open land outline / parcel sample map'
+																			onClick={() => openAppPopup(landUrl, 'land-map-popup', { width: 1100, height: 800, scrollbars: true })}>
+																			<span>🗺️ Land outline</span>
+																			<span aria-hidden>↗</span>
+																		</button>
+																	</div>
 																:	null}
 															</div>
 														);
@@ -15012,6 +15235,17 @@ export default function ProfilesClient({
 																				startedAt?: string | null;
 																				finishedAt?: string | null;
 																				completedAt?: string | null;
+																				stages?: {
+																					identifiersFromModel?: {
+																						extracted?: number;
+																						persisted?: number;
+																						heldBack?: number;
+																						schemes?: string[];
+																					};
+																					apiLookup?: {
+																						wikidataQid?: string | null;
+																					};
+																				};
 																			};
 																	  }
 																	| undefined
@@ -15555,7 +15789,7 @@ export default function ProfilesClient({
 														const seenBankReg = new Set(
 															out
 																.filter((idItem) =>
-																	/^(fdic_cert|fdic_uninum|us_rssd|lei|aba_routing)$/i.test(
+																	/^(fdic_cert|fdic_uninum|us_rssd|lei|aba_routing|sec_file)$/i.test(
 																		String(idItem.scheme || ''),
 																	),
 																)
@@ -15605,6 +15839,29 @@ export default function ProfilesClient({
 																value: promoted.value,
 															});
 														}
+														// Promote NRHP / NPS unit source_id rows into Identifiers (historic structures).
+														const seenHistoric = new Set(
+															out
+																.filter((idItem) => /^(nrhp|nps_unit)$/i.test(String(idItem.scheme || '')))
+																.map(
+																	(idItem) =>
+																		`${String(idItem.scheme).toLowerCase()}:${String(idItem.value).trim().toLowerCase()}`,
+																),
+														);
+														for (const idItem of detail.identifiers) {
+															if (String(idItem.scheme || '').toLowerCase() !== 'source_id') continue;
+															if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) continue;
+															const promoted = historicSiteDisplayFromSourceId(idItem.value);
+															if (!promoted) continue;
+															const key = `${promoted.scheme}:${promoted.value}`.toLowerCase();
+															if (seenHistoric.has(key)) continue;
+															seenHistoric.add(key);
+															out.push({
+																...idItem,
+																scheme: promoted.scheme as typeof idItem.scheme,
+																value: promoted.value,
+															});
+														}
 														return out;
 													})();
 													const hasMetaOnlyCrd = Boolean(
@@ -15618,7 +15875,7 @@ export default function ProfilesClient({
 													const scheduleAIssuerCrdLabel = (() => {
 														if (!scheduleAIssuerCrdDisplay) return null;
 														const issuerName = String(meta.scheduleAIssuerName || '').trim();
-														return issuerName ? `FINRA CRD (issuer · ${issuerName})` : 'FINRA CRD (issuer)';
+														return issuerName ? `CRD (issuer · ${issuerName})` : 'CRD (issuer)';
 													})();
 													const formatSecFileDisplay = (raw: string, kind: 'bd' | 'ia'): string => {
 														const t = String(raw || '').trim();
@@ -15878,12 +16135,12 @@ export default function ProfilesClient({
 																		<ul className='p-section-card__list p-section-card__list--tight'>
 																			{hasMetaOnlyCrd && finraCrd ?
 																				<li key='meta-finra-crd'>
-																					<span className='p-sources__label'>FINRA CRD:</span> <strong>{finraCrd}</strong>
+																					<span className='p-sources__label'>CRD:</span> <strong>{finraCrd}</strong>
 																				</li>
 																			:	null}
 																			{scheduleAIssuerCrdDisplay ?
 																				<li key='meta-schedule-a-issuer-crd' title={scheduleAIssuerCrdLabel || undefined}>
-																					<span className='p-sources__label'>{scheduleAIssuerCrdLabel || 'FINRA CRD (issuer)'}:</span>{' '}
+																					<span className='p-sources__label'>{scheduleAIssuerCrdLabel || 'CRD (issuer)'}:</span>{' '}
 																					<strong>{scheduleAIssuerCrdDisplay}</strong>
 																				</li>
 																			:	null}
@@ -16160,10 +16417,47 @@ export default function ProfilesClient({
 																				))
 																		:	detail.locations.slice(0, 20).map((loc) => (
 																				<li key={loc.id} className='p-section-card__item'>
-																					<div className='p-section-card__row'>
-																						<span>
-																							📍 {loc.raw} <span className='p-section-card__loc-role'>({loc.role.replace(/_/g, ' ')})</span>
-																						</span>
+																					<div className='p-section-card__row p-section-card__row--loc'>
+																						<span aria-hidden>📍</span>
+																						{(() => {
+																							const launch = headerLocationMapsLaunch(loc, detail.profile.name);
+																							const roleLabel = (
+																								<span className='p-section-card__loc-role'>({loc.role.replace(/_/g, ' ')})</span>
+																							);
+																							const coordsHint =
+																								isValidCoordinatePair(loc.lat, loc.lon) ?
+																									<span className='p-section-card__loc-coords'>
+																										({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
+																									</span>
+																								:	null;
+																							if (!launch) {
+																								return (
+																									<span className='p-section-card__loc-plain'>
+																										<span className='p-section-card__loc-text'>{loc.raw}</span> {roleLabel}
+																										{coordsHint}
+																									</span>
+																								);
+																							}
+																							return (
+																								<>
+																									<GoogleMapsLink
+																										opts={launch.opts}
+																										href={launch.href}
+																										title={`Open map: ${loc.raw}`}
+																										className='p-section-card__loc-maps-link'>
+																										<span className='p-section-card__loc-text'>{loc.raw}</span>
+																										<span
+																											aria-hidden
+																											className='overview-summary-panel__maps-icon'
+																											title='Opens map popup'>
+																											⌖
+																										</span>
+																									</GoogleMapsLink>
+																									{roleLabel}
+																									{coordsHint}
+																								</>
+																							);
+																						})()}
 																						{loc.confirmed ?
 																							<span className='p-section-card__tiny-badge p-section-card__tiny-badge--ok'>confirmed</span>
 																						: loc.role === 'residence' ?
@@ -16173,28 +16467,6 @@ export default function ProfilesClient({
 																								unconfirmed
 																							</span>
 																						:	null}
-																						{(() => {
-																							const mapsOpts = {
-																								name: detail.profile.name,
-																								address: loc.raw,
-																								lat: loc.lat,
-																								lon: loc.lon,
-																							};
-																							const mapsUrl = buildGoogleMapsSearchUrl(mapsOpts);
-																							if (!mapsUrl) return null;
-																							const hasCoords = isValidCoordinatePair(loc.lat, loc.lon);
-																							return (
-																								<GoogleMapsLink opts={mapsOpts} href={mapsUrl} title='Open in Google Maps' className='p-detail-head__gmaps-btn'>
-																									<span>Google Maps</span>
-																									{hasCoords ?
-																										<span className='p-detail-head__gmaps-coords'>
-																											({Number(loc.lat).toFixed(5)}, {Number(loc.lon).toFixed(5)})
-																										</span>
-																									:	null}
-																									<span aria-hidden>↗</span>
-																								</GoogleMapsLink>
-																							);
-																						})()}
 																					</div>
 																				</li>
 																			))
@@ -17891,7 +18163,14 @@ export default function ProfilesClient({
 																	const focusMatch =
 																		Boolean(timelineFocusTitle) &&
 																		(normTitle(displayTitle) === normTitle(timelineFocusTitle || '') || normTitle(entry.title || '') === normTitle(timelineFocusTitle || ''));
-																	const isEmpSpan = entry.entryKind === 'employment' || String(entry.metadata?.kind || '') === 'employment_span';
+																	const empMetaKind = String(entry.metadata?.kind || '');
+																	const isEmpSpan =
+																		empMetaKind === 'employment_span' ||
+																		(entry.entryKind === 'employment' &&
+																			Boolean(entry.endDate) &&
+																			empMetaKind !== 'employment_start' &&
+																			empMetaKind !== 'employment_end' &&
+																			empMetaKind !== 'employment_current');
 																	const highlightEntry = isHighlightableTimelineEntry(entry, displayTitle, displaySummary);
 																	const isMatchedDeedOrFirm =
 																		highlightEntry && (entry.angle === 'land_records' || textMatchesActiveProfile(`${displayTitle} ${displaySummary}`, profileHighlightMatcher));
@@ -18130,7 +18409,13 @@ export default function ProfilesClient({
 
 																const useCareerChapters =
 																	detail?.profile?.profileType === 'person' &&
-																	displayEntries.some((e) => e.entryKind === 'employment' || String(e.metadata?.kind || '') === 'employment_span');
+																	displayEntries.some((e) => {
+																		const k = String(e.metadata?.kind || '');
+																		if (k === 'employment_span') return true;
+																		if (k === 'employment_start' || k === 'employment_end' || k === 'employment_current')
+																			return false;
+																		return e.entryKind === 'employment' && Boolean(e.endDate);
+																	});
 
 																if (useCareerChapters) {
 																	return (

@@ -105,6 +105,192 @@ const JUNK_LINE_RE =
 const ABBREV_PROTECT_RE =
 	/\b(Mr|Mrs|Ms|Dr|Prof|Gov|Sen|Rep|Gen|Col|Maj|Capt|Lt|Sgt|Rev|Hon|St|Jr|Sr|Nov|Oct|Sep|Sept|Dec|Jan|Feb|Mar|Apr|Jun|Jul|Aug|U\.S|U\.K|Inc|Ltd|Corp|Co|vs|No|Fig|Dept|Est|Approx)\./gi;
 
+const WEAK_OPENER_RE =
+	/^(?:But|And|So|Meanwhile|Also|Still|Yet|Now|Then|However|Separately|Related|Background|Hard\s+pivot)\s*[:,]?\s+/i;
+
+const ARTICLE_WORD_LABEL_RE =
+	/^(?:However|But|And|So|The|A|An|This|That|It|He|She|They|We|I|In|On|At|For|As|If|When|While|After|Before|During)\b/i;
+
+/** Decode common HTML entities left in RSS/Readability prose. */
+export function decodeHtmlEntities(input: string): string {
+	return String(input || '')
+		.replace(/&nbsp;/gi, ' ')
+		.replace(/&mdash;/gi, '—')
+		.replace(/&ndash;/gi, '–')
+		.replace(/&hellip;/gi, '…')
+		.replace(/&ldquo;|&rdquo;|&quot;/gi, '"')
+		.replace(/&lsquo;|&rsquo;|&#39;|&apos;/gi, "'")
+		.replace(/&amp;/gi, '&')
+		.replace(/&lt;/gi, '<')
+		.replace(/&gt;/gi, '>')
+		.replace(/&#(\d+);/g, (_, n: string) => {
+			const code = Number(n);
+			return Number.isFinite(code) && code > 0 ? String.fromCharCode(code) : '';
+		})
+		.replace(/&#x([0-9a-f]+);/gi, (_, h: string) => {
+			const code = parseInt(h, 16);
+			return Number.isFinite(code) && code > 0 ? String.fromCharCode(code) : '';
+		});
+}
+
+function truncateAtWord(s: string, max: number): string {
+	const t = String(s || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (t.length <= max) return t;
+	const cut = t.slice(0, max);
+	let sp = cut.lastIndexOf(' ');
+	if (sp <= max * 0.45) sp = -1;
+	const out = (sp > 0 ? cut.slice(0, sp) : cut).replace(/[,:;.\s—–-]+$/g, '').trim();
+	if (/\b\d{1,3}$/.test(out) && /^,?\d{3}\b/.test(t.slice(out.length).trimStart())) {
+		const sp2 = out.lastIndexOf(' ');
+		if (sp2 > 0) return out.slice(0, sp2).replace(/[,:;.\s—–-]+$/g, '').trim();
+	}
+	return out;
+}
+
+function firstWords(s: string, n: number): { head: string; rest: string } {
+	const words = String(s || '')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.split(' ')
+		.filter(Boolean);
+	if (words.length <= n) return { head: words.join(' '), rest: '' };
+	return { head: words.slice(0, n).join(' '), rest: words.slice(n).join(' ') };
+}
+
+/** Newsletter / subscribe / tips chrome that must never become a milestone. */
+export function isBoilerplateBeat(text: string): boolean {
+	const t = decodeHtmlEntities(text).replace(/\s+/g, ' ').trim();
+	if (!t || t.length < 12) return true;
+	if (JUNK_LINE_RE.test(t)) return true;
+	if (/Welcome\s+You['’]?ve\s+reached/i.test(t)) return true;
+	if (/You['’]?ve\s+reached\s+the\s+Defense\s+Business\s+Brief/i.test(t)) return true;
+	if (/You['’]?ve\s+reached\s+the\b.{0,40}\bwhere\s+we\s+dig\s+into/i.test(t)) return true;
+	if (/Send\s+along\s+your\s+tips/i.test(t)) return true;
+	if (/tell\s+your\s+friends\s+to\s+subscribe/i.test(t)) return true;
+	if (/Check\s+out\s+the\s+.{0,60}\s+archive\s+here/i.test(t)) return true;
+	if (/\b@\w+\.(?:com|org|net)\b/i.test(t) && /(?:tips|feedback|subscribe|song\s+recommendations)/i.test(t)) {
+		return true;
+	}
+	if (/^Hard\s+pivot:/i.test(t) && t.length < 100) return true;
+	if (/^Related\s*:/i.test(t) && t.length < 140) return true;
+	if (/^\(?\s*Credit\s*:/i.test(t)) return true;
+	if (/^Welcome\s+com\b/i.test(t)) return true;
+	return false;
+}
+
+function capitalizeHeadline(s: string): string {
+	const t = String(s || '').trim();
+	if (!t) return t;
+	if (/^[“"‘]/.test(t)) return t;
+	return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+function isMostlyQuoteBeat(text: string): boolean {
+	const t = String(text || '').trim();
+	if (!/^[\u201C\u201D\u2018\u2019"']/.test(t)) return false;
+	if (!/\b(?:said|says|told|according\s+to)\b/i.test(t)) return true;
+	return t.length < 100;
+}
+
+/**
+ * Build a scannable milestone: short descriptive headline + optional brief beat.
+ * Emitted as `Headline: brief` so Timeline titles pick the headline via titleFromBody.
+ */
+export function headlineFromBeat(text: string): { headline: string; brief: string } {
+	let t = decodeHtmlEntities(text)
+		.replace(/\u00a0/g, ' ')
+		.replace(/\s+/g, ' ')
+		.replace(/\s*\[(?:[a-z0-9][a-z0-9_-]{1,40})\]\s*$/i, '')
+		.trim();
+	if (!t) return { headline: 'Untitled milestone', brief: '' };
+
+	const labeled = t.match(/^([^:]{3,72}):\s+(.+)$/s);
+	if (
+		labeled &&
+		!ARTICLE_WORD_LABEL_RE.test(labeled[1]!.trim()) &&
+		!/^Background$/i.test(labeled[1]!.trim())
+	) {
+		return {
+			headline: capitalizeHeadline(labeled[1]!.replace(/[.\s]+$/g, '').trim().slice(0, 80)),
+			brief: truncateAtWord(labeled[2]!, 160),
+		};
+	}
+
+	t = t.replace(WEAK_OPENER_RE, '');
+	t = t.replace(/^(?:Background|Related|Hard\s+pivot)\s*:\s*/i, '');
+	const interview = t.match(
+		/^I\s+(?:recently\s+)?sat\s+down\s+with\s+([^,.]{3,60})(?:,\s*([^,.]{3,80}))?,\s*to\s+talk\s+about\s+(.+)$/i,
+	);
+	if (interview) {
+		const who = interview[1]!.trim();
+		const role = (interview[2] || '').trim();
+		const about = interview[3]!.replace(/[.!?]+$/g, '').trim();
+		return {
+			headline: `Interview with ${who}`,
+			brief: truncateAtWord([role, about].filter(Boolean).join(' — '), 160),
+		};
+	}
+	t = t.replace(/^I\s+(?:recently\s+)?sat\s+down\s+with\s+/i, 'Interview with ');
+
+	const firstSentMatch = t.match(/^(.+?[.!?])(?:\s+|$)/);
+	const firstSent = (firstSentMatch ? firstSentMatch[1]! : t).trim();
+	const restAfterFirst = firstSentMatch ? t.slice(firstSentMatch[0]!.length).trim() : '';
+
+	if (firstSent.length <= 90) {
+		return {
+			headline: capitalizeHeadline(firstSent.replace(/[.!?]+$/g, '').trim().slice(0, 80)),
+			brief: restAfterFirst ? truncateAtWord(restAfterFirst, 160) : '',
+		};
+	}
+
+	const { head, rest } = firstWords(firstSent.replace(/[.!?]+$/g, ''), 10);
+	let headline = head;
+	let remainder = rest;
+	const clause = firstSent.match(/^(.{24,72}?)(?:[;]|\s+[—–]\s+)/);
+	if (clause && clause[1]!.split(/\s+/).length >= 5 && clause[1]!.length <= headline.length) {
+		headline = clause[1]!.trim();
+		remainder = firstSent.slice(clause[0]!.length).trim();
+	}
+	if (restAfterFirst) remainder = `${remainder} ${restAfterFirst}`.trim();
+
+	return {
+		headline: capitalizeHeadline(headline.replace(/[.!?]+$/g, '').trim().slice(0, 80)),
+		brief: truncateAtWord(remainder.replace(/^[.!?]\s*/, ''), 160),
+	};
+}
+
+function topicKeyForBeat(text: string): string {
+	const t = String(text || '').toLowerCase();
+	if (/155\s*mm|artillery\s+shell|howitzer|rounds\s+per\s+month/.test(t)) return '155mm';
+	if (/tactical\s+truck|new\s+start\s+authority|continuing\s+resolution/.test(t)) return 'truck';
+	if (/\bndaa\b|authorization\s+act|fisa|\bsec\.?\s*702\b/.test(t)) return 'ndaa';
+	if (/nomination|hung\s+cao|army\s+secretary|northern\s+command/.test(t)) return 'noms';
+	if (/ingraham|acquisition\s+executive|interview\s+with/.test(t)) return 'interview';
+	if (/organic\s+industrial\s+base|arsenals?,\s*depots/.test(t)) return 'oib';
+	return `u:${normKey(text).slice(0, 36)}`;
+}
+
+export function toScannableMilestoneText(text: string): { title: string; text: string } {
+	const { headline, brief } = headlineFromBeat(text);
+	const cleanHeadline = String(headline || '')
+		.replace(/[,:;.\s—–-]+$/g, '')
+		.trim();
+	const cleanBrief = String(brief || '')
+		.replace(/^[,:;\s—–-]+/, '')
+		.trim();
+	if (
+		cleanHeadline &&
+		cleanBrief &&
+		cleanBrief.length >= 20 &&
+		normKey(cleanBrief) !== normKey(cleanHeadline)
+	) {
+		return { title: cleanHeadline, text: `${cleanHeadline}: ${cleanBrief}` };
+	}
+	return { title: cleanHeadline || 'Untitled milestone', text: cleanHeadline || 'Untitled milestone' };
+}
+
 export type DatePrecision = 'day' | 'month' | 'year' | 'unknown';
 
 export type ParsedMilestoneDate = {
@@ -402,9 +588,13 @@ function peelTrailingSections(summary: string): {
 
 /** Repair common Readability/wire glue like "Abilene.The Texas" or 'them."However' without breaking abbreviations. */
 function cleanProseBody(raw: string): string {
-	return String(raw || '')
+	return decodeHtmlEntities(String(raw || ''))
 		.replace(/\r/g, '')
 		.replace(/[\u200B\u200C\u200D\u2060\uFEFF]/g, '')
+		.replace(/Welcome\s+You['’]?ve\s+reached[^\n.]{0,200}\./gim, '')
+		.replace(/Send\s+along\s+your\s+tips[^\n.]{0,200}\./gim, '')
+		.replace(/tell\s+your\s+friends\s+to\s+subscribe\s*!?/gim, '')
+		.replace(/Check\s+out\s+the\s+.{0,60}\s+archive\s+here\s*,?/gim, '')
 		.replace(/\.(?=[A-Z][a-z])/g, '. ')
 		.replace(/([.!?])"(?=[A-Z])/g, '$1" ')
 		.replace(/([.!?])\u201d(?=[A-Z])/g, '$1\u201d ')
@@ -750,22 +940,25 @@ function normKey(s: string): string {
 }
 
 function pickConciseLead(paragraphs: string[], title?: string | null): string {
-	const firstPara = paragraphs.find((p) => p.length >= 30 && !JUNK_LINE_RE.test(p)) || '';
-	const sents = splitSentences(firstPara);
+	const firstPara =
+		paragraphs.find(
+			(p) => p.length >= 30 && !isBoilerplateBeat(p) && !/^[“"‘]/.test(p.trim()),
+		) || '';
+	const sents = splitSentences(firstPara).filter((s) => !isBoilerplateBeat(s));
 	let lead = '';
 	for (const s of sents) {
 		if (!lead) {
 			lead = s;
 			if (lead.length >= 130) break;
-		} else if (lead.length + 1 + s.length <= 320) {
+		} else if (lead.length + 1 + s.length <= 280) {
 			lead = `${lead} ${s}`;
-			if (lead.length >= 180) break;
+			if (lead.length >= 160) break;
 		} else {
 			break;
 		}
 	}
-	if (!lead) lead = String(title || '').trim();
-	return lead.slice(0, 360).trim();
+	if (!lead || lead.length < 40) lead = String(title || '').trim() || lead;
+	return decodeHtmlEntities(lead).slice(0, 320).trim();
 }
 
 /**
@@ -794,7 +987,7 @@ export function formatHistoricEventSummaryToTimeline(
 	const rawParagraphs = cleanedBody
 		.split(/\n\n+/)
 		.map((p) => p.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim())
-		.filter((p) => p.length >= 15 && !JUNK_LINE_RE.test(p));
+		.filter((p) => p.length >= 15 && !isBoilerplateBeat(p));
 
 	if (!rawParagraphs.length) {
 		return { summary: raw, changed: false, lead: '', milestones: [], inferredStartDate: null };
@@ -813,7 +1006,7 @@ export function formatHistoricEventSummaryToTimeline(
 	for (let pi = 0; pi < paragraphs.length; pi++) {
 		const sents = splitSentences(paragraphs[pi]!);
 		for (const s of sents) {
-			if (s.length < 18 || JUNK_LINE_RE.test(s)) continue;
+			if (s.length < 18 || isBoilerplateBeat(s) || isMostlyQuoteBeat(s)) continue;
 			allSentences.push({ paraIdx: pi, text: s });
 		}
 	}
@@ -876,7 +1069,8 @@ export function formatHistoricEventSummaryToTimeline(
 			isAnchorDate: hits.length > 0,
 			order: 0,
 		};
-		const outLines = ['## Timeline', `- **${milestone.dateLabel}** — ${milestone.text}${feedSuffix}`];
+		const singleClaim = toScannableMilestoneText(milestone.text).text;
+		const outLines = ['## Timeline', `- **${milestone.dateLabel}** — ${singleClaim}${feedSuffix}`];
 		if (preservedSections.length) outLines.push('', ...preservedSections);
 		else if (extractedSources.length || options.sourceUrl) {
 			const urls = [
@@ -939,7 +1133,7 @@ export function formatHistoricEventSummaryToTimeline(
 					prev.isAnchorDate &&
 					prev.date.label === c.date.label &&
 					prev.paraIdx === item.paraIdx &&
-					prev.sentences.join(' ').length + c.text.length <= 480;
+					prev.sentences.join(' ').length + c.text.length <= 220;
 				if (canMergeSameAnchor) {
 					prev.sentences.push(c.text);
 				} else {
@@ -957,7 +1151,7 @@ export function formatHistoricEventSummaryToTimeline(
 		}
 
 		// No distinct historical date in this sentence:
-		// If it immediately continues a historical milestone in the SAME paragraph (and doesn't shift back to present tense quote), attach it.
+		// Prefer one short beat per date — avoid gluing long paragraphs onto anchors.
 		const prev = rawEntries[rawEntries.length - 1];
 		const startsQuoteOrPresentReaction =
 			/^[“"‘]/.test(item.text) ||
@@ -969,28 +1163,28 @@ export function formatHistoricEventSummaryToTimeline(
 			prev.isAnchorDate &&
 			prev.paraIdx === item.paraIdx &&
 			!startsQuoteOrPresentReaction &&
-			prev.sentences.join(' ').length + item.text.length <= 440
+			prev.sentences.length < 2 &&
+			prev.sentences.join(' ').length + item.text.length <= 180
 		) {
 			prev.sentences.push(item.text);
 			continue;
 		}
 
 		// Otherwise it is a current-date narrative beat.
-		// Group adjacent current-date sentences within the same paragraph (or short consecutive paragraphs) up to ~440 chars.
 		const prevTextLen = prev ? prev.sentences.join(' ').length : 0;
 		const samePara = prev && !prev.isAnchorDate && prev.paraIdx === item.paraIdx;
 		const tinyAdjacentPara =
 			prev &&
 			!prev.isAnchorDate &&
 			item.paraIdx === prev.paraIdx + 1 &&
-			prevTextLen < 160 &&
+			prevTextLen < 100 &&
 			!startsQuoteOrPresentReaction;
 		const canMergeCurrent =
 			prev &&
 			!prev.isAnchorDate &&
 			(samePara || tinyAdjacentPara) &&
-			prev.sentences.length < 3 &&
-			prevTextLen + 1 + item.text.length <= 460;
+			prev.sentences.length < 2 &&
+			prevTextLen + 1 + item.text.length <= 200;
 
 		if (canMergeCurrent) {
 			prev.sentences.push(item.text);
@@ -1009,9 +1203,10 @@ export function formatHistoricEventSummaryToTimeline(
 	const seenText = new Set<string>();
 	const allMilestones: HistoricEventMilestone[] = [];
 	for (const entry of rawEntries) {
-		const text = entry.sentences.join(' ').replace(/\s+/g, ' ').trim();
-		if (text.length < 24) continue;
-		const key = normKey(text);
+		const rawText = entry.sentences.join(' ').replace(/\s+/g, ' ').trim();
+		if (rawText.length < 24 || isBoilerplateBeat(rawText)) continue;
+		const scannable = toScannableMilestoneText(rawText);
+		const key = normKey(scannable.text);
 		if (!key || seenText.has(key)) continue;
 		seenText.add(key);
 		allMilestones.push({
@@ -1019,7 +1214,7 @@ export function formatHistoricEventSummaryToTimeline(
 			dateLabel: entry.date.label,
 			sortKey: entry.date.sortKey,
 			precision: entry.date.precision,
-			text,
+			text: scannable.text,
 			isAnchorDate: entry.isAnchorDate,
 			order: entry.order,
 		});
@@ -1050,7 +1245,16 @@ export function formatHistoricEventSummaryToTimeline(
 	const anchorBudget = Math.min(anchorMilestones.length, Math.max(4, maxMilestones - 3));
 	const keptAnchors = anchorMilestones.slice(0, anchorBudget);
 	const currentBudget = Math.max(2, maxMilestones - keptAnchors.length);
-	const keptCurrent = filteredCurrent.slice(0, currentBudget);
+	const topicCounts = new Map<string, number>();
+	const keptCurrent: HistoricEventMilestone[] = [];
+	for (const m of filteredCurrent) {
+		if (keptCurrent.length >= currentBudget) break;
+		const tk = topicKeyForBeat(m.text);
+		const n = topicCounts.get(tk) || 0;
+		if (n >= 2) continue;
+		topicCounts.set(tk, n + 1);
+		keptCurrent.push(m);
+	}
 
 	const selected = [...keptCurrent, ...keptAnchors].sort((a, b) => {
 		// Undated sinks last
@@ -1063,7 +1267,10 @@ export function formatHistoricEventSummaryToTimeline(
 		return a.order - b.order;
 	});
 
-	const timelineLines = selected.map((m) => `- **${m.dateLabel}** — ${m.text}${feedSuffix}`);
+	const timelineLines = selected.map((m) => {
+		const claim = toScannableMilestoneText(m.text).text;
+		return `- **${m.dateLabel}** — ${claim}${feedSuffix}`;
+	});
 
 	const outLines: string[] = [];
 	if (lead && (selected.length > 1 || normKey(lead) !== normKey(selected[0]!.text))) {

@@ -16,7 +16,8 @@
  *     deepen and persist new bank IDs.
  *  4) Ollama "auto" model synthesis (via existing `orchestrator.ts` `routeResearchModel` +
  *     optional `runResearchAgent({ model: 'auto' })` fallback): extracts grounded dated
- *     milestones and named entities across all profile categories.
+ *     milestones, structured identifiers[] (Wikidata/EIN/CIK/CRD/…), and named entities
+ *     across all profile categories.
  *  5) Timeline & entity graph update: adds dated milestones to `timeline_entries` (and
  *     upgrades sparse Overview summaries into lead + ## Timeline), then runs Strong ID +
  *     Fuzzy Name Matching (`identity.ts`) on every discovered entity to either UPDATE an
@@ -105,7 +106,9 @@ import {
 	lookupFdicInstitution,
 	type FdicInstitutionHit,
 } from '@/lib/research/profiles/fdicBankFind';
+import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import type {
+	IdentifierScheme,
 	ProfileDetail,
 	ProfileRelationType,
 	ProfileType,
@@ -353,6 +356,13 @@ export type AutoResearchStatus = {
 			skippedAmbiguous: number;
 			skippedMissingDates?: number;
 			slugs: string[];
+		};
+		/** Ollama Stage-4 structured identifiers[] (scheme+value+source) → Sources & Identifiers. */
+		identifiersFromModel?: {
+			extracted: number;
+			persisted: number;
+			heldBack: number;
+			schemes: string[];
 		};
 		summaryUpgraded: boolean;
 	};
@@ -670,6 +680,75 @@ function persistBankRegulatoryIdentifiers(
 	}
 }
 
+/** Persist historic-site IDs (NRHP / NPS unit) as source_id chips (+ metadata mirrors). */
+function persistHistoricSiteIdentifiers(
+	detail: ProfileDetail,
+	ids: {
+		nrhpRefs?: string[] | null;
+		npsUnitCode?: string | null;
+		npsUrl?: string | null;
+	},
+	sourceCorpus: string,
+): void {
+	const pid = detail.profile.id;
+	const metaPatch: Record<string, unknown> = {};
+	const refs = Array.isArray(ids.nrhpRefs) ? ids.nrhpRefs : [];
+	const existingNrhp = new Set(
+		(detail.identifiers || [])
+			.filter(
+				(i) =>
+					String(i.scheme || '').toLowerCase() === 'source_id' &&
+					/^nrhp:/i.test(String(i.value || '')),
+			)
+			.map((i) => String(i.value || '').replace(/^nrhp:/i, '').trim()),
+	);
+	const stampedRefs: string[] = [];
+	for (const raw of refs) {
+		const ref = String(raw || '').replace(/\D/g, '');
+		if (ref.length < 7 || ref.length > 10) continue;
+		if (existingNrhp.has(ref) || hasSourceIdPrefix(detail, 'nrhp', ref)) continue;
+		addIdentifier({
+			profileId: pid,
+			scheme: 'source_id',
+			value: `nrhp:${ref}`,
+			sourceCorpus,
+		});
+		existingNrhp.add(ref);
+		stampedRefs.push(ref);
+	}
+	if (stampedRefs.length) {
+		const prevMeta = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const prev = Array.isArray(prevMeta.nrhpRefs) ? prevMeta.nrhpRefs.map(String) : [];
+		metaPatch.nrhpRefs = [...new Set([...prev, ...stampedRefs])];
+	}
+	if (ids.npsUnitCode) {
+		const code = String(ids.npsUnitCode).trim().toUpperCase();
+		if (/^[A-Z]{4,6}$/.test(code) && !hasSourceIdPrefix(detail, 'nps-unit', code)) {
+			addIdentifier({
+				profileId: pid,
+				scheme: 'source_id',
+				value: `nps-unit:${code}`,
+				sourceCorpus,
+			});
+			metaPatch.npsUnitCode = code;
+		}
+	}
+	if (
+		ids.npsUrl &&
+		!detail.identifiers.some((i) => i.scheme === 'url' && /nps\.gov\//i.test(String(i.value || '')))
+	) {
+		addIdentifier({
+			profileId: pid,
+			scheme: 'url',
+			value: ids.npsUrl,
+			sourceCorpus,
+		});
+	}
+	if (Object.keys(metaPatch).length) {
+		updateProfileFields(pid, { metadata: metaPatch });
+	}
+}
+
 function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 	const sum = String(detail.profile.summary || '');
 	if (!sum.trim()) return;
@@ -688,6 +767,24 @@ function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 		const cik = m[1]?.trim();
 		if (cik && !detail.identifiers.some((i) => i.scheme === 'sec_cik')) {
 			addIdentifier({ profileId: pid, scheme: 'sec_cik', value: cik.padStart(10, '0'), sourceCorpus: PIPELINE_CORPUS });
+		}
+	}
+
+	// 2a. Explicit Wikidata Q-ID (historic firms / people / landmarks)
+	for (const m of sum.matchAll(/\b(?:Wikidata|WikiData)\s*(?:QID|ID)?\s*[:|#]?\s*`?(Q\d{1,12})`?\b|\b(Q\d{4,12})\b(?=[^A-Za-z0-9]|$)/gi)) {
+		const qid = String(m[1] || m[2] || '')
+			.trim()
+			.toUpperCase();
+		if (!/^Q\d{1,12}$/.test(qid)) continue;
+		if (detail.identifiers.some((i) => i.scheme === 'wikidata' && String(i.value).toUpperCase() === qid)) continue;
+		addIdentifier({ profileId: pid, scheme: 'wikidata', value: qid, sourceCorpus: PIPELINE_CORPUS });
+		if (!detail.identifiers.some((i) => i.scheme === 'url' && /wikidata\.org\/wiki\/Q\d+/i.test(String(i.value)))) {
+			addIdentifier({
+				profileId: pid,
+				scheme: 'url',
+				value: `https://www.wikidata.org/wiki/${qid}`,
+				sourceCorpus: PIPELINE_CORPUS,
+			});
 		}
 	}
 
@@ -711,6 +808,37 @@ function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 			},
 			PIPELINE_CORPUS,
 		);
+	}
+
+	// 2c. Historic-site IDs (NRHP / NPS unit) — structures, government, historic_event, region
+	const historicTypes = new Set(['structure', 'government', 'historic_event', 'region', 'nonprofit']);
+	if (historicTypes.has(detail.profile.profileType)) {
+		const npsCode = bankIds.npsUnitCodes[0] || null;
+		persistHistoricSiteIdentifiers(
+			detail,
+			{
+				nrhpRefs: bankIds.nrhpRefs,
+				npsUnitCode: npsCode,
+				npsUrl: npsCode ? `https://www.nps.gov/${npsCode.toLowerCase()}/index.htm` : null,
+			},
+			PIPELINE_CORPUS,
+		);
+	}
+
+	// 2d. Exchange Act SEC File Number (000-#####) → source_id sec-file:
+	if (
+		(detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit') &&
+		bankIds.secReportingFiles.length
+	) {
+		for (const file of bankIds.secReportingFiles.slice(0, 2)) {
+			if (hasSourceIdPrefix(detail, 'sec-file', file)) continue;
+			addIdentifier({
+				profileId: pid,
+				scheme: 'source_id',
+				value: `sec-file:${file}`,
+				sourceCorpus: PIPELINE_CORPUS,
+			});
+		}
 	}
 
 	// 3. Explicit US street addresses (e.g., "6012 FM 2729, Whitesboro, TX 76273", "3612 McKinney Ave., Suite 200, Dallas, TX 75204")
@@ -1673,6 +1801,41 @@ async function crawlInternetForProfile(
 					preferKind: 'data_layer',
 				},
 			);
+			// Registry-oriented hunt for non-bank firms / orgs / institutions (Wikidata, EIN, CIK, SOS, Companies House, …)
+			const registryTypes = new Set([
+				'firm',
+				'nonprofit',
+				'education',
+				'medical_hospital',
+				'government',
+				'structure',
+				'historic_event',
+			]);
+			if (registryTypes.has(detail.profile.profileType)) {
+				queries.push({
+					q: `${quoted} ${locHint} (Wikidata OR "QID" OR EIN OR "IRS EIN" OR "SEC CIK" OR CIK OR "Companies House" OR "company number" OR "法人番号" OR LEI OR "secretary of state" OR "SOS filing" OR ROR OR ORCID OR NRHP OR "National Register" OR "NPS unit" OR "park code")`.replace(
+						/\s+/g,
+						' ',
+					).trim(),
+					preferKind: 'website',
+				});
+				queries.push({
+					q: `${quoted} (site:wikidata.org OR site:en.wikipedia.org OR site:projects.propublica.org OR site:sec.gov OR site:opencorporates.com OR site:nps.gov OR site:npgallery.nps.gov)`.replace(
+						/\s+/g,
+						' ',
+					).trim(),
+					preferKind: 'website',
+				});
+				if (detail.profile.profileType === 'structure' || detail.profile.profileType === 'historic_event') {
+					queries.push({
+						q: `${quoted} ${locHint} (NRHP OR "National Register of Historic Places" OR "reference number" OR site:nps.gov)`.replace(
+							/\s+/g,
+							' ',
+						).trim(),
+						preferKind: 'website',
+					});
+				}
+			}
 		}
 	}
 
@@ -1931,6 +2094,8 @@ async function crawlInternetForProfile(
 			'lei',
 			'occ_charter',
 			'fdic_uninum',
+			'nrhp',
+			'nps_unit',
 		].includes(a.kind),
 	);
 	// Persist bank IDs discovered mid-crawl so Sources & Identifiers stay complete.
@@ -1947,6 +2112,20 @@ async function crawlInternetForProfile(
 				bankfindUrl: newlyFound.find((a) => a.kind === 'fdic_cert')
 					? `https://banks.data.fdic.gov/bankfind-suite/bankfind/details/${newlyFound.find((a) => a.kind === 'fdic_cert')!.value}`
 					: null,
+			},
+			PIPELINE_CORPUS,
+		);
+	}
+	// Persist NRHP / NPS unit IDs discovered mid-crawl.
+	if (newlyFound.some((a) => a.kind === 'nrhp' || a.kind === 'nps_unit')) {
+		const refreshed = getProfileDetail(detail.profile.id) || detail;
+		const npsCode = newlyFound.find((a) => a.kind === 'nps_unit')?.value || null;
+		persistHistoricSiteIdentifiers(
+			refreshed,
+			{
+				nrhpRefs: newlyFound.filter((a) => a.kind === 'nrhp').map((a) => a.value),
+				npsUnitCode: npsCode,
+				npsUrl: npsCode ? `https://www.nps.gov/${npsCode.toLowerCase()}/index.htm` : null,
 			},
 			PIPELINE_CORPUS,
 		);
@@ -2176,6 +2355,19 @@ const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
 				required: ['label', 'text'],
 			},
 		},
+		/** Strong registry / authority IDs grounded in evidence (first-class alongside milestones). */
+		identifiers: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					scheme: { type: 'string' },
+					value: { type: 'string' },
+					source: { type: ['string', 'null'] },
+				},
+				required: ['scheme', 'value'],
+			},
+		},
 		entities: {
 			type: 'array',
 			items: {
@@ -2216,8 +2408,106 @@ const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
 			},
 		},
 	},
-	required: ['lead', 'milestones', 'notes', 'entities'],
+	required: ['lead', 'milestones', 'notes', 'identifiers', 'entities'],
 };
+
+type SynthesizedIdentifier = {
+	scheme: IdentifierScheme;
+	value: string;
+	source: string | null;
+};
+
+/** Normalize + validate one Ollama-emitted identifier; never invent values. */
+function normalizeSynthesizedIdentifier(
+	raw: Record<string, unknown>,
+	profileType: ProfileType,
+): SynthesizedIdentifier | null {
+	const schemeRaw = String(raw?.scheme || raw?.type || '').trim();
+	let value = String(raw?.value || raw?.id || '')
+		.trim()
+		.replace(/^`+|`+$/g, '');
+	const source =
+		typeof raw?.source === 'string' && raw.source.trim()
+			? raw.source.trim().slice(0, 200)
+			: typeof raw?.sourceUrl === 'string' && raw.sourceUrl.trim()
+				? raw.sourceUrl.trim().slice(0, 200)
+				: null;
+	if (!schemeRaw || !value || value.length > 120) return null;
+	// Reject explicit null / unknown placeholders the model may echo from handoffs
+	if (/^(?:null|none|n\/?a|unknown|unconfirmed|not\s+applicable|-)$/i.test(value)) return null;
+
+	const resolved = resolveIdentifierSchemeForProfileType(profileType, schemeRaw);
+	if (!resolved.ok) {
+		// Common LEI / bank IDs land as source_id prefixes when scheme is free-form
+		const lower = schemeRaw.toLowerCase().replace(/[\s-]+/g, '_');
+		if (lower === 'lei' && /^[A-Z0-9]{20}$/i.test(value)) {
+			return {
+				scheme: 'source_id',
+				value: `lei:${value.toUpperCase()}`,
+				source,
+			};
+		}
+		if ((lower === 'fdic_cert' || lower === 'fdic' || lower === 'cert') && /^\d{1,6}$/.test(value)) {
+			return { scheme: 'source_id', value: `fdic_cert:${value}`, source };
+		}
+		if ((lower === 'us_rssd' || lower === 'rssd' || lower === 'fed_rssd') && /^\d{3,10}$/.test(value)) {
+			return { scheme: 'source_id', value: `us-rssd:${value}`, source };
+		}
+		if ((lower === 'nrhp' || lower === 'national_register') && /^\d{7,10}$/.test(value.replace(/\D/g, ''))) {
+			return { scheme: 'source_id', value: `nrhp:${value.replace(/\D/g, '')}`, source };
+		}
+		if (
+			(lower === 'nps_unit' || lower === 'nps-unit' || lower === 'nps' || lower === 'park_code') &&
+			/^[A-Za-z]{4,6}$/.test(value)
+		) {
+			return { scheme: 'source_id', value: `nps-unit:${value.toUpperCase()}`, source };
+		}
+		if (
+			(lower === 'sec_file' || lower === 'sec-file' || lower === 'sec_file_number') &&
+			/^0{0,3}-\d{4,6}$/.test(value)
+		) {
+			const digits = value.replace(/^0{0,3}-/, '');
+			return { scheme: 'source_id', value: `sec-file:000-${digits}`, source };
+		}
+		return null;
+	}
+
+	const scheme = resolved.scheme;
+	if (scheme === 'wikidata') {
+		const m = value.toUpperCase().match(/\b(Q\d{1,12})\b/);
+		if (!m) return null;
+		value = m[1]!;
+	} else if (scheme === 'irs_ein') {
+		const digits = value.replace(/\D/g, '');
+		if (digits.length !== 9) return null;
+		value = `${digits.slice(0, 2)}-${digits.slice(2)}`;
+	} else if (scheme === 'sec_cik' || scheme === 'parent_sec_cik') {
+		const digits = value.replace(/\D/g, '');
+		if (!digits || digits.length > 10) return null;
+		value = digits.padStart(10, '0');
+	} else if (scheme === 'finra_crd') {
+		const digits = value.replace(/\D/g, '');
+		if (digits.length < 3 || digits.length > 8) return null;
+		value = digits;
+	} else if (scheme === 'url') {
+		if (!/^https?:\/\//i.test(value)) return null;
+	} else if (scheme === 'ticker') {
+		value = value.toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
+		if (value.length < 1 || value.length > 6) return null;
+	} else if (scheme === 'ror') {
+		const m = value.match(/\b(0[a-z0-9]{6}\d{2})\b/i);
+		if (!m) return null;
+		value = m[1]!.toLowerCase();
+	} else if (scheme === 'source_id') {
+		// Normalize free-form historic-site prefixes the model may emit as source_id values
+		const nrhpPref = value.match(/^nrhp[:\s#]+(\d{7,10})$/i);
+		if (nrhpPref) value = `nrhp:${nrhpPref[1]}`;
+		const npsPref = value.match(/^nps[_-]?unit[:\s]+([A-Za-z]{4,6})$/i);
+		if (npsPref) value = `nps-unit:${npsPref[1]!.toUpperCase()}`;
+	}
+
+	return { scheme, value, source };
+}
 
 
 /** Stage 4: Use the existing Ollama "auto"-routed model to extract grounded milestones & discovered entities. */
@@ -2230,6 +2520,7 @@ async function extractMilestonesAndEntitiesWithAutoModel(
 	lead: string;
 	milestones: SynthesizedMilestone[];
 	notes: Array<{ label: string; text: string }>;
+	identifiers: SynthesizedIdentifier[];
 	entities: DiscoveredEntity[];
 }> {
 	const p = detail.profile;
@@ -2342,6 +2633,13 @@ Return STRICT JSON ONLY with this exact shape:
       "text": "1-2 sentence grounded note"
     }
   ],
+  "identifiers": [
+    {
+      "scheme": "wikidata|irs_ein|sec_cik|finra_crd|ticker|ror|orcid|tx_sos_file|tx_taxpayer|ok_sos_file|url|source_id|lei|fdic_cert|us_rssd|nrhp|nps_unit",
+      "value": "exact ID string from the evidence (e.g. Q2106610, 12-3456789, 0000320193, nrhp:66000052, nps-unit:EDIS)",
+      "source": "short provenance note or exact URL from evidence, or null"
+    }
+  ],
   "entities": [
     {
       "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation) mentioned in the profile or crawled sources — NEVER calendar/timeline date labels as names (e.g. 'Sep 1976', 'Jul 2002', 'September 1976', bare years like '1976'), NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'"
@@ -2356,6 +2654,7 @@ Return STRICT JSON ONLY with this exact shape:
 }
 
 Rules:
+- Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". NEVER invent CRD, CIK, EIN, LEI, NMLS, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
@@ -2370,7 +2669,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		{
 			role: 'system' as const,
 			content:
-				'You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, and historical timelines. Never hallucinate dates, addresses, or facts. Never turn Oklahoma Tax Commission + MidFirst multi-grantor index dumps into co-party entities. Keep bulk county instruments off Overview ## Timeline (Timeline tab land footer). Output valid JSON matching the schema.',
+				'You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, registry identifiers (Wikidata, EIN, CIK, CRD, LEI, FDIC, NRHP, NPS unit), and historical timelines. Never hallucinate dates, addresses, registry IDs, or facts. Prefer emitting verified Wikidata Q-IDs, NRHP refs, NPS unit codes, and other strong IDs in identifiers[] when present in evidence. Never invent modern commercial filer IDs for historic craft firms or residences. Never turn Oklahoma Tax Commission + MidFirst multi-grantor index dumps into co-party entities. Keep bulk county instruments off Overview ## Timeline (Timeline tab land footer). Output valid JSON matching the schema.',
 		},
 		{ role: 'user' as const, content: prompt },
 	];
@@ -2459,6 +2758,19 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		if (notes.length >= 4) break;
 	}
 
+	const rawIdentifiers = Array.isArray(parsed.identifiers) ? parsed.identifiers : [];
+	const identifiers: SynthesizedIdentifier[] = [];
+	const seenId = new Set<string>();
+	for (const item of rawIdentifiers as Array<Record<string, unknown>>) {
+		const norm = normalizeSynthesizedIdentifier(item || {}, p.profileType);
+		if (!norm) continue;
+		const key = `${norm.scheme}:${norm.value.toLowerCase()}`;
+		if (seenId.has(key)) continue;
+		seenId.add(key);
+		identifiers.push(norm);
+		if (identifiers.length >= 12) break;
+	}
+
 	const selfNorm = normalizeText(p.name);
 	const rawEntities = Array.isArray(parsed.entities) ? parsed.entities : [];
 	const entities: DiscoveredEntity[] = [];
@@ -2540,7 +2852,13 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		if (keep.length) nextLead = keep.join(' ').trim();
 	}
 
-	return { lead: nextLead, milestones: filteredMilestones, notes: filteredNotes, entities };
+	return {
+		lead: nextLead,
+		milestones: filteredMilestones,
+		notes: filteredNotes,
+		identifiers,
+		entities,
+	};
 }
 
 function extractMilestoneDateFromText(text: string): string | null {
@@ -3298,6 +3616,12 @@ export async function runAutoProfileResearchPipeline(
 				skippedAmbiguous: 0,
 				slugs: [],
 			},
+			identifiersFromModel: {
+				extracted: 0,
+				persisted: 0,
+				heldBack: 0,
+				schemes: [],
+			},
 			summaryUpgraded: false,
 		},
 		error: null,
@@ -3747,6 +4071,57 @@ export async function runAutoProfileResearchPipeline(
 			autoModel,
 			{ hasLocalDeeds: localDeeds.length > 0, okOilProbe },
 		);
+
+		// Persist Ollama-emitted strong identifiers into Sources & Identifiers (validated schemes only).
+		{
+			const beforeIds = new Set(
+				(getProfileDetail(profileId)?.identifiers || []).map(
+					(i) => `${i.scheme}:${String(i.value).toLowerCase()}`,
+				),
+			);
+			let persisted = 0;
+			let skippedExisting = 0;
+			const schemesPersisted: string[] = [];
+			for (const id of extracted.identifiers) {
+				const key = `${id.scheme}:${id.value.toLowerCase()}`;
+				if (beforeIds.has(key)) {
+					skippedExisting += 1;
+					continue;
+				}
+				try {
+					addIdentifier({
+						profileId,
+						scheme: id.scheme,
+						value: id.value,
+						sourceCorpus: PIPELINE_CORPUS,
+					});
+					beforeIds.add(key);
+					persisted += 1;
+					schemesPersisted.push(id.scheme);
+					if (id.scheme === 'wikidata' && /^Q\d+$/i.test(id.value)) {
+						const wikiUrl = `https://www.wikidata.org/wiki/${id.value.toUpperCase()}`;
+						const urlKey = `url:${wikiUrl.toLowerCase()}`;
+						if (!beforeIds.has(urlKey)) {
+							addIdentifier({
+								profileId,
+								scheme: 'url',
+								value: wikiUrl,
+								sourceCorpus: PIPELINE_CORPUS,
+							});
+							beforeIds.add(urlKey);
+						}
+					}
+				} catch {
+					skippedExisting += 1;
+				}
+			}
+			status.stages.identifiersFromModel = {
+				extracted: extracted.identifiers.length,
+				persisted,
+				heldBack: skippedExisting,
+				schemes: [...new Set(schemesPersisted)],
+			};
+		}
 
 		// FINRA person: if web crawl yielded no person-centric milestones, seed from BrokerCheck employment/exams already on the profile.
 		if (

@@ -184,9 +184,10 @@ export function parseCleanDeedParties(summary: string): { grantor: string; grant
 	let grantor = '';
 	let grantee = '';
 
+	// Party-stop lookahead: labeled fields only — do NOT stop on bare \. (breaks U.S. SILICA etc.)
 	const labeledArrow =
-		body.match(/\bGrantor\s*:\s*(.+?)\s*→\s*Grantee\s*:\s*(.+?)(?=\s*(?:Legal:|Book:|Pages?:|Type:|Recorded:|Detail:|$|\.))/i) ||
-		body.match(/\bGrantor\s*:\s*(.+?)\s*→\s*(.+?)(?=\s*(?:Legal:|Book:|Pages?:|Type:|Recorded:|Detail:|$|\.))/i);
+		body.match(/\bGrantor\s*:\s*(.+?)\s*→\s*Grantee\s*:\s*(.+?)(?=\s*(?:Legal:|Book:|Pages?:|Type:|Recorded:|Detail:|County:|$))/i) ||
+		body.match(/\bGrantor\s*:\s*(.+?)\s*→\s*(.+?)(?=\s*(?:Legal:|Book:|Pages?:|Type:|Recorded:|Detail:|County:|$))/i);
 	if (labeledArrow) {
 		grantor = splitDeedCoParties(labeledArrow[1]!).join('; ');
 		grantee = splitDeedCoParties(labeledArrow[2]!).join('; ');

@@ -13,6 +13,17 @@ type AutoResearchMeta = {
 	startedAt?: string | null;
 	finishedAt?: string | null;
 	completedAt?: string | null;
+	stages?: {
+		identifiersFromModel?: {
+			extracted?: number;
+			persisted?: number;
+			heldBack?: number;
+			schemes?: string[];
+		};
+		apiLookup?: {
+			wikidataQid?: string | null;
+		};
+	};
 } | null | undefined;
 
 /** Only treat a completion as "just finished" within this window. */
@@ -191,9 +202,21 @@ export default function ProfileResearchStatusChip({
 			}
 			const key = holdKey('completed', null, autoResearch?.startedAt);
 			if (dismissedKey === key) return undefined;
+			const idStage = autoResearch?.stages?.identifiersFromModel;
+			const idBits: string[] = [];
+			if (idStage && (idStage.extracted || idStage.persisted)) {
+				const schemes = (idStage.schemes || []).filter(Boolean).slice(0, 4).join(', ');
+				idBits.push(
+					`IDs ${idStage.persisted ?? 0}/${idStage.extracted ?? 0} saved${schemes ? ` (${schemes})` : ''}`,
+				);
+			} else if (autoResearch?.stages?.apiLookup?.wikidataQid) {
+				idBits.push(`Wikidata ${autoResearch.stages.apiLookup.wikidataQid}`);
+			}
 			setHoldFinished({
 				tone: 'ok',
-				text: 'Research complete · links & timeline updated',
+				text: clean(
+					['Research complete · links & timeline updated', ...idBits].join(' · '),
+				),
 				key,
 			});
 			const t = window.setTimeout(() => {

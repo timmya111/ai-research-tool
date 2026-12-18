@@ -4,7 +4,7 @@
  */
 
 import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/db';
-import { isDirectoryContactLeadLink, isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
+import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
 import { upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { ProfileRelationType, ProfileType } from '@/lib/research/profiles/types';
@@ -26,7 +26,12 @@ const ORG_TYPES = new Set([
 ]);
 
 const SPAN_CORPUS = 'employment-span';
+/** @deprecated Prefer EMPLOYMENT_START_KIND / EMPLOYMENT_END_KIND point milestones. */
 const SPAN_KIND = 'employment_span';
+const EMPLOYMENT_START_KIND = 'employment_start';
+const EMPLOYMENT_END_KIND = 'employment_end';
+const EMPLOYMENT_CURRENT_KIND = 'employment_current';
+const NON_THIN_SUMMARY_LEN = 40;
 
 type EmpRow = {
 	linkId: string;
@@ -63,38 +68,85 @@ function firmCrdFromNote(note: string): string | null {
 	return m ? m[1]!.trim() : null;
 }
 
-function spanTitle(
-	orgName: string,
-	isCurrent: boolean,
-	relationType: string,
-	roleLabel?: string | null,
-): string {
+function roleAtOrg(orgName: string, relationType: string, roleLabel?: string | null): string {
 	const role = String(roleLabel || '').trim();
-	const suffix = isCurrent ? ' (current)' : '';
-	if (role) return `${role} at ${orgName}${suffix}`;
+	if (role) return `${role} at ${orgName}`;
 	const verb =
 		relationType === 'registered_at' ? 'Registered at'
 		: relationType === 'alumni_or_faculty' ? 'At'
 		: relationType === 'affiliated_with' ? 'Affiliated with'
 		: 'Employed at';
-	return `${verb} ${orgName}${suffix}`;
+	return `${verb} ${orgName}`;
 }
 
-function spanSummary(input: {
+function startMilestoneTitle(
+	orgName: string,
+	relationType: string,
+	roleLabel?: string | null,
+): string {
+	const role = String(roleLabel || '').trim();
+	if (role) return `Started as ${role} at ${orgName}`;
+	if (relationType === 'registered_at') return `Registered at ${orgName}`;
+	if (relationType === 'alumni_or_faculty') return `Joined ${orgName}`;
+	if (relationType === 'affiliated_with') return `Affiliated with ${orgName}`;
+	return `Joined ${orgName}`;
+}
+
+function endMilestoneTitle(
+	orgName: string,
+	relationType: string,
+	roleLabel?: string | null,
+): string {
+	const role = String(roleLabel || '').trim();
+	if (role) return `Ended as ${role} at ${orgName}`;
+	if (relationType === 'registered_at') return `Left registration at ${orgName}`;
+	return `Left ${orgName}`;
+}
+
+function currentMilestoneTitle(
+	orgName: string,
+	relationType: string,
+	roleLabel?: string | null,
+): string {
+	return `Current · ${roleAtOrg(orgName, relationType, roleLabel)}`;
+}
+
+function orgSummaryBlurb(orgProfileId: string): string | null {
+	const db = getProfilesDb();
+	const row = db
+		.prepare(`SELECT name, summary, slug FROM profiles WHERE id = ?`)
+		.get(orgProfileId) as { name?: string; summary?: string; slug?: string } | undefined;
+	if (!row) return null;
+	const summary = String(row.summary || '').trim();
+	if (summary.length < NON_THIN_SUMMARY_LEN) return null;
+	// First paragraph / lead, strip markdown emphasis for the blurb.
+	const lead = summary
+		.split(/\n\n+/)[0]
+		.replace(/\*\*/g, '')
+		.replace(/^#+\s*/gm, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (lead.length < NON_THIN_SUMMARY_LEN) return null;
+	return lead.length > 420 ? `${lead.slice(0, 417)}…` : lead;
+}
+
+function milestoneSummary(input: {
+	phase: 'start' | 'end' | 'current';
 	start: string;
 	end: string | null;
-	isCurrent: boolean;
 	location: string | null;
 	firmCrd: string | null;
 	role: string | null;
+	orgBlurb: string | null;
 }): string {
 	const parts: string[] = [];
-	const startLabel = input.start;
-	const endLabel = input.isCurrent || !input.end ? 'Present' : input.end;
-	parts.push(`${startLabel} → ${endLabel}`);
-	if (input.location) parts.push(input.location);
+	if (input.phase === 'start') parts.push(`Tenure began ${input.start}`);
+	else if (input.phase === 'end') parts.push(`Tenure ended ${input.end || ''}`.trim());
+	else parts.push(`Current tenure (since ${input.start})`);
 	if (input.role) parts.push(input.role);
+	if (input.location) parts.push(input.location);
 	if (input.firmCrd) parts.push(`Firm CRD# ${input.firmCrd}`);
+	if (input.orgBlurb) parts.push(input.orgBlurb);
 	return parts.join(' · ');
 }
 
@@ -110,7 +162,6 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
          pl.end_date,
          pl.evidence_note,
          pl.source_corpus,
-         pl.status,
          pl.angle,
          pl.from_profile_id,
          pl.to_profile_id,
@@ -142,14 +193,6 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
 		const sourceCorpus = String(r.source_corpus || '');
 		const angle = r.angle != null ? String(r.angle) : null;
 		if (isLandDeedBusinessTie({ relationType, roleLabel, sourceCorpus, angle })) continue;
-		if (
-			isDirectoryContactLeadLink({
-				relationType,
-				roleLabel,
-				evidenceNote: String(r.evidence_note || ""),
-				status: r.status != null ? String(r.status) : null,
-			})
-		) continue;
 		// Prefer firm registrations / jobs over loose affiliations when undated noise
 		out.push({
 			linkId: String(r.link_id || ''),
@@ -180,6 +223,12 @@ function existingEmploymentSpanSignature(profileId: string): string {
            source_corpus = ?
            OR metadata_json LIKE '%"kind":"employment_span"%'
            OR metadata_json LIKE '%"kind": "employment_span"%'
+           OR metadata_json LIKE '%"kind":"employment_start"%'
+           OR metadata_json LIKE '%"kind": "employment_start"%'
+           OR metadata_json LIKE '%"kind":"employment_end"%'
+           OR metadata_json LIKE '%"kind": "employment_end"%'
+           OR metadata_json LIKE '%"kind":"employment_current"%'
+           OR metadata_json LIKE '%"kind": "employment_current"%'
          )
        ORDER BY dedupe_key`,
 		)
@@ -187,23 +236,25 @@ function existingEmploymentSpanSignature(profileId: string): string {
 	return rows.map((r) => String(r.dedupe_key || '')).join('\n');
 }
 
-function plannedSpanDedupeHint(
+function plannedPointDedupeHint(
+	phase: 'start' | 'end' | 'current',
 	orgProfileId: string,
 	start: string,
 	end: string | null,
 	relationType: string,
 ): string {
-	return ['employment-span', orgProfileId, start, end || 'present', relationType].join(':');
+	return ['employment', phase, orgProfileId, start, end || 'present', relationType].join(':');
 }
 
-/** Must match upsertTimelineEntry dedupe_key hashing for employment spans. */
-function plannedSpanDedupeKey(profileId: string, start: string, dedupeHint: string): string {
-	return sha256Key([profileId, SPAN_CORPUS, start || 'nodate', dedupeHint]);
+/** Must match upsertTimelineEntry dedupe_key hashing for employment point milestones. */
+function plannedPointDedupeKey(profileId: string, eventDate: string, dedupeHint: string): string {
+	return sha256Key([profileId, SPAN_CORPUS, eventDate || 'nodate', dedupeHint]);
 }
 
 /**
- * Replace employment_span timeline rows for a person from their org links.
- * Skips the write transaction when planned spans already match existing rows
+ * Replace employment timeline rows for a person from their org links.
+ * Writes two point milestones per tenure: start + end (or current).
+ * Skips the write transaction when planned points already match existing rows
  * (avoids multi-second SQLite locks on every Timeline tab open).
  */
 export function syncEmploymentSpansToTimeline(
@@ -220,13 +271,16 @@ export function syncEmploymentSpansToTimeline(
 
 	const rows = loadEmploymentRows(id);
 	let skippedUndated = 0;
-	const spans: Array<{
+	type Planned = {
 		row: EmpRow;
 		start: string;
 		end: string | null;
 		isCurrent: boolean;
+		phase: 'start' | 'end' | 'current';
+		eventDate: string;
 		dedupeHint: string;
-	}> = [];
+	};
+	const points: Planned[] = [];
 
 	const seen = new Set<string>();
 	for (const row of rows) {
@@ -240,24 +294,57 @@ export function syncEmploymentSpansToTimeline(
 		const key = `${row.orgProfileId}|${start}|${end || ''}|${row.relationType}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		spans.push({
+
+		points.push({
 			row,
 			start,
 			end,
 			isCurrent,
-			dedupeHint: plannedSpanDedupeHint(row.orgProfileId, start, end, row.relationType),
+			phase: 'start',
+			eventDate: start,
+			dedupeHint: plannedPointDedupeHint('start', row.orgProfileId, start, end, row.relationType),
 		});
+
+		if (isCurrent) {
+			// Second milestone: current status, anchored on the start date so the
+			// Timeline stays dated without inventing a moving "today" stamp.
+			points.push({
+				row,
+				start,
+				end: null,
+				isCurrent: true,
+				phase: 'current',
+				eventDate: start,
+				dedupeHint: plannedPointDedupeHint(
+					'current',
+					row.orgProfileId,
+					start,
+					null,
+					row.relationType,
+				),
+			});
+		} else if (end) {
+			points.push({
+				row,
+				start,
+				end,
+				isCurrent: false,
+				phase: 'end',
+				eventDate: end,
+				dedupeHint: plannedPointDedupeHint('end', row.orgProfileId, start, end, row.relationType),
+			});
+		}
 	}
 
 	if (!opts?.force) {
-		const plannedSig = spans
-			.map((s) => plannedSpanDedupeKey(id, s.start, s.dedupeHint))
+		const plannedSig = points
+			.map((p) => plannedPointDedupeKey(id, p.eventDate, p.dedupeHint))
 			.sort()
 			.join('\n');
 		const existingSig = existingEmploymentSpanSignature(id);
 		if (plannedSig === existingSig) {
 			return {
-				written: spans.length,
+				written: points.length,
 				skippedUndated,
 				cleared: 0,
 				skippedUnchanged: true,
@@ -278,53 +365,72 @@ export function syncEmploymentSpansToTimeline(
              source_corpus = ?
              OR metadata_json LIKE '%"kind":"employment_span"%'
              OR metadata_json LIKE '%"kind": "employment_span"%'
+             OR metadata_json LIKE '%"kind":"employment_start"%'
+             OR metadata_json LIKE '%"kind": "employment_start"%'
+             OR metadata_json LIKE '%"kind":"employment_end"%'
+             OR metadata_json LIKE '%"kind": "employment_end"%'
+             OR metadata_json LIKE '%"kind":"employment_current"%'
+             OR metadata_json LIKE '%"kind": "employment_current"%'
            )`,
 			)
 			.run(id, SPAN_CORPUS);
 		cleared = Number(del.changes || 0);
 
-		for (const span of spans) {
-			const location = branchFromNote(span.row.evidenceNote);
-			const firmCrd = firmCrdFromNote(span.row.evidenceNote);
-			const title = spanTitle(
-				span.row.orgName,
-				span.isCurrent,
-				span.row.relationType,
-				span.row.roleLabel,
-			);
-			const summary = spanSummary({
-				start: span.start,
-				end: span.end,
-				isCurrent: span.isCurrent,
+		for (const point of points) {
+			const location = branchFromNote(point.row.evidenceNote);
+			const firmCrd = firmCrdFromNote(point.row.evidenceNote);
+			const orgBlurb = orgSummaryBlurb(point.row.orgProfileId);
+			const title =
+				point.phase === 'start' ?
+					startMilestoneTitle(point.row.orgName, point.row.relationType, point.row.roleLabel)
+				: point.phase === 'end' ?
+					endMilestoneTitle(point.row.orgName, point.row.relationType, point.row.roleLabel)
+				:	currentMilestoneTitle(point.row.orgName, point.row.relationType, point.row.roleLabel);
+			const summary = milestoneSummary({
+				phase: point.phase,
+				start: point.start,
+				end: point.end,
 				location,
 				firmCrd,
-				role: span.row.roleLabel,
+				role: point.row.roleLabel,
+				orgBlurb,
 			});
+			const kind =
+				point.phase === 'start' ? EMPLOYMENT_START_KIND
+				: point.phase === 'end' ? EMPLOYMENT_END_KIND
+				: EMPLOYMENT_CURRENT_KIND;
+			const precision =
+				/^\d{4}-\d{2}-\d{2}/.test(point.eventDate) ? 'day'
+				: /^\d{4}-\d{2}$/.test(point.eventDate) ? 'month'
+				: 'year';
 
 			upsertTimelineEntry(
 				{
 					profileId: id,
-					eventDate: span.start,
-					endDate: span.isCurrent ? null : span.end,
-					datePrecision: span.end || span.isCurrent ? 'range' : 'day',
+					eventDate: point.eventDate,
+					endDate: null,
+					datePrecision: precision,
 					title,
 					summary,
-					angle: span.row.orgType === 'education' ? 'academic_research' : 'corporate',
+					angle: point.row.orgType === 'education' ? 'academic_research' : 'corporate',
 					entryKind: 'employment',
 					sourceCorpus: SPAN_CORPUS,
 					geoLabel: location,
-					dedupeHint: span.dedupeHint,
+					dedupeHint: point.dedupeHint,
 					metadata: {
-						kind: SPAN_KIND,
-						linkId: span.row.linkId,
-						orgProfileId: span.row.orgProfileId,
-						orgSlug: span.row.orgSlug,
-						orgName: span.row.orgName,
-						orgType: span.row.orgType,
-						relationType: span.row.relationType,
-						roleLabel: span.row.roleLabel,
+						kind,
+						linkId: point.row.linkId,
+						orgProfileId: point.row.orgProfileId,
+						orgSlug: point.row.orgSlug,
+						orgName: point.row.orgName,
+						orgType: point.row.orgType,
+						relationType: point.row.relationType,
+						roleLabel: point.row.roleLabel,
 						firmCrd,
-						isCurrent: span.isCurrent,
+						isCurrent: point.isCurrent,
+						tenureStart: point.start,
+						tenureEnd: point.end,
+						phase: point.phase,
 					},
 					confidence: 0.9,
 				},
@@ -337,10 +443,22 @@ export function syncEmploymentSpansToTimeline(
 	return { written, skippedUndated, cleared };
 }
 
+/** True for legacy range spans only — start/end/current point milestones are false. */
 export function isEmploymentSpanEntry(entry: {
 	entryKind?: string | null;
+	endDate?: string | null;
 	metadata?: Record<string, unknown> | null;
 }): boolean {
-	if (String(entry.entryKind || '') === 'employment') return true;
-	return String(entry.metadata?.kind || '') === SPAN_KIND;
+	const kind = String(entry.metadata?.kind || '');
+	if (
+		kind === EMPLOYMENT_START_KIND ||
+		kind === EMPLOYMENT_END_KIND ||
+		kind === EMPLOYMENT_CURRENT_KIND
+	) {
+		return false;
+	}
+	if (kind === SPAN_KIND) return true;
+	// Legacy rows: employment entryKind stored as a start→end range card.
+	if (String(entry.entryKind || '') === 'employment' && entry.endDate) return true;
+	return false;
 }

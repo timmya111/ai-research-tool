@@ -58,6 +58,12 @@ export function isJunkMilestoneClaim(text: string): boolean {
 	if (/^Born:/i.test(t)) return true;
 	if (isScheduleARoleLead(t)) return true;
 	if (isNullishLead(t)) return true;
+	if (/Welcome\s+You['’]?ve\s+reached/i.test(t)) return true;
+	if (/Send\s+along\s+your\s+tips/i.test(t)) return true;
+	if (/tell\s+your\s+friends\s+to\s+subscribe/i.test(t)) return true;
+	if (/\b@\w+\.(?:com|org|net)\b/i.test(t) && /(?:tips|feedback|subscribe|song\s+recommendations)/i.test(t)) {
+		return true;
+	}
 	return false;
 }
 

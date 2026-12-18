@@ -22,6 +22,12 @@ export type ExtractedRegulatoryIds = {
 	occCharters: string[];
 	/** FDIC UNINUM (digits). */
 	fdicUninums: string[];
+	/** National Register of Historic Places reference numbers (typically 8 digits). */
+	nrhpRefs: string[];
+	/** NPS unit / park codes (e.g. EDIS). */
+	npsUnitCodes: string[];
+	/** Exchange Act / other SEC reporting file numbers (e.g. 000-21881), not BD 8- / IA 801-. */
+	secReportingFiles: string[];
 };
 
 /** Firm/person scope chips parsed from dossier lead prose when visualizer sync is empty. */
@@ -97,6 +103,9 @@ export function extractRegulatoryIdsFromText(text: string): ExtractedRegulatoryI
 			leis: [],
 			occCharters: [],
 			fdicUninums: [],
+			nrhpRefs: [],
+			npsUnitCodes: [],
+			secReportingFiles: [],
 		};
 	}
 
@@ -198,6 +207,65 @@ export function extractRegulatoryIdsFromText(text: string): ExtractedRegulatoryI
 		if (m[1]) fdicUninums.push(m[1]);
 	}
 
+	// NRHP reference numbers (National Register / NRHP / Reference Number)
+	const nrhpRefs: string[] = [];
+	for (const m of src.matchAll(
+		/\b(?:NRHP|National\s+Register(?:\s+of\s+Historic\s+Places)?(?:\s+(?:Ref(?:erence)?(?:\s*(?:No\.?|Number|#))?)?)?|NR\s*(?:Ref(?:erence)?)?(?:\s*(?:No\.?|Number|#))?)\s*[:#|]?\s*`?#?(\d{7,10})`?\b/gi,
+	)) {
+		if (m[1]) nrhpRefs.push(m[1]);
+	}
+	for (const m of src.matchAll(/\bnrhp:(\d{7,10})\b/gi)) {
+		if (m[1]) nrhpRefs.push(m[1]);
+	}
+
+	// NPS unit / park codes (4–6 letters, e.g. EDIS). Skip label words matched under /i.
+	const npsUnitStop = new Set([
+		'CODE',
+		'UNIT',
+		'PARK',
+		'INDEX',
+		'LEARN',
+		'ABOUT',
+		'VISIT',
+		'HISTORY',
+		'CULTURE',
+		'NATIONAL',
+		'SERVICE',
+	]);
+	const npsUnitCodes: string[] = [];
+	const pushNps = (raw: string | undefined) => {
+		const code = String(raw || '')
+			.trim()
+			.toUpperCase();
+		if (!/^[A-Z]{4,6}$/.test(code) || npsUnitStop.has(code)) return;
+		npsUnitCodes.push(code);
+	};
+	for (const m of src.matchAll(
+		/\b(?:NPS\s+(?:unit|park)(?:\s+code)?|National\s+Park\s+Service\s+unit(?:\s+code)?|park\s+code)\s*[:#|]?\s*`?([A-Za-z]{4,6})`?\b/gi,
+	)) {
+		pushNps(m[1]);
+	}
+	for (const m of src.matchAll(/\bnps[_-]?unit:([A-Za-z]{4,6})\b/gi)) {
+		pushNps(m[1]);
+	}
+	for (const m of src.matchAll(/\bnps\.gov\/([a-z]{4,6})(?:\/|$|\?|#)/gi)) {
+		pushNps(m[1]);
+	}
+
+	// Exchange Act / reporting SEC File Number (000-#####), distinct from BD 8- / IA 801-
+	const secReportingFiles: string[] = [];
+	for (const m of src.matchAll(
+		/\b(?:SEC\s+File(?:\s*(?:No\.?|Number))?|File\s+Number|Commission\s+File(?:\s*(?:No\.?|Number))?)\s*[:#|]?\s*`?(0{0,3}-\d{4,6}|000-\d{4,6})`?\b/gi,
+	)) {
+		const raw = String(m[1] || '').trim();
+		if (!raw || /^8-/i.test(raw) || /^80[12]-/i.test(raw)) continue;
+		const norm = raw.match(/^0{0,3}-(\d{4,6})$/) ? `000-${raw.replace(/^0{0,3}-/, '')}` : raw;
+		if (/^000-\d{4,6}$/.test(norm)) secReportingFiles.push(norm);
+	}
+	for (const m of src.matchAll(/\bsec-file:(000-\d{4,6})\b/gi)) {
+		if (m[1]) secReportingFiles.push(m[1]);
+	}
+
 	return {
 		eins: uniq(eins),
 		ciks: uniq(ciks),
@@ -209,6 +277,9 @@ export function extractRegulatoryIdsFromText(text: string): ExtractedRegulatoryI
 		leis: uniq(leis),
 		occCharters: uniq(occCharters),
 		fdicUninums: uniq(fdicUninums),
+		nrhpRefs: uniq(nrhpRefs),
+		npsUnitCodes: uniq(npsUnitCodes),
+		secReportingFiles: uniq(secReportingFiles),
 	};
 }
 

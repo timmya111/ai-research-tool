@@ -70,6 +70,8 @@ const IDENTIFIERS_SCHEMA: Record<string, unknown> = {
 		tx_taxpayer: { type: ['string', 'null'] },
 		ok_ml: { type: ['string', 'null'] },
 		wikidata_qid: { type: ['string', 'null'] },
+		us_nrhp: { type: ['string', 'null'] },
+		nps_unit_code: { type: ['string', 'null'] },
 	},
 	required: [
 		'entity_slug',
@@ -84,6 +86,8 @@ const IDENTIFIERS_SCHEMA: Record<string, unknown> = {
 		'tx_taxpayer',
 		'ok_ml',
 		'wikidata_qid',
+		'us_nrhp',
+		'nps_unit_code',
 	],
 };
 
@@ -164,6 +168,8 @@ export function buildIdentifiersMap(card: IdFirstAnchorCard): IdFirstIdentifiers
 		tx_taxpayer: ids.txTaxpayer,
 		ok_ml: ids.okMl,
 		wikidata_qid: ids.wikidataQid,
+		us_nrhp: ids.nrhpRefs.length ? ids.nrhpRefs.join(',') : null,
+		nps_unit_code: ids.npsUnitCode,
 	};
 }
 
@@ -227,6 +233,8 @@ function extractIdsFromDetail(detail: ProfileDetail): IdFirstAnchorIds {
 		txTaxpayer: null,
 		okMl: null,
 		wikidataQid: null,
+		nrhpRefs: [],
+		npsUnitCode: null,
 		other: [],
 	};
 	const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
@@ -251,6 +259,16 @@ function extractIdsFromDetail(detail: ProfileDetail): IdFirstAnchorIds {
 	if (qMeta) {
 		const m = String(qMeta).match(/Q\d+/i);
 		ids.wikidataQid = m ? m[0].toUpperCase() : null;
+	}
+	if (takeMeta('npsUnitCode')) {
+		const code = String(takeMeta('npsUnitCode')).trim().toUpperCase();
+		if (/^[A-Z]{4,6}$/.test(code)) ids.npsUnitCode = code;
+	}
+	if (Array.isArray(meta.nrhpRefs)) {
+		for (const r of meta.nrhpRefs) {
+			const d = digitsOnly(String(r));
+			if (d.length >= 7 && d.length <= 10 && !ids.nrhpRefs.includes(d)) ids.nrhpRefs.push(d);
+		}
 	}
 
 	for (const id of detail.identifiers || []) {
@@ -278,7 +296,13 @@ function extractIdsFromDetail(detail: ProfileDetail): IdFirstAnchorIds {
 			else if (low.startsWith('fdic_cert:') || low.startsWith('fdic-cert:')) ids.fdicCert = digitsOnly(value);
 			else if (low.startsWith('us-rssd:') || low.startsWith('rssd:')) ids.rssd = digitsOnly(value);
 			else if (low.startsWith('lei:')) ids.lei = value.split(':')[1] || value;
-			else ids.other.push({ scheme, value });
+			else if (low.startsWith('nrhp:')) {
+				const d = digitsOnly(value);
+				if (d.length >= 7 && d.length <= 10 && !ids.nrhpRefs.includes(d)) ids.nrhpRefs.push(d);
+			} else if (low.startsWith('nps-unit:') || low.startsWith('nps_unit:')) {
+				const code = value.split(':')[1]?.trim().toUpperCase() || '';
+				if (/^[A-Z]{4,6}$/.test(code)) ids.npsUnitCode = code;
+			} else ids.other.push({ scheme, value });
 		} else {
 			ids.other.push({ scheme, value });
 		}
@@ -691,9 +715,9 @@ export async function extractFindingsForBucket(args: {
 	const idMap = buildIdentifiersMap(card);
 	const system = `You extract ONLY facts that belong to the Anchor Card entity.
 Return strict JSON matching the schema.
-ALWAYS-INCLUDE-IDS: top-level and every finding MUST include entity_slug and a full identifiers object with keys entity_slug, us_finra_crd, us_sec_bd, us_sec_ia, us_sec_cik, us_nmls, us_ein, lei, tx_sos, tx_taxpayer, ok_ml, wikidata_qid. Copy known Anchor Card IDs; set unknown keys to null. NEVER invent or guess CRD, CIK, NMLS, EIN, LEI, or Wikidata Q-IDs.
-Every finding MUST include evidence_quote (copied from a snippet) and source_record_id (instrument/docket/SEC release/file number when present in the snippet, else null).
-For category "identifier", ALWAYS set payload.scheme and payload.value (scheme one of: finra_crd, sec_bd, sec_ia, sec_cik, nmls, irs_ein, tx_sos, tx_taxpayer, wikidata). Only copy values visible in snippets.
+ALWAYS-INCLUDE-IDS: top-level and every finding MUST include entity_slug and a full identifiers object with keys entity_slug, us_finra_crd, us_sec_bd, us_sec_ia, us_sec_cik, us_nmls, us_ein, lei, tx_sos, tx_taxpayer, ok_ml, wikidata_qid, us_nrhp, nps_unit_code. Copy known Anchor Card IDs; set unknown keys to null. NEVER invent or guess CRD, CIK, NMLS, EIN, LEI, Wikidata Q-IDs, NRHP refs, or NPS unit codes.
+Every finding MUST include evidence_quote (copied from a snippet) and source_record_id (instrument/docket/SEC release/file number/NRHP ref when present in the snippet, else null).
+For category "identifier", ALWAYS set payload.scheme and payload.value (scheme one of: finra_crd, sec_bd, sec_ia, sec_cik, nmls, irs_ein, tx_sos, tx_taxpayer, wikidata, nrhp, nps_unit, source_id). Only copy values visible in snippets.
 For category "location", set payload.rawAddress. For category "officer", set payload.peerName (and peerSlug when known).
 Self-validation: if you cannot cite a shared hard ID OR at least two corroborating attributes (exact address, officer name, city+state with distinctive firm name), set match_confidence to "ambiguous".
 Never merge on bare acronyms (BFC, PEAK). Prefer match_confidence "probable" for single-attribute out-of-state deeds/courts.
@@ -843,6 +867,10 @@ function inferIdentifierFromFinding(f: IdFirstFinding): { scheme: string; value:
 		const d = digitsOnly(ein[1]);
 		if (d.length === 9) return { scheme: 'irs_ein', value: `${d.slice(0, 2)}-${d.slice(2)}` };
 	}
+	const nrhp = blob.match(/\b(?:NRHP|National\s+Register)\s*#?\s*(\d{7,10})\b/i) || blob.match(/\bnrhp:(\d{7,10})\b/i);
+	if (nrhp) return { scheme: 'source_id', value: `nrhp:${nrhp[1]}` };
+	const nps = blob.match(/\b(?:NPS\s+unit|park\s+code)\s*[:#]?\s*([A-Z]{4,6})\b/i) || blob.match(/\bnps[_-]?unit:([A-Za-z]{4,6})\b/i);
+	if (nps) return { scheme: 'source_id', value: `nps-unit:${nps[1]!.toUpperCase()}` };
 	return null;
 }
 
@@ -868,6 +896,16 @@ function mapIdentifierScheme(rawScheme: string | undefined, value: string): { sc
 		const m = v.match(/80[12]-\d+/i);
 		if (!m) return null;
 		return { scheme: 'source_id', value: `sec-ia:${m[0]}` };
+	}
+	if (s === 'nrhp' || s === 'national_register') {
+		const d = digitsOnly(v);
+		if (d.length < 7 || d.length > 10) return null;
+		return { scheme: 'source_id', value: `nrhp:${d}` };
+	}
+	if (s === 'nps_unit' || s === 'nps-unit' || s === 'park_code') {
+		const code = v.replace(/^nps[_-]?unit:/i, '').trim().toUpperCase();
+		if (!/^[A-Z]{4,6}$/.test(code)) return null;
+		return { scheme: 'source_id', value: `nps-unit:${code}` };
 	}
 	if (s === 'source_id') return { scheme: 'source_id', value: v };
 	return null;
