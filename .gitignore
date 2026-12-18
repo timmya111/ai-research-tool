@@ -59,7 +59,15 @@ next-env.d.ts
 .venv-monitors/
 .venv-data/
 .venv/
+
+# Local install / personal identity & runtime data under data/ (never commit)
 data/.local_user_id
+data/voice-profiles/
+data/profiles.sqlite
+data/**
+
+# Host-local data mount symlinks (personal machine paths)
+.data-on-*
 
 # Local / ops Node scripts stay on disk, out of git (import/backfill/repair dumps).
 # Exception: the two new-user baseline scripts below.
@@ -73,25 +81,9 @@ seeds/**/entities.json
 scripts/__pycache__/
 scripts/**/__pycache__/
 *.pyc
-src/components/ProfilesClient.tsx.bak.state-owned-2026-12-10
-src/components/ProfilesClient.tsx.bak.state-owned-bhutan-2026-12-10
-src/components/ProfilesClient.tsx.bak.state-owned-bulgaria-2026-12-10
-src/components/ProfilesClient.tsx.bak.state-owned-canada-2026-12-10
-src/components/ProfilesClient.tsx.bak.state-owned-falkland-2026-12-10
-src/components/ProfilesClient.tsx.bak.state-owned-georgia-2026-12-10
-src/components/ProfilesClient.tsx.bak.state-owned-mexico-2026-12-10
-src/components/ProfilesClient.tsx.bak.state-owned-norway-2026-12-10
-src/components/ProfilesClient.tsx.bak.state-owned-romania-2026-12-10
-src/components/MapsPopupClient.tsx.bak.map-geocode-2026-12-11
-src/components/ProfilesClient.tsx.bak.canada-defense-re-tech-2026-12-11
-src/components/ProfilesClient.tsx.bak.map-popup-2026-12-11
-src/components/ProfilesClient.tsx.bak.oxford-segments-2026-12-11
-src/components/ProfilesClient.tsx.bak.rabbit-segments-2026-12-11
-src/components/ProfilesClient.tsx.bak.ubi-segments-2026-12-11
-src/lib/research/profiles/store.ts.bak.oxford-climb-2026-12-11
-src/lib/research/profiles/store.ts.bak.rabbit-focus-2026-12-11
-src/components/ProfilesClient.tsx.bak.summary-coords-2026-12-11
-src/app/styles/profiles.css.bak.summary-coords-2026-12-11
-src/components/ProfilesClient.tsx.bak.related-segments-2026-12-12
-src/lib/research/profiles/store.ts.bak.related-hub-prune-2026-12-12
-src/lib/research/profiles/store.ts.bak.vanguard-own-2026-12-12
+
+# Editor / agent snapshots and scratch dumps (keep on disk, out of git)
+*.bak*
+*.tmp/
+**/*.tmp/**
+*.tmp
