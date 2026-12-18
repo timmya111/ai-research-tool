@@ -2451,6 +2451,31 @@ const OWNERSHIP_SEGMENT_ORDER = [
 	'Major Canadian Defense & Aerospace Primes',
 	'Foreign-Owned Canadian Defense Subsidiaries',
 	'UK & European Defense Partners',
+	'Energy Lending & Financing Portfolio — E&P Operators',
+	'Energy Lending & Financing Portfolio — Midstream & Infrastructure',
+	'Energy Lending & Financing Portfolio — Services & Drilling',
+	'Energy Lending & Financing Portfolio — Utilities',
+	'Defense & Aerospace Suppliers (financed / commercial ties)',
+	'Real Estate & Industrial (energy + defense sites)',
+	'Tech / Cybersecurity (defense-related)',
+	'Law Firms (counsel on energy deals, financing, litigation)',
+	'Collections / Secondary Debt',
+	'Energy — E&P Operators',
+	'Energy — Midstream & Infrastructure',
+	'Energy — Services & Drilling',
+	'Energy — Utilities',
+	'Defense & Aerospace — Oklahoma Defense Consortium',
+	'Defense & Aerospace — Major Primes & Contractors',
+	'Defense & Aerospace — Installations & Parks',
+	'Tech / Cybersecurity / Security',
+	'Real Estate',
+	'Finance / Banking / Collections',
+	'Law Firms',
+	'Founders & Historical Lineage',
+	'Modern Revival & Key Figures',
+	'Foundations, Nonprofits & Religious Institutions',
+	'Key Places & Sites',
+	'Public Bodies, Security & Research',
 	'State-Backed Research & Sovereign AI Anchors',
 	'Enterprise IT & Software Conglomerates',
 	'Frontier AI & Commerce Platforms',
@@ -2546,6 +2571,81 @@ function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | nul
 	}
 	if (/UK & European Defense Partners/i.test(role)) {
 		return 'UK & European Defense Partners';
+	}
+	if (/Energy Lending & Financing Portfolio — E&P Operators/i.test(role)) {
+		return 'Energy Lending & Financing Portfolio — E&P Operators';
+	}
+	if (/Energy Lending & Financing Portfolio — Midstream & Infrastructure/i.test(role)) {
+		return 'Energy Lending & Financing Portfolio — Midstream & Infrastructure';
+	}
+	if (/Energy Lending & Financing Portfolio — Services & Drilling/i.test(role)) {
+		return 'Energy Lending & Financing Portfolio — Services & Drilling';
+	}
+	if (/Energy Lending & Financing Portfolio — Utilities/i.test(role)) {
+		return 'Energy Lending & Financing Portfolio — Utilities';
+	}
+	if (/Defense & Aerospace Suppliers \(financed \/ commercial ties\)/i.test(role)) {
+		return 'Defense & Aerospace Suppliers (financed / commercial ties)';
+	}
+	if (/Real Estate & Industrial \(energy \+ defense sites\)/i.test(role)) {
+		return 'Real Estate & Industrial (energy + defense sites)';
+	}
+	if (/Tech \/ Cybersecurity \(defense-related\)/i.test(role)) {
+		return 'Tech / Cybersecurity (defense-related)';
+	}
+	if (/Law Firms \(counsel on energy deals, financing, litigation\)/i.test(role)) {
+		return 'Law Firms (counsel on energy deals, financing, litigation)';
+	}
+	if (/Collections \/ Secondary Debt/i.test(role)) {
+		return 'Collections / Secondary Debt';
+	}
+	if (/Energy — E&P Operators/i.test(role)) {
+		return 'Energy — E&P Operators';
+	}
+	if (/Energy — Midstream & Infrastructure/i.test(role)) {
+		return 'Energy — Midstream & Infrastructure';
+	}
+	if (/Energy — Services & Drilling/i.test(role)) {
+		return 'Energy — Services & Drilling';
+	}
+	if (/Energy — Utilities/i.test(role)) {
+		return 'Energy — Utilities';
+	}
+	if (/Defense & Aerospace — Oklahoma Defense Consortium/i.test(role)) {
+		return 'Defense & Aerospace — Oklahoma Defense Consortium';
+	}
+	if (/Defense & Aerospace — Major Primes & Contractors/i.test(role)) {
+		return 'Defense & Aerospace — Major Primes & Contractors';
+	}
+	if (/Defense & Aerospace — Installations & Parks/i.test(role)) {
+		return 'Defense & Aerospace — Installations & Parks';
+	}
+	if (/Tech \/ Cybersecurity \/ Security/i.test(role)) {
+		return 'Tech / Cybersecurity / Security';
+	}
+	if (/Real Estate/i.test(role)) {
+		return 'Real Estate';
+	}
+	if (/Finance \/ Banking \/ Collections/i.test(role)) {
+		return 'Finance / Banking / Collections';
+	}
+	if (/Law Firms/i.test(role)) {
+		return 'Law Firms';
+	}
+	if (/Founders & Historical Lineage/i.test(role)) {
+		return 'Founders & Historical Lineage';
+	}
+	if (/Modern Revival & Key Figures/i.test(role)) {
+		return 'Modern Revival & Key Figures';
+	}
+	if (/Foundations, Nonprofits & Religious Institutions/i.test(role)) {
+		return 'Foundations, Nonprofits & Religious Institutions';
+	}
+	if (/Key Places & Sites/i.test(role)) {
+		return 'Key Places & Sites';
+	}
+	if (/Public Bodies, Security & Research/i.test(role)) {
+		return 'Public Bodies, Security & Research';
 	}
 	if (/State-Backed Research & Sovereign AI Anchors/i.test(role)) {
 		return 'State-Backed Research & Sovereign AI Anchors';

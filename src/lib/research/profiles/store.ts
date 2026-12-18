@@ -4906,8 +4906,8 @@ function buildOwnershipGroup(
 		...(children && children.length ? { children } : {}),
 	});
 
-	const loadDirectChildren = (parentId: string) =>
-		db
+	const loadDirectChildren = (parentId: string) => {
+		const rows = db
 			.prepare(
 				`SELECT fp.id AS id, fp.name AS name, fp.slug AS slug,
               pl.role_label AS role_label,
@@ -4923,6 +4923,32 @@ function buildOwnershipGroup(
          fp.name ASC`,
 			)
 			.all(parentId) as Array<Record<string, unknown>>;
+		if (rows.length === 0 && parentId === profile.id && profile.profileType === 'structure') {
+			const indexed = db
+				.prepare(
+					`SELECT fp.id AS id, fp.name AS name, fp.slug AS slug,
+              pl.role_label AS role_label,
+              pl.start_date AS link_start_date,
+              pl.end_date AS link_end_date,
+              pl.confidence AS confidence
+       FROM profile_links pl
+       JOIN profiles fp ON fp.id = pl.from_profile_id
+       WHERE pl.relation_type IN ('affiliated_with', 'business_tie')
+         AND pl.to_profile_id = ?
+         AND pl.role_label LIKE 'INDEXED_IN%'
+       ORDER BY
+         CASE WHEN pl.end_date IS NULL OR pl.end_date = '' THEN 0 ELSE 1 END,
+         pl.confidence DESC,
+         fp.name ASC`,
+				)
+				.all(parentId) as Array<Record<string, unknown>>;
+			return indexed.map((r) => ({
+				...r,
+				role_label: String(r.role_label || '').replace(/^INDEXED_IN\s*[—–-]\s*/i, ''),
+			}));
+		}
+		return rows;
+	};
 
 	const loadCurrentParents = (fromId: string) =>
 		db
