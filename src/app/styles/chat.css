@@ -293,7 +293,7 @@
 	flex-shrink: 0;
 	width: 0.45rem;
 	height: 0.45rem;
-	border-radius: 999px;
+	border-radius: 5px;
 	background: var(--term-dot);
 	box-shadow: 0 0 6px color-mix(in srgb, var(--term-dot) 70%, transparent);
 }

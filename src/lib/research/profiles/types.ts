@@ -124,6 +124,15 @@ export const LOCATION_ROLES: LocationRole[] = [
 
 export type DatePrecision = 'day' | 'month' | 'year' | 'range' | 'unknown';
 
+/** Explicit employment / board tenure state — never infer solely from blank end_date. */
+export type TenureStatus = 'current' | 'historical' | 'pending' | 'unknown';
+
+/** Filing / curation confidence for the tenure dates themselves. */
+export type TenureVerification = 'verified' | 'needs_filing_check' | 'observed' | 'disputed';
+
+/** UI / query bucket for person→firm employment edges. */
+export type TenureRoleClass = 'chair' | 'board' | 'c_suite' | 'executive' | 'staff';
+
 export type TimelineAngle =
 	| 'civilian_health'
 	| 'defense_dod'
@@ -439,6 +448,14 @@ export type ProfileLink = {
 	startDate: string | null;
 	endDate: string | null;
 	status: LinkStatus;
+	/** Explicit current/historical — null means derive from endDate in helpers. */
+	tenureStatus?: TenureStatus | null;
+	startPrecision?: DatePrecision | null;
+	endPrecision?: DatePrecision | null;
+	/** Last filing / as-of date confirming active service (ISO). */
+	asOfDate?: string | null;
+	tenureVerification?: TenureVerification | null;
+	roleClass?: TenureRoleClass | null;
 	confidence: number;
 	angle: TimelineAngle;
 	sourceCorpus: string;
@@ -687,10 +704,16 @@ export type OwnershipBridgePerson = {
 	/** Compact role at the anchor firm (FOUNDER, CEO, …). */
 	roleAtAnchor: string;
 	roleLabelAtAnchor: string | null;
+	/** Tenure of the person's role at the anchor firm (ISO dates). */
+	startDateAtAnchor: string | null;
+	endDateAtAnchor: string | null;
 	/** Cross-tree firm this person uniquely bridges to. */
 	targetFirm: SoleFirmBridgeEndpoint;
 	roleAtTarget: string;
 	roleLabelAtTarget: string | null;
+	/** Tenure of the person's role at the bridged target firm (ISO dates). */
+	startDateAtTarget: string | null;
+	endDateAtTarget: string | null;
 	bridgeKind: OwnershipBridgeKind;
 	/**
 	 * Target is an inactive / terminated / consolidated predecessor (FINRA INACTIVE, etc.).
@@ -775,6 +798,8 @@ export type ProfileDetail = {
 	 * Distinct firm nodes — do not merge into Names or Ownership / Group.
 	 */
 	includedTrusts: IncludedTrust[];
+	/** Latest market cap / AUM / net worth / key assets for the top banner. */
+	valuations: EntityValuation[];
 	counts: {
 		aliases: number;
 		identifiers: number;
@@ -788,6 +813,7 @@ export type ProfileDetail = {
 		ownershipBridgePeople: number;
 		brokercheckDirectOwners: number;
 		includedTrusts: number;
+		valuations: number;
 	};
 };
 
@@ -807,7 +833,45 @@ export type ProfileStats = {
 	path: string;
 };
 
-export const PROFILES_SCHEMA_VERSION = '7';
+export const PROFILES_SCHEMA_VERSION = '9';
+
+/** Valuation / AUM / net-worth metric kinds (never sum across kinds on the banner). */
+export type ValuationMetricType =
+	| 'market_cap'
+	| 'enterprise_value'
+	| 'private_valuation'
+	| 'aum_raum'
+	| 'fund_size'
+	| 'net_worth_est';
+
+export type ValuationConfidenceTier =
+	| 'verified_filing'
+	| 'verified_transaction'
+	| 'estimate_secondary'
+	| 'unknown';
+
+export type ValuationKeyAsset = {
+	label: string;
+	kind?: string | null;
+	note?: string | null;
+	amountDisplay?: string | null;
+};
+
+/** Latest valuation rows for the profile header banner. */
+export type EntityValuation = {
+	id: string;
+	profileId: string;
+	entitySlug: string;
+	metricType: ValuationMetricType;
+	amountUsd: number | null;
+	amountDisplay: string;
+	asOfDate: string;
+	confidenceTier: ValuationConfidenceTier;
+	sourceRecordId: string | null;
+	keyAssets: ValuationKeyAsset[];
+	sourceCorpus: string | null;
+	updatedAt: string;
+};
 
 /** Medium-confidence timeline append proposals (ingest / enrich). */
 export type TimelineMilestoneCandidateStatus = 'proposed' | 'accepted' | 'dismissed';

@@ -18,6 +18,7 @@ import {
 	looksLikeBrokercheckPersonOwnerName,
 } from '@/lib/research/profiles/brokercheckDirectOwnersMatch';
 import { classifyLinkProximityCue } from '@/lib/research/profiles/edgeWeights';
+import { formatTenureRange, tenureFieldsFromLink } from '@/lib/research/profiles/tenure';
 import {
 	detectFirmActiveFinraOrHoldingScope,
 	detectFirmActiveHoldingStatus,
@@ -66,6 +67,7 @@ import type {
 	LocationRole,
 	OwnershipBridgePerson,
 	Profile,
+	EntityValuation,
 	ProfileDetail,
 	ProfileRelationType,
 	ProfileStats,
@@ -75,6 +77,7 @@ import type {
 	SoleFirmBridge,
 	TimelineAngle,
 	TimelineEntry,
+	ValuationConfidenceTier,
 } from '@/lib/research/profiles/types';
 import { LOCATION_ROLES } from '@/lib/research/profiles/types';
 import {
@@ -608,6 +611,104 @@ function GoogleMapsLink({ opts, href, title, className, children }: { opts: Goog
 	);
 }
 
+function valuationTierLabel(tier: ValuationConfidenceTier): string {
+	switch (tier) {
+		case 'verified_filing':
+			return 'Filing';
+		case 'verified_transaction':
+			return 'Deal';
+		case 'estimate_secondary':
+			return 'Estimate';
+		default:
+			return 'Unknown';
+	}
+}
+
+function valuationMetricLabel(metric: EntityValuation['metricType']): string {
+	switch (metric) {
+		case 'market_cap':
+			return 'Market Cap';
+		case 'enterprise_value':
+			return 'Enterprise Value';
+		case 'private_valuation':
+			return 'Private Valuation';
+		case 'aum_raum':
+			return 'AUM / RAUM';
+		case 'fund_size':
+			return 'Fund Size';
+		case 'net_worth_est':
+			return 'Net Worth';
+		default:
+			return metric;
+	}
+}
+
+/** Compact Valuation & Key Assets banner — never sums AUM with market cap / net worth. */
+function ProfileValuationBanner({
+	valuations,
+	hydrating,
+	onRefresh,
+}: {
+	valuations: EntityValuation[];
+	hydrating?: boolean;
+	onRefresh?: () => void;
+}) {
+	if (!valuations.length && !onRefresh) return null;
+	const keyAssets =
+		valuations.find((v) => (v.keyAssets || []).length > 0)?.keyAssets ||
+		valuations[0]?.keyAssets ||
+		[];
+	return (
+		<div className='p-val-banner' aria-label='Valuation and key assets'>
+			<div className='p-val-banner__head'>
+				<span className='p-val-banner__title'>Valuation &amp; Key Assets</span>
+				{onRefresh ?
+					<button
+						type='button'
+						className='p-btn p-btn--ghost p-btn--xs p-val-banner__refresh'
+						disabled={hydrating}
+						onClick={onRefresh}
+						title='Refresh from Yahoo price × SEC diluted shares (and metadata net worth when present)'>
+						{hydrating ? 'Refreshing…' : 'Refresh'}
+					</button>
+				:	null}
+			</div>
+			{valuations.length > 0 ?
+				<div className='p-val-banner__metrics'>
+					{valuations.map((v) => (
+						<div key={v.id || `${v.metricType}-${v.asOfDate}`} className='p-val-banner__metric'>
+							<span className='p-val-banner__amount'>{v.amountDisplay || valuationMetricLabel(v.metricType)}</span>
+							<span
+								className={`p-val-banner__tier p-val-banner__tier--${v.confidenceTier}`}
+								title={v.sourceRecordId || undefined}>
+								{valuationTierLabel(v.confidenceTier)}
+							</span>
+							{v.asOfDate ?
+								<span className='p-val-banner__asof'>as of {v.asOfDate}</span>
+							:	null}
+						</div>
+					))}
+				</div>
+			:	<p className='p-val-banner__empty'>No valuation yet — refresh to pull market cap / AUM when available.</p>}
+			{keyAssets.length > 0 ?
+				<ul className='p-val-banner__assets'>
+					{keyAssets.map((a, idx) => (
+						<li key={`${a.label}-${idx}`} className='p-val-banner__asset'>
+							<span className='p-val-banner__asset-label'>{a.label}</span>
+							{a.kind ?
+								<span className='p-val-banner__asset-kind'>{a.kind}</span>
+							:	null}
+							{a.note || a.amountDisplay ?
+								<span className='p-val-banner__asset-note'>{a.amountDisplay || a.note}</span>
+							:	null}
+						</li>
+					))}
+				</ul>
+			:	null}
+		</div>
+	);
+}
+
 function getProfilePrimaryCoords(detail: ProfileDetail): { lat: number; lon: number } | null {
 	const locs = detail.locations || [];
 	const locWithCoords =
@@ -896,6 +997,14 @@ const EMP_CARD_CURRENT = 'p-emp-card--current';
 const EMP_CARD_PREVIOUS = 'p-emp-card--previous';
 const EMP_CARD_DIRECT_OWNER = 'p-emp-card--direct-owner';
 const EMP_CARD_BOARD_CHAIR = 'p-emp-card--board-chair';
+const EMP_CARD_BOARD_ROSTER = 'p-emp-card--board-roster';
+/** Ended / historical board rows — no purple outline chrome. */
+const EMP_CARD_BOARD_CHAIR_HISTORICAL = 'p-emp-card--board-chair-historical';
+const EMP_CARD_BOARD_ROSTER_HISTORICAL = 'p-emp-card--board-roster-historical';
+const EMP_CARD_CSUITE = 'p-emp-card--c-suite';
+/** Current C-Suite — light outline chrome. Former/ended stay plain. */
+const EMP_CARD_CSUITE_CURRENT = 'p-emp-card--c-suite-current';
+const EMP_CARD_CSUITE_HISTORICAL = 'p-emp-card--c-suite-historical';
 const EMP_CHIP_CURRENT = 'p-emp-chip--current';
 const EMP_CHIP_PREVIOUS = 'p-emp-chip--previous';
 
@@ -908,6 +1017,220 @@ function isBoardChairLink(l: { relationType?: string | null; roleLabel?: string 
 	return /\b(?:chairman of the board|chair(?:person)? of the board|non-?executive chair|executive chair(?:man)?|board chair(?:man|person)?)\b/i.test(
 		role,
 	);
+}
+
+/** Ordinary board seats + LID — roster under chairs (not counted as Board Chairs). */
+function isBoardRosterLink(l: { relationType?: string | null; roleLabel?: string | null }): boolean {
+	if (isBoardChairLink(l)) return false;
+	const rel = String(l.relationType || '');
+	if (rel !== 'employed_by' && rel !== 'affiliated_with') return false;
+	const role = String(l.roleLabel || '');
+	if (/^(?:DIRECTOR|DIRECTOR_AT|LEAD_INDEPENDENT_DIRECTOR|BOARD_MEMBER)\b/i.test(role)) return true;
+	return /\blead independent director\b/i.test(role);
+}
+
+/**
+ * C-Suite / top operating officers — CEO, President, CFO, CTO, COO, and peer chief_* roles.
+ * Excludes board chairs/roster (pinned above) and plain Vice Presidents.
+ */
+function isCSuiteLink(l: { relationType?: string | null; roleLabel?: string | null }): boolean {
+	if (isBoardChairLink(l) || isBoardRosterLink(l)) return false;
+	const rel = String(l.relationType || '');
+	if (rel !== 'employed_by' && rel !== 'affiliated_with') return false;
+	const role = String(l.roleLabel || '');
+	const hasChiefToken =
+		/\bCHIEF_[A-Z_]+\b/i.test(role) ||
+		/\b(?:CEO|CFO|CTO|COO|CIO|CMO|CHRO|CLO|CPO|CO[_-]?CEO)\b/i.test(role) ||
+		/\b(?:chief executive(?: officer)?|chief financial(?: officer)?|chief technology(?: officer)?|chief technical(?: officer)?|chief operating(?: officer)?|chief information(?: officer)?|chief marketing(?: officer)?|chief human(?: resources)?(?: officer)?|chief people(?: officer)?|chief legal(?: officer)?|chief product(?: officer)?|chief responsible business(?: officer)?)\b/i.test(
+			role,
+		);
+	const hasPresident =
+		/\bPRESIDENT\b/i.test(role) && !/\bVICE[ _-]?PRESIDENT\b/i.test(role);
+	const hasGroupCeo = /\bGROUP_CEO\b/i.test(role);
+	// Exclude ordinary VPs / SVPs unless they also carry a chief / President / Group CEO token.
+	if (/\b(?:VICE[ _-]?PRESIDENT|SVP|EVP|AVP)\b/i.test(role)) {
+		if (!hasChiefToken && !hasPresident && !hasGroupCeo) return false;
+	}
+	if (
+		/^(?:CEO|CO[_-]?CEO|PRESIDENT|CFO|CTO|COO|CIO|CMO|CHRO|CLO|CPO|CHIEF_[A-Z_]+|GENERAL_COUNSEL|MANAGING_PARTNER|FOUNDING_PARTNER|FOUNDER_CEO)\b/i.test(
+			role,
+		)
+	) {
+		return true;
+	}
+	return hasChiefToken || hasPresident || hasGroupCeo
+		|| /\b(?:general counsel|managing partner|founding partner)\b/i.test(role);
+}
+
+/** Connected employment tenure: open/most-recent first; undated last. */
+function compareConnItemsByTenureRecency(
+	a: { connStatus: 'current' | 'old' | null; link: { startDate?: string | null; endDate?: string | null; peerEndDate?: string | null; peerStartDate?: string | null; fromProfileId?: string; toName?: string | null; fromName?: string | null } },
+	b: { connStatus: 'current' | 'old' | null; link: { startDate?: string | null; endDate?: string | null; peerEndDate?: string | null; peerStartDate?: string | null; fromProfileId?: string; toName?: string | null; fromName?: string | null } },
+	focusId?: string,
+): number {
+	const statusRank = (s: 'current' | 'old' | null) =>
+		s === 'current' ? 0
+		: s === 'old' ? 2
+		: 1;
+	const ra = statusRank(a.connStatus);
+	const rb = statusRank(b.connStatus);
+	if (ra !== rb) return ra - rb;
+	const aStart = a.link.startDate || a.link.peerStartDate;
+	const bStart = b.link.startDate || b.link.peerStartDate;
+	const aEnd = a.link.endDate || a.link.peerEndDate;
+	const bEnd = b.link.endDate || b.link.peerEndDate;
+	const rk = bridgeRecencySortKey(bStart, bEnd) - bridgeRecencySortKey(aStart, aEnd);
+	if (rk !== 0) return rk;
+	const peerName = (item: typeof a) => {
+		const l = item.link;
+		if (focusId && l.fromProfileId === focusId) return l.toName || '';
+		return l.fromName || l.toName || '';
+	};
+	return String(peerName(a)).localeCompare(String(peerName(b)));
+}
+
+/** Open-ended C-Suite stint with no former/historical role label. */
+function cSuiteConnItemIsCurrent(item: {
+	connStatus: 'current' | 'old' | null;
+	link: { endDate?: string | null; roleLabel?: string | null; tenureStatus?: string | null };
+}): boolean {
+	if (item.connStatus === 'old') return false;
+	if (item.link.tenureStatus === 'historical') return false;
+	if (item.link.endDate && String(item.link.endDate).trim()) return false;
+	if (/\bformer\b|\bhistorical\b|FORMER_/i.test(String(item.link.roleLabel || ''))) return false;
+	return true;
+}
+
+/** Connected row belongs in the bottom Previous / Old fold. */
+function connectedItemIsPrevious(item: {
+	connStatus: 'current' | 'old' | null;
+	link: { endDate?: string | null; roleLabel?: string | null; tenureStatus?: string | null };
+}): boolean {
+	if (item.connStatus === 'old') return true;
+	if (item.link.tenureStatus === 'historical') return true;
+	if (item.link.endDate && String(item.link.endDate).trim()) return true;
+	if (/\bformer\b|\bhistorical\b|FORMER_/i.test(String(item.link.roleLabel || ''))) return true;
+	return false;
+}
+
+function connectedLinkPeerType(
+	l: { fromProfileId: string; toProfileId: string; fromType?: string | null; toType?: string | null },
+	focusId: string,
+): string {
+	const isOut = l.fromProfileId === focusId;
+	return String((isOut ? l.toType : l.fromType) || '');
+}
+
+type ConnectedSectionKey =
+	| 'c_suite'
+	| 'employed_by'
+	| 'structures'
+	| 'historic_events'
+	| 'ownership'
+	| 'institutional_shareholders'
+	| 'affiliated_with'
+	| 'business_ties'
+	| 'participated_in'
+	| 'mentions'
+	| 'family'
+	| 'alumni'
+	| 'funded_by'
+	| 'registered_at'
+	| 'government'
+	| 'education'
+	| 'nonprofit'
+	| 'other';
+
+const CONNECTED_SECTION_META: Array<{
+	key: ConnectedSectionKey;
+	title: string;
+	headClass: string;
+}> = [
+	/* Immediately under Board Chairs / Board Roster */
+	{
+		key: 'institutional_shareholders',
+		title: 'Institutional Shareholders',
+		headClass: 'p-emp-group__head--institutional',
+	},
+	{ key: 'government', title: 'Government', headClass: 'p-emp-group__head--government' },
+	{ key: 'business_ties', title: 'Business Ties', headClass: 'p-emp-group__head--business-ties' },
+	{ key: 'c_suite', title: 'C-Suite', headClass: 'p-emp-group__head--c-suite' },
+	{ key: 'employed_by', title: 'Employed by', headClass: 'p-emp-group__head--employed-by' },
+	{ key: 'historic_events', title: 'Historic Events', headClass: 'p-emp-group__head--historic-events' },
+	{ key: 'ownership', title: 'Ownership', headClass: 'p-emp-group__head--ownership' },
+	{ key: 'affiliated_with', title: 'Affiliated with', headClass: 'p-emp-group__head--affiliated' },
+	{ key: 'participated_in', title: 'Participated in', headClass: 'p-emp-group__head--participated' },
+	{ key: 'mentions', title: 'Mentions', headClass: 'p-emp-group__head--mentions' },
+	{ key: 'family', title: 'Family / Associates', headClass: 'p-emp-group__head--family' },
+	{ key: 'alumni', title: 'Alumni / Faculty', headClass: 'p-emp-group__head--alumni' },
+	{ key: 'funded_by', title: 'Funded by', headClass: 'p-emp-group__head--funded' },
+	{ key: 'registered_at', title: 'Registered at', headClass: 'p-emp-group__head--registered' },
+	{ key: 'education', title: 'Education', headClass: 'p-emp-group__head--education' },
+	{ key: 'nonprofit', title: 'Nonprofit', headClass: 'p-emp-group__head--nonprofit' },
+	{ key: 'other', title: 'Other Connected Profiles', headClass: '' },
+	{ key: 'structures', title: 'Structures', headClass: 'p-emp-group__head--structures' },
+];
+
+function isInstitutionalShareholderRole(roleLabel: string | null | undefined): boolean {
+	return /\b(?:INSTITUTIONAL_SHAREHOLDER|PASSIVE_13[FG]|BENEFICIAL_OWNER|SCHEDULE_13[DG]|PASSIVE_13F)\b/i.test(
+		String(roleLabel || ''),
+	);
+}
+
+function classifyConnectedSectionKey(
+	link: {
+		fromProfileId: string;
+		toProfileId: string;
+		fromType?: string | null;
+		toType?: string | null;
+		relationType?: string | null;
+		roleLabel?: string | null;
+	},
+	focusId: string,
+): ConnectedSectionKey {
+	const peerType = connectedLinkPeerType(link, focusId);
+	const rel = String(link.relationType || '');
+	if (peerType === 'structure') return 'structures';
+	if (peerType === 'historic_event') return 'historic_events';
+	if (peerType === 'government') return 'government';
+	if (peerType === 'education') return 'education';
+	if (peerType === 'nonprofit') return 'nonprofit';
+	if ((rel === 'employed_by' || rel === 'affiliated_with') && isCSuiteLink(link)) return 'c_suite';
+	if (rel === 'employed_by') return 'employed_by';
+	if (rel === 'owned_by') return 'ownership';
+	if (rel === 'business_tie' && isInstitutionalShareholderRole(link.roleLabel)) return 'institutional_shareholders';
+	if (rel === 'business_tie') return 'business_ties';
+	if (rel === 'affiliated_with') return 'affiliated_with';
+	if (rel === 'participated_in') return 'participated_in';
+	if (rel === 'mentioned_in') return 'mentions';
+	if (rel === 'family_or_associate') return 'family';
+	if (rel === 'alumni_or_faculty') return 'alumni';
+	if (rel === 'funded_by') return 'funded_by';
+	if (rel === 'registered_at') return 'registered_at';
+	return 'other';
+}
+
+/** Split leftover Connected Profiles into typed sections (relation + peer type). */
+function partitionConnectedBySection<
+	T extends {
+		link: {
+			fromProfileId: string;
+			toProfileId: string;
+			fromType?: string | null;
+			toType?: string | null;
+			relationType?: string | null;
+			roleLabel?: string | null;
+		};
+	},
+>(items: T[], focusId: string): Record<ConnectedSectionKey, T[]> {
+	const out = Object.fromEntries(CONNECTED_SECTION_META.map((s) => [s.key, [] as T[]])) as Record<
+		ConnectedSectionKey,
+		T[]
+	>;
+	for (const item of items) {
+		out[classifyConnectedSectionKey(item.link, focusId)].push(item);
+	}
+	return out;
 }
 
 /**
@@ -2415,10 +2738,40 @@ function scheduleAShareholderTierRank(role: string | null | undefined): number |
 	return 6;
 }
 
+const GOVERNANCE_HUB_SORT: Record<string, number> = {
+	Chair: 0,
+	"Lead Independent Director": 1,
+	"Board Roster & Interlocks": 2,
+};
+
 function compareOwnershipPeers(
-	a: { name: string; startDate?: string | null; endDate?: string | null; role?: string | null },
-	b: { name: string; startDate?: string | null; endDate?: string | null; role?: string | null },
+	a: {
+		name: string;
+		startDate?: string | null;
+		endDate?: string | null;
+		role?: string | null;
+		sortOrder?: number | null;
+		groupBucket?: string | null;
+	},
+	b: {
+		name: string;
+		startDate?: string | null;
+		endDate?: string | null;
+		role?: string | null;
+		sortOrder?: number | null;
+		groupBucket?: string | null;
+	},
 ): number {
+	const aSort = a.sortOrder;
+	const bSort = b.sortOrder;
+	if (aSort != null && bSort != null && aSort !== bSort) return aSort - bSort;
+	if (aSort != null && bSort == null) return -1;
+	if (bSort != null && aSort == null) return 1;
+	const aHub = GOVERNANCE_HUB_SORT[a.name];
+	const bHub = GOVERNANCE_HUB_SORT[b.name];
+	if (aHub != null && bHub != null && aHub !== bHub) return aHub - bHub;
+	if (aHub != null && bHub == null) return -1;
+	if (bHub != null && aHub == null) return 1;
 	const aFormer = ownershipPeerIsFormer(a);
 	const bFormer = ownershipPeerIsFormer(b);
 	if (aFormer !== bFormer) return aFormer ? 1 : -1;
@@ -2497,6 +2850,7 @@ const OWNERSHIP_SEGMENT_ORDER = [
 	'Intelligent Devices',
 	'Safety & Productivity',
 	'International Operating Subsidiaries',
+	'Governance & Board (non-ownership)',
 	'Other units',
 	'Sponsored Regional Rural Banks',
 	'Joint Ventures',
@@ -2505,7 +2859,15 @@ const OWNERSHIP_SEGMENT_ORDER = [
 
 type OwnershipSegment = (typeof OWNERSHIP_SEGMENT_ORDER)[number];
 
-function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | null }): OwnershipSegment {
+function ownershipSegmentOf(peer: {
+	role?: string | null;
+	endDate?: string | null;
+	groupBucket?: string | null;
+}): OwnershipSegment {
+	const bucket = String(peer.groupBucket || '').trim();
+	if (bucket && (OWNERSHIP_SEGMENT_ORDER as readonly string[]).includes(bucket)) {
+		return bucket as OwnershipSegment;
+	}
 	if (ownershipPeerIsFormer(peer) || /Historical Corporate Lineage/i.test(String(peer.role || ''))) return 'Former / Divested';
 	const role = String(peer.role || '');
 	if (/Strategic Infrastructure|Transition Investment/i.test(role)) {
@@ -2713,6 +3075,9 @@ function ownershipSegmentOf(peer: { role?: string | null; endDate?: string | nul
 		return 'Project & Country Exploration Subsidiaries';
 	}
 	if (/International Operating|operating subsidiary/i.test(role)) return 'International Operating Subsidiaries';
+	if (/GOVERNANCE_HUB|Governance & Board \(non-ownership\)/i.test(role)) {
+		return 'Governance & Board (non-ownership)';
+	}
 	return 'Other units';
 }
 
@@ -3224,6 +3589,78 @@ function ownershipBridgeKindLabel(b: OwnershipBridgePerson): string {
 	return 'interlock';
 }
 
+/** Compact ISO tenure for PERSON BRIDGE rows (keeps day/month when present). */
+function formatBridgeTenure(startDate?: string | null, endDate?: string | null): string | null {
+	const fmt = (raw: string): string => {
+		const d = String(raw || '').trim();
+		if (/^\d{4}-\d{2}-\d{2}/.test(d)) return d.slice(0, 10);
+		if (/^\d{4}-\d{2}/.test(d)) return d.slice(0, 7);
+		if (/^\d{4}/.test(d)) return d.slice(0, 4);
+		return d;
+	};
+	const s = String(startDate || '').trim();
+	const e = String(endDate || '').trim();
+	if (!s && !e) return null;
+	if (s && e) return `${fmt(s)} → ${fmt(e)}`;
+	if (s) return `${fmt(s)} → present`;
+	return `→ ${fmt(e)}`;
+}
+
+function ownershipBridgeRoleDisplay(compact: string | null | undefined, full: string | null | undefined): string {
+	const c = String(compact || '').trim();
+	const f = String(full || '').trim();
+	if (!f) return c;
+	const clause = f.split('·')[0]?.trim() || f;
+	// Prefer curated clause when compact is a bare taxonomy token that dropped context.
+	if (c && clause.length <= 64 && clause.toUpperCase() !== c.toUpperCase() && !/^[A-Z][A-Z0-9_\s\-/]{0,40}$/.test(clause)) {
+		return clause;
+	}
+	return c || clause.slice(0, 56);
+}
+
+/** Higher = more recent. Open (no end) ranks above closed; then end/start desc. */
+function bridgeRecencySortKey(startDate?: string | null, endDate?: string | null): number {
+	const toNum = (raw: string): number => {
+		const t = String(raw || '').trim();
+		if (!t) return 0;
+		// YYYY-MM-DD / YYYY-MM / YYYY
+		const iso = t.match(/^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/);
+		if (iso) return Number(`${iso[1]}${iso[2] || '01'}${iso[3] || '01'}`);
+		// MM-YYYY
+		const my = t.match(/^(\d{2})-(\d{4})$/);
+		if (my) return Number(`${my[2]}${my[1]}01`);
+		return Number(t.replace(/-/g, '').slice(0, 8)) || 0;
+	};
+	const s = String(startDate || '').trim();
+	const e = String(endDate || '').trim();
+	if (!e) return 900_000_000 + (s ? toNum(s) : 0);
+	return toNum(e);
+}
+
+/** Group PERSON BRIDGE leaves by person; newest target tenure first within each group. */
+function groupOwnershipBridgesByPerson(bridges: OwnershipBridgePerson[]): OwnershipBridgePerson[][] {
+	const byPerson = new Map<string, OwnershipBridgePerson[]>();
+	for (const b of bridges) {
+		const id = b.person.id;
+		if (!byPerson.has(id)) byPerson.set(id, []);
+		byPerson.get(id)!.push(b);
+	}
+	const groups = [...byPerson.values()].map((list) =>
+		[...list].sort((a, b) => {
+			const rk = bridgeRecencySortKey(b.startDateAtTarget, b.endDateAtTarget) - bridgeRecencySortKey(a.startDateAtTarget, a.endDateAtTarget);
+			if (rk !== 0) return rk;
+			return formatProfileDisplayName(a.targetFirm.name).localeCompare(formatProfileDisplayName(b.targetFirm.name));
+		}),
+	);
+	groups.sort((a, b) => {
+		const ar = Math.max(...a.map((x) => bridgeRecencySortKey(x.startDateAtTarget, x.endDateAtTarget)));
+		const br = Math.max(...b.map((x) => bridgeRecencySortKey(x.startDateAtTarget, x.endDateAtTarget)));
+		if (ar !== br) return br - ar;
+		return formatProfileDisplayName(a[0]?.person.name || '').localeCompare(formatProfileDisplayName(b[0]?.person.name || ''));
+	});
+	return groups;
+}
+
 /** GOVERNANCE_AND_LINEAGE bridge-person leaves under an ownership-tree firm. */
 function formatOwnershipBridgeLeavesAscii(
 	bridges: OwnershipBridgePerson[],
@@ -3232,22 +3669,34 @@ function formatOwnershipBridgeLeavesAscii(
 ): string {
 	if (!bridges.length) return '';
 	const lines: string[] = [];
-	bridges.forEach((b, i) => {
-		const last = i === bridges.length - 1;
-		const branch = last && !parentContinues ? '└── ' : '├── ';
+	const groups = groupOwnershipBridgesByPerson(bridges);
+	groups.forEach((group, gi) => {
+		const lastGroup = gi === groups.length - 1;
+		const branch = lastGroup && !parentContinues ? '└── ' : '├── ';
 		const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
-		const roleBit = b.roleAtAnchor || '';
-		const personName = formatProfileDisplayName(b.person.name);
-		const targetName = formatProfileDisplayName(b.targetFirm.name);
-		lines.push(
-			`${prefix}[PERSON BRIDGE] ${personName}${ownershipBridgeCrdBit(b.person.crd)}${roleBit ? ` · ${roleBit}` : ''}`,
-		);
-		const subGuides = [...guides, !(last && !parentContinues)];
-		const subPrefix = subGuides.map((g) => (g ? '│   ' : '    ')).join('') + '└── ';
-		const kindBit = ownershipBridgeKindLabel(b);
-		lines.push(
-			`${subPrefix}⇄ Only corporate bridge to: ${targetName}${ownershipBridgeCrdBit(b.targetFirm.crd)} · ${b.roleAtTarget} (${kindBit})`,
-		);
+		const head = group[0];
+		const personName = formatProfileDisplayName(head.person.name);
+		const roleBit = ownershipBridgeRoleDisplay(head.roleAtAnchor, head.roleLabelAtAnchor);
+		const anchorTenure = formatBridgeTenure(head.startDateAtAnchor, head.endDateAtAnchor);
+		const personBits = [
+			roleBit ? ` · ${roleBit}` : '',
+			anchorTenure ? ` [${anchorTenure}]` : '',
+		].join('');
+		lines.push(`${prefix}[PERSON BRIDGE] ${personName}${ownershipBridgeCrdBit(head.person.crd)}${personBits}`);
+		const subGuides = [...guides, !(lastGroup && !parentContinues)];
+		group.forEach((b, ti) => {
+			const lastTarget = ti === group.length - 1;
+			const subBranch = lastTarget ? '└── ' : '├── ';
+			const subPrefix = subGuides.map((g) => (g ? '│   ' : '    ')).join('') + subBranch;
+			const kindBit = ownershipBridgeKindLabel(b);
+			const targetName = formatProfileDisplayName(b.targetFirm.name);
+			const targetRole = ownershipBridgeRoleDisplay(b.roleAtTarget, b.roleLabelAtTarget);
+			const targetTenure = formatBridgeTenure(b.startDateAtTarget, b.endDateAtTarget);
+			const tenureBit = targetTenure ? ` [${targetTenure}]` : '';
+			lines.push(
+				`${subPrefix}⇄ ${targetName}${ownershipBridgeCrdBit(b.targetFirm.crd)} · ${targetRole}${tenureBit} (${kindBit})`,
+			);
+		});
 	});
 	return lines.join('\n');
 }
@@ -3417,25 +3866,45 @@ function dossierCopyPeerCrd(link: ProfileLink): string {
 	return v ? ` (CRD #${v})` : '';
 }
 
-/** Plaintext Board Chairs for clipboard dossier copies (firm Connected Profiles pin). */
+/** Plaintext Board Chairs + indented Board Roster for clipboard dossier copies. */
 function formatBoardChairsCopyAscii(detail: ProfileDetail): string {
 	if (detail.profile.profileType !== 'firm') return '';
 	const chairs = (detail.links || []).filter((l) => isBoardChairLink(l));
-	if (!chairs.length) return '';
+	const roster = (detail.links || []).filter((l) => isBoardRosterLink(l));
+	if (!chairs.length && !roster.length) return '';
 	const focusId = detail.profile.id;
-	const lines: string[] = [`Board Chairs (${chairs.length})`];
-	for (const l of chairs) {
-		const name = dossierCopyPeerName(l, focusId);
-		const rawRole = String(l.roleLabel || '').trim();
-		// Prefer taxonomy token (BOARD_CHAIR_AT / …) before evidence em-dash.
-		const role =
-			(rawRole.split(/\s*[—–-]\s*/)[0] || '').trim() ||
-			rawRole ||
-			'BOARD_CHAIR_AT';
-		const span = formatDateSpan(l.startDate, l.endDate, !l.endDate);
-		const bits = [`- ${name}${dossierCopyPeerCrd(l)}`, role];
-		if (span) bits.push(span);
-		lines.push(bits.join(' · '));
+	const lines: string[] = [];
+	if (chairs.length) {
+		lines.push(`Board Chairs (${chairs.length})`);
+		for (const l of chairs) {
+			const name = dossierCopyPeerName(l, focusId);
+			const rawRole = String(l.roleLabel || '').trim();
+			// Prefer taxonomy token (BOARD_CHAIR_AT / …) before evidence em-dash.
+			const role =
+				(rawRole.split(/\s*[—–-]\s*/)[0] || '').trim() ||
+				rawRole ||
+				'BOARD_CHAIR_AT';
+			const span = formatDateSpan(l.startDate, l.endDate, !l.endDate);
+			const bits = [`- ${name}${dossierCopyPeerCrd(l)}`, role];
+			if (span) bits.push(span);
+			lines.push(bits.join(' · '));
+		}
+	}
+	if (roster.length) {
+		lines.push(`${chairs.length ? '  ' : ''}Board Roster (${roster.length})`);
+		for (const l of roster) {
+			const name = dossierCopyPeerName(l, focusId);
+			const rawRole = String(l.roleLabel || '').trim();
+			const role =
+				(rawRole.split(/\s*[—–-]\s*/)[0] || '').trim() ||
+				rawRole ||
+				'DIRECTOR';
+			const span = formatDateSpan(l.startDate, l.endDate, !l.endDate);
+			const indent = chairs.length ? '  ' : '';
+			const bits = [`${indent}- ${name}${dossierCopyPeerCrd(l)}`, role];
+			if (span) bits.push(span);
+			lines.push(bits.join(' · '));
+		}
 	}
 	return lines.join('\n');
 }
@@ -3966,56 +4435,84 @@ function FirmOwnershipTree({
 
 	const renderBridgePeople = (bridges: OwnershipBridgePerson[], guides: boolean[], isLastBranch: boolean): ReactNode => {
 		if (!bridges.length) return null;
+		const groups = groupOwnershipBridgesByPerson(bridges);
 		return (
 			<div key={`bridge-people-${bridges[0]?.anchorFirmId || 'root'}`} className='p-tree-box__governance-overlay'>
-				{bridges.map((b, ii) => {
-					const last = ii === bridges.length - 1;
-					const useLast = last && isLastBranch;
+				{groups.map((group, gi) => {
+					const lastGroup = gi === groups.length - 1;
+					const useLast = lastGroup && isLastBranch;
 					const branch = useLast ? '└── ' : '├── ';
 					const prefix = guides.map((g) => (g ? '│   ' : '    ')).join('') + branch;
 					const childGuides = [...guides, !useLast];
-					const subPrefix = childGuides.map((g) => (g ? '│   ' : '    ')).join('') + '└── ';
-					const roleBit = b.roleAtAnchor || '';
-					const kindBit = ownershipBridgeKindLabel(b);
-					const personName = formatProfileDisplayName(b.person.name);
-					const targetName = formatProfileDisplayName(b.targetFirm.name);
+					const head = group[0];
+					const roleBit = ownershipBridgeRoleDisplay(head.roleAtAnchor, head.roleLabelAtAnchor);
+					const anchorTenure = formatBridgeTenure(head.startDateAtAnchor, head.endDateAtAnchor);
+					const personName = formatProfileDisplayName(head.person.name);
+					const headTitle = [roleBit || 'Governance bridge', anchorTenure, 'GOVERNANCE_AND_LINEAGE']
+						.filter(Boolean)
+						.join(' · ');
 					return (
-						<div key={`${b.person.id}|${b.anchorFirmId}|${b.targetFirm.id}`} className='p-tree-box__bridge-block'>
+						<div key={`${head.person.id}|${head.anchorFirmId}|group`} className='p-tree-box__bridge-block'>
 							<div className='p-tree-box__row p-tree-box__row--own'>
 								<span className='p-tree-box__guide p-tree-box__guide--own'>{prefix}</span>
 								<span className='p-tree-box__node--own'>
 									<span className='p-bridge-badge p-bridge-badge--inline'>PERSON BRIDGE</span>{' '}
 									<button
 										type='button'
-										onClick={() => onJump(b.person.id)}
+										onClick={() => onJump(head.person.id)}
 										className={PROFILE_PEER_JUMP_LINK_CLASS}
-										title={`${roleBit || 'Governance bridge'} · ${kindBit} · GOVERNANCE_AND_LINEAGE`}>
+										title={headTitle}>
 										{personName}
-										{ownershipBridgeCrdBit(b.person.crd)}
+										{ownershipBridgeCrdBit(head.person.crd)}
 									</button>
 									{roleBit ? <span className='p-tree-box__own-role'> · {roleBit}</span> : null}
+									{anchorTenure ?
+										<span
+											className={`p-tree-box__bridge-date-tag ${head.endDateAtAnchor ? 'p-tree-box__bridge-date-tag--inactive' : ''}`.trim()}
+											title={anchorTenure}>
+											{anchorTenure}
+										</span>
+									:	null}
 								</span>
 							</div>
-							<div className='p-tree-box__row p-tree-box__row--own'>
-								<span className='p-tree-box__guide p-tree-box__guide--own'>{subPrefix}⇄ </span>
-								<span className='p-tree-box__node--own'>
-									<span className='p-tree-box__bridge-note' style={{ display: 'inline', margin: 0 }}>
-										Only corporate bridge to:{' '}
-									</span>
-									<button
-										type='button'
-										onClick={() => onJump(b.targetFirm.id)}
-										className={PROFILE_PEER_JUMP_LINK_CLASS}
-										title={`${targetName} · ${b.roleAtTarget} · ${kindBit}`}>
-										{targetName}
-										{ownershipBridgeCrdBit(b.targetFirm.crd)}
-									</button>
-									<span className='p-tree-box__own-role'>
-										{' '}
-										· {b.roleAtTarget} ({kindBit})
-									</span>
-								</span>
-							</div>
+							{group.map((b, ti) => {
+								const lastTarget = ti === group.length - 1;
+								const subBranch = lastTarget ? '└── ' : '├── ';
+								const subPrefix = childGuides.map((g) => (g ? '│   ' : '    ')).join('') + subBranch;
+								const kindBit = ownershipBridgeKindLabel(b);
+								const targetName = formatProfileDisplayName(b.targetFirm.name);
+								const targetRole = ownershipBridgeRoleDisplay(b.roleAtTarget, b.roleLabelAtTarget);
+								const targetTenure = formatBridgeTenure(b.startDateAtTarget, b.endDateAtTarget);
+								const targetTitle = [targetName, targetRole, targetTenure, kindBit].filter(Boolean).join(' · ');
+								return (
+									<div
+										key={`${b.person.id}|${b.anchorFirmId}|${b.targetFirm.id}`}
+										className='p-tree-box__row p-tree-box__row--own'>
+										<span className='p-tree-box__guide p-tree-box__guide--own'>{subPrefix}⇄ </span>
+										<span className='p-tree-box__node--own'>
+											<button
+												type='button'
+												onClick={() => onJump(b.targetFirm.id)}
+												className={PROFILE_PEER_JUMP_LINK_CLASS}
+												title={targetTitle}>
+												{targetName}
+												{ownershipBridgeCrdBit(b.targetFirm.crd)}
+											</button>
+											<span className='p-tree-box__own-role'>
+												{' '}
+												· {targetRole} ({kindBit})
+											</span>
+											{targetTenure ?
+												<span
+													className={`p-tree-box__bridge-date-tag ${b.endDateAtTarget ? 'p-tree-box__bridge-date-tag--inactive' : ''}`.trim()}
+													title={targetTenure}>
+													{targetTenure}
+												</span>
+											:	null}
+										</span>
+									</div>
+								);
+							})}
 						</div>
 					);
 				})}
@@ -9142,8 +9639,13 @@ export default function ProfilesClient({
 	/** Nearby list: hide already-linked peers by default so + Link stays useful. */
 	const [nearbyShowFilter, setNearbyShowFilter] = useState<'unlinked' | 'all'>('unlinked');
 	const [disabledFinraOpen, setDisabledFinraOpen] = useState(false);
+	/** Former / ended C-Suite fold — closed by default. */
+	const [formerCSuiteOpen, setFormerCSuiteOpen] = useState(false);
+	/** All other Connected previous/old rows — closed by default at bottom. */
+	const [previousConnectedOpen, setPreviousConnectedOpen] = useState(false);
 	const [hydratingDates, setHydratingDates] = useState(false);
 	const [hydratingDirectOwners, setHydratingDirectOwners] = useState(false);
+	const [hydratingValuations, setHydratingValuations] = useState(false);
 	/** Connected-profile drafts while Edit is open (relation/role/dates/note + pending remove). */
 	const [connLinkDrafts, setConnLinkDrafts] = useState<
 		Array<{
@@ -9663,6 +10165,8 @@ export default function ProfilesClient({
 		setConnSearchOpen(false);
 		setConnLinkDrafts([]);
 		setDisabledFinraOpen(false);
+		setFormerCSuiteOpen(false);
+		setPreviousConnectedOpen(false);
 		setNearbyData(null);
 		setLegalDocsReport(null);
 		setExpandedOcrDocId(null);
@@ -11594,6 +12098,37 @@ export default function ProfilesClient({
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setHydratingDirectOwners(false);
+		}
+	}
+
+	async function handleHydrateValuations() {
+		if (!detail) return;
+		setHydratingValuations(true);
+		setError(null);
+		setBanner(null);
+		const profileId = detail.profile.id;
+		try {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(profileId)}/hydrate-valuations`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: '{}',
+			});
+			const data = await res.json();
+			if (!res.ok || !data?.ok) throw new Error(data?.error || `Valuations hydrate failed (${res.status})`);
+			if (data.detail) setDetail(data.detail);
+			else await loadDetail(profileId);
+			const r = data.result || {};
+			const n = Array.isArray(r.updated) ? r.updated.length : Number(r.updated || 0);
+			const skip = r.skippedReason ? ` (${r.skippedReason})` : '';
+			setBanner(
+				n > 0 ?
+					`Valuation refresh: ${n} metric(s) updated.`
+				:	`Valuation refresh: no metrics written${skip}.`,
+			);
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setHydratingValuations(false);
 		}
 	}
 
@@ -15423,6 +15958,19 @@ export default function ProfilesClient({
 														);
 													})()
 												}
+												{(detail.profile.profileType === 'firm' ||
+													detail.profile.profileType === 'person' ||
+													(detail.valuations || []).length > 0) ?
+													<ProfileValuationBanner
+														valuations={detail.valuations || []}
+														hydrating={hydratingValuations}
+														onRefresh={
+															detail.profile.profileType === 'firm' || detail.profile.profileType === 'person' ?
+																() => void handleHydrateValuations()
+															:	undefined
+														}
+													/>
+												:	null}
 												<div className='p-detail-head__summary'>
 													<ProfileResearchStatusChip
 														profileSlug={detail.profile.slug}
@@ -16992,24 +17540,8 @@ export default function ProfilesClient({
 															const tierA = connectedLinkTierRank(a.link);
 															const tierB = connectedLinkTierRank(b.link);
 															if (tierA !== tierB) return tierA - tierB;
-															/** Within a tier: current before undated before old, then newest date. */
-															const statusRank = (s: 'current' | 'old' | null) =>
-																s === 'current' ? 0
-																: s === 'old' ? 2
-																: 1;
-															const ra = statusRank(a.connStatus);
-															const rb = statusRank(b.connStatus);
-															if (ra !== rb) return ra - rb;
-															const recentKey = (l: ProfileDetail['links'][number]) =>
-																l.endDate || l.peerEndDate || l.startDate || l.peerStartDate || '';
-															const da = recentKey(a.link);
-															const dbDate = recentKey(b.link);
-															if (da && !dbDate) return -1;
-															if (!da && dbDate) return 1;
-															if (da !== dbDate) return dbDate.localeCompare(da);
-															const na = (a.link.fromProfileId === detail.profile.id ? a.link.toName : a.link.fromName) || '';
-															const nb = (b.link.fromProfileId === detail.profile.id ? b.link.toName : b.link.fromName) || '';
-															return na.localeCompare(nb);
+															/** Within a tier: current before undated before old; open/most-recent tenure first. */
+															return compareConnItemsByTenureRecency(a, b, detail.profile.id);
 														});
 
 													const draftById = new Map(connLinkDrafts.map((d) => [d.id, d]));
@@ -17033,10 +17565,30 @@ export default function ProfilesClient({
 														:	connectedLinks;
 													const filteredLinks =
 														connStatusFilter === 'all' ? kindFilteredLinks : kindFilteredLinks.filter((x) => x.connStatus === connStatusFilter);
-													const boardChairLinks = filteredLinks.filter(
-														(x) => !pendingLinkDelete.has(x.link.id) && isBoardChairLink(x.link),
-													);
+													const focusProfileId = detail.profile.id;
+													const boardChairLinks = filteredLinks
+														.filter((x) => !pendingLinkDelete.has(x.link.id) && isBoardChairLink(x.link))
+														.sort((a, b) => compareConnItemsByTenureRecency(a, b, focusProfileId));
 													const boardChairLinkIds = new Set(boardChairLinks.map((x) => x.link.id));
+													const boardRosterLinks = filteredLinks
+														.filter(
+															(x) =>
+																!pendingLinkDelete.has(x.link.id) &&
+																!boardChairLinkIds.has(x.link.id) &&
+																isBoardRosterLink(x.link),
+														)
+														.sort((a, b) => compareConnItemsByTenureRecency(a, b, focusProfileId));
+													const boardRosterLinkIds = new Set(boardRosterLinks.map((x) => x.link.id));
+													const cSuiteLinks = filteredLinks
+														.filter(
+															(x) =>
+																!pendingLinkDelete.has(x.link.id) &&
+																!boardChairLinkIds.has(x.link.id) &&
+																!boardRosterLinkIds.has(x.link.id) &&
+																isCSuiteLink(x.link),
+														)
+														.sort((a, b) => compareConnItemsByTenureRecency(a, b, focusProfileId));
+													const cSuiteLinkIds = new Set(cSuiteLinks.map((x) => x.link.id));
 
 													const profileHasCrd = Boolean(resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers));
 													const isFinraOrSecLink = (l: ProfileDetail['links'][number]): boolean => {
@@ -17145,8 +17697,12 @@ export default function ProfilesClient({
 																(a, b) => rankOwnerLink(a, owner.position) - rankOwnerLink(b, owner.position),
 															)[0];
 															if (!best) continue;
-															// Already shown under Board Chairs — count as matched, do not duplicate or mark unlinked.
-															if (boardChairLinkIds.has(best.link.id)) {
+															// Already shown under Board Chairs / Board Roster / C-Suite — count as matched, do not duplicate or mark unlinked.
+															if (
+																boardChairLinkIds.has(best.link.id) ||
+																boardRosterLinkIds.has(best.link.id) ||
+																cSuiteLinkIds.has(best.link.id)
+															) {
 																matchedOwnerKeys.add(ownerKey);
 																continue;
 															}
@@ -17186,7 +17742,13 @@ export default function ProfilesClient({
 													const otherConnectedLinks: typeof filteredLinks = [];
 													if (profileHasCrd) {
 														for (const item of filteredLinks) {
-															if (directOwnerLinkIds.has(item.link.id) || boardChairLinkIds.has(item.link.id)) continue;
+															if (
+																directOwnerLinkIds.has(item.link.id) ||
+																boardChairLinkIds.has(item.link.id) ||
+																boardRosterLinkIds.has(item.link.id) ||
+																cSuiteLinkIds.has(item.link.id)
+															)
+																continue;
 															if (isFinraOrSecLink(item.link)) {
 																if (isDisabledFinraOrSecLink(item.link, item.connStatus)) {
 																	finraSecDisabledLinks.push(item);
@@ -17204,8 +17766,25 @@ export default function ProfilesClient({
 														(finraSecActiveLinks.length > 0 ||
 															finraSecDisabledLinks.length > 0 ||
 															directOwnersSectionCount > 0 ||
-															boardChairLinks.length > 0);
+															boardChairLinks.length > 0 ||
+															boardRosterLinks.length > 0 ||
+															cSuiteLinks.length > 0);
 													const disabledSectionExpanded = disabledFinraOpen || connStatusFilter === 'old';
+													const previousConnectedExpanded =
+														previousConnectedOpen || connStatusFilter === 'old';
+													const finraDisabledIdSet = new Set(finraSecDisabledLinks.map((x) => x.link.id));
+													/** Old/previous Connected rows — bottom fold (C-Suite formers + Disabled FINRA keep their own toggles). */
+													const previousConnectedLinks = filteredLinks
+														.filter(
+															(x) =>
+																!pendingLinkDelete.has(x.link.id) &&
+																connectedItemIsPrevious(x) &&
+																!cSuiteLinkIds.has(x.link.id) &&
+																!finraDisabledIdSet.has(x.link.id),
+														)
+														.sort((a, b) => compareConnItemsByTenureRecency(a, b, detail.profile.id));
+													const boardChairCurrentLinks = boardChairLinks.filter((x) => !connectedItemIsPrevious(x));
+													const boardRosterCurrentLinks = boardRosterLinks.filter((x) => !connectedItemIsPrevious(x));
 
 													return (
 														<div className='p-overview-stack'>
@@ -17494,8 +18073,49 @@ export default function ProfilesClient({
 																				: false;
 																			const spanStart = draft ? normalizeIsoDate(displayStart.trim()).date || displayStart.trim() || null : l.startDate;
 																			const spanEnd = draft ? normalizeIsoDate(displayEnd.trim()).date || displayEnd.trim() || null : l.endDate;
-																			const hasConnDateSpan = Boolean(formatDateSpan(spanStart, spanEnd, connIsCurrent, peerType === 'education'));
+																			const classicConnDateSpan = Boolean(
+																				formatDateSpan(spanStart, spanEnd, connIsCurrent, peerType === 'education'),
+																			);
 																			const isBoardChairRow = boardChairLinkIds.has(l.id) || isBoardChairLink({ relationType: displayRelation, roleLabel: displayRole });
+																			const isBoardRosterRow =
+																				!isBoardChairRow &&
+																				(boardRosterLinkIds.has(l.id) ||
+																					isBoardRosterLink({ relationType: displayRelation, roleLabel: displayRole }));
+																			const isCSuiteRow =
+																				!isBoardChairRow &&
+																				!isBoardRosterRow &&
+																				(cSuiteLinkIds.has(l.id) ||
+																					isCSuiteLink({ relationType: displayRelation, roleLabel: displayRole }));
+																			const isEmploymentTenureRow =
+																				displayRelation === 'employed_by' ||
+																				isBoardChairRow ||
+																				isBoardRosterRow ||
+																				isCSuiteRow;
+																			const tenureFields = isEmploymentTenureRow
+																				? tenureFieldsFromLink({
+																						...l,
+																						startDate: spanStart,
+																						endDate: spanEnd,
+																						tenureStatus:
+																							l.tenureStatus ??
+																							(connStatus === 'current' ? 'current'
+																							: connStatus === 'old' ? 'historical'
+																							: spanEnd ? 'historical'
+																							: spanStart ? 'current'
+																							: 'unknown'),
+																					})
+																				: null;
+																			const tenureChipLabel =
+																				tenureFields ?
+																					formatTenureRange(tenureFields, {
+																						includeAsOf: true,
+																						includeVerificationHint: true,
+																					})
+																				:	null;
+																			const hasConnDateSpan =
+																				peerType === 'education' ? classicConnDateSpan
+																				: isEmploymentTenureRow ? Boolean(tenureChipLabel)
+																				: classicConnDateSpan;
 																			const isDirectOwnerRow = directOwnerLinkIds.has(l.id);
 																			const bcOwnerPosition =
 																				(bcPinKey ? directOwnerBcPositionByPinKey.get(bcPinKey) : undefined) ||
@@ -17522,11 +18142,31 @@ export default function ProfilesClient({
 																			) => {
 																				setConnLinkDrafts((rows) => rows.map((r) => (r.id === l.id ? { ...r, ...patch } : r)));
 																			};
+																			const boardIsHistorical =
+																				l.tenureStatus === 'historical' ||
+																				connStatus === 'old' ||
+																				Boolean(spanEnd && String(spanEnd).trim()) ||
+																				/\bformer\b|\bhistorical\b/i.test(String(displayRole || ''));
+																			const cSuiteIsCurrent =
+																				isCSuiteRow &&
+																				(l.tenureStatus === 'current' ||
+																					(l.tenureStatus !== 'historical' &&
+																						connStatus !== 'old' &&
+																						!(spanEnd && String(spanEnd).trim()) &&
+																						!/\bformer\b|\bhistorical\b|FORMER_/i.test(String(displayRole || ''))));
 																			return (
 																				<div
 																					key={bcPinKey || l.id}
 																					className={`${markedRemove ? 'p-conn__card--removed ' : ''}${
-																						isBoardChairRow ? EMP_CARD_BOARD_CHAIR
+																						isBoardChairRow ?
+																							boardIsHistorical ? EMP_CARD_BOARD_CHAIR_HISTORICAL
+																							:	EMP_CARD_BOARD_CHAIR
+																						: isBoardRosterRow ?
+																							boardIsHistorical ? EMP_CARD_BOARD_ROSTER_HISTORICAL
+																							:	EMP_CARD_BOARD_ROSTER
+																						: isCSuiteRow ?
+																							cSuiteIsCurrent ? EMP_CARD_CSUITE_CURRENT
+																							:	EMP_CARD_CSUITE_HISTORICAL
 																						: isDirectOwnerRow ? EMP_CARD_DIRECT_OWNER
 																						: connStatus === 'current' ? EMP_CARD_CURRENT
 																						: connStatus === 'old' ? EMP_CARD_PREVIOUS
@@ -17537,17 +18177,26 @@ export default function ProfilesClient({
 																							{!profileEditing && hasConnDateSpan ?
 																								<span
 																									className={
-																										connStatus === 'current' ? EMP_CHIP_CURRENT
-																										: connStatus === 'old' ?
+																										(tenureFields?.tenureStatus === 'current' || connStatus === 'current') ?
+																											EMP_CHIP_CURRENT
+																										: tenureFields?.tenureStatus === 'historical' || connStatus === 'old' ?
 																											EMP_CHIP_PREVIOUS
 																										:	'p-edu-row__span'
+																									}
+																									title={
+																										tenureFields?.tenureVerification === 'needs_filing_check' ?
+																											'Tenure dates need filing verification (DEF 14A / 8-K)'
+																										:	undefined
 																									}>
-																									<ProfileDateSpanText
-																										startDate={spanStart}
-																										endDate={spanEnd}
-																										isCurrent={connIsCurrent}
-																										isEducation={peerType === 'education'}
-																									/>
+																									{isEmploymentTenureRow && tenureChipLabel && peerType !== 'education' ?
+																										<span>{tenureChipLabel}</span>
+																									:	<ProfileDateSpanText
+																											startDate={spanStart}
+																											endDate={spanEnd}
+																											isCurrent={connIsCurrent}
+																											isEducation={peerType === 'education'}
+																										/>
+																									}
 																								</span>
 																							:	null}
 																							{!profileEditing && connStatus === 'old' ?
@@ -17656,60 +18305,309 @@ export default function ProfilesClient({
 																			</div>
 																		);
 
-																		const renderBoardChairsGroup = () =>
-																			boardChairLinks.length > 0 ?
-																				<div className='p-emp-group__list'>
-																					<div className='p-emp-group__head p-emp-group__head--board-chairs'>
-																						Board Chairs ({boardChairLinks.length.toLocaleString()})
+																		const nestGovernanceUnderChairs = boardChairCurrentLinks.length > 0;
+																		const finraSecActiveCurrentLinks = finraSecActiveLinks.filter(
+																			(x) => !connectedItemIsPrevious(x),
+																		);
+																		const directOwnerPinnedCurrent = directOwnerPinned.filter(
+																			(x) => !connectedItemIsPrevious(x),
+																		);
+																		const directOwnersSectionCurrentCount =
+																			directOwnerPinnedCurrent.length + unmatchedBcDirectOwners.length;
+
+																		const renderConnectedSectionBlock = (
+																			key: string,
+																			title: string,
+																			headClass: string,
+																			items: ConnItem[],
+																		) => {
+																			const currentOnly = items.filter((x) => !connectedItemIsPrevious(x));
+																			if (currentOnly.length === 0) return null;
+																			const sorted =
+																				key === 'employed_by' || key === 'board_roster' || key === 'c_suite' ?
+																					[...currentOnly].sort((a, b) =>
+																						compareConnItemsByTenureRecency(a, b, detail.profile.id),
+																					)
+																				:	currentOnly;
+																			return (
+																				<div key={key} className='p-emp-group__list'>
+																					<div
+																						className={`p-emp-group__head${headClass ? ` ${headClass}` : ''}`.trim()}>
+																						{title} ({sorted.length.toLocaleString()})
 																					</div>
-																					{boardChairLinks.map(renderConnectedLinkRow)}
+																					{sorted.map(renderConnectedLinkRow)}
+																				</div>
+																			);
+																		};
+
+																		const renderPreviousConnectedFold = () =>
+																			previousConnectedLinks.length > 0 ?
+																				<div className='p-conn__previous-box'>
+																					<button
+																						type='button'
+																						onClick={() => setPreviousConnectedOpen((v) => !v)}
+																						aria-expanded={previousConnectedExpanded}
+																						className='p-conn__previous-toggle'>
+																						<span>
+																							{previousConnectedExpanded ? '▾' : '▸'} Previous / Old (
+																							{previousConnectedLinks.length.toLocaleString()})
+																						</span>
+																						<span className='p-conn__previous-hint'>
+																							{previousConnectedExpanded ? 'Hide' : 'Show'}
+																						</span>
+																					</button>
+																					{previousConnectedExpanded ?
+																						<div className='p-conn__previous-body'>
+																							{previousConnectedLinks.map(renderConnectedLinkRow)}
+																						</div>
+																					:	null}
 																				</div>
 																			:	null;
 
+																		const formerCSuiteExpanded = formerCSuiteOpen || connStatusFilter === 'old';
+
+																		/** Current C-Suite always visible; former/ended folded closed by default. */
+																		const renderCSuiteSectionBlock = (items: ConnItem[], key = 'c_suite') => {
+																			if (items.length === 0) return null;
+																			const byRecency = (list: ConnItem[]) =>
+																				[...list].sort((a, b) =>
+																					compareConnItemsByTenureRecency(a, b, detail.profile.id),
+																				);
+																			const currentItems = byRecency(items.filter(cSuiteConnItemIsCurrent));
+																			const formerItems = byRecency(items.filter((x) => !cSuiteConnItemIsCurrent(x)));
+																			const headCount =
+																				formerItems.length > 0 && currentItems.length > 0 ?
+																					currentItems.length
+																				:	items.length;
+																			return (
+																				<div key={key} className='p-emp-group__list'>
+																					<div className='p-emp-group__head p-emp-group__head--c-suite'>
+																						C-Suite ({headCount.toLocaleString()}
+																						{formerItems.length > 0 && currentItems.length > 0 ?
+																							` · ${items.length.toLocaleString()} total`
+																						:	''}
+																						)
+																					</div>
+																					{currentItems.map(renderConnectedLinkRow)}
+																					{formerItems.length > 0 ?
+																						<div className='p-conn__former-csuite-box'>
+																							<button
+																								type='button'
+																								onClick={() => setFormerCSuiteOpen((v) => !v)}
+																								aria-expanded={formerCSuiteExpanded}
+																								className='p-conn__former-csuite-toggle'>
+																								<span>
+																									{formerCSuiteExpanded ? '▾' : '▸'} Former C-Suite (
+																									{formerItems.length.toLocaleString()})
+																								</span>
+																								<span className='p-conn__former-csuite-hint'>
+																									{formerCSuiteExpanded ? 'Hide' : 'Show'}
+																								</span>
+																							</button>
+																							{formerCSuiteExpanded ?
+																								<div className='p-conn__former-csuite-body'>
+																									{formerItems.map(renderConnectedLinkRow)}
+																								</div>
+																							:	null}
+																						</div>
+																					:	null}
+																				</div>
+																			);
+																		};
+
+																		const renderBoardChairsGroup = (governanceExtras?: {
+																			employedBy: ConnItem[];
+																		}) => {
+																			const employedBy = (governanceExtras?.employedBy ?? []).filter(
+																				(x) => !connectedItemIsPrevious(x),
+																			);
+																			const nestedCSuite = nestGovernanceUnderChairs ? cSuiteLinks : [];
+																			const hasNestedChildren =
+																				nestGovernanceUnderChairs &&
+																				(boardRosterCurrentLinks.length > 0 ||
+																					nestedCSuite.length > 0 ||
+																					employedBy.length > 0);
+																			if (
+																				boardChairCurrentLinks.length === 0 &&
+																				!hasNestedChildren &&
+																				boardRosterCurrentLinks.length === 0
+																			) {
+																				return null;
+																			}
+																			return (
+																				<div className='p-emp-group__list'>
+																					{boardChairCurrentLinks.length > 0 ?
+																						<>
+																							<div className='p-emp-group__head p-emp-group__head--board-chairs'>
+																								Board Chairs ({boardChairCurrentLinks.length.toLocaleString()})
+																							</div>
+																							{boardChairCurrentLinks.map(renderConnectedLinkRow)}
+																						</>
+																					:	null}
+																					{hasNestedChildren ?
+																						<div className='p-conn__board-roster'>
+																							{renderConnectedSectionBlock(
+																								'board_roster',
+																								'Board Roster',
+																								'p-emp-group__head--board-roster',
+																								boardRosterCurrentLinks,
+																							)}
+																							{renderCSuiteSectionBlock(nestedCSuite)}
+																							{renderConnectedSectionBlock(
+																								'employed_by',
+																								'Employed by',
+																								'p-emp-group__head--employed-by',
+																								employedBy,
+																							)}
+																						</div>
+																					: boardRosterCurrentLinks.length > 0 ?
+																						<>
+																							<div className='p-emp-group__head p-emp-group__head--board-roster'>
+																								Board Roster ({boardRosterCurrentLinks.length.toLocaleString()})
+																							</div>
+																							<div className='p-emp-group__list'>
+																								{boardRosterCurrentLinks.map(renderConnectedLinkRow)}
+																							</div>
+																						</>
+																					:	null}
+																				</div>
+																			);
+																		};
+
 																		const renderDirectOwnersGroup = () =>
-																			directOwnersSectionCount > 0 ?
+																			directOwnersSectionCurrentCount > 0 ?
 																				<div className='p-emp-group__list'>
 																					<div className='p-emp-group__head p-emp-group__head--direct-owners'>
-																						Direct Owners &amp; Executive Officers ({directOwnersSectionCount.toLocaleString()}
+																						Direct Owners &amp; Executive Officers ({directOwnersSectionCurrentCount.toLocaleString()}
 																						{unmatchedBcDirectOwners.length > 0 ?
 																							` · ${unmatchedBcDirectOwners.length} unlinked`
 																						:	''}
 																						)
 																					</div>
-																					{directOwnerPinned.map(renderConnectedLinkRow)}
+																					{directOwnerPinnedCurrent.map(renderConnectedLinkRow)}
 																					{unmatchedBcDirectOwners.map(renderUnmatchedDirectOwnerRow)}
 																				</div>
 																			:	null;
 
+																		/** C-Suite at root only when Board Chairs are absent (otherwise nested under chairs). */
+																		const renderCSuiteGroup = () =>
+																			!nestGovernanceUnderChairs && cSuiteLinks.length > 0 ?
+																				renderCSuiteSectionBlock(cSuiteLinks)
+																			:	null;
+
+																		const renderSectionedConnectedLists = (items: ConnItem[]) => {
+																			const currentItems = items.filter((x) => !connectedItemIsPrevious(x));
+																			const parts = partitionConnectedBySection(currentItems, detail.profile.id);
+																			const governanceEmployedBy = nestGovernanceUnderChairs ? parts.employed_by : [];
+																			if (nestGovernanceUnderChairs) {
+																				parts.employed_by = [];
+																				parts.c_suite = [];
+																			}
+																			const governmentItems = parts.government;
+																			const nestGovernmentUnderOwnership =
+																				parts.ownership.length > 0 && governmentItems.length > 0;
+																			if (nestGovernmentUnderOwnership) {
+																				parts.government = [];
+																			}
+																			const nonempty = CONNECTED_SECTION_META.filter((s) => parts[s.key].length > 0);
+																			const sectionNode =
+																				nonempty.length === 0 ? null : (
+																					<>
+																						{nonempty.map((s) => {
+																							if (s.key === 'ownership' && nestGovernmentUnderOwnership) {
+																								return (
+																									<div key={s.key} className='p-emp-group__list'>
+																										<div
+																											className={`p-emp-group__head${s.headClass ? ` ${s.headClass}` : ''}`.trim()}>
+																											{s.title} ({parts.ownership.length.toLocaleString()})
+																										</div>
+																										{parts.ownership.map(renderConnectedLinkRow)}
+																										<div className='p-conn__ownership-child'>
+																											{renderConnectedSectionBlock(
+																												'government',
+																												'Government',
+																												'p-emp-group__head--government',
+																												governmentItems,
+																											)}
+																										</div>
+																									</div>
+																								);
+																							}
+																							const sectionItems =
+																								s.key === 'employed_by' || s.key === 'c_suite' ?
+																									[...parts[s.key]].sort((a, b) =>
+																										compareConnItemsByTenureRecency(a, b, detail.profile.id),
+																									)
+																								:	parts[s.key];
+																							return (
+																								<div key={s.key} className='p-emp-group__list'>
+																									<div
+																										className={`p-emp-group__head${s.headClass ? ` ${s.headClass}` : ''}`.trim()}>
+																										{s.title} ({sectionItems.length.toLocaleString()})
+																									</div>
+																									{sectionItems.map(renderConnectedLinkRow)}
+																								</div>
+																							);
+																						})}
+																					</>
+																				);
+																			return {
+																				node: sectionNode,
+																				governanceEmployedBy,
+																			};
+																		};
+
 																		if (!useCrdConnGrouping) {
-																			if (directOwnersSectionCount === 0 && boardChairLinks.length === 0) {
-																				return <div className='p-conn__list'>{filteredLinks.map(renderConnectedLinkRow)}</div>;
+																			if (
+																				directOwnersSectionCurrentCount === 0 &&
+																				boardChairCurrentLinks.length === 0 &&
+																				boardRosterCurrentLinks.length === 0 &&
+																				cSuiteLinks.length === 0
+																			) {
+																				const onlySections = renderSectionedConnectedLists(filteredLinks);
+																				return (
+																					<div className='p-conn__groups'>
+																						{onlySections.node}
+																						{renderPreviousConnectedFold()}
+																					</div>
+																				);
 																			}
 																			const restLinks = filteredLinks.filter(
-																				(x) => !directOwnerLinkIds.has(x.link.id) && !boardChairLinkIds.has(x.link.id),
+																				(x) =>
+																					!directOwnerLinkIds.has(x.link.id) &&
+																					!boardChairLinkIds.has(x.link.id) &&
+																					!boardRosterLinkIds.has(x.link.id) &&
+																					!cSuiteLinkIds.has(x.link.id),
 																			);
+																			const sectioned = renderSectionedConnectedLists(restLinks);
 																			return (
 																				<div className='p-conn__groups'>
-																					{renderBoardChairsGroup()}
+																					{renderBoardChairsGroup({
+																						employedBy: sectioned.governanceEmployedBy,
+																					})}
 																					{renderDirectOwnersGroup()}
-																					{restLinks.length > 0 ?
-																						<div className='p-conn__list'>{restLinks.map(renderConnectedLinkRow)}</div>
-																					:	null}
+																					{renderCSuiteGroup()}
+																					{sectioned.node}
+																					{renderPreviousConnectedFold()}
 																				</div>
 																			);
 																		}
 
+																		const sectioned = renderSectionedConnectedLists(otherConnectedLinks);
 																		return (
 																			<div className='p-conn__groups'>
-																				{renderBoardChairsGroup()}
+																				{renderBoardChairsGroup({
+																					employedBy: sectioned.governanceEmployedBy,
+																				})}
 																				{renderDirectOwnersGroup()}
+																				{renderCSuiteGroup()}
 
-																				{finraSecActiveLinks.length > 0 ?
+																				{finraSecActiveCurrentLinks.length > 0 ?
 																					<div className='p-emp-group__list'>
 																						<div className='p-emp-group__head p-emp-group__head--current'>
-																							FINRA / SEC Active ({finraSecActiveLinks.length.toLocaleString()})
+																							FINRA / SEC Active ({finraSecActiveCurrentLinks.length.toLocaleString()})
 																						</div>
-																						{finraSecActiveLinks.map(renderConnectedLinkRow)}
+																						{finraSecActiveCurrentLinks.map(renderConnectedLinkRow)}
 																					</div>
 																				:	null}
 
@@ -17731,14 +18629,8 @@ export default function ProfilesClient({
 																					</div>
 																				:	null}
 
-																				{otherConnectedLinks.length > 0 ?
-																					<div className='p-emp-group__list'>
-																						<div className='p-emp-group__head'>
-																							Other Connected Profiles ({otherConnectedLinks.length.toLocaleString()})
-																						</div>
-																						{otherConnectedLinks.map(renderConnectedLinkRow)}
-																					</div>
-																				:	null}
+																				{sectioned.node}
+																				{renderPreviousConnectedFold()}
 																			</div>
 																		);
 																	})()

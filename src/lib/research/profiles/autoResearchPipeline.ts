@@ -22,6 +22,8 @@
  *     upgrades sparse Overview summaries into lead + ## Timeline), then runs Strong ID +
  *     Fuzzy Name Matching (`identity.ts`) on every discovered entity to either UPDATE an
  *     existing profile or CREATE a new linked profile with its own milestone timeline.
+ *  6) Employment tenure hydrate: SearXNG newsroom/bio + Ollama fills missing employed_by
+ *     start dates on Connected Profiles (C-Suite / board / executives).
  */
 
 import fs from 'node:fs';
@@ -48,10 +50,6 @@ import {
 	hasStrongLocationAlignments,
 } from '@/lib/research/profiles/identity';
 import { verifyPersonIdentityWithOllama } from '@/lib/research/profiles/ollamaIdentityVerify';
-import {
-	HYDRATION_GUARDRAILS_SYSTEM,
-	LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS,
-} from '@/lib/research/profiles/hydrationGuardrails';
 import {
 	classifyOrgType,
 	looksLikeCalendarDateName,
@@ -111,6 +109,14 @@ import {
 	type FdicInstitutionHit,
 } from '@/lib/research/profiles/fdicBankFind';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
+import { hydrateEmploymentTenuresForProfile } from '@/lib/research/profiles/hydrateEmploymentTenures';
+import { hydrateEntityValuationsForProfile } from '@/lib/research/profiles/entityValuations';
+import {
+	finishStagingJob,
+	startStagingJob,
+	STAGING_BATCH_OLLAMA_HINT,
+	updateStagingJob,
+} from '@/lib/research/profiles/stagingDb';
 import type {
 	IdentifierScheme,
 	ProfileDetail,
@@ -371,6 +377,20 @@ export type AutoResearchStatus = {
 			persisted: number;
 			heldBack: number;
 			schemes: string[];
+		};
+		/** Stage 7: newsroom/bio tenure starts for undated employed_by links. */
+		employmentTenures?: {
+			considered: number;
+			updated: number;
+			skipped: number;
+			failed: number;
+			queriesRun: number;
+		};
+		/** Stage 8: market cap / AUM / net-worth banner (filing-first). */
+		entityValuations?: {
+			updated: number;
+			skippedReason?: string | null;
+			metrics?: string[];
 		};
 		summaryUpgraded: boolean;
 	};
@@ -2618,8 +2638,7 @@ FIRM / CORPORATE STRUCTURE FORMAT (CRITICAL):
 - FINRA Form BD Schedule A/B: if "${p.name}" is listed as a Direct/Indirect Owner / HOLDING COMPANY OF MEMBERSHIP INTERESTS of a broker-dealer peer, that peer is the **subsidiary/OpCo** (role **"subsidiary"**), NEVER the parent. The Schedule A organization is the parent HoldCo.
 - MERGED PREDECESSORS (acquired banks absorbed into "${p.name}") → relationType **"business_tie"** with role **"MERGED_INTO"** (include the merger/effective date in milestone). NEVER use owned_by for a bank that was merged away — it is not a live subsidiary.
 - FORMER CHARTER / LEGAL NAMES (renames, national→state conversions, N.A. → state member) → relationType **"affiliated_with"** with role **"FORMER_LEGAL_NAME_OF"** and dated start/end in milestone. Keep the live card as the equity node; historic names are stubs, not parents.
-- Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, merger parties, or former legal names.
-${LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS}${ambiguousLenderInstructions}`
+- Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, merger parties, or former legal names.${ambiguousLenderInstructions}`
 			: ambiguousLenderInstructions;
 
 	const prompt = `Analyze the verified research material below for "${p.name}" (profile type: ${p.profileType}).
@@ -2663,7 +2682,6 @@ Return STRICT JSON ONLY with this exact shape:
 }
 
 Rules:
-- COUNSEL / LAW-FIRM EDGES: when the profile is a law firm or collection counsel and evidence names a client counterparty with a docket, emit entities with relationType "business_tie" and role COUNSEL_FOR / RETAINED_COLLECTION_COUNSEL / RETAINED_DEBT_BUYER_COUNSEL (include case number in milestone). Never owned_by for a client. Keep debt-buyer OpCos distinct from parents/servicers.
 - Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". NEVER invent CRD, CIK, EIN, LEI, NMLS, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
@@ -2679,7 +2697,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		{
 			role: 'system' as const,
 			content:
-				`${HYDRATION_GUARDRAILS_SYSTEM} You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, registry identifiers (Wikidata, EIN, CIK, CRD, LEI, FDIC, NRHP, NPS unit), and historical timelines. Never hallucinate dates, addresses, registry IDs, or facts. Prefer emitting verified Wikidata Q-IDs, NRHP refs, NPS unit codes, and other strong IDs in identifiers[] when present in evidence. Never invent modern commercial filer IDs for historic craft firms or residences. Never turn Oklahoma Tax Commission + MidFirst multi-grantor index dumps into co-party entities. Keep bulk county instruments off Overview ## Timeline (Timeline tab land footer). Output valid JSON matching the schema.`,
+				'You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, registry identifiers (Wikidata, EIN, CIK, CRD, LEI, FDIC, NRHP, NPS unit), and historical timelines. Never hallucinate dates, addresses, registry IDs, or facts. Prefer emitting verified Wikidata Q-IDs, NRHP refs, NPS unit codes, and other strong IDs in identifiers[] when present in evidence. Never invent modern commercial filer IDs for historic craft firms or residences. Never turn Oklahoma Tax Commission + MidFirst multi-grantor index dumps into co-party entities. Keep bulk county instruments off Overview ## Timeline (Timeline tab land footer). Output valid JSON matching the schema.',
 		},
 		{ role: 'user' as const, content: prompt },
 	];
@@ -3566,6 +3584,11 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	return { action: 'created', slug: created.slug, profileId: created.id };
 }
 
+/**
+ * Persist autoResearch chip to SoR. Prefer start / finish / fail / skip only —
+ * mid-step spam goes to profiles_staging.sqlite (Phase 1 write lane) so ornith
+ * tool rounds do not thrash the graph WAL. Batch knobs: see STAGING_BATCH_OLLAMA_HINT.
+ */
 function saveStatusMetadata(profileId: string, status: AutoResearchStatus): void {
 	try {
 		updateProfileFields(profileId, {
@@ -3599,7 +3622,7 @@ export async function runAutoProfileResearchPipeline(
 			model: null,
 			currentStep: null,
 			stepNumber: 0,
-			totalSteps: 6,
+			totalSteps: 8,
 			stages: {
 				localValidation: {
 					enrichValidatedSources: 0,
@@ -3634,6 +3657,13 @@ export async function runAutoProfileResearchPipeline(
 					heldBack: 0,
 					schemes: [],
 				},
+				employmentTenures: {
+					considered: 0,
+					updated: 0,
+					skipped: 0,
+					failed: 0,
+					queriesRun: 0,
+				},
 				summaryUpgraded: false,
 			},
 			error: 'Stopped by user',
@@ -3654,7 +3684,7 @@ export async function runAutoProfileResearchPipeline(
 		model: null,
 		currentStep: 'Initializing auto-research pipeline',
 		stepNumber: 1,
-		totalSteps: 6,
+		totalSteps: 8,
 		stages: {
 			localValidation: {
 				enrichValidatedSources: 0,
@@ -3689,6 +3719,13 @@ export async function runAutoProfileResearchPipeline(
 				heldBack: 0,
 				schemes: [],
 			},
+			employmentTenures: {
+				considered: 0,
+				updated: 0,
+				skipped: 0,
+				failed: 0,
+				queriesRun: 0,
+			},
 			summaryUpgraded: false,
 		},
 		error: null,
@@ -3700,9 +3737,22 @@ export async function runAutoProfileResearchPipeline(
 		title: initialDetail?.profile?.name ? `Auto-Research: ${initialDetail.profile.name}` : 'Profile Auto-Research',
 		step: 'Selecting Ollama model',
 		stepNumber: 1,
-		totalSteps: 6,
+		totalSteps: 8,
 		targetSlug: initialDetail?.profile?.slug || null,
 	});
+	// Staging job: step spam stays off profiles.sqlite until promote/finish.
+	let stagingJobId: string | null = null;
+	try {
+		stagingJobId = startStagingJob({
+			kind: 'auto_research',
+			profileId,
+			entitySlug: initialDetail?.profile?.slug || null,
+			step: 'Selecting Ollama model',
+			metrics: { hint: STAGING_BATCH_OLLAMA_HINT, trigger: opts.trigger || 'update' },
+		});
+	} catch {
+		stagingJobId = null;
+	}
 	// Capture Stop generation so status-strip Stop aborts this run between stages.
 	const startedAtStopGeneration = getResearchStopGeneration();
 	const setStep = (stepNumber: number, stepLabel: string, model?: string | null) => {
@@ -3710,16 +3760,28 @@ export async function runAutoProfileResearchPipeline(
 			throw new ResearchStopAbortError();
 		}
 		status.stepNumber = stepNumber;
-		status.totalSteps = 6;
+		status.totalSteps = 8;
 		status.currentStep = stepLabel;
 		if (model !== undefined) status.model = model;
 		updateOllamaActivity(activityId, {
 			step: stepLabel,
 			stepNumber,
-			totalSteps: 6,
+			totalSteps: 8,
 			...(model !== undefined ? { model } : {}),
 		});
-		saveStatusMetadata(profileId, status);
+		// Mid-step: staging only (SoR chip updated at start/finish/fail).
+		if (stagingJobId) {
+			updateStagingJob(stagingJobId, {
+				status: 'running',
+				step: `${stepNumber}/${8} ${stepLabel}`,
+				metrics: {
+					stepNumber,
+					model: status.model,
+					stages: status.stages,
+				},
+				mergeMetrics: true,
+			});
+		}
 	};
 
 	saveStatusMetadata(profileId, status);
@@ -3730,6 +3792,10 @@ export async function runAutoProfileResearchPipeline(
 			status.status = 'failed';
 			status.error = 'Profile not found';
 			status.finishedAt = new Date().toISOString();
+			saveStatusMetadata(profileId, status);
+			if (stagingJobId) {
+				finishStagingJob(stagingJobId, { status: 'failed', error: status.error, step: 'not_found' });
+			}
 			return status;
 		}
 
@@ -3748,6 +3814,13 @@ export async function runAutoProfileResearchPipeline(
 			status.finishedAt = new Date().toISOString();
 			status.error = null;
 			saveStatusMetadata(profileId, status);
+			if (stagingJobId) {
+				finishStagingJob(stagingJobId, {
+					status: 'skipped',
+					step: status.currentStep,
+					metrics: { reason: 'curated_skip' },
+				});
+			}
 			return status;
 		}
 
@@ -4669,10 +4742,97 @@ export async function runAutoProfileResearchPipeline(
 			/* peer append is best-effort */
 		}
 
+		// 7. Stage 7 — Fill missing employed_by tenure starts (newsroom/bio via SearXNG + Ollama)
+		{
+			const pType = detail.profile.profileType;
+			const wantsTenure =
+				pType === 'firm' ||
+				pType === 'person' ||
+				pType === 'nonprofit' ||
+				pType === 'government' ||
+				pType === 'education' ||
+				pType === 'medical_hospital';
+			if (wantsTenure) {
+				setStep(7, 'Hydrating employment tenure dates (newsroom / bios)', autoModel);
+				try {
+					const crawlBits = (crawl.resources || [])
+						.slice(0, 12)
+						.map((r) => {
+							const body = String(r.excerpt || '').slice(0, 400);
+							return `- ${r.title || ''} | ${r.url || ''}\n  ${body}`;
+						})
+						.join('\n');
+					const tenureHit = await hydrateEmploymentTenuresForProfile(profileId, {
+						model: autoModel,
+						maxLinks: Number(process.env.AUTO_RESEARCH_TENURE_MAX || 12),
+						// Default: chair / board / C-Suite / EVP-SVP only. Set AUTO_RESEARCH_TENURE_ALL_ROLES=1 for every undated employed_by.
+						governanceOnly: !/^(1|true|yes|on)$/i.test(
+							String(process.env.AUTO_RESEARCH_TENURE_ALL_ROLES || ''),
+						),
+						extraEvidence: [
+							bundleParts.slice(0, 8).join('\n'),
+							crawlBits,
+							...(extracted.milestones || [])
+								.slice(0, 20)
+								.map((m: { date?: string; title?: string; summary?: string }) =>
+									`${m.date || ''} ${m.title || ''}: ${String(m.summary || '').slice(0, 200)}`,
+								),
+						]
+							.filter(Boolean)
+							.join('\n\n'),
+					});
+					status.stages.employmentTenures = {
+						considered: tenureHit.considered,
+						updated: tenureHit.updated,
+						skipped: tenureHit.skipped,
+						failed: tenureHit.failed,
+						queriesRun: tenureHit.queriesRun,
+					};
+				} catch {
+					status.stages.employmentTenures = {
+						considered: 0,
+						updated: 0,
+						skipped: 0,
+						failed: 1,
+						queriesRun: 0,
+					};
+				}
+			}
+		}
+
+		// 8. Stage 8 — Valuation / AUM / net-worth banner (Yahoo×SEC filings; metadata net worth)
+		{
+			const pType = detail.profile.profileType;
+			if (pType === 'firm' || pType === 'person') {
+				setStep(8, 'Hydrating valuation / AUM / key assets banner', autoModel);
+				try {
+					const hit = await hydrateEntityValuationsForProfile(profileId);
+					status.stages.entityValuations = {
+						updated: hit?.updated?.length || 0,
+						skippedReason: hit?.skippedReason || null,
+						metrics: (hit?.updated || []).map((r) => r.metricType),
+					};
+				} catch {
+					status.stages.entityValuations = {
+						updated: 0,
+						skippedReason: 'error',
+						metrics: [],
+					};
+				}
+			}
+		}
+
 		status.status = 'completed';
 		status.currentStep = null;
 		status.finishedAt = new Date().toISOString();
 		saveStatusMetadata(profileId, status);
+		if (stagingJobId) {
+			finishStagingJob(stagingJobId, {
+				status: 'completed',
+				step: 'completed',
+				metrics: { stages: status.stages, model: status.model },
+			});
+		}
 		return status;
 	} catch (error: unknown) {
 		const stopped = error instanceof ResearchStopAbortError;
@@ -4681,6 +4841,14 @@ export async function runAutoProfileResearchPipeline(
 		status.error = error instanceof Error ? error.message : String(error);
 		status.finishedAt = new Date().toISOString();
 		saveStatusMetadata(profileId, status);
+		if (stagingJobId) {
+			finishStagingJob(stagingJobId, {
+				status: stopped ? 'cancelled' : 'failed',
+				error: status.error,
+				step: status.currentStep || (stopped ? 'cancelled' : 'failed'),
+				metrics: { stages: status.stages, model: status.model },
+			});
+		}
 		return status;
 	} finally {
 		finishOllamaActivity(activityId);

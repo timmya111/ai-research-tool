@@ -109,7 +109,14 @@ CREATE TABLE IF NOT EXISTS profile_links (
   source_record_id TEXT REFERENCES source_records(id) ON DELETE SET NULL,
   evidence_note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  -- Tenure semantics (schema v8): explicit status/precision — do not infer from blank end_date alone
+  tenure_status TEXT,
+  start_precision TEXT NOT NULL DEFAULT 'unknown',
+  end_precision TEXT NOT NULL DEFAULT 'unknown',
+  as_of_date TEXT,
+  tenure_verification TEXT NOT NULL DEFAULT 'observed',
+  role_class TEXT
 );
 
 CREATE TABLE IF NOT EXISTS alignment_candidates (
@@ -271,6 +278,91 @@ CREATE TRIGGER IF NOT EXISTS timeline_entries_au AFTER UPDATE OF title, summary,
 END;
 `;
 
+/** Always-ensure entity_valuations (schema v9). Safe on every open. */
+export function ensureEntityValuationsTable(db: DatabaseSync): void {
+	db.exec(`
+CREATE TABLE IF NOT EXISTS entity_valuations (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  entity_slug TEXT NOT NULL,
+  metric_type TEXT NOT NULL,
+  amount_usd REAL,
+  amount_display TEXT NOT NULL,
+  as_of_date TEXT NOT NULL,
+  confidence_tier TEXT NOT NULL,
+  source_record_id TEXT,
+  key_assets_json TEXT NOT NULL DEFAULT '[]',
+  source_corpus TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ev_profile_metric
+  ON entity_valuations(profile_id, metric_type);
+CREATE INDEX IF NOT EXISTS idx_ev_slug_date
+  ON entity_valuations(entity_slug, as_of_date DESC);
+`);
+}
+
+/** Always-ensure tenure columns on profile_links (schema v8). Safe on every open. */
+export function ensureProfileLinkTenureColumns(db: DatabaseSync): void {
+	const cols = db.prepare(`PRAGMA table_info(profile_links)`).all() as Array<{ name?: string }>;
+	const names = new Set(cols.map((c) => String(c.name || '')));
+	const add = (name: string, ddl: string) => {
+		if (names.has(name)) return;
+		db.exec(`ALTER TABLE profile_links ADD COLUMN ${ddl}`);
+		names.add(name);
+	};
+	add('tenure_status', 'tenure_status TEXT');
+	add('start_precision', "start_precision TEXT NOT NULL DEFAULT 'unknown'");
+	add('end_precision', "end_precision TEXT NOT NULL DEFAULT 'unknown'");
+	add('as_of_date', 'as_of_date TEXT');
+	add('tenure_verification', "tenure_verification TEXT NOT NULL DEFAULT 'observed'");
+	add('role_class', 'role_class TEXT');
+	db.exec(`
+CREATE INDEX IF NOT EXISTS idx_links_role_class_tenure
+  ON profile_links(role_class, tenure_status);
+CREATE INDEX IF NOT EXISTS idx_links_tenure_verification
+  ON profile_links(tenure_verification);
+`);
+	// Logical audit view (Gemini-style person_firm_tenures) over live UUID graph.
+	db.exec(`DROP VIEW IF EXISTS person_firm_tenures`);
+	db.exec(`
+CREATE VIEW person_firm_tenures AS
+SELECT
+  pl.id AS tenure_id,
+  CASE WHEN fp.profile_type = 'person' THEN fp.slug ELSE tp.slug END AS person_slug,
+  CASE WHEN fp.profile_type = 'person' THEN tp.slug ELSE fp.slug END AS firm_slug,
+  pl.relation_type AS edge_type,
+  COALESCE(pl.role_label, '') AS role_code,
+  pl.role_label AS role_title,
+  pl.role_class AS role_class,
+  COALESCE(
+    pl.tenure_status,
+    CASE
+      WHEN pl.end_date IS NOT NULL AND trim(pl.end_date) != '' THEN 'historical'
+      WHEN pl.start_date IS NOT NULL AND trim(pl.start_date) != '' THEN 'current'
+      ELSE 'unknown'
+    END
+  ) AS tenure_status,
+  pl.start_date AS start_date,
+  COALESCE(pl.start_precision, 'unknown') AS start_precision,
+  pl.end_date AS end_date,
+  COALESCE(pl.end_precision, 'unknown') AS end_precision,
+  pl.as_of_date AS as_of_date,
+  COALESCE(pl.tenure_verification, pl.status, 'observed') AS verification_status,
+  pl.source_record_id AS source_record_id,
+  pl.source_corpus AS corpus_tag,
+  pl.evidence_note AS notes,
+  pl.from_profile_id AS from_profile_id,
+  pl.to_profile_id AS to_profile_id,
+  pl.status AS link_status
+FROM profile_links pl
+JOIN profiles fp ON fp.id = pl.from_profile_id
+JOIN profiles tp ON tp.id = pl.to_profile_id
+WHERE pl.relation_type IN ('employed_by', 'affiliated_with', 'registered_at');
+`);
+}
+
 export function migrateProfilesDb(db: DatabaseSync): void {
 	db.exec('PRAGMA foreign_keys = ON;');
 	db.exec(`
@@ -300,6 +392,20 @@ CREATE TABLE IF NOT EXISTS profile_events (
 CREATE INDEX IF NOT EXISTS idx_profile_events_id ON profile_events(event_id);
 CREATE INDEX IF NOT EXISTS idx_profile_events_slug_id ON profile_events(entity_slug, event_id);
 `);
+	// Tenure columns + audit view — always ensure (hosts already on schema_meta v7/v8).
+	try {
+		ensureProfileLinkTenureColumns(db);
+	} catch (error: unknown) {
+		const msg = error instanceof Error ? error.message : String(error);
+		if (!/no such table: profile_links/i.test(msg)) throw error;
+	}
+	// Valuations banner table — always ensure (schema v9).
+	try {
+		ensureEntityValuationsTable(db);
+	} catch (error: unknown) {
+		const msg = error instanceof Error ? error.message : String(error);
+		if (!/no such table: profiles/i.test(msg)) throw error;
+	}
 	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
 		| { value?: string }
 		| undefined;

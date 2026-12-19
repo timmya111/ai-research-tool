@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import { getProfilesDeedsDb } from '@/lib/research/profiles/deedsDb';
 import { isCityLevelGeoKey } from '@/lib/research/profiles/edgeWeights';
 import { parseOkcrFilingRaw } from '@/lib/research/profiles/landDeeds';
 import {
@@ -1489,33 +1490,132 @@ export function getProfileTimeline(
        WHERE ${whereSql}`;
 	const orderSql = `ORDER BY te.event_date IS NULL ASC, te.event_date DESC, te.created_at DESC`;
 
-	// Total before fetch-cap (UI tab badge / "Land Records (N)" need the real count).
-	const totalRowCount = (
-		db.prepare(`SELECT COUNT(*) AS n FROM timeline_entries te WHERE ${whereSql}`).get(...params) as {
-			n: number;
+	const angleFilter = opts.angle ? String(opts.angle) : '';
+	const wantsLand = !angleFilter || angleFilter === 'land_records';
+	const wantsNonLand = !angleFilter || angleFilter !== 'land_records';
+
+	// Phase 3 dual-read: land_records live on profiles_deeds.sqlite (+ SoR until purge).
+	const landWhere: string[] = [`te.profile_id IN (${placeholders})`, `te.angle = 'land_records'`];
+	const landParams: Array<string | number> = [...idList];
+	if (opts.from) {
+		landWhere.push('te.event_date >= ?');
+		landParams.push(opts.from);
+	}
+	if (opts.to) {
+		landWhere.push('te.event_date <= ?');
+		landParams.push(opts.to);
+	}
+	if (opts.corpus) {
+		landWhere.push('te.source_corpus = ?');
+		landParams.push(opts.corpus);
+	}
+	const landWhereSql = landWhere.join(' AND ');
+
+	const countLandOn = (target: DatabaseSync) =>
+		Number(
+			(
+				target
+					.prepare(`SELECT COUNT(*) AS n FROM timeline_entries te WHERE ${landWhereSql}`)
+					.get(...landParams) as { n?: number }
+			)?.n || 0,
+		);
+
+	let landCount = 0;
+	if (wantsLand) {
+		landCount = countLandOn(db);
+		try {
+			landCount += countLandOn(getProfilesDeedsDb());
+		} catch {
+			/* deeds db optional until first open */
 		}
-	).n;
+	}
+
+	const nonLandWhereSql =
+		angleFilter && angleFilter !== 'land_records'
+			? whereSql
+			: `${whereSql} AND te.angle != 'land_records'`;
+	const nonLandCount = wantsNonLand
+		? Number(
+				(
+					db
+						.prepare(`SELECT COUNT(*) AS n FROM timeline_entries te WHERE ${nonLandWhereSql}`)
+						.get(...params) as { n?: number }
+				)?.n || 0,
+			)
+		: 0;
+
+	// Total before fetch-cap (UI tab badge / "Land Records (N)" need the real count).
+	const totalRowCount =
+		angleFilter === 'land_records' ? landCount : wantsLand ? nonLandCount + landCount : nonLandCount;
+
+	const originById = new Map<string, { id: string; name: string; profileType: string; slug: string }>();
+	for (const pid of idList) {
+		const p = getProfile(pid, db);
+		if (p) {
+			originById.set(p.id, {
+				id: p.id,
+				name: p.name,
+				profileType: p.profileType,
+				slug: p.slug,
+			});
+		}
+	}
+
+	const decorateDeedRows = (raw: Array<Record<string, unknown>>) =>
+		raw.map((r) => {
+			const pid = String(r.profile_id || '');
+			const op = originById.get(pid);
+			return {
+				...r,
+				origin_profile_id: op?.id ?? pid,
+				origin_profile_name: op?.name ?? null,
+				origin_profile_type: op?.profileType ?? null,
+				origin_profile_slug: op?.slug ?? null,
+				source_url: r.source_url ?? null,
+				source_ref: r.source_ref ?? null,
+			};
+		});
+
+	const fetchLandRows = (lim: number): Array<Record<string, unknown>> => {
+		if (lim <= 0) return [];
+		const q = `SELECT te.* FROM timeline_entries te WHERE ${landWhereSql} ${orderSql} LIMIT ?`;
+		const fromSor = db.prepare(q).all(...landParams, lim) as Array<Record<string, unknown>>;
+		let fromDeeds: Array<Record<string, unknown>> = [];
+		try {
+			const remain = Math.max(0, lim - fromSor.length);
+			if (remain > 0) {
+				fromDeeds = getProfilesDeedsDb()
+					.prepare(q)
+					.all(...landParams, remain) as Array<Record<string, unknown>>;
+			}
+		} catch {
+			/* ignore */
+		}
+		const seen = new Set<string>();
+		const out: Array<Record<string, unknown>> = [];
+		for (const row of [...fromDeeds, ...fromSor]) {
+			const id = String(row.id || '');
+			if (!id || seen.has(id)) continue;
+			seen.add(id);
+			out.push(row);
+		}
+		return decorateDeedRows(out).slice(0, lim);
+	};
 
 	// Never materialize tens of thousands of land_records rows in JS (Midland Funding:
 	// 44k+ deeds hung /timeline and froze the Timeline tab). Prefer non-land milestones,
 	// then fill the remaining limit budget with newest land_records for the footer.
 	const fetchCap = Math.min(5000, Math.max(limit + 50, Math.floor(limit * 1.25)));
 	let rows: Array<Record<string, unknown>>;
-	const angleFilter = opts.angle ? String(opts.angle) : '';
 	if (!angleFilter) {
 		const nonLand = db
-			.prepare(
-				`${selectSql} AND te.angle != 'land_records' ${orderSql} LIMIT ?`,
-			)
+			.prepare(`${selectSql} AND te.angle != 'land_records' ${orderSql} LIMIT ?`)
 			.all(...params, Math.min(500, fetchCap)) as Array<Record<string, unknown>>;
 		const landBudget = Math.max(0, fetchCap - nonLand.length);
-		const land =
-			landBudget > 0
-				? (db
-						.prepare(`${selectSql} AND te.angle = 'land_records' ${orderSql} LIMIT ?`)
-						.all(...params, landBudget) as Array<Record<string, unknown>>)
-				: [];
+		const land = wantsLand ? fetchLandRows(landBudget) : [];
 		rows = [...nonLand, ...land];
+	} else if (angleFilter === 'land_records') {
+		rows = fetchLandRows(fetchCap);
 	} else {
 		rows = db
 			.prepare(`${selectSql} ${orderSql} LIMIT ?`)

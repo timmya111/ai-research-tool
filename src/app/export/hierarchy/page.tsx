@@ -84,7 +84,7 @@ export default function HierarchyExportDownloadsPage() {
 							key={item.id}
 							style={{
 								border: '1px solid #1e2d4f',
-								borderRadius: 12,
+								borderRadius: 5,
 								background: '#0a1430',
 								padding: '1rem 1.1rem',
 							}}
@@ -137,7 +137,7 @@ const codeStyle: CSSProperties = {
 const btnPrimary: CSSProperties = {
 	display: 'inline-block',
 	padding: '0.4rem 0.75rem',
-	borderRadius: 8,
+	borderRadius: 5,
 	background: '#3b82f6',
 	color: '#fff',
 	textDecoration: 'none',
@@ -148,7 +148,7 @@ const btnPrimary: CSSProperties = {
 const btnGhost: CSSProperties = {
 	display: 'inline-block',
 	padding: '0.4rem 0.75rem',
-	borderRadius: 8,
+	borderRadius: 5,
 	background: 'transparent',
 	border: '1px solid #2a3d66',
 	color: '#c5d4f5',

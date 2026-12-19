@@ -27,11 +27,11 @@
 	min-width: 1.35rem;
 	height: 1.35rem;
 	padding: 0 0.35rem;
-	border-radius: 999px;
+	border-radius: 5px;
 	font-size: 0.72rem;
 	font-weight: 700;
-	background: color-mix(in srgb, #f97316 75%, transparent);
-	color: #0b1020;
+	background: color-mix(in srgb, var(--app-accent) 78%, transparent);
+	color: var(--app-accent-fg);
 }
 
 .notifications-status-wrap {
@@ -112,7 +112,7 @@
 }
 
 .notifications-alert--unread {
-	border-color: color-mix(in srgb, #f97316 45%, var(--app-border));
+	border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
 }
 
 .notifications-alert__top {
@@ -205,7 +205,7 @@
 }
 
 .notifications-condition .is-false {
-	border-color: color-mix(in srgb, #f97316 50%, var(--app-border));
+	border-color: color-mix(in srgb, var(--app-accent) 50%, var(--app-border));
 	color: #fdba74;
 }
 

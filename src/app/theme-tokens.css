@@ -1,6 +1,8 @@
 /*
   Single source of truth for app typography, colors, spacing, and chrome tokens.
   Adjust any font size, color, border, or spacing token here — all stylesheets consume these variables.
+
+  Visual system (2026-12-19): deep navy shell · orange CTA with black label text · cyan/amber tags · 5px radius everywhere.
 */
 
 :root,
@@ -56,31 +58,32 @@ html.dark {
 	--leading-normal: 1.45;
 	--leading-relaxed: 1.6;
 
-	/* ── Radii ── */
-	--radius-sm: 4px;
-	--radius-md: 6px;
-	--radius-lg: 8px;
-	--radius-full: 9999px;
+	/* ── Radii (locked to 5px across the app) ── */
+	--radius-sm: 5px;
+	--radius-md: 5px;
+	--radius-lg: 5px;
+	--radius-full: 5px;
+	--radius: 5px;
 
 	/* ── Shell (deep navy) ── */
-	--app-bg: #050a1c;
-	--app-bg-deep: #040812;
-	--app-fg: #e8eeff;
-	--app-fg-soft: #c5d4ff;
-	--app-surface: #0a1228;
-	--app-surface-hover: #121c38;
-	--app-panel: #000000;
-	--app-summary-panel: #0b1220;
-	--app-border: rgba(59, 130, 246, 0.4);
-	--app-border-strong: rgba(30, 58, 138, 0.5);
-	--app-border-soft: rgba(59, 130, 246, 0.35);
+	--app-bg: #060b1a;
+	--app-bg-deep: #04070f;
+	--app-fg: #eef2ff;
+	--app-fg-soft: #c7d2fe;
+	--app-surface: #0c1429;
+	--app-surface-hover: #152038;
+	--app-panel: #070b14;
+	--app-summary-panel: #0a1220;
+	--app-border: rgba(96, 165, 250, 0.34);
+	--app-border-strong: rgba(59, 130, 246, 0.48);
+	--app-border-soft: rgba(96, 165, 250, 0.26);
 	--app-border-subtle: rgba(255, 255, 255, 0.1);
-	--app-muted: #a8b4cc;
-	--app-muted-2: #6b8499;
-	--app-chat-user: rgba(249, 115, 22, 0.26);
-	--app-chat-assistant: rgba(232, 238, 255, 0.08);
-	--app-ask-bar-bg: rgba(5, 10, 28, 0.96);
-	--app-ask-bar-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
+	--app-muted: #94a3b8;
+	--app-muted-2: #64748b;
+	--app-chat-user: rgba(249, 115, 22, 0.22);
+	--app-chat-assistant: rgba(238, 242, 255, 0.07);
+	--app-ask-bar-bg: rgba(6, 11, 26, 0.96);
+	--app-ask-bar-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45);
 
 	/* ── Controls (shared fill used by buttons / inputs / chips) ── */
 	--app-control-bg: lab(5 4.06 -17.11 / 0.55);
@@ -89,23 +92,42 @@ html.dark {
 	--app-control-bg-faint: lab(5 4.06 -17.11 / 0.35);
 	--app-control-bg-row: lab(5 4.06 -17.11 / 0.62);
 	--app-control-bg-row-hover: lab(5 4.06 -17.11 / 0.72);
-	--app-control-border: rgba(59, 130, 246, 0.4);
+	--app-control-border: rgba(96, 165, 250, 0.38);
 	--app-control-border-strong: lab(5 4.06 -17.11 / 0.8);
-	--app-input-placeholder: rgba(232, 238, 255, 0.5);
+	--app-input-placeholder: rgba(238, 242, 255, 0.5);
 
-	/* ── Accent (orange CTA / rails) ── */
+	/* ── Accent (orange CTA / rails) — black label text on solid fills ── */
 	--app-accent: #f97316;
-	--app-accent-fg: #ffffff;
-	--app-accent-soft: rgba(249, 115, 22, 0.15);
-	--app-accent-soft-2: rgba(249, 115, 22, 0.25);
-	--app-accent-border: rgba(249, 115, 22, 0.5);
-	--app-accent-border-strong: rgba(249, 115, 22, 0.45);
+	--app-accent-fg: #0a0a0a;
+	--app-accent-soft: rgba(249, 115, 22, 0.2);
+	--app-accent-soft-2: rgba(249, 115, 22, 0.32);
+	--app-accent-border: rgba(249, 115, 22, 0.58);
+	--app-accent-border-strong: rgba(249, 115, 22, 0.7);
 	--app-accent-rail: #f97316;
-	--app-accent-rail-2: #f97316;
-	--app-accent-chip-fg: #ffedd5;
+	--app-accent-rail-2: #fb923c;
+	--app-accent-chip-fg: #0a0a0a;
 	--app-accent-warm: #f97316;
 	--app-accent-active-row: lab(32 45.99 -92.35 / 0.85);
 	--app-mark-entity: #f97316;
+
+	/* ── Tags (cyan info · green dates · indigo bridge) — distinct from orange CTAs ── */
+	--app-tag-bg: rgba(34, 211, 238, 0.14);
+	--app-tag-border: rgba(34, 211, 238, 0.55);
+	--app-tag-fg: #cffafe;
+	--app-tag-bg-strong: rgba(34, 211, 238, 0.26);
+
+	/* Current (open) Ownership / Group date chips */
+	--app-tag-date-bg: rgba(16, 185, 129, 0.22);
+	--app-tag-date-border: rgba(52, 211, 153, 0.7);
+	--app-tag-date-fg: #d1fae5;
+	/* Ended / historical date chips — same family, cooler/muted */
+	--app-tag-date-inactive-bg: rgba(45, 120, 100, 0.16);
+	--app-tag-date-inactive-border: rgba(110, 160, 140, 0.45);
+	--app-tag-date-inactive-fg: #b6d5c8;
+
+	--app-tag-bridge-bg: rgba(99, 102, 241, 0.24);
+	--app-tag-bridge-border: rgba(129, 140, 248, 0.65);
+	--app-tag-bridge-fg: #e0e7ff;
 
 	/* ── Semantic tone palette (dark UI) ── */
 	--tone-emerald-fg: #d1fae5;
@@ -128,10 +150,10 @@ html.dark {
 	--tone-rose-bg: rgba(244, 63, 94, 0.14);
 	--tone-rose-border: rgba(244, 63, 94, 0.4);
 
-	--tone-violet-fg: #ddd6fe;
-	--tone-violet-strong: #c4b5fd;
-	--tone-violet-bg: rgba(139, 92, 246, 0.16);
-	--tone-violet-border: rgba(139, 92, 246, 0.4);
+	--tone-violet-fg: #e0e7ff;
+	--tone-violet-strong: #a5b4fc;
+	--tone-violet-bg: rgba(99, 102, 241, 0.18);
+	--tone-violet-border: rgba(129, 140, 248, 0.45);
 
 	--tone-indigo-fg: #c7d2fe;
 	--tone-indigo-bg: rgba(99, 102, 241, 0.16);

@@ -1,5 +1,10 @@
+/**
+ * Profile SSE outbox — Phase 2 write lane.
+ * Writes go to profiles_events.sqlite (not the graph SoR).
+ * Emit only on promoted SoR mutations (create/update/edge/touch) — never staging ticks.
+ */
 import type { DatabaseSync } from 'node:sqlite';
-import { getProfilesDb } from '@/lib/research/profiles/db';
+import { getProfilesEventsDb } from '@/lib/research/profiles/eventsDb';
 
 export type ProfileEventType = 'CREATED' | 'UPDATED' | 'EDGE_ADDED' | 'TOUCHED';
 
@@ -15,7 +20,12 @@ export type ProfileEventRow = {
 const INSERT_SQL = `INSERT INTO profile_events(entity_slug, profile_id, event_type, version_hash, created_at)
   VALUES (?, ?, ?, ?, ?)`;
 
-/** Best-effort outbox row for SSE invalidation. Never throws into callers. */
+/**
+ * Best-effort outbox row for SSE invalidation. Never throws into callers.
+ * Always writes to profiles_events.sqlite. `dbOverride` is accepted for call-site
+ * compatibility (store still passes the SoR handle) but is ignored — the outbox
+ * must not share the graph WAL.
+ */
 export function emitProfileEvent(
 	opts: {
 		entitySlug: string;
@@ -24,12 +34,12 @@ export function emitProfileEvent(
 		versionHash?: string | null;
 		createdAt?: string;
 	},
-	dbOverride?: DatabaseSync,
+	_dbOverride?: DatabaseSync,
 ): void {
 	const slug = String(opts.entitySlug || '').trim();
 	if (!slug) return;
 	try {
-		const db = dbOverride ?? getProfilesDb();
+		const db = getProfilesEventsDb();
 		const createdAt = opts.createdAt || new Date().toISOString();
 		db.prepare(INSERT_SQL).run(
 			slug,
@@ -54,12 +64,8 @@ export function versionHashFromProfile(p: {
 	return `${updated}|${sumLen}|${slug}`.slice(0, 64);
 }
 
-export function listProfileEventsAfter(
-	afterEventId: number,
-	limit = 100,
-	dbOverride?: DatabaseSync,
-): ProfileEventRow[] {
-	const db = dbOverride ?? getProfilesDb();
+export function listProfileEventsAfter(afterEventId: number, limit = 100): ProfileEventRow[] {
+	const db = getProfilesEventsDb();
 	const lim = Math.max(1, Math.min(500, Math.floor(limit)));
 	const after = Math.max(0, Math.floor(Number(afterEventId) || 0));
 	const rows = db
@@ -81,8 +87,8 @@ export function listProfileEventsAfter(
 	}));
 }
 
-export function getLatestProfileEventId(dbOverride?: DatabaseSync): number {
-	const db = dbOverride ?? getProfilesDb();
+export function getLatestProfileEventId(): number {
+	const db = getProfilesEventsDb();
 	const row = db.prepare(`SELECT MAX(event_id) AS m FROM profile_events`).get() as
 		| { m?: number | null }
 		| undefined;
@@ -90,8 +96,8 @@ export function getLatestProfileEventId(dbOverride?: DatabaseSync): number {
 }
 
 /** Keep the outbox bounded (fill-all can emit many rows). */
-export function pruneProfileEvents(keepLast = 50_000, dbOverride?: DatabaseSync): number {
-	const db = dbOverride ?? getProfilesDb();
+export function pruneProfileEvents(keepLast = 50_000): number {
+	const db = getProfilesEventsDb();
 	const keep = Math.max(1_000, Math.floor(keepLast));
 	const maxRow = db.prepare(`SELECT MAX(event_id) AS m FROM profile_events`).get() as
 		| { m?: number | null }

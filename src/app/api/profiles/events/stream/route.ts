@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
-import { getProfilesDb } from '@/lib/research/profiles/db';
+import { getProfilesEventsDb } from '@/lib/research/profiles/eventsDb';
 import {
 	getLatestProfileEventId,
 	listProfileEventsAfter,
@@ -31,8 +31,8 @@ export async function GET(request: NextRequest) {
 	const blocked = rejectUnlessLocalKnowledge(request);
 	if (blocked) return blocked;
 
-	// Ensure migrate / profile_events table exists before streaming.
-	getProfilesDb();
+	// Phase 2: outbox lives on profiles_events.sqlite (seeded once from SoR).
+	getProfilesEventsDb();
 
 	const url = new URL(request.url);
 	const afterRaw = url.searchParams.get('after');

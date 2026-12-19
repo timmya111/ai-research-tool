@@ -79,16 +79,25 @@ function classifyBridgeRole(roleLabel: string | null | undefined): string {
 			.trim()
 			.toUpperCase();
 	}
-	if (/\bFOUNDER(?:_OF)?\b|\bCO-FOUNDER\b|\bFOUNDING\b/.test(u)) return 'FOUNDER';
-	if (/\bSPONSOR(?:_OF)?\b/.test(u)) return 'SPONSOR';
-	if (/\bMANAGING[_\s-]?MEMBER(?:_OF)?\b/.test(u)) return 'MANAGING_MEMBER';
-	if (/\bCONTROL[_\s-]?OWNER(?:_OF)?\b|\bCONTROL PERSON\b/.test(u)) return 'CONTROL_OWNER';
-	if (/\bEXECUTIVE[_\s-]?CHAIR|\bCHAIRMAN\b|\bCHAIR\b/.test(u)) return 'EXECUTIVE_CHAIR';
-	if (/\bCEO\b|\bCHIEF EXECUTIVE\b/.test(u)) return 'CEO';
-	if (/\bDIRECTOR(?:_AT)?\b/.test(u)) return 'DIRECTOR';
-	if (/\bFORMER[_\s-]?EXECUTIVE|\bEXECUTIVE(?:_AT)?\b|\bKEY EXECUTIVE\b/.test(u)) return 'EXECUTIVE';
+	// Strip "(as Verizon CEO)"-style parentheticals so role text is not misclassified as CEO/CHAIR.
+	const uCore = u.replace(/\([^)]*\bas\b[^)]*\)/gi, ' ');
+	if (/\bFOUNDER(?:_OF)?\b|\bCO-FOUNDER\b|\bFOUNDING\b/.test(uCore)) return 'FOUNDER';
+	if (/\bSPONSOR(?:_OF)?\b/.test(uCore)) return 'SPONSOR';
+	if (/\bMANAGING[_\s-]?MEMBER(?:_OF)?\b/.test(uCore)) return 'MANAGING_MEMBER';
+	if (/\bCONTROL[_\s-]?OWNER(?:_OF)?\b|\bCONTROL PERSON\b/.test(uCore)) return 'CONTROL_OWNER';
+	if (/\bEXECUTIVE[_\s-]?CHAIR|\bCHAIRMAN\b|\bCHAIR\b/.test(uCore)) return 'EXECUTIVE_CHAIR';
+	if (/\bCEO\b|\bCHIEF EXECUTIVE\b/.test(uCore)) return 'CEO';
+	if (/\bDIRECTOR(?:_AT)?\b/.test(uCore)) return 'DIRECTOR';
+	if (/\bFORMER[_\s-]?EXECUTIVE|\bEXECUTIVE(?:_AT)?\b|\bKEY EXECUTIVE\b/.test(uCore)) return 'EXECUTIVE';
+	if (/\bled\s+creation\b/i.test(r)) {
+		return r
+			.replace(/\s*\([^)]*\bas\b[^)]*\)/gi, '')
+			.split('·')[0]
+			?.trim()
+			.slice(0, 56) || 'LED_CREATION';
+	}
 	// Keep a short human label from the first clause
-	return r.split('·')[0]?.trim().slice(0, 48) || 'GOVERNANCE';
+	return r.split('·')[0]?.trim().slice(0, 56) || 'GOVERNANCE';
 }
 
 function parseYearMonth(d: string | null | undefined): number | null {
@@ -611,6 +620,8 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 					anchorFirmId: anchor.firmId,
 					roleAtAnchor: classifyBridgeRole(anchor.roleLabel),
 					roleLabelAtAnchor: anchor.roleLabel,
+					startDateAtAnchor: anchor.startDate,
+					endDateAtAnchor: anchor.endDate,
 					targetFirm: endpoint({
 						id: target.firmId,
 						slug: target.firmSlug,
@@ -619,6 +630,8 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 					}),
 					roleAtTarget: classifyBridgeRole(target.roleLabel),
 					roleLabelAtTarget: target.roleLabel,
+					startDateAtTarget: target.startDate,
+					endDateAtTarget: target.endDate,
 					bridgeKind: concurrent ? 'concurrent_interlock' : 'sequential_lineage',
 					targetIsLegacy: targetLegacy,
 					firmDegree: edges.length,
