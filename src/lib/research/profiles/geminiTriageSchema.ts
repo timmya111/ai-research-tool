@@ -3,6 +3,8 @@
  * Copy prompt for /profiles/alignments; apply tool parses the same JSON.
  */
 
+import { ALIGNMENT_AUTO_HEAL_RULES } from '@/lib/research/profiles/alignmentAutoHeal';
+
 export const ALIGNMENT_TRIAGE_SCHEMA_VERSION = 'alignment-triage.v1' as const;
 
 export const GEMINI_ALIGNMENT_TRIAGE_JSON_SCHEMA = {
@@ -193,6 +195,8 @@ Each row includes: \`id\`, \`pct\`, \`kind\`, \`status\`, \`left\`/\`right\` {id
 - **accept** (\`autoMerge: false\` unless shared_identifier same-kind CRD) — real relationships that must stay distinct nodes (affiliates, same-building brand clusters, corroborated geo/timeline links).
 - **dismiss** — noise: metro/block density without ID, weak token collisions, bare name-only hits, malformed geo.
 - Prefer \`dry\` reasoning first; only emit actions you are confident about. Skip uncertain rows (omit them).
+
+${ALIGNMENT_AUTO_HEAL_RULES}
 
 ## REQUIRED output
 Return ONE JSON object only (no markdown fences, no prose before/after) that validates against this schema:

@@ -1541,7 +1541,7 @@ function countryRegistryDisplayFromSourceId(
 	const v = String(value || '').trim();
 	if (!v) return null;
 	const m = v.match(
-		/^(hk-cr|hk-brn|hk-f|ky-cr|cayman|vg-bvi|cn-uscc|tw-ubn|sg-acra|jp-houjin|jp-corporate-number|uk-companies-house|uk-ch|uk_company_number|uk-company-number|ie-cro|de-hrb|de-hra|fr-siren|fr-siret|ch-uid|nl-kvk|dk-cvr|se-orgnr|no-orgnr|fi-ytunnus|au-acn|au-abn|nz-nzbn|ca-bn|ca-corporations|ca-corp|in-cin|in-llpin|in-pan|my-ssm|my-ssm-old|my-bursa-code|id-bi|id-ojk|isin|lei|swift|bic|ny-cpa):(.+)$/i,
+		/^(hk-cr|hk-brn|hk-f|ky-cr|cayman|vg-bvi|cn-uscc|tw-ubn|sg-acra|jp-houjin|jp-corporate-number|uk-companies-house|uk-ch|uk_company_number|uk-company-number|ie-cro|de-hrb|de-hra|fr-siren|fr-siret|ch-uid|nl-kvk|dk-cvr|se-orgnr|no-orgnr|fi-ytunnus|au-acn|au-abn|nz-nzbn|ca-bn|ca-corporations|ca-corp|in-cin|in-llpin|in-pan|my-ssm|my-ssm-old|my-bursa-code|id-bi|id-ojk|cy-he|cy-drcor|isin|lei|swift|bic|ny-cpa):(.+)$/i,
 	);
 	if (!m) return null;
 	const kind = m[1].toLowerCase();
@@ -1593,6 +1593,8 @@ function countryRegistryDisplayFromSourceId(
 		swift: { scheme: 'swift', label: 'SWIFT' },
 		bic: { scheme: 'swift', label: 'SWIFT' },
 		'ny-cpa': { scheme: 'ny_cpa', label: 'NY CPA' },
+		'cy-he': { scheme: 'cy_he', label: 'CY HE' },
+		'cy-drcor': { scheme: 'cy_he', label: 'CY HE' },
 	};
 	const hit = map[kind];
 	if (!hit) return null;
@@ -6939,9 +6941,6 @@ type SummaryBlock =
 	| { kind: 'disclaimer'; text: string }
 	| { kind: 'citation'; text: string };
 
-const OVERVIEW_PRIORITY_SECTION_RE =
-	/^(timeline|chronolog|milestones?|key dates|history|land deeds?|linked region|dual-node|see also|related)\b/i;
-
 function isOverviewTimelineHeading(text: string | null | undefined): boolean {
 	return /^(timeline|chronolog|milestones?|key dates|history)\b/i.test(String(text || '').trim());
 }
@@ -8519,7 +8518,7 @@ function ProfileSummaryText({
 		promoted = promoteOverviewTimeline(withExtras);
 	}
 
-	// Split into lead + ## sections so dense dossiers can collapse catalog chapters.
+	// Split into lead + ## sections for structured overview rendering.
 	type OverviewSection = { heading: SummaryBlock & { kind: 'heading' }; body: SummaryBlock[] };
 	const leadBlocks: SummaryBlock[] = [];
 	const sections: OverviewSection[] = [];
@@ -8533,8 +8532,6 @@ function ProfileSummaryText({
 		if (current) current.body.push(block);
 		else leadBlocks.push(block);
 	}
-	const h2Count = sections.length;
-	const collapseCatalogs = h2Count >= 5;
 
 	const renderBlock = (block: SummaryBlock, idx: string, opts?: { geometricsSection?: boolean; landDeedsSection?: boolean }): ReactNode => {
 		if (block.kind === 'heading') {
@@ -8733,50 +8730,22 @@ function ProfileSummaryText({
 					const title = section.heading.text;
 					const geometricsSection = isGeophysicalSectionTitle(title);
 					const landDeedsSection = /^land\s*deeds?\b/i.test(String(title || '').trim());
-					const keepOpen =
-						!collapseCatalogs ||
-						OVERVIEW_PRIORITY_SECTION_RE.test(title) ||
-						geometricsSection ||
-						landDeedsSection ||
-						section.body.some((b) => b.kind === 'timeline');
 					const bodyNodes = section.body.map((block, bIdx) =>
 						renderBlock(block, `s${sIdx}-${bIdx}`, { geometricsSection, landDeedsSection }),
 					);
-					if (keepOpen) {
-						return (
-							<div
-								key={`sec-${sIdx}`}
-								className={[
-									'overview-summary-panel__section',
-									geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
-									landDeedsSection ? 'overview-summary-panel__section--land-deeds' : '',
-								]
-									.filter(Boolean)
-									.join(' ')}>
-								{renderBlock(section.heading, `sh-${sIdx}`, { geometricsSection, landDeedsSection })}
-								{bodyNodes}
-							</div>
-						);
-					}
 					return (
-						<details
+						<div
 							key={`sec-${sIdx}`}
 							className={[
-								'overview-summary-panel__details',
+								'overview-summary-panel__section',
 								geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
 								landDeedsSection ? 'overview-summary-panel__section--land-deeds' : '',
 							]
 								.filter(Boolean)
 								.join(' ')}>
-							<summary className='overview-summary-panel__summary'>
-								<span className='overview-summary-panel__summary-inner'>
-									<span className='overview-summary-panel__summary-caret'>▸</span>
-									{title}
-									<span className='overview-summary-panel__summary-hint'>· expand</span>
-								</span>
-							</summary>
-							<div className='overview-summary-panel__details-body'>{bodyNodes}</div>
-						</details>
+							{renderBlock(section.heading, `sh-${sIdx}`, { geometricsSection, landDeedsSection })}
+							{bodyNodes}
+						</div>
 					);
 				})}
 			</div>
