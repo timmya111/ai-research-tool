@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { OllamaActiveProfile } from '@/lib/research/ollamaActiveWork';
 import type {
 	PipelineLane,
 	PipelineProfileTab,
@@ -472,6 +473,7 @@ function statusLabel(t: PipelineProfileTab): string {
 
 export default function PipelineTelemetryClient() {
 	const [tabs, setTabs] = useState<PipelineProfileTab[]>([]);
+	const [activeItems, setActiveItems] = useState<OllamaActiveProfile[]>([]);
 	const [activeSlug, setActiveSlug] = useState<string | null>(null);
 	const [activeRunId, setActiveRunId] = useState<string | null>(null);
 	const [detail, setDetail] = useState<RunDetail | null>(null);
@@ -483,6 +485,7 @@ export default function PipelineTelemetryClient() {
 	const [sseOk, setSseOk] = useState(false);
 	const [tick, setTick] = useState(0);
 	const [busySlug, setBusySlug] = useState<string | null>(null);
+	const [clearingRecent, setClearingRecent] = useState(false);
 	const activeSlugRef = useRef<string | null>(null);
 	const activeRunIdRef = useRef<string | null>(null);
 	activeSlugRef.current = activeSlug;
@@ -493,8 +496,15 @@ export default function PipelineTelemetryClient() {
 		[tabs, activeSlug],
 	);
 
-	const runningTabs = useMemo(() => tabs.filter((t) => tabIsLive(t)), [tabs]);
 	const recentTabs = useMemo(() => tabs.filter((t) => !tabIsLive(t)), [tabs]);
+	/** Distinct profiles in flight — same number as the top Ollama "{n} active". */
+	const runningActiveCount = activeItems.length;
+
+	const tabBySlug = useMemo(() => {
+		const m = new Map<string, PipelineProfileTab>();
+		for (const t of tabs) m.set(t.slug, t);
+		return m;
+	}, [tabs]);
 
 	const loadTabs = useCallback(async (): Promise<PipelineProfileTab[]> => {
 		try {
@@ -502,13 +512,18 @@ export default function PipelineTelemetryClient() {
 			const data = (await res.json()) as {
 				ok?: boolean;
 				tabs?: PipelineProfileTab[];
+				activeItems?: OllamaActiveProfile[];
+				activeCount?: number;
 				error?: string;
 			};
 			if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
 			const list = data.tabs || [];
 			setTabs(list);
+			setActiveItems(Array.isArray(data.activeItems) ? data.activeItems : []);
 			setActiveSlug((prev) => {
 				if (prev && list.some((t) => t.slug === prev)) return prev;
+				const fromActive = (data.activeItems || [])[0]?.targetSlug;
+				if (fromActive && list.some((t) => t.slug === fromActive)) return fromActive;
 				return list[0]?.slug || null;
 			});
 			setError(null);
@@ -537,6 +552,14 @@ export default function PipelineTelemetryClient() {
 
 	useEffect(() => {
 		void loadTabs();
+	}, [loadTabs]);
+
+	// Keep Running count in lockstep with the top Ollama "{n} active" strip.
+	useEffect(() => {
+		const t = window.setInterval(() => {
+			void loadTabs();
+		}, 4000);
+		return () => window.clearInterval(t);
 	}, [loadTabs]);
 
 	// When slug changes, pick its active (or newest) run.
@@ -675,6 +698,52 @@ export default function PipelineTelemetryClient() {
 		[loadDetail, loadTabs],
 	);
 
+	const clearRecent = useCallback(async () => {
+		if (!recentTabs.length || clearingRecent) return;
+		const n = recentTabs.length;
+		if (
+			typeof window !== 'undefined' &&
+			!window.confirm(`Clear all ${n} completed / recent pipeline profile${n === 1 ? '' : 's'}? Running jobs stay.`)
+		) {
+			return;
+		}
+		setClearingRecent(true);
+		setError(null);
+		try {
+			const res = await fetch('/api/profiles/pipeline/runs', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'clear_completed' }),
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				error?: string;
+				dismissed?: number;
+				tabs?: PipelineProfileTab[];
+				activeItems?: OllamaActiveProfile[];
+			};
+			if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+			const list = data.tabs || (await loadTabs());
+			if (data.tabs) {
+				setTabs(list);
+				setLoading(false);
+			}
+			if (Array.isArray(data.activeItems)) setActiveItems(data.activeItems);
+			const keep =
+				list.find((t) => tabIsLive(t))?.slug || list[0]?.slug || null;
+			setActiveSlug(keep);
+			if (!keep) {
+				setActiveRunId(null);
+				setDetail(null);
+				setSelectedSpan(null);
+			}
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setClearingRecent(false);
+		}
+	}, [clearingRecent, loadTabs, recentTabs.length]);
+
 	const active = detail?.run;
 	const slug = active?.slug || activeSlug || '';
 	void tick;
@@ -695,13 +764,13 @@ export default function PipelineTelemetryClient() {
 							: 'pipe-tel__rail-card'
 				}
 			>
-				<button
-					type="button"
-					className="pipe-tel__rail-select"
-					onClick={() => setActiveSlug(t.slug)}
-					title={t.kinds.join(', ')}
-				>
-					<div className="pipe-tel__rail-top">
+				<div className="pipe-tel__rail-top">
+					<button
+						type="button"
+						className="pipe-tel__rail-select pipe-tel__rail-select--inline"
+						onClick={() => setActiveSlug(t.slug)}
+						title={t.kinds.join(', ')}
+					>
 						<span className={statusDotClass(live ? 'running' : t.status)} />
 						<span
 							className={
@@ -718,7 +787,24 @@ export default function PipelineTelemetryClient() {
 						>
 							{label}
 						</span>
-					</div>
+					</button>
+					<button
+						type="button"
+						className="pipe-tel__rail-x"
+						disabled={busy}
+						onClick={() => void controlRun(t.active_run_id, t.slug, 'close')}
+						title={live ? 'Stop process and dismiss' : 'Dismiss'}
+						aria-label={live ? `Stop and dismiss ${t.slug}` : `Dismiss ${t.slug}`}
+					>
+						{busy ? '…' : '×'}
+					</button>
+				</div>
+				<button
+					type="button"
+					className="pipe-tel__rail-select"
+					onClick={() => setActiveSlug(t.slug)}
+					title={t.kinds.join(', ')}
+				>
 					<div className="pipe-tel__rail-slug">{t.slug}</div>
 					<div className="pipe-tel__rail-meta">
 						{(t.kinds[0] || 'pipeline').replace(/_/g, ' ')}
@@ -731,8 +817,8 @@ export default function PipelineTelemetryClient() {
 						<div className="pipe-tel__rail-step">{t.runs[0].step}</div>
 					) : null}
 				</button>
-				<div className="pipe-tel__rail-actions">
-					{live ? (
+				{live ? (
+					<div className="pipe-tel__rail-actions">
 						<button
 							type="button"
 							className="pipe-tel__btn pipe-tel__btn--danger"
@@ -741,17 +827,79 @@ export default function PipelineTelemetryClient() {
 						>
 							{busy ? 'Stopping…' : 'Stop'}
 						</button>
-					) : null}
+					</div>
+				) : null}
+			</article>
+		);
+	};
+
+	const renderActiveCard = (item: OllamaActiveProfile) => {
+		const slug = item.targetSlug;
+		const tab = tabBySlug.get(slug);
+		const selected = slug === activeSlug;
+		const busy = busySlug === slug;
+		const kindLabel = item.kinds.map((k) => k.replace(/_/g, ' ')).join(' · ');
+		const onSelect = () => setActiveSlug(slug);
+		return (
+			<article
+				key={item.key}
+				className={
+					selected
+						? 'pipe-tel__rail-card pipe-tel__rail-card--on pipe-tel__rail-card--live'
+						: 'pipe-tel__rail-card pipe-tel__rail-card--live'
+				}
+			>
+				<div className="pipe-tel__rail-top">
 					<button
 						type="button"
-						className="pipe-tel__btn"
-						disabled={busy}
-						onClick={() => void controlRun(t.active_run_id, t.slug, 'close')}
-						title={live ? 'Stop process and close tab' : 'Close tab'}
+						className="pipe-tel__rail-select pipe-tel__rail-select--inline"
+						onClick={onSelect}
+						title={item.title}
 					>
-						{busy ? '…' : 'Close'}
+						<span className={statusDotClass('running')} />
+						<span className="pipe-tel__rail-badge pipe-tel__rail-badge--live">Running</span>
 					</button>
+					{tab ? (
+						<button
+							type="button"
+							className="pipe-tel__rail-x"
+							disabled={busy}
+							onClick={() => void controlRun(tab.active_run_id, tab.slug, 'close')}
+							title="Stop process and dismiss"
+							aria-label={`Stop and dismiss ${tab.slug}`}
+						>
+							{busy ? '…' : '×'}
+						</button>
+					) : null}
 				</div>
+				<button
+					type="button"
+					className="pipe-tel__rail-select"
+					onClick={onSelect}
+					title={item.title}
+				>
+					<div className="pipe-tel__rail-slug">{slug}</div>
+					<div className="pipe-tel__rail-meta">
+						{kindLabel}
+						{item.workCount > 1 ? ` · ×${item.workCount}` : ''}
+						{item.progress ? ` · ${item.progress}` : ''}
+						{item.startedAt ? ` · ${formatElapsed(item.startedAt)}` : ''}
+						{item.model ? ` · ${item.model}` : ''}
+					</div>
+					{item.step ? <div className="pipe-tel__rail-step">{item.step}</div> : null}
+				</button>
+				{tab ? (
+					<div className="pipe-tel__rail-actions">
+						<button
+							type="button"
+							className="pipe-tel__btn pipe-tel__btn--danger"
+							disabled={busy}
+							onClick={() => void controlRun(tab.active_run_id, tab.slug, 'stop')}
+						>
+							{busy ? 'Stopping…' : 'Stop'}
+						</button>
+					</div>
+				) : null}
 			</article>
 		);
 	};
@@ -765,7 +913,7 @@ export default function PipelineTelemetryClient() {
 					<span>Pipeline &amp; Model Telemetry</span>
 				</div>
 				<p className="pipe-tel__sub">
-					Left rail = live jobs · Stop cancels · Close stops + dismisses ·{' '}
+					Left rail = live jobs · Stop cancels · × dismisses ·{' '}
 					<span className={sseOk ? 'pipe-tel__sse pipe-tel__sse--on' : 'pipe-tel__sse'}>
 						{sseOk ? 'SSE live' : 'SSE reconnecting'}
 					</span>
@@ -790,21 +938,35 @@ export default function PipelineTelemetryClient() {
 					<div className="pipe-tel__rail-section">
 						<h2 className="pipe-tel__rail-title">
 							Running
-							<span className="pipe-tel__rail-count">{runningTabs.length}</span>
+							<span className="pipe-tel__rail-count">{runningActiveCount}</span>
 						</h2>
-						{loading && !tabs.length ? (
+						{loading && !tabs.length && !activeItems.length ? (
 							<p className="pipe-tel__empty">Loading…</p>
 						) : null}
-						{!loading && !runningTabs.length ? (
-							<p className="pipe-tel__empty">No profiles running.</p>
+						{!loading && !runningActiveCount ? (
+							<p className="pipe-tel__empty">No profiles being processed.</p>
 						) : null}
-						<div className="pipe-tel__rail-list">{runningTabs.map(renderRailCard)}</div>
+						<div className="pipe-tel__rail-list">{activeItems.map(renderActiveCard)}</div>
 					</div>
 					<div className="pipe-tel__rail-section">
-						<h2 className="pipe-tel__rail-title">
-							Recent
-							<span className="pipe-tel__rail-count">{recentTabs.length}</span>
-						</h2>
+						<div className="pipe-tel__rail-heading">
+							<h2 className="pipe-tel__rail-title">
+								Recent
+								<span className="pipe-tel__rail-count">{recentTabs.length}</span>
+							</h2>
+							{recentTabs.length ? (
+								<button
+									type="button"
+									className="pipe-tel__btn pipe-tel__btn--rail-clear"
+									disabled={clearingRecent}
+									onClick={() => void clearRecent()}
+									title="Dismiss all completed / recent pipeline profiles"
+									aria-label="Clear all recent completed pipeline profiles"
+								>
+									{clearingRecent ? 'Clearing…' : 'Clear'}
+								</button>
+							) : null}
+						</div>
 						{!loading && !recentTabs.length ? (
 							<p className="pipe-tel__empty">No completed runs yet.</p>
 						) : null}
@@ -813,56 +975,11 @@ export default function PipelineTelemetryClient() {
 				</aside>
 
 				<div className="pipe-tel__main">
-					<div className="pipe-tel__tabs" role="tablist" aria-label="Profile pipeline tabs">
-						{loading && !tabs.length ? (
-							<span className="pipe-tel__empty">Loading profiles…</span>
-						) : null}
-						{!loading && !tabs.length ? (
-							<span className="pipe-tel__empty">
-								No recent staging jobs. Run Research &amp; Fill or Refresh valuations.
-							</span>
-						) : null}
-						{tabs.map((t) => {
-							const selected = t.slug === activeSlug;
-							const live = tabIsLive(t);
-							return (
-								<div
-									key={t.slug}
-									className={selected ? 'pipe-tel__tab-wrap pipe-tel__tab-wrap--on' : 'pipe-tel__tab-wrap'}
-								>
-									<button
-										type="button"
-										role="tab"
-										aria-selected={selected}
-										className={selected ? 'pipe-tel__tab pipe-tel__tab--on' : 'pipe-tel__tab'}
-										onClick={() => setActiveSlug(t.slug)}
-										title={t.kinds.join(', ')}
-									>
-										<span className={statusDotClass(live ? 'running' : t.status)} />
-										<span className="pipe-tel__tab-slug">{t.slug}</span>
-										<span className="pipe-tel__tab-meta">
-											{statusLabel(t)}
-											{t.run_count > 1 ? ` · ×${t.run_count}` : ''}
-											{' · '}
-											{formatElapsed(t.started_at, t.finished_at)}
-										</span>
-									</button>
-									<button
-										type="button"
-										className="pipe-tel__tab-close"
-										title={live ? 'Stop and close' : 'Close tab'}
-										disabled={busySlug === t.slug}
-										onClick={(e) => {
-											e.stopPropagation();
-											void controlRun(t.active_run_id, t.slug, 'close');
-										}}
-									>
-										×
-									</button>
-								</div>
-							);
-						})}
-					</div>
+					{!loading && !tabs.length ? (
+						<p className="pipe-tel__empty pipe-tel__empty--main">
+							No recent staging jobs. Run Research &amp; Fill or Refresh valuations.
+						</p>
+					) : null}
 
 					{activeTab && activeTab.run_count > 1 ? (
 						<div className="pipe-tel__history">
@@ -988,13 +1105,23 @@ export default function PipelineTelemetryClient() {
 											{activeTab ? (
 												<button
 													type="button"
-													className="pipe-tel__btn"
+													className="pipe-tel__rail-x pipe-tel__rail-x--lg"
 													disabled={busySlug === activeTab.slug}
 													onClick={() =>
 														void controlRun(activeTab.active_run_id, activeTab.slug, 'close')
 													}
+													title={
+														tabIsLive(activeTab)
+															? 'Stop process and dismiss'
+															: 'Dismiss'
+													}
+													aria-label={
+														tabIsLive(activeTab)
+															? `Stop and dismiss ${activeTab.slug}`
+															: `Dismiss ${activeTab.slug}`
+													}
 												>
-													Close tab
+													{busySlug === activeTab.slug ? '…' : '×'}
 												</button>
 											) : null}
 										</div>
@@ -1038,7 +1165,7 @@ export default function PipelineTelemetryClient() {
 								</>
 							) : (
 								<p className="pipe-tel__empty">
-									Select a profile from the left rail or tab strip to inspect the execution mesh.
+									Select a profile from the left rail to inspect the execution mesh.
 								</p>
 							)}
 						</section>

@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { buildOllamaActiveProfiles } from '@/lib/research/ollamaActiveWork';
 import type { OllamaActivitySnapshot } from '@/lib/research/ollamaActivityTypes';
-import { PROFILE_TYPES } from '@/lib/research/profiles/types';
 
 const CHUNK_ROTATE_MS = 3500;
 
@@ -31,17 +31,6 @@ function profileSlugToHref(idOrSlug: string): string {
 	return `/profiles/${encodeURIComponent(raw)}`;
 }
 
-function looksLikeProfileSlug(value: string | null | undefined): string | null {
-	const raw = String(value || '').trim();
-	if (!raw) return null;
-	const colonIdx = raw.indexOf(':');
-	if (colonIdx <= 0) return null;
-	const type = raw.slice(0, colonIdx);
-	const rest = raw.slice(colonIdx + 1).trim();
-	if (!rest || !(PROFILE_TYPES as readonly string[]).includes(type)) return null;
-	return raw;
-}
-
 type StatusChunk = {
 	key: string;
 	text: string;
@@ -50,16 +39,35 @@ type StatusChunk = {
 	profileHref: string | null;
 };
 
-/** One chunk per task/worker — full text; CSS truncates only at the row edge. */
-function buildChunks(snap: OllamaActivitySnapshot): StatusChunk[] {
-	const chunks: StatusChunk[] = [];
-	const aliveWorkers = snap.workers.filter((w) => w.alive);
+/** One chunk per profile being processed — matches pipeline Running + "{n} active". */
+function buildProfileChunks(snap: OllamaActivitySnapshot): StatusChunk[] {
+	return buildOllamaActiveProfiles(snap.inAppTasks, snap.workers).map((p) => {
+		const kinds = p.kinds.map((k) => k.replace(/_/g, ' ')).join(' · ');
+		const parts = [
+			p.progress ? `Step ${p.progress}` : null,
+			p.targetSlug,
+			kinds ? `· ${kinds}` : null,
+			p.step ? `· ${p.step}` : null,
+			p.model ? `[${p.model}]` : null,
+			p.startedAt ? formatElapsed(p.startedAt) : null,
+		].filter(Boolean);
+		return {
+			key: p.key,
+			text: clean(parts.join(' ')),
+			profileId: p.targetSlug,
+			profileHref: profileSlugToHref(p.targetSlug),
+		};
+	});
+}
 
+/** Fallback messages when GPU/chat work has no profile slug yet. */
+function buildFallbackChunks(snap: OllamaActivitySnapshot): StatusChunk[] {
+	const chunks: StatusChunk[] = [];
 	for (const task of snap.inAppTasks) {
 		const step =
-			task.stepNumber != null && task.totalSteps != null ?
-				`Step ${task.stepNumber}/${task.totalSteps}`
-			:	'Active';
+			task.stepNumber != null && task.totalSteps != null
+				? `Step ${task.stepNumber}/${task.totalSteps}`
+				: 'Active';
 		const parts = [
 			step,
 			task.title,
@@ -67,43 +75,26 @@ function buildChunks(snap: OllamaActivitySnapshot): StatusChunk[] {
 			task.model ? `[${task.model}]` : '',
 			formatElapsed(task.startedAt),
 		].filter(Boolean);
-		const slug = looksLikeProfileSlug(task.targetSlug);
 		chunks.push({
 			key: `task:${task.id}`,
 			text: clean(parts.join(' ')),
-			profileId: slug,
-			profileHref: slug ? profileSlugToHref(slug) : null,
+			profileId: null,
+			profileHref: null,
 		});
 	}
-
-	for (const w of aliveWorkers) {
+	for (const w of snap.workers.filter((x) => x.alive)) {
 		const progress =
 			w.total > 0 ? `${w.enrichedTotal.toLocaleString()}/${w.total.toLocaleString()}` : null;
-		const rate = w.ratePerMin != null && w.ratePerMin > 0 ? `${w.ratePerMin}/min` : null;
-		const parts = [
-			w.label,
-			w.step ? `· ${w.step}` : '',
-			w.currentItem ? `· ${w.currentItem}` : '',
-			progress,
-			rate,
-		].filter(Boolean);
-		const slug =
-			looksLikeProfileSlug(w.currentItem) ||
-			// Thin enrich puts the slug in step as "Wave ≤1 · firm:…"
-			looksLikeProfileSlug(
-				String(w.step || '')
-					.split('·')
-					.map((p) => p.trim())
-					.find((p) => looksLikeProfileSlug(p)) || null,
-			);
+		const parts = [w.label, w.step ? `· ${w.step}` : '', w.currentItem ? `· ${w.currentItem}` : '', progress].filter(
+			Boolean,
+		);
 		chunks.push({
 			key: `worker:${w.id}`,
 			text: clean(parts.join(' ')),
-			profileId: slug,
-			profileHref: slug ? profileSlugToHref(slug) : null,
+			profileId: null,
+			profileHref: null,
 		});
 	}
-
 	return chunks;
 }
 
@@ -305,7 +296,10 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		return () => window.clearInterval(id);
 	}, []);
 
-	const chunks = useMemo(() => (snap ? buildChunks(snap) : []), [snap]);
+	const profileChunks = useMemo(() => (snap ? buildProfileChunks(snap) : []), [snap]);
+	const fallbackChunks = useMemo(() => (snap ? buildFallbackChunks(snap) : []), [snap]);
+	const chunks = profileChunks.length ? profileChunks : fallbackChunks;
+	const profileActiveCount = profileChunks.length;
 
 	useEffect(() => {
 		setChunkIdx(0);
@@ -321,7 +315,8 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 
 	if (!snap) return null;
 
-	const hasWork = chunks.length > 0;
+	const hasWork =
+		snap.inAppTasks.length > 0 || snap.workers.some((w) => w.alive);
 
 	if (!snap.reachable && !hasWork) {
 		return (
@@ -357,7 +352,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	const hostVramTitle =
 		snap.gpus.length > 0 ?
 			[
-				!gpuWork && hasWork ? 'Sync & Align uses CPU/SQLite — GPU VRAM does not climb' : null,
+				!gpuWork && hasWork ?
+					'Sync Names / Sync & Align use CPU/SQLite — GPU VRAM does not climb'
+				:	null,
 				...snap.gpus.map((g) => {
 					const total = g.totalVramGb != null ? `${g.totalVramGb}GB` : '?';
 					const used =
@@ -400,8 +397,26 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		);
 	}
 
-	const totalActive = chunks.length;
-	const activeChunk = chunks[chunkIdx % chunks.length] || chunks[0];
+	// "{n} active" = distinct profiles in flight (same as pipeline Running).
+	// Sync Names / Sync & Align are CPU jobs with no profile slug — label those
+	// explicitly instead of a vague "busy".
+	const totalActive = profileActiveCount;
+	const syncTask = snap.inAppTasks.find((t) => t.kind === 'profiles_sync');
+	const syncTitle = String(syncTask?.title || '');
+	const countLabel =
+		totalActive > 0 ? `${totalActive} active`
+		: /sync all names/i.test(syncTitle) ? 'sync all names'
+		: /sync names/i.test(syncTitle) ? 'sync names'
+		: /recompute alignments/i.test(syncTitle) ? 'aligning'
+		: /sync & align/i.test(syncTitle) ? 'sync & align'
+		: syncTask ? 'syncing'
+		:	'busy';
+	const countTitle =
+		totalActive > 0 ? 'Profiles currently being processed'
+		: syncTask ?
+			`${syncTitle || 'Sync'} — SQLite name/text match (not a profile Research & Fill)`
+		:	'Non-profile Ollama work in flight';
+	const activeChunk = chunks[chunkIdx % Math.max(1, chunks.length)] || chunks[0];
 	const primaryModel = snap.loadedModels[0]?.name;
 
 	return (
@@ -411,7 +426,9 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				<span className='ollama-status-bar__pulse-core' />
 			</span>
 			<span className='ollama-status-bar__label'>Ollama</span>
-			<span className='ollama-status-bar__count'>{totalActive} active</span>
+			<span className='ollama-status-bar__count' title={countTitle}>
+				{countLabel}
+			</span>
 			{primaryModel ?
 				<span className='ollama-status-bar__model' title={primaryModel}>
 					{primaryModel}
@@ -422,7 +439,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 					{hostVram}
 				</span>
 			:	null}
-			<StatusMsg chunk={activeChunk} />
+			{activeChunk ? <StatusMsg chunk={activeChunk} /> : null}
 			{totalActive > 1 ?
 				<span className='ollama-status-bar__pager'>
 					{((chunkIdx % totalActive) + 1).toLocaleString()}/{totalActive.toLocaleString()}
