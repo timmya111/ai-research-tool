@@ -37,6 +37,16 @@ export function getProfilesDeedsDbPath(): string {
 	return path.join(getProfilesDir(), 'profiles_deeds.sqlite');
 }
 
+/**
+ * Oklahoma unclaimed tax-resale excess funds (68 O.S. § 3131).
+ * Listings stay off the main profiles graph until `linked_profile_slug` is set.
+ */
+export function getOkUnclaimedDeedsDbPath(): string {
+	const env = String(process.env.RESEARCH_OK_UNCLAIMED_DEEDS_DB || '').trim();
+	if (env) return path.resolve(env);
+	return path.join(getProfilesDir(), 'ok_unclaimed_deeds.sqlite');
+}
+
 export function getDataRootDir(): string {
 	const env = String(process.env.RESEARCH_DATA_DIR || '').trim();
 	if (env) return path.resolve(env, '..');

@@ -4,7 +4,11 @@
  */
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { getProfilesStagingDb } from '@/lib/research/profiles/stagingDb';
+import {
+	finishStagingJob,
+	getProfilesStagingDb,
+	startStagingJob,
+} from '@/lib/research/profiles/stagingDb';
 
 export const PIPELINE_STAGES = [
 	'orchestrate',
@@ -610,7 +614,7 @@ export function listPipelineRuns(limit = 80): PipelineRunSummary[] {
 		.prepare(
 			`SELECT id, kind, entity_slug, status, step, error, metrics_json, started_at, finished_at, updated_at
        FROM job_runs
-       WHERE kind IN ('auto_research', 'hydrate_valuations', 'tenure', 'enrich', 'research_fill_all')
+       WHERE kind IN ('auto_research', 'hydrate_valuations', 'tenure', 'enrich', 'research_fill_all', 'sync_names')
          AND IFNULL(json_extract(metrics_json, '$.dismissedAt'), '') = ''
          AND IFNULL(json_extract(metrics_json, '$.coalescedInto'), '') = ''
        ORDER BY updated_at DESC
@@ -618,6 +622,151 @@ export function listPipelineRuns(limit = 80): PipelineRunSummary[] {
 		)
 		.all(lim) as Array<Record<string, unknown>>;
 	return jobs.map((j) => jobToSummary(j, db));
+}
+
+/** Synthetic slug for the gear Sync All Names job — one Pipeline Recent card. */
+export const SYNC_ALL_NAMES_SLUG = 'system:sync-all-names';
+
+export function formatSyncNamesReceiptStep(
+	alignment: Record<string, unknown> | null | undefined,
+): string {
+	const ms = Number(alignment?.durationMs ?? 0);
+	const alias = Number(alignment?.sameEntityAlias ?? 0);
+	const nameText = Number(alignment?.possibleMatchNameOnly ?? 0);
+	const upserted = Number(alignment?.totalUpserted ?? 0);
+	const bits: string[] = [];
+	if (alias > 0) bits.push(`${alias.toLocaleString()} same-entity alias`);
+	if (nameText > 0) {
+		bits.push(`${nameText.toLocaleString()} name/text match${nameText === 1 ? '' : 'es'}`);
+	}
+	const breakdown =
+		bits.length > 0
+			? `${bits.join(', ')} (${upserted.toLocaleString()} total)`
+			: `${upserted.toLocaleString()} name/text match candidate${upserted === 1 ? '' : 's'}`;
+	return `${(ms / 1000).toFixed(1)}s — ${breakdown}`;
+}
+
+/**
+ * Durable Sync Names / Sync All Names receipt: one staging job + spine spans so
+ * Pipeline Recent keeps a single card across refresh, with step text = details.
+ */
+export function recordSyncNamesPipelineReceipt(input: {
+	scope: 'all' | 'profile';
+	slug?: string | null;
+	name?: string | null;
+	/** Override card/step label (e.g. Nightly Sync Names). */
+	label?: string | null;
+	alignment: Record<string, unknown> | null | undefined;
+}): { jobId: string; slug: string; step: string; summary: string } {
+	const details = formatSyncNamesReceiptStep(input.alignment);
+	const slug =
+		input.scope === 'all'
+			? SYNC_ALL_NAMES_SLUG
+			: String(input.slug || '').trim() || SYNC_ALL_NAMES_SLUG;
+	const label =
+		String(input.label || '').trim() ||
+		(input.scope === 'all'
+			? 'Sync Names'
+			: `Sync Names · ${String(input.name || slug).slice(0, 80)}`);
+	const step = `${label} finished in ${details}`;
+	const alias = Number(input.alignment?.sameEntityAlias ?? 0);
+	const nameText = Number(input.alignment?.possibleMatchNameOnly ?? 0);
+	const upserted = Number(input.alignment?.totalUpserted ?? 0);
+	const durationMs = Number(input.alignment?.durationMs ?? 0);
+	const metrics = {
+		scope: input.scope,
+		name: input.name || null,
+		sameEntityAlias: alias,
+		possibleMatchNameOnly: nameText,
+		totalUpserted: upserted,
+		durationMs,
+		receipt: step,
+	};
+
+	const jobId = startStagingJob({
+		kind: 'sync_names',
+		entitySlug: slug,
+		profileId: null,
+		step,
+		metrics,
+	});
+
+	try {
+		const profileType = slug.includes(':') ? slug.split(':')[0] || null : 'system';
+		const trace = new PipelineRunTrace({
+			runId: jobId,
+			slug,
+			profileType,
+			summary: step,
+		});
+		trace.orchestrate({
+			kind: 'route',
+			summary: input.scope === 'all' ? 'Sync All Names (DB text only)' : 'Sync Names (scoped)',
+			status: 'ok',
+			meta: metrics,
+		});
+		const aliasSpan = beginPipelineSpan({
+			runId: jobId,
+			slug,
+			parentSpanId: trace.rootSpanId,
+			stage: 'validate',
+			lane: 'spine',
+			status: 'running',
+			summary: `Name / alias collisions · ${alias.toLocaleString()}`,
+			roleChip: 'sync_names',
+			meta: { phase: 'alias', sameEntityAlias: alias },
+		});
+		endPipelineSpan(aliasSpan.span_id, {
+			status: 'ok',
+			summary: `Name / alias collisions · ${alias.toLocaleString()}`,
+			meta: { phase: 'alias', sameEntityAlias: alias },
+		});
+		const textSpan = beginPipelineSpan({
+			runId: jobId,
+			slug,
+			parentSpanId: trace.rootSpanId,
+			stage: 'synthesize',
+			lane: 'spine',
+			status: 'running',
+			summary: `Name matches in DB text · ${nameText.toLocaleString()}`,
+			roleChip: 'sync_names',
+			meta: { phase: 'name_text', possibleMatchNameOnly: nameText },
+		});
+		endPipelineSpan(textSpan.span_id, {
+			status: 'ok',
+			summary: `Name matches in DB text · ${nameText.toLocaleString()}`,
+			meta: { phase: 'name_text', possibleMatchNameOnly: nameText },
+		});
+		trace.complete({
+			status: 'ok',
+			summary: step,
+			promoteSummary: `${upserted.toLocaleString()} candidates · ${details}`,
+		});
+	} catch {
+		/* spans are best-effort — job row still lands in Recent */
+	}
+
+	finishStagingJob(jobId, {
+		status: 'completed',
+		step,
+		metrics,
+	});
+
+	// Backdate started_at so Pipeline elapsed matches the real align duration
+	// (receipt write itself is near-instant).
+	if (durationMs > 0) {
+		try {
+			const db = getProfilesStagingDb();
+			const started = new Date(Date.now() - durationMs).toISOString();
+			db.prepare(
+				`UPDATE job_runs SET started_at = ?, updated_at = updated_at WHERE id = ?`,
+			).run(started, jobId);
+		} catch {
+			/* best-effort */
+		}
+	}
+
+	return { jobId, slug, step, summary: step };
 }
 
 /**

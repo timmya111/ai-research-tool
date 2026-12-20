@@ -6,12 +6,14 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { DatabaseSync as DatabaseSyncCtor } from 'node:sqlite';
+import { listLivePipelineTargetSlugs } from '@/lib/research/ollamaActivity';
 import { getProfilesStagingDbPath } from '@/lib/research/profiles/paths';
 
 const g = globalThis as typeof globalThis & {
 	__researchProfilesStagingDb?: DatabaseSync;
 	__researchProfilesStagingDbPath?: string;
 	__researchProfilesStagingMigrated?: boolean;
+	__researchStaleRunningPruneAt?: number;
 };
 
 const MAX_BLOB_BYTES = Math.max(
@@ -471,6 +473,217 @@ export function dismissStagingJobsForSlug(slug: string): { ok: boolean; dismisse
 		dismissed.push(String(r.id));
 	}
 	return { ok: true, dismissed };
+}
+
+const PIPELINE_RAIL_KINDS = [
+	'auto_research',
+	'hydrate_valuations',
+	'tenure',
+	'enrich',
+	'research_fill_all',
+	/** Background Sync Names receipts (Apply / nightly) — must clear with Recent Clear. */
+	'sync_names',
+] as const;
+
+/**
+ * Dismiss every finished pipeline-rail job (Recent list). Leaves running/queued
+ * jobs alone so live work keeps its Running cards.
+ */
+export function dismissCompletedPipelineJobs(limit = 500): {
+	ok: boolean;
+	dismissed: string[];
+} {
+	const db = getProfilesStagingDb();
+	const lim = Math.max(1, Math.min(2000, Math.floor(limit) || 500));
+	const placeholders = PIPELINE_RAIL_KINDS.map(() => '?').join(', ');
+	const rows = db
+		.prepare(
+			`SELECT id, status FROM job_runs
+       WHERE kind IN (${placeholders})
+         AND status NOT IN ('running', 'queued')
+         AND IFNULL(json_extract(metrics_json, '$.dismissedAt'), '') = ''
+       ORDER BY updated_at DESC
+       LIMIT ?`,
+		)
+		.all(...PIPELINE_RAIL_KINDS, lim) as Array<{ id?: string; status?: string }>;
+	const dismissed: string[] = [];
+	for (const r of rows) {
+		if (!r.id) continue;
+		const hit = dismissStagingJob(String(r.id));
+		if (hit.ok) dismissed.push(String(r.id));
+	}
+	return { ok: true, dismissed };
+}
+
+/** Kinds that register Ollama in-app activity / workers — rail should match the status bar. */
+const ACTIVITY_BACKED_KINDS = new Set(['auto_research', 'research_fill_all']);
+
+/** Startup race: staging row may exist a few minutes before the activity task appears. */
+const STALE_ACTIVITY_GRACE_MS = Math.max(
+	30_000,
+	Number(process.env.PROFILES_STALE_RUNNING_GRACE_MS || 180_000) || 180_000,
+);
+
+/**
+ * Non-activity kinds (hydrate / tenure / enrich) have no status-bar heartbeat —
+ * fall back to updated_at age.
+ */
+const STALE_NO_ACTIVITY_MAX_MS = Math.max(
+	5 * 60_000,
+	Number(process.env.PROFILES_STALE_RUNNING_MAX_MS || 45 * 60_000) || 45 * 60_000,
+);
+
+const STALE_PRUNE_MIN_INTERVAL_MS = 8_000;
+
+function markStaleRunningJob(
+	db: DatabaseSync,
+	row: {
+		id: string;
+		metrics_json?: string | null;
+	},
+	reason: string,
+): void {
+	const now = new Date().toISOString();
+	let metrics: Record<string, unknown> = {};
+	try {
+		metrics = JSON.parse(String(row.metrics_json || '{}')) as Record<string, unknown>;
+	} catch {
+		metrics = {};
+	}
+	metrics.stalePrunedAt = now;
+	metrics.stalePruneReason = reason;
+	metrics.dismissedAt = now;
+	db.prepare(
+		`UPDATE job_runs SET
+       status = 'failed',
+       step = COALESCE(step, 'stale'),
+       error = ?,
+       metrics_json = ?,
+       finished_at = COALESCE(finished_at, ?),
+       updated_at = ?
+     WHERE id = ? AND status IN ('running', 'queued')`,
+	).run(reason, JSON.stringify(metrics), now, now, row.id);
+	try {
+		db.prepare(
+			`UPDATE pipeline_spans SET
+         status = 'error',
+         summary = CASE
+           WHEN summary IS NULL OR summary = '' THEN ?
+           ELSE summary
+         END,
+         ended_at = COALESCE(ended_at, ?),
+         duration_ms = COALESCE(
+           duration_ms,
+           CAST((julianday(?) - julianday(started_at)) * 86400000 AS INTEGER)
+         ),
+         updated_at = ?
+       WHERE run_id = ? AND status = 'running'`,
+		).run(reason, now, now, now, row.id);
+	} catch {
+		/* spans table may lag */
+	}
+}
+
+/**
+ * Fail + dismiss zombie running/queued pipeline jobs so the Running rail tracks
+ * the Ollama status bar. Activity-backed kinds (auto_research / research_fill_all)
+ * must still appear in live tasks/workers (short grace for startup). Other kinds
+ * prune by updated_at age only.
+ */
+export function pruneStaleRunningPipelineJobs(opts?: {
+	limit?: number;
+	force?: boolean;
+	liveSlugs?: Set<string>;
+}): {
+	ok: boolean;
+	pruned: string[];
+	keptLive: number;
+	skippedThrottle: boolean;
+} {
+	const nowMs = Date.now();
+	if (!opts?.force) {
+		const prev = g.__researchStaleRunningPruneAt || 0;
+		if (nowMs - prev < STALE_PRUNE_MIN_INTERVAL_MS) {
+			return { ok: true, pruned: [], keptLive: 0, skippedThrottle: true };
+		}
+	}
+	g.__researchStaleRunningPruneAt = nowMs;
+
+	const db = getProfilesStagingDb();
+	const lim = Math.max(1, Math.min(2000, Math.floor(opts?.limit || 500) || 500));
+	const placeholders = PIPELINE_RAIL_KINDS.map(() => '?').join(', ');
+	const rows = db
+		.prepare(
+			`SELECT id, kind, entity_slug, status, metrics_json, started_at, updated_at
+       FROM job_runs
+       WHERE kind IN (${placeholders})
+         AND status IN ('running', 'queued')
+         AND IFNULL(json_extract(metrics_json, '$.dismissedAt'), '') = ''
+       ORDER BY updated_at ASC
+       LIMIT ?`,
+		)
+		.all(...PIPELINE_RAIL_KINDS, lim) as Array<{
+		id?: string;
+		kind?: string;
+		entity_slug?: string | null;
+		status?: string;
+		metrics_json?: string | null;
+		started_at?: string | null;
+		updated_at?: string | null;
+	}>;
+
+	const live =
+		opts?.liveSlugs ||
+		(() => {
+			try {
+				return listLivePipelineTargetSlugs();
+			} catch {
+				return new Set<string>();
+			}
+		})();
+
+	const pruned: string[] = [];
+	let keptLive = 0;
+
+	for (const r of rows) {
+		if (!r.id) continue;
+		const id = String(r.id);
+		const kind = String(r.kind || '');
+		const slug = String(r.entity_slug || '').trim();
+		const updatedMs = Date.parse(String(r.updated_at || r.started_at || ''));
+		const ageMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : Number.POSITIVE_INFINITY;
+
+		if (ACTIVITY_BACKED_KINDS.has(kind)) {
+			if (slug && live.has(slug)) {
+				keptLive += 1;
+				continue;
+			}
+			if (ageMs < STALE_ACTIVITY_GRACE_MS) {
+				keptLive += 1;
+				continue;
+			}
+			const reason = slug
+				? `Stale: no live Ollama activity for ${slug} (auto-pruned)`
+				: 'Stale: no live Ollama activity (auto-pruned)';
+			markStaleRunningJob(db, { id, metrics_json: r.metrics_json }, reason);
+			pruned.push(id);
+			continue;
+		}
+
+		if (ageMs < STALE_NO_ACTIVITY_MAX_MS) {
+			keptLive += 1;
+			continue;
+		}
+		const mins = Number.isFinite(ageMs) ? Math.round(ageMs / 60_000) : '?';
+		markStaleRunningJob(
+			db,
+			{ id, metrics_json: r.metrics_json },
+			`Stale: no progress for ${mins}m (auto-pruned)`,
+		);
+		pruned.push(id);
+	}
+
+	return { ok: true, pruned, keptLive, skippedThrottle: false };
 }
 
 export function logFetchAttempt(input: {
