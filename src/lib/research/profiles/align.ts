@@ -16,10 +16,6 @@ import {
 	sharedSignificantFirmTokens,
 	type GeoProximity,
 } from '@/lib/research/profiles/edgeWeights';
-import {
-	isAlignableLocationRole,
-	regionalGeoKey,
-} from '@/lib/research/profiles/addressAuthority';
 import { isMalformedCityGeoKey, normalizeText } from '@/lib/research/profiles/normalize';
 import {
 	buildProfileIdentityContext,
@@ -72,7 +68,26 @@ export type RunAlignmentPassOptions = {
 	includeKnowledgeCrossMatch?: boolean;
 	geoWindowDays?: number;
 	maxCountyProfiles?: number;
-	/** Optional status-strip / CLI progress hook (phase index 1..7). */
+	/**
+	 * Fast Sync Names path: only match profile names/aliases against identity +
+	 * text already in profiles.sqlite (summaries / timeline FTS). Skips shared-ID,
+	 * geo, affiliations, multi-angle, corpus ingest, and knowledge.sqlite.
+	 */
+	namesOnly?: boolean;
+	/**
+	 * When set with namesOnly, only emit pairs / FTS hits that involve this
+	 * profile id (or slug resolved by the caller). Used by per-card Sync Names.
+	 */
+	focusProfileId?: string | null;
+	/**
+	 * Strict Sync Names (edit-hook + nightly): exact/near-exact names only,
+	 * same profile type or shared major ID; drop loose summary/timeline mentions
+	 * without corroborating context.
+	 */
+	namesStrict?: boolean;
+	/** Cap how many seed profiles get name→text FTS probes (namesOnly). */
+	maxNameTextProfiles?: number;
+	/** Optional status-strip / CLI progress hook (phase index 1..N). */
 	onProgress?: (info: AlignmentProgressInfo) => void | Promise<void>;
 	/**
 	 * Yield to the event loop between phases (and periodically in long loops)
@@ -82,16 +97,22 @@ export type RunAlignmentPassOptions = {
 };
 
 export const ALIGNMENT_PHASE_COUNT = 7;
+/** Sync Names: alias collisions → name-in-DB-text FTS. */
+export const NAMES_SYNC_PHASE_COUNT = 2;
 
 async function emitAlignmentProgress(
 	opts: RunAlignmentPassOptions,
 	step: string,
 	stepNumber: number,
+	totalSteps?: number,
 ): Promise<void> {
+	const phases =
+		totalSteps ??
+		(opts.namesOnly ? NAMES_SYNC_PHASE_COUNT : ALIGNMENT_PHASE_COUNT);
 	const result = opts.onProgress?.({
 		step,
 		stepNumber,
-		totalSteps: ALIGNMENT_PHASE_COUNT,
+		totalSteps: phases,
 	});
 	if (result && typeof (result as Promise<void>).then === 'function') {
 		await result;
@@ -126,8 +147,15 @@ export type AlignmentPassReport = {
 	countyFilingMatch: number;
 	knowledgeStoreMatch: number;
 	possibleMatchNameOnly: number;
+	/**
+	 * Exact-name collisions that look wrong (conflicting major IDs or cross-type).
+	 * Written as proposed possible_match_name_only for Alignment Triage + Notifications.
+	 */
+	nameMistakeFlags: number;
 	totalUpserted: number;
 	durationMs: number;
+	/** Short evidence lines for Notifications (capped). */
+	mistakeSummaries?: string[];
 };
 
 /** Display name with legal suffixes, parentheticals, and a leading "the" removed. */
@@ -353,19 +381,275 @@ function extractDateFromFiling(title: string, text: string): string | null {
 }
 
 /**
+ * Sync Names phase 2: probe profile names against text already in profiles.sqlite
+ * (summaries via profiles_fts, timeline titles/summaries via timeline_entries_fts).
+ * Emits same_entity_alias when another card's name/summary is an exact name hit,
+ * else possible_match_name_only for looser summary/timeline mentions.
+ */
+async function runNamesInDbTextMatch(input: {
+	db: DatabaseSync;
+	counts: AlignmentPassReport;
+	maxProfiles: number;
+	cooperative: boolean;
+	onProgress?: RunAlignmentPassOptions['onProgress'];
+	focusProfileId?: string | null;
+	namesStrict?: boolean;
+}): Promise<void> {
+	const { db, counts, maxProfiles, cooperative, onProgress, focusProfileId } = input;
+	const namesStrict = input.namesStrict === true;
+	const focusId = String(focusProfileId || '').trim() || null;
+	const seeds = focusId
+		? (db
+				.prepare(
+					`SELECT p.id, p.name, p.profile_type, p.normalized_name, p.rowid AS rowid
+         FROM profiles p
+         WHERE p.id = ?
+         LIMIT 1`,
+				)
+				.all(focusId) as Array<{
+				id?: string;
+				name?: string;
+				profile_type?: string;
+				normalized_name?: string;
+				rowid?: number;
+			}>)
+		: (db
+				.prepare(
+					`SELECT p.id, p.name, p.profile_type, p.normalized_name, p.rowid AS rowid
+       FROM profiles p
+       WHERE p.status IN ('active', 'pinned')
+         AND p.profile_type IN ('person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government', 'structure')
+         AND length(COALESCE(p.normalized_name, '')) >= 6
+       ORDER BY
+         CASE p.status WHEN 'pinned' THEN 0 ELSE 1 END,
+         CASE p.profile_type
+           WHEN 'firm' THEN 0
+           WHEN 'person' THEN 1
+           WHEN 'government' THEN 2
+           ELSE 3
+         END,
+         length(p.normalized_name) DESC
+       LIMIT ?`,
+				)
+				.all(maxProfiles) as Array<{
+				id?: string;
+				name?: string;
+				profile_type?: string;
+				normalized_name?: string;
+				rowid?: number;
+			}>);
+
+	let summaryStmt: ReturnType<DatabaseSync['prepare']> | null = null;
+	let timelineStmt: ReturnType<DatabaseSync['prepare']> | null = null;
+	try {
+		summaryStmt = db.prepare(
+			`SELECT p.id AS pid, p.name AS pname, p.profile_type AS ptype, snippet(profiles_fts, 1, '', '', '…', 12) AS snip
+       FROM profiles_fts
+       JOIN profiles p ON p.rowid = profiles_fts.rowid
+       WHERE profiles_fts MATCH ?
+         AND p.id != ?
+         AND p.status IN ('active', 'pinned')
+       LIMIT 6`,
+		);
+	} catch {
+		summaryStmt = null;
+	}
+	try {
+		timelineStmt = db.prepare(
+			`SELECT te.profile_id AS pid, p.name AS pname, p.profile_type AS ptype,
+              substr(COALESCE(te.title, te.summary, ''), 1, 160) AS snip
+       FROM timeline_entries_fts
+       JOIN timeline_entries te ON te.rowid = timeline_entries_fts.rowid
+       JOIN profiles p ON p.id = te.profile_id
+       WHERE timeline_entries_fts MATCH ?
+         AND te.profile_id != ?
+         AND p.status IN ('active', 'pinned')
+       LIMIT 6`,
+		);
+	} catch {
+		timelineStmt = null;
+	}
+	if (!summaryStmt && !timelineStmt) return;
+
+	const pairSeen = new Set<string>();
+	let scanned = 0;
+	let emitted = 0;
+	const emitCap = 400;
+
+	withProfilesTransaction((tx) => {
+		for (const seed of seeds) {
+			if (emitted >= emitCap) break;
+			scanned += 1;
+			const seedId = String(seed.id || '');
+			const seedName = String(seed.name || '').trim();
+			const seedType = String(seed.profile_type || '');
+			const norm = String(seed.normalized_name || normalizeText(seedName));
+			if (!seedId || !seedName || STOP_ALIAS_WORDS.has(norm)) continue;
+			const tokens = aliasRawTokens(norm);
+			if (tokens.length < 2) continue;
+
+			const phrase = seedName.replace(/"/g, ' ').replace(/\s+/g, ' ').trim();
+			if (phrase.length < 6) continue;
+			const fts = `"${phrase}"`;
+
+			type Hit = { pid: string; pname: string; ptype: string; snip: string; via: string };
+			const hits: Hit[] = [];
+			const seenHit = new Set<string>();
+
+			const take = (rows: Array<Record<string, unknown>>, via: string) => {
+				for (const r of rows) {
+					const pid = String(r.pid || '');
+					if (!pid || pid === seedId || seenHit.has(pid)) continue;
+					seenHit.add(pid);
+					hits.push({
+						pid,
+						pname: String(r.pname || ''),
+						ptype: String(r.ptype || ''),
+						snip: String(r.snip || '').replace(/\s+/g, ' ').trim(),
+						via,
+					});
+				}
+			};
+
+			try {
+				if (summaryStmt) take(summaryStmt.all(fts, seedId) as Array<Record<string, unknown>>, 'summary');
+			} catch {
+				/* bad FTS query */
+			}
+			try {
+				if (timelineStmt) take(timelineStmt.all(fts, seedId) as Array<Record<string, unknown>>, 'timeline');
+			} catch {
+				/* bad FTS query */
+			}
+
+			for (const hit of hits) {
+				if (emitted >= emitCap) break;
+				const hitNorm = normalizeText(hit.pname);
+				const exactName =
+					hitNorm === norm ||
+					stripLegalSuffixes(hitNorm) === stripLegalSuffixes(norm);
+				const sameType = seedType === hit.ptype;
+				const crossTypeNoise = isCrossTypeAliasNoise(seedType, hit.ptype);
+				const conflictingIds = profilesHaveConflictingMajorIds(seedId, hit.pid, tx);
+				const sharedId = profilesShareMajorIdentity(seedId, hit.pid, tx);
+				const [left, right] = seedId < hit.pid ? [seedId, hit.pid] : [hit.pid, seedId];
+				const pairKey = `${left}|${right}`;
+				if (pairSeen.has(pairKey)) continue;
+
+				// Mistake flags: exact name but conflicting IDs or cross-type collision.
+				// Still land in Alignment Triage as possible_match_name_only (not mergeable).
+				if (exactName && (conflictingIds || crossTypeNoise)) {
+					pairSeen.add(pairKey);
+					const reason = conflictingIds
+						? 'identical name but conflicting major IDs (CRD/CIK/EIN/…)'
+						: `identical name across types (${seedType} vs ${hit.ptype})`;
+					const summary = `Mistake flag: "${seedName}" ↔ "${hit.pname}" — ${reason}`;
+					upsertAlignmentCandidate(
+						{
+							dedupeKey: sha256Key(['names_mistake', left, right]),
+							alignmentKind: 'possible_match_name_only',
+							leftProfileId: left,
+							rightProfileId: right,
+							score: 0.35,
+							cautionTier: 'closer_look',
+							rationale: `Sync Names mistake flag: ${reason}. Review before merge — likely distinct entities or a mistyped card.`,
+							evidence: [
+								{ corpus: 'profiles', label: `${seedName} [${seedType}]` },
+								{ corpus: 'profiles', label: `${hit.pname} [${hit.ptype}] · ${hit.via}` },
+							],
+						},
+						tx,
+					);
+					counts.possibleMatchNameOnly += 1;
+					counts.nameMistakeFlags += 1;
+					if ((counts.mistakeSummaries?.length || 0) < 25) {
+						(counts.mistakeSummaries ||= []).push(summary);
+					}
+					emitted += 1;
+					continue;
+				}
+
+				if (crossTypeNoise) continue;
+				if (conflictingIds) continue;
+
+				// Strict: exact/near-exact name + (same type OR shared major ID).
+				// Loose summary/timeline mentions only when same type AND shared ID.
+				if (namesStrict) {
+					if (exactName) {
+						if (!sameType && !sharedId) continue;
+					} else if (!(sameType && sharedId)) {
+						continue;
+					}
+				}
+
+				pairSeen.add(pairKey);
+				const kind: AlignmentKind = exactName ? 'same_entity_alias' : 'possible_match_name_only';
+				const score = exactName ? (sharedId ? 0.92 : 0.88) : sharedId ? 0.7 : 0.55;
+				upsertAlignmentCandidate(
+					{
+						dedupeKey: sha256Key(['names_db_text', left, right]),
+						alignmentKind: kind,
+						leftProfileId: left,
+						rightProfileId: right,
+						score,
+						cautionTier: exactName
+							? sharedId
+								? 'stronger_indicator'
+								: 'closer_look'
+							: 'observation',
+						rationale: exactName
+							? `Sync Names${namesStrict ? ' (strict)' : ''}: identical display/normalized name between "${seedName}" and "${hit.pname}"${sharedId ? ' · shared major ID' : ''}${sameType ? '' : ' · cross-type with ID corroboration'} (DB text index).`
+							: `Sync Names${namesStrict ? ' (strict)' : ''}: "${seedName}" appears in ${hit.via} text on "${hit.pname}"${sharedId ? ' · shared major ID' : ''}${hit.snip ? ` — ${hit.snip.slice(0, 120)}` : ''}.`,
+						evidence: [
+							{ corpus: 'profiles', label: `${seedName} [${seedType}]` },
+							{
+								corpus: 'profiles',
+								label: `${hit.pname} [${hit.ptype}] · ${hit.via}`,
+							},
+						],
+					},
+					tx,
+				);
+				if (kind === 'same_entity_alias') counts.sameEntityAlias += 1;
+				else counts.possibleMatchNameOnly += 1;
+				emitted += 1;
+			}
+		}
+	});
+
+	if (cooperative && onProgress) {
+		await onProgress({
+			step: `Name↔DB text · scanned ${scanned}/${seeds.length} · +${emitted}`,
+			stepNumber: 2,
+			totalSteps: NAMES_SYNC_PHASE_COUNT,
+		});
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+}
+
+/**
  * Scan the unified profiles store (and optionally read-only knowledge.sqlite) to
  * discover cross-source alignments, alias collisions, shared affiliations,
  * geo-temporal co-occurrences, multi-angle overlaps, and county-filing matches.
  *
  * Async so Sync & Align can yield between phases and refresh the status strip.
+ * Pass `namesOnly: true` for Sync Names (fast name/alias + in-DB text only).
  */
 export async function runAlignmentPass(
 	opts: RunAlignmentPassOptions = {},
 ): Promise<AlignmentPassReport> {
 	const t0 = Date.now();
-	const includeKnowledge = opts.includeKnowledgeCrossMatch !== false;
+	const namesOnly = opts.namesOnly === true;
+	/** Default strict for Sync Names so edit/nightly paths stay high-precision. */
+	const namesStrict = namesOnly && opts.namesStrict !== false;
+	const includeKnowledge = !namesOnly && opts.includeKnowledgeCrossMatch !== false;
 	const geoWindowDays = Math.max(1, Math.min(90, Number(opts.geoWindowDays ?? 14)));
 	const maxCountyProfiles = Math.max(10, Math.min(250, Number(opts.maxCountyProfiles ?? 120)));
+	const maxNameTextProfiles = Math.max(
+		50,
+		Math.min(4000, Number(opts.maxNameTextProfiles ?? 1500) || 1500),
+	);
+	const focusProfileId = String(opts.focusProfileId || '').trim() || null;
 
 	const counts: AlignmentPassReport = {
 		sharedIdentifier: 0,
@@ -386,15 +670,19 @@ export async function runAlignmentPass(
 		countyFilingMatch: 0,
 		knowledgeStoreMatch: 0,
 		possibleMatchNameOnly: 0,
+		nameMistakeFlags: 0,
 		totalUpserted: 0,
 		durationMs: 0,
+		mistakeSummaries: [],
 	};
 
 	const actorTypeSql = EDGE_WEIGHT_PROFILE_TYPES.map((t) => `'${t}'`).join(', ');
 
 	const db = getProfilesDb();
 
-	await emitAlignmentProgress(opts, 'Shared identifiers', 1);
+	if (!namesOnly) {
+		await emitAlignmentProgress(opts, 'Shared identifiers', 1);
+	}
 
 	// 1. Shared Identifiers (exact CRD / CIK / Ticker / EIN / URL across different profiles)
 	// parent_sec_cik / url are relational or locators, not same-entity identity keys
@@ -403,9 +691,11 @@ export async function runAlignmentPass(
 	// Same-kind matches are mergeable: firm↔firm (incl. mistyped education/gov org cards)
 	// or person↔person. Org↔org same Firm CRD → Merge into firm:; person↔person same
 	// Individual CRD → Merge. Verify kind via visualizer merged/firm vs merged/individual.
-	const sharedIdentRows = db
-		.prepare(
-			`SELECT a.profile_id AS p1, b.profile_id AS p2, a.scheme, a.value, b.value AS value_b,
+	let sharedIdentRows: Array<Record<string, unknown>> = [];
+	if (!namesOnly) {
+		sharedIdentRows = db
+			.prepare(
+				`SELECT a.profile_id AS p1, b.profile_id AS p2, a.scheme, a.value, b.value AS value_b,
               a.normalized_value,
               p1.name AS n1, p2.name AS n2, p1.profile_type AS t1, p2.profile_type AS t2,
               a.source_corpus AS c1, b.source_corpus AS c2,
@@ -425,14 +715,18 @@ export async function runAlignmentPass(
            )
          )
        LIMIT 300`,
-		)
-		.all() as Array<Record<string, unknown>>;
+			)
+			.all() as Array<Record<string, unknown>>;
+	}
 
-	// metadata.finraCrd twins (meta↔ident or meta↔meta) — same CRD system as BrokerCheck/SEC;
-	// same-kind only. Identifier-only pairs above already cover ident↔ident.
-	const metaCrdSharedRows = db
-		.prepare(
-			`WITH holders AS (
+	const einsByProfile = new Map<string, Set<string>>();
+	const majorIdHolderNames = new Map<string, string[]>();
+
+	// metadata.finraCrd twins + EIN maps — skipped on Sync Names (name/text only).
+	if (!namesOnly) {
+		const metaCrdSharedRows = db
+			.prepare(
+				`WITH holders AS (
          SELECT p.id AS id, p.name AS name, p.profile_type AS profile_type,
                 pi.value AS crd, pi.source_corpus AS corpus,
                 json_extract(p.metadata_json, '$.exchange') AS exchange
@@ -462,44 +756,37 @@ export async function runAlignmentPass(
        JOIN holders b ON a.crd = b.crd AND a.id < b.id
        WHERE a.profile_type = b.profile_type
        LIMIT 200`,
-		)
-		.all() as Array<Record<string, unknown>>;
-	{
-		const seen = new Set(
-			sharedIdentRows.map(
-				(r) => `${String(r.p1)}|${String(r.p2)}|${String(r.scheme)}|${String(r.normalized_value || r.value)}`,
-			),
-		);
-		for (const r of metaCrdSharedRows) {
-			const key = `${String(r.p1)}|${String(r.p2)}|finra_crd|${String(r.normalized_value || r.value)}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			sharedIdentRows.push(r);
+			)
+			.all() as Array<Record<string, unknown>>;
+		{
+			const seen = new Set(
+				sharedIdentRows.map(
+					(r) =>
+						`${String(r.p1)}|${String(r.p2)}|${String(r.scheme)}|${String(r.normalized_value || r.value)}`,
+				),
+			);
+			for (const r of metaCrdSharedRows) {
+				const key = `${String(r.p1)}|${String(r.p2)}|finra_crd|${String(r.normalized_value || r.value)}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				sharedIdentRows.push(r);
+			}
 		}
-	}
 
-	// IRS EIN per profile. A shared Wikidata/CIK/ticker is not a stronger
-	// indicator when these sets are both populated and disjoint.
-	const einsByProfile = new Map<string, Set<string>>();
-	for (const row of db
-		.prepare(
-			`SELECT profile_id, value FROM profile_identifiers WHERE scheme = 'irs_ein'`,
-		)
-		.all() as Array<{ profile_id?: string; value?: string }>) {
-		const profileId = String(row.profile_id || '');
-		const digits = String(row.value || '').replace(/\D/g, '');
-		if (!profileId || digits.length < 9) continue;
-		const set = einsByProfile.get(profileId) || new Set<string>();
-		set.add(digits);
-		einsByProfile.set(profileId, set);
-	}
+		for (const row of db
+			.prepare(`SELECT profile_id, value FROM profile_identifiers WHERE scheme = 'irs_ein'`)
+			.all() as Array<{ profile_id?: string; value?: string }>) {
+			const profileId = String(row.profile_id || '');
+			const digits = String(row.value || '').replace(/\D/g, '');
+			if (!profileId || digits.length < 9) continue;
+			const set = einsByProfile.get(profileId) || new Set<string>();
+			set.add(digits);
+			einsByProfile.set(profileId, set);
+		}
 
-	// EIN/CIK values copied onto 3+ unrelated names (fuzzy IRS enrich). Those pairs
-	// are dismissed. A value shared by duplicate cards of one organization is not.
-	const majorIdHolderNames = new Map<string, string[]>();
-	for (const row of db
-		.prepare(
-			`SELECT i.scheme AS scheme, i.normalized_value AS value, p.name AS name
+		for (const row of db
+			.prepare(
+				`SELECT i.scheme AS scheme, i.normalized_value AS value, p.name AS name
        FROM profile_identifiers i
        JOIN profiles p ON p.id = i.profile_id
        WHERE i.scheme IN ('irs_ein', 'sec_cik')
@@ -509,15 +796,20 @@ export async function runAlignmentPass(
            GROUP BY scheme, normalized_value
            HAVING COUNT(DISTINCT profile_id) >= 3
          )`,
-		)
-		.all() as Array<Record<string, unknown>>) {
-		const key = `${String(row.scheme)}|${String(row.value)}`;
-		const list = majorIdHolderNames.get(key) || [];
-		list.push(String(row.name || ''));
-		majorIdHolderNames.set(key, list);
+			)
+			.all() as Array<Record<string, unknown>>) {
+			const key = `${String(row.scheme)}|${String(row.value)}`;
+			const list = majorIdHolderNames.get(key) || [];
+			list.push(String(row.name || ''));
+			majorIdHolderNames.set(key, list);
+		}
 	}
 
-	await emitAlignmentProgress(opts, 'Same-entity aliases', 2);
+	await emitAlignmentProgress(
+		opts,
+		'Name / alias collisions',
+		namesOnly ? 1 : 2,
+	);
 
 	// 2. Same Entity Alias / Stripped Legal Name across distinct profiles
 	const aliasGroups = db
@@ -554,53 +846,10 @@ export async function runAlignmentPass(
 		}
 	}
 
-	await emitAlignmentProgress(opts, 'Cross-source mentions', 3);
-
-	// 3. Cross-Source Mentions (single canonical profile present in >= 2 distinct corpora)
-	const allProfiles = db
-		.prepare('SELECT id, name, slug, profile_type, status, metadata_json FROM profiles')
-		.all() as Array<Record<string, unknown>>;
-
-	// Person alias + org-link maps for FINRA common-name CSM gate
+	const allProfiles: Array<Record<string, unknown>> = [];
 	const personAliasesById = new Map<string, string[]>();
-	for (const row of db
-		.prepare(
-			`SELECT pa.profile_id AS pid, pa.alias AS alias
-       FROM profile_aliases pa
-       JOIN profiles p ON p.id = pa.profile_id
-       WHERE p.profile_type = 'person'`,
-		)
-		.all() as Array<Record<string, unknown>>) {
-		const pid = String(row.pid);
-		const list = personAliasesById.get(pid) || [];
-		list.push(String(row.alias || ''));
-		personAliasesById.set(pid, list);
-	}
 	const personFinraOrgsById = new Map<string, string[]>();
 	const personOtherOrgsById = new Map<string, string[]>();
-	for (const row of db
-		.prepare(
-			`SELECT l.from_profile_id AS pid, o.name AS org_name, l.source_corpus AS corpus, l.relation_type AS rel
-       FROM profile_links l
-       JOIN profiles o ON o.id = l.to_profile_id
-       JOIN profiles p ON p.id = l.from_profile_id
-       WHERE p.profile_type = 'person'
-         AND l.relation_type IN ('registered_at', 'employed_by', 'affiliated_with', 'alumni_or_faculty')`,
-		)
-		.all() as Array<Record<string, unknown>>) {
-		const pid = String(row.pid);
-		const org = String(row.org_name || '');
-		if (!org) continue;
-		if (isFinraPersonCorpus(String(row.corpus || ''))) {
-			const list = personFinraOrgsById.get(pid) || [];
-			list.push(org);
-			personFinraOrgsById.set(pid, list);
-		} else {
-			const list = personOtherOrgsById.get(pid) || [];
-			list.push(org);
-			personOtherOrgsById.set(pid, list);
-		}
-	}
 	/** Distinct FINRA CRD count per person — used to auto-confirm FINRA↔FINRA CSM. */
 	const personCrdCountById = new Map<string, number>();
 	/**
@@ -611,6 +860,11 @@ export async function runAlignmentPass(
 	 * Applies to firm and mis-typed education/government cards that still carry finra_crd.
 	 */
 	const crdsById = new Map<string, Set<string>>();
+	let sharedAffilRows: Array<Record<string, unknown>> = [];
+	let geoTimelineRows: Array<Record<string, unknown>> = [];
+	let multiAngleRows: Array<Record<string, unknown>> = [];
+
+	// CRD maps are cheap and required for alias FINRA gates (names + full).
 	for (const row of db
 		.prepare(
 			`SELECT profile_id AS pid, COUNT(DISTINCT value) AS n
@@ -636,6 +890,54 @@ export async function runAlignmentPass(
 		crdsById.set(pid, set);
 	}
 
+	if (!namesOnly) {
+	await emitAlignmentProgress(opts, 'Cross-source mentions', 3);
+
+	// 3. Cross-Source Mentions (single canonical profile present in >= 2 distinct corpora)
+	allProfiles.push(
+		...(db
+			.prepare('SELECT id, name, slug, profile_type, status, metadata_json FROM profiles')
+			.all() as Array<Record<string, unknown>>),
+	);
+
+	// Person alias + org-link maps for FINRA common-name CSM gate
+	for (const row of db
+		.prepare(
+			`SELECT pa.profile_id AS pid, pa.alias AS alias
+       FROM profile_aliases pa
+       JOIN profiles p ON p.id = pa.profile_id
+       WHERE p.profile_type = 'person'`,
+		)
+		.all() as Array<Record<string, unknown>>) {
+		const pid = String(row.pid);
+		const list = personAliasesById.get(pid) || [];
+		list.push(String(row.alias || ''));
+		personAliasesById.set(pid, list);
+	}
+	for (const row of db
+		.prepare(
+			`SELECT l.from_profile_id AS pid, o.name AS org_name, l.source_corpus AS corpus, l.relation_type AS rel
+       FROM profile_links l
+       JOIN profiles o ON o.id = l.to_profile_id
+       JOIN profiles p ON p.id = l.from_profile_id
+       WHERE p.profile_type = 'person'
+         AND l.relation_type IN ('registered_at', 'employed_by', 'affiliated_with', 'alumni_or_faculty')`,
+		)
+		.all() as Array<Record<string, unknown>>) {
+		const pid = String(row.pid);
+		const org = String(row.org_name || '');
+		if (!org) continue;
+		if (isFinraPersonCorpus(String(row.corpus || ''))) {
+			const list = personFinraOrgsById.get(pid) || [];
+			list.push(org);
+			personFinraOrgsById.set(pid, list);
+		} else {
+			const list = personOtherOrgsById.get(pid) || [];
+			list.push(org);
+			personOtherOrgsById.set(pid, list);
+		}
+	}
+
 	await emitAlignmentProgress(opts, 'Shared affiliations', 4);
 
 	// 4. Shared Affiliations across DIFFERENT corpora
@@ -643,7 +945,7 @@ export async function runAlignmentPass(
 	// Skip firm↔person (MEMBER/PARENT holding ↔ rep fan-out).
 	// Skip high-degree hubs (inbound links ≥ SHARED_AFFIL_HIGH_DEGREE_HUB) so
 	// large BDs like ROCKEFELLER FINANCIAL do not emit O(n) colleague pairs.
-	const sharedAffilRows = db
+	sharedAffilRows = db
 		.prepare(
 			`SELECT l1.from_profile_id AS p1, l2.from_profile_id AS p2, l1.to_profile_id AS hub_id,
               hub.name AS hub_name, hub.profile_type AS hub_type,
@@ -677,7 +979,7 @@ export async function runAlignmentPass(
 	await emitAlignmentProgress(opts, 'Geo / colocation matches', 5);
 
 	// 5. Geo-Temporal Co-Occurrence (timeline entries sharing geo_key within geoWindowDays across different corpora)
-	const geoTimelineRows = db
+	geoTimelineRows = db
 		.prepare(
 			`SELECT te.id, te.profile_id, te.event_date, te.title, te.angle, te.geo_key, te.geo_label,
               te.source_corpus, p.name AS profile_name, p.profile_type
@@ -696,7 +998,7 @@ export async function runAlignmentPass(
 	// Require ≥2 distinct source corpora (no single-source self-matches like authority-timelines
 	// tagging law_enforcement+policy). Roll up by calendar year so umbrella events
 	// (COVID, Authority Initiatives) produce one proposal per year, not 12 monthly ones.
-	const multiAngleRows = db
+	multiAngleRows = db
 		.prepare(
 			`SELECT p.id, p.name, p.profile_type,
               substr(te.event_date, 1, 4) AS yr,
@@ -714,6 +1016,7 @@ export async function runAlignmentPass(
        LIMIT 120`,
 		)
 		.all() as Array<Record<string, unknown>>;
+	} // !namesOnly heavy loads
 
 	withProfilesTransaction((tx) => {
 		// Profiles deleted by auto-merge inside this txn; later steps still hold
@@ -732,10 +1035,10 @@ export async function runAlignmentPass(
 		};
 		const profileAlive = (id: string) => !mergedAwayIds.has(id);
 
-		// Commit (1) Shared Identifiers
+		// Commit (1) Shared Identifiers — skipped on Sync Names.
 		// finra_crd (same kind), sec_cik, and irs_ein auto-merge when the value is one
 		// entity. A value copied across 3+ unrelated names is contamination: dismiss.
-		for (const r of sharedIdentRows) {
+		if (!namesOnly) for (const r of sharedIdentRows) {
 			const p1 = String(r.p1);
 			const p2 = String(r.p2);
 			const scheme = String(r.scheme);
@@ -943,9 +1246,66 @@ export async function runAlignmentPass(
 					const [left, right] = a.profileId < b.profileId ? [a, b] : [b, a];
 					const pairKey = `${left.profileId}|${right.profileId}`;
 					if (aliasPairSeen.has(pairKey)) continue;
+					if (
+						focusProfileId &&
+						left.profileId !== focusProfileId &&
+						right.profileId !== focusProfileId
+					) {
+						continue;
+					}
 					if (!profileAlive(left.profileId) || !profileAlive(right.profileId)) continue;
 					const sameType = left.profileType === right.profileType;
 					const crossCorpus = left.corpus !== right.corpus;
+					const aliasConflictIds = profilesHaveConflictingMajorIds(
+						left.profileId,
+						right.profileId,
+						tx,
+					);
+					const aliasCrossType = isCrossTypeAliasNoise(left.profileType, right.profileType);
+					// Mistake: shared normalized alias / exact-ish name with conflict or cross-type.
+					if (
+						namesOnly &&
+						aliasRawTokens(normKey).length >= 2 &&
+						(aliasConflictIds || aliasCrossType)
+					) {
+						aliasPairSeen.add(pairKey);
+						const reason = aliasConflictIds
+							? 'shared alias but conflicting major IDs'
+							: `shared alias across types (${left.profileType} vs ${right.profileType})`;
+						upsertAlignmentCandidate(
+							{
+								dedupeKey: sha256Key(['names_mistake_alias', left.profileId, right.profileId]),
+								alignmentKind: 'possible_match_name_only',
+								leftProfileId: left.profileId,
+								rightProfileId: right.profileId,
+								score: 0.35,
+								cautionTier: 'closer_look',
+								rationale: `Sync Names mistake flag: ${reason} for "${normKey}" ("${left.name}" ↔ "${right.name}"). Review before merge.`,
+								evidence: [
+									{ corpus: left.corpus, label: `${left.name} [${left.profileType}]` },
+									{ corpus: right.corpus, label: `${right.name} [${right.profileType}]` },
+								],
+							},
+							tx,
+						);
+						counts.possibleMatchNameOnly += 1;
+						counts.nameMistakeFlags += 1;
+						if ((counts.mistakeSummaries?.length || 0) < 25) {
+							(counts.mistakeSummaries ||= []).push(
+								`Mistake flag: "${left.name}" ↔ "${right.name}" — ${reason}`,
+							);
+						}
+						aliasCount += 1;
+						continue;
+					}
+					// Strict Sync Names: only same-type or shared major-ID pairs.
+					if (
+						namesStrict &&
+						!sameType &&
+						!profilesShareMajorIdentity(left.profileId, right.profileId, tx)
+					) {
+						continue;
+					}
 
 					// Distinct tornado / SPC events sharing only rating+date (different #ids)
 					if (
@@ -1164,6 +1524,7 @@ export async function runAlignmentPass(
 		}
 
 		// Commit (3) Cross-Source Mentions (same canonical profile enriched by >=2 corpora)
+		if (!namesOnly)
 		for (const p of allProfiles) {
 			const pid = String(p.id);
 			if (!profileAlive(pid)) continue;
@@ -1257,7 +1618,8 @@ export async function runAlignmentPass(
 			counts.crossSourceMention += 1;
 		}
 
-		// Commit (4) Shared Affiliations across different corpora
+		// Commit (4–6) — skipped on Sync Names (name/alias only inside this txn).
+		if (!namesOnly) {
 		for (const r of sharedAffilRows) {
 			const p1 = String(r.p1);
 			const p2 = String(r.p2);
@@ -1534,11 +1896,9 @@ export async function runAlignmentPass(
 		}
 
 		for (const r of cityLocRows) {
-			const storedGeoKey = String(r.geo_key || '');
-			const geoKey = regionalGeoKey(storedGeoKey) || storedGeoKey;
+			const geoKey = String(r.geo_key || '');
 			const role = String(r.role || '');
-			// registered_agent / mailing never contribute align weight (shared CT Corp / PO Box).
-			if (!isAlignableLocationRole(role)) continue;
+			if (role && !/hq|registered|associated|branch|campus/i.test(role)) continue;
 			const raw = String(r.raw || '');
 			const keys = extractAddressProximityKeys(raw, geoKey);
 			const cityEligible = isCityLevelGeoKey(geoKey);
@@ -1947,8 +2307,25 @@ export async function runAlignmentPass(
 			);
 			counts.angleComparison += 1;
 		}
+		} // !namesOnly commits 4–6
 	});
 
+	if (namesOnly) {
+		await emitAlignmentProgress(
+			opts,
+			namesStrict ? 'Name matches in DB text (strict FTS)' : 'Name matches in DB text (FTS)',
+			2,
+		);
+		await runNamesInDbTextMatch({
+			db,
+			counts,
+			maxProfiles: maxNameTextProfiles,
+			cooperative: Boolean(opts.cooperative || opts.onProgress),
+			onProgress: opts.onProgress,
+			focusProfileId,
+			namesStrict,
+		});
+	} else {
 	await emitAlignmentProgress(opts, 'Knowledge / county filing cross-match', 7);
 
 	// 7. Read-only FTS5 cross-match against knowledge.sqlite (Bryan/Cherokee/Adair/Sequoyah/Dallas filings + Research Drive)
@@ -2438,6 +2815,7 @@ export async function runAlignmentPass(
 		}
 		counts.denseCityNoSecondaryDismissed = n;
 	}
+	} // !namesOnly knowledge + geo cleanup
 
 	counts.totalUpserted =
 		counts.sharedIdentifier +
