@@ -191,7 +191,7 @@ export function loadDataset(
           AND (? IS NULL OR coalesce(pl.start_date, pl.end_date, '') >= ?)
           AND (? IS NULL OR coalesce(pl.start_date, '0000') <= ?)
         ORDER BY
-          CASE pl.role_class WHEN 'chair' THEN 0 WHEN 'c_suite' THEN 1 WHEN 'board' THEN 2 ELSE 9 END,
+          CASE pl.role_class WHEN 'chair' THEN 0 WHEN 'c_suite' THEN 1 WHEN 'government_cabinet' THEN 1 WHEN 'board' THEN 2 ELSE 9 END,
           pl.start_date ASC
         LIMIT ?
       `,
