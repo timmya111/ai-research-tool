@@ -38,6 +38,7 @@ import {
 	isAcademicDegreeOnlyToken,
 	normalizeIsoDate,
 	normalizeText,
+	sanitizeActiveOrgEndDate,
 	parseAddressParts,
 	sha256Key,
 	splitPersonNameAndTitle,
@@ -892,11 +893,21 @@ function applyValidatedWikipediaEnrichment(
 		(profileType === 'person' ? article.birthDate : null) ||
 		(successorRedirect ? null : foundedDate) ||
 		null;
-	const nextEndDate =
+	const rawNextEndDate =
 		detail.profile.endDate ||
 		(profileType === 'person' ? article.deathDate : null) ||
 		(successorRedirect ? null : defunctDate) ||
 		null;
+	// Active/pinned firms must not inherit endDate === founded/start (one-day defunct stamp).
+	const nextEndDate =
+		profileType === 'person'
+			? rawNextEndDate
+			: sanitizeActiveOrgEndDate({
+					profileType,
+					status: detail.profile.status,
+					startDate: nextStartDate,
+					endDate: rawNextEndDate,
+				});
 	const profileEndYear = extractYear4FromDate(detail.profile.endDate || nextEndDate);
 	const existingTrim = detail.profile.summary.trim();
 	const LEGAL_PRESERVE_RE =
