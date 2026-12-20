@@ -80,6 +80,7 @@ import {
 	nearAddressCollapseKey,
 	normalizeCorporateLegalName,
 	normalizeIsoDate,
+	sanitizeActiveOrgEndDate,
 	normalizeLocationRecord,
 	normalizeText,
 	pickBestFullAddress,
@@ -1720,12 +1721,19 @@ export function updateProfileFields(
 				? normalizeIsoDate(String(patch.startDate)).date
 				: null
 			: current.startDate;
-	const nextEnd =
+	let nextEnd =
 		patch.endDate !== undefined
 			? patch.endDate
 				? normalizeIsoDate(String(patch.endDate)).date
 				: null
 			: current.endDate;
+	// Living orgs: never keep endDate === startDate (Ollama/wiki mistaken defunct stamp).
+	nextEnd = sanitizeActiveOrgEndDate({
+		profileType: nextType,
+		status: nextStatus,
+		startDate: nextStart,
+		endDate: nextEnd,
+	});
 	const now = new Date().toISOString();
 	let nextMeta = patch.metadata
 		? mergeMetadataWithProvenance(current.metadata, patch.metadata, {
