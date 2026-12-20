@@ -2641,6 +2641,52 @@
 	font-size: var(--text-sm);
 }
 
+/* Sky-blue Sync Names / Ollama-style durable status (survives refresh). */
+.p-banner--sky {
+	gap: 0.55rem;
+	border-color: rgba(56, 189, 248, 0.4);
+	background-color: rgba(14, 165, 233, 0.14);
+	color: #e0f2fe;
+}
+.p-banner__sky-pulse {
+	flex-shrink: 0;
+	width: 0.45rem;
+	height: 0.45rem;
+	border-radius: 5px;
+	background-color: #38bdf8;
+	box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55);
+}
+.p-banner__sky-body {
+	display: flex;
+	flex: 1 1 auto;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.35rem 0.65rem;
+	min-width: 0;
+}
+.p-banner__sky-label {
+	flex-shrink: 0;
+	font-weight: 600;
+	letter-spacing: 0.01em;
+	color: #7dd3fc;
+}
+.p-banner__sky-msg {
+	flex: 1 1 12rem;
+	min-width: 0;
+	line-height: 1.35;
+	color: #e0f2fe;
+}
+.p-banner__sky-link {
+	flex-shrink: 0;
+	color: #7dd3fc;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	font-size: var(--text-xs);
+}
+.p-banner__sky-link:hover {
+	color: #bae6fd;
+}
+
 .p-banner__close {
 	border: 0;
 	background: transparent;
@@ -3237,6 +3283,23 @@
 	background-color: rgba(113, 113, 122, 0.3);
 }
 
+/* Research & Fill currently processing this left-rail card (fill-all lastSlug). */
+.p-sidebar__row.p-row--processing {
+	background-color: rgba(59, 130, 246, 0.4);
+	box-shadow: inset 3px 0 0 #3b82f6;
+	color: var(--app-fg);
+}
+
+.p-sidebar__row.p-row--processing:hover {
+	background-color: rgba(59, 130, 246, 0.52);
+}
+
+.p-sidebar__row.p-row--processing.p-row--current-active,
+.p-sidebar__row.p-row--processing.p-row--inactive-active {
+	background-color: rgba(59, 130, 246, 0.48);
+	box-shadow: inset 3px 0 0 #3b82f6;
+}
+
 /* Hydration finished (Research & Fill / auto-research / fill-all) — unread until click. */
 .p-sidebar__row.p-row--hydrated-unread {
 	background-color: rgba(139, 92, 246, 0.38);
@@ -3253,6 +3316,15 @@
 	/* Keep violet unread tint even while selected via auto-focus; click clears the class. */
 	background-color: rgba(139, 92, 246, 0.45);
 	box-shadow: inset 3px 0 0 #a855f7;
+}
+
+/* Processing blue wins over finished purple if both somehow apply. */
+.p-sidebar__row.p-row--processing.p-row--hydrated-unread,
+.p-sidebar__row.p-row--processing.p-row--hydrated-unread:hover,
+.p-sidebar__row.p-row--processing.p-row--hydrated-unread.p-row--current-active,
+.p-sidebar__row.p-row--processing.p-row--hydrated-unread.p-row--inactive-active {
+	background-color: rgba(59, 130, 246, 0.45);
+	box-shadow: inset 3px 0 0 #3b82f6;
 }
 
 .p-sidebar__badge-row {
@@ -7140,15 +7212,32 @@
 	flex-direction: column;
 	gap: 0.4rem;
 }
+.pipe-tel__rail-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.45rem;
+}
 .pipe-tel__rail-title {
 	margin: 0;
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
+	gap: 0.35rem;
+	flex: 1 1 auto;
+	min-width: 0;
 	font-size: var(--text-xs, 0.75rem);
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
 	opacity: 0.85;
+}
+.pipe-tel__btn--rail-clear {
+	flex: 0 0 auto;
+	padding: 0.15rem 0.45rem;
+	font-size: var(--text-2xs, 0.65rem);
+	line-height: 1.2;
+	text-transform: none;
+	letter-spacing: 0;
 }
 .pipe-tel__rail-count {
 	display: inline-flex;
@@ -7193,7 +7282,45 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 0.35rem;
-	margin-bottom: 0.25rem;
+	padding: 0.4rem 0.35rem 0 0.45rem;
+}
+.pipe-tel__rail-select--inline {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	padding: 0.1rem 0.15rem;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.pipe-tel__rail-x {
+	flex: 0 0 auto;
+	width: 1.5rem;
+	height: 1.5rem;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	opacity: 0.65;
+	cursor: pointer;
+	font-size: 1.05rem;
+	line-height: 1;
+}
+.pipe-tel__rail-x:hover {
+	opacity: 1;
+	background: rgba(127, 29, 29, 0.45);
+	color: #fecaca;
+}
+.pipe-tel__rail-x--lg {
+	width: 1.75rem;
+	height: 1.75rem;
+	font-size: 1.15rem;
+	border: 1px solid rgba(148, 163, 184, 0.3);
+}
+.pipe-tel__empty--main {
+	margin: 0 0 0.65rem;
 }
 .pipe-tel__rail-badge {
 	font-size: var(--text-2xs, 0.65rem);
