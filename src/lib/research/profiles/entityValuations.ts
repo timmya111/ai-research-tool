@@ -2,6 +2,12 @@
  * Entity valuations / AUM / net worth + crown-jewel key assets.
  * Tiered: verified_filing > verified_transaction > estimate_secondary.
  * Never sum market_cap with AUM or personal net_worth on the banner.
+ *
+ * Public equities: Yahoo chart × SEC EDGAR diluted shares (verified_filing),
+ * with optional FMP / Finnhub quote fallbacks when Yahoo throttles.
+ * Acquired / historical / private firms: verified_transaction deal anchors
+ * (never invent a live market_cap). Royalty / family / trust / CAFR / 990-PF
+ * map to estimate_secondary or verified_filing with explicit amount_display.
  */
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -32,6 +38,32 @@ const TIERS = new Set<ValuationConfidenceTier>([
 	'estimate_secondary',
 	'unknown',
 ]);
+
+/** Higher = stronger; never overwrite a stronger tier with a weaker one. */
+const TIER_RANK: Record<ValuationConfidenceTier, number> = {
+	verified_filing: 40,
+	verified_transaction: 30,
+	estimate_secondary: 20,
+	unknown: 10,
+};
+
+/**
+ * Entity-type → preferred public sources (documentation for hydrate routing).
+ * Free keys: FMP_API_KEY, FINNHUB_API_KEY, ALPHA_VANTAGE_API_KEY (optional).
+ */
+export const VALUATION_SOURCE_MAP = {
+	public_equity:
+		'SEC EDGAR companyfacts (shares) + Yahoo chart price; fallback FMP /profile or Finnhub /quote',
+	acquired_or_private:
+		'verified_transaction deal anchors from metadata / 8-K / press (no live market_cap)',
+	person_uhnw: 'Forbes / Bloomberg estimate_secondary; never invent filing-grade net worth',
+	family_dynasty: 'Bloomberg Richest Families / Forbes — estimate_secondary; label family vs individual',
+	royalty_sovereign:
+		'Sovereign Grant / Crown Estate / civil list — verified_filing for audited state accounts; private estates estimate_secondary',
+	government_municipality: 'CAFR/ACFR net position — verified_filing when audited PDF/XBRL ingested',
+	sovereign_wealth: 'Form 13F + annual reports — aum_raum verified_filing or estimate_secondary',
+	us_foundation_trust: 'IRS 990-PF via ProPublica Nonprofit Explorer — verified_filing fair-market assets',
+} as const;
 
 export function ensureEntityValuationsTable(db: DatabaseSync): void {
 	db.exec(`
@@ -112,10 +144,10 @@ export function listEntityValuationsForProfile(
        ORDER BY
          CASE metric_type
            WHEN 'market_cap' THEN 0
-           WHEN 'enterprise_value' THEN 1
-           WHEN 'aum_raum' THEN 2
-           WHEN 'fund_size' THEN 3
-           WHEN 'private_valuation' THEN 4
+           WHEN 'private_valuation' THEN 1
+           WHEN 'enterprise_value' THEN 2
+           WHEN 'aum_raum' THEN 3
+           WHEN 'fund_size' THEN 4
            WHEN 'net_worth_est' THEN 5
            ELSE 9
          END,
@@ -137,6 +169,8 @@ export function upsertEntityValuation(
 		sourceRecordId?: string | null;
 		keyAssets?: ValuationKeyAsset[] | null;
 		sourceCorpus?: string | null;
+		/** When true, allow writing a weaker tier over a stronger one (rare admin cures). */
+		forceTier?: boolean;
 	},
 	dbOverride?: DatabaseSync,
 ): EntityValuation {
@@ -144,8 +178,38 @@ export function upsertEntityValuation(
 	ensureEntityValuationsTable(db);
 	const now = new Date().toISOString();
 	const existing = db
-		.prepare(`SELECT id, created_at FROM entity_valuations WHERE profile_id = ? AND metric_type = ?`)
-		.get(input.profileId, input.metricType) as { id?: string; created_at?: string } | undefined;
+		.prepare(
+			`SELECT id, created_at, confidence_tier, amount_display, as_of_date, amount_usd, source_record_id, key_assets_json, source_corpus, entity_slug
+       FROM entity_valuations WHERE profile_id = ? AND metric_type = ?`,
+		)
+		.get(input.profileId, input.metricType) as
+		| {
+				id?: string;
+				created_at?: string;
+				confidence_tier?: string;
+				amount_display?: string;
+				as_of_date?: string;
+				amount_usd?: number | null;
+				source_record_id?: string | null;
+				key_assets_json?: string;
+				source_corpus?: string | null;
+				entity_slug?: string;
+		  }
+		| undefined;
+
+	if (existing?.id && !input.forceTier) {
+		const prevTier = String(existing.confidence_tier || 'unknown') as ValuationConfidenceTier;
+		const prevRank = TIER_RANK[TIERS.has(prevTier) ? prevTier : 'unknown'] ?? 0;
+		const nextRank = TIER_RANK[input.confidenceTier] ?? 0;
+		if (nextRank < prevRank) {
+			const kept = db.prepare(`SELECT * FROM entity_valuations WHERE id = ?`).get(String(existing.id)) as Record<
+				string,
+				unknown
+			>;
+			return rowToValuation(kept);
+		}
+	}
+
 	const id = existing?.id || crypto.randomUUID();
 	const createdAt = existing?.created_at || now;
 	const keyAssetsJson = JSON.stringify(input.keyAssets || []);
@@ -461,6 +525,253 @@ function resolveTickerAndCik(detail: ProfileDetail): {
 	return { ticker: ticker || null, cik: cik || null };
 }
 
+/** True when the firm should not get a live market_cap pull. */
+export function isHistoricalOrAcquiredFirm(detail: ProfileDetail): boolean {
+	const meta = detail.profile.metadata || {};
+	if (meta.historicalOnly === true) return true;
+	if (meta.skipLiveMarketCap === true) return true;
+	if (meta.acquisitionPriceUsdApprox != null || meta.acquiredByVerizon != null) return true;
+	if (typeof meta.acquiredBy === 'string' && meta.acquiredBy.trim()) return true;
+	if (typeof meta.acquisitionPriceUsd === 'number' && meta.acquisitionPriceUsd > 0) return true;
+	const { ticker } = resolveTickerAndCik(detail);
+	if (!ticker && /aol|america online|oath|verizon media/i.test(`${detail.profile.slug} ${detail.profile.name}`)) {
+		return true;
+	}
+	return false;
+}
+
+function parseUsdAmount(raw: unknown): number | null {
+	if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+	if (typeof raw === 'string') {
+		const n = Number(String(raw).replace(/[$,\s]/g, ''));
+		if (Number.isFinite(n) && n > 0) return n;
+	}
+	return null;
+}
+
+function normalizeAsOfMonth(raw: unknown, fallback: string): string {
+	const s = String(raw || '').trim();
+	if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+	if (/^\d{4}-\d{2}$/.test(s)) return `${s}-01`;
+	if (/^\d{4}$/.test(s)) return `${s}-01-01`;
+	return fallback;
+}
+
+/**
+ * Deal / acquisition anchors for private or acquired firms (verified_transaction).
+ * AOL: Verizon ~$4.4B (2015). Apollo ~$5B (2021) was AOL+Yahoo combined — noted, not sole AOL mcap.
+ */
+export function buildTransactionValuationFromMetadata(
+	detail: ProfileDetail,
+): {
+	amountUsd: number;
+	amountDisplay: string;
+	asOfDate: string;
+	sourceRecordId: string;
+	keyAssets: ValuationKeyAsset[];
+} | null {
+	const meta = detail.profile.metadata || {};
+	const slug = detail.profile.slug;
+	const name = detail.profile.name;
+
+	const aolLike = /america-online|\baol\b/i.test(`${slug} ${name}`);
+	if (aolLike) {
+		const amount =
+			parseUsdAmount(meta.acquisitionPriceUsdApprox) ||
+			parseUsdAmount(meta.acquisitionPriceUsd) ||
+			4_400_000_000;
+		const asOf = normalizeAsOfMonth(meta.acquiredByVerizon || meta.acquisitionClosedAt, '2015-06-01');
+		return {
+			amountUsd: amount,
+			amountDisplay: `${formatUsdCompact(amount)} Acquisition by Verizon (Jun 2015)`,
+			asOfDate: asOf,
+			sourceRecordId: 'deal:verizon-aol-2015-06',
+			keyAssets: [
+				{
+					label: 'Acquired by Verizon Communications',
+					kind: 'transaction',
+					note: 'Closed ~Jun 2015; later bundled into Oath / Verizon Media',
+					amountDisplay: formatUsdCompact(amount),
+				},
+				{
+					label: 'Apollo media sale (AOL + Yahoo unit)',
+					kind: 'context',
+					note: '~$5B combined unit ~2021 — not a standalone AOL equity valuation',
+					amountDisplay: '~$5B combined',
+				},
+				{
+					label: 'Bending Spoons S.p.A.',
+					kind: 'owner',
+					note: 'Wholly owned portfolio company from Jan 2026',
+				},
+			],
+		};
+	}
+
+	const amount =
+		parseUsdAmount(meta.acquisitionPriceUsdApprox) ||
+		parseUsdAmount(meta.acquisitionPriceUsd) ||
+		parseUsdAmount(meta.transactionValueUsd);
+	if (!amount) return null;
+	const buyer =
+		(typeof meta.acquiredBy === 'string' && meta.acquiredBy.trim()) ||
+		(typeof meta.acquirerName === 'string' && meta.acquirerName.trim()) ||
+		'acquirer';
+	const asOf = normalizeAsOfMonth(
+		meta.acquisitionClosedAt || meta.acquiredAt || meta.dealClosedAt,
+		new Date().toISOString().slice(0, 10),
+	);
+	return {
+		amountUsd: amount,
+		amountDisplay: `${formatUsdCompact(amount)} Acquisition by ${buyer}`,
+		asOfDate: asOf,
+		sourceRecordId: `deal:meta:${slug}:${asOf}`,
+		keyAssets: keyAssetsFromOwnership(detail).slice(0, 4),
+	};
+}
+
+async function fetchFmpMarketCap(ticker: string): Promise<{
+	marketCap: number;
+	asOf: string;
+	attempt: FetchAttemptMeta;
+} | null> {
+	const key = String(process.env.FMP_API_KEY || '').trim();
+	if (!key) return null;
+	const sym = String(ticker || '').trim().toUpperCase();
+	const url = `https://financialmodelingprep.com/stable/profile?symbol=${encodeURIComponent(sym)}&apikey=${encodeURIComponent(key)}`;
+	const t0 = Date.now();
+	try {
+		const res = await fetch(url, {
+			headers: { Accept: 'application/json' },
+			signal: AbortSignal.timeout(15_000),
+			cache: 'no-store',
+		});
+		const durationMs = Date.now() - t0;
+		const text = await res.text();
+		if (!res.ok) {
+			return {
+				marketCap: 0,
+				asOf: '',
+				attempt: { url: url.replace(key, '***'), ok: false, httpStatus: res.status, error: `http_${res.status}`, durationMs },
+			};
+		}
+		const json = JSON.parse(text) as Array<Record<string, unknown>> | Record<string, unknown>;
+		const row = Array.isArray(json) ? json[0] : json;
+		const marketCap = Number(row?.mktCap ?? row?.marketCap);
+		if (!Number.isFinite(marketCap) || marketCap <= 0) {
+			return {
+				marketCap: 0,
+				asOf: '',
+				attempt: {
+					url: url.replace(key, '***'),
+					ok: false,
+					httpStatus: res.status,
+					error: 'no_mkt_cap',
+					durationMs,
+					rawJson: text.slice(0, 4_000),
+				},
+			};
+		}
+		return {
+			marketCap,
+			asOf: new Date().toISOString().slice(0, 10),
+			attempt: {
+				url: url.replace(key, '***'),
+				ok: true,
+				httpStatus: res.status,
+				error: null,
+				durationMs,
+				rawJson: text.slice(0, 4_000),
+			},
+		};
+	} catch (e: unknown) {
+		return {
+			marketCap: 0,
+			asOf: '',
+			attempt: {
+				url: url.replace(key, '***'),
+				ok: false,
+				httpStatus: null,
+				error: e instanceof Error ? e.message : String(e),
+				durationMs: Date.now() - t0,
+			},
+		};
+	}
+}
+
+async function fetchFinnhubQuote(ticker: string): Promise<{
+	price: number;
+	asOf: string;
+	attempt: FetchAttemptMeta;
+} | null> {
+	const key = String(process.env.FINNHUB_API_KEY || '').trim();
+	if (!key) return null;
+	const sym = String(ticker || '').trim().toUpperCase();
+	const url = `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(key)}`;
+	const t0 = Date.now();
+	try {
+		const res = await fetch(url, {
+			headers: { Accept: 'application/json' },
+			signal: AbortSignal.timeout(15_000),
+			cache: 'no-store',
+		});
+		const durationMs = Date.now() - t0;
+		const text = await res.text();
+		if (!res.ok) {
+			return {
+				price: 0,
+				asOf: '',
+				attempt: { url: url.replace(key, '***'), ok: false, httpStatus: res.status, error: `http_${res.status}`, durationMs },
+			};
+		}
+		const json = JSON.parse(text) as { c?: number; t?: number };
+		const price = Number(json.c);
+		if (!Number.isFinite(price) || price <= 0) {
+			return {
+				price: 0,
+				asOf: '',
+				attempt: {
+					url: url.replace(key, '***'),
+					ok: false,
+					httpStatus: res.status,
+					error: 'bad_price',
+					durationMs,
+					rawJson: text.slice(0, 2_000),
+				},
+			};
+		}
+		const t = Number(json.t);
+		const asOf =
+			Number.isFinite(t) && t > 0 ?
+				new Date(t * 1000).toISOString().slice(0, 10)
+			:	new Date().toISOString().slice(0, 10);
+		return {
+			price,
+			asOf,
+			attempt: {
+				url: url.replace(key, '***'),
+				ok: true,
+				httpStatus: res.status,
+				error: null,
+				durationMs,
+				rawJson: text.slice(0, 2_000),
+			},
+		};
+	} catch (e: unknown) {
+		return {
+			price: 0,
+			asOf: '',
+			attempt: {
+				url: url.replace(key, '***'),
+				ok: false,
+				httpStatus: null,
+				error: e instanceof Error ? e.message : String(e),
+				durationMs: Date.now() - t0,
+			},
+		};
+	}
+}
+
 function isNonCrownOwnershipNode(name: string, role: string | null | undefined): boolean {
 	const blob = `${name} ${role || ''}`.toLowerCase();
 	return (
@@ -521,22 +832,36 @@ export type HydrateValuationsResult = {
 };
 
 /**
- * Hydrate public-firm market cap from Yahoo price × SEC diluted shares (verified_filing).
- * Attaches ownership crown-jewel assets. Does not invent AUM or personal net worth.
+ * Hydrate valuations:
+ * - Public firms: Yahoo × SEC diluted shares (verified_filing); FMP/Finnhub fallbacks when keyed.
+ * - Acquired / historical / private: verified_transaction deal anchors (no live market_cap).
+ * - Persons: metadata.netWorth → estimate_secondary only.
  * Fetch attempts + raw snippets go to profiles_staging.sqlite (Phase 1 write lane).
  */
 export async function hydrateEntityValuationsForProfile(
 	profileIdOrSlug: string,
+	opts: {
+		/** Bypass coalesce windows and always mint a fresh hydrate run. */
+		force?: boolean;
+		/** Completed-job coalesce window (default 10m / HYDRATE_COALESCE_MS). */
+		coalesceWindowMs?: number;
+		/** No-op / skipped coalesce window (default 30m / HYDRATE_COALESCE_NOOP_MS). */
+		coalesceNoopWindowMs?: number;
+	} = {},
 ): Promise<HydrateValuationsResult | null> {
 	const { getProfile, getProfileDetail } = await import('@/lib/research/profiles/store');
 	const {
 		startStagingJob,
 		finishStagingJob,
+		updateStagingJob,
 		logFetchAttempt,
 		putStagingBlob,
 		enqueuePromote,
 		markPromote,
 	} = await import('@/lib/research/profiles/stagingDb');
+	const { PipelineRunTrace, findCoalesceHydrateJob } = await import(
+		'@/lib/research/profiles/pipelineSpans'
+	);
 
 	const profile = getProfile(profileIdOrSlug);
 	if (!profile) return null;
@@ -544,14 +869,97 @@ export async function hydrateEntityValuationsForProfile(
 	if (!detail) return null;
 	const updated: EntityValuation[] = [];
 
+	// Coalesce duplicate hydrate tabs: attach to in-flight / recent (or recent no-op) job.
+	if (!opts.force) {
+		const coalesce = findCoalesceHydrateJob(profile.slug, {
+			windowMs: opts.coalesceWindowMs,
+			noopWindowMs: opts.coalesceNoopWindowMs,
+		});
+		if (coalesce) {
+			try {
+				updateStagingJob(coalesce.jobId, {
+					metrics: {
+						lastCoalesceAt: new Date().toISOString(),
+						lastCoalesceReason: coalesce.reason,
+					},
+					mergeMetrics: true,
+				});
+			} catch {
+				/* best-effort touch so the profile tab stays warm */
+			}
+			return {
+				profileId: profile.id,
+				slug: profile.slug,
+				updated: [],
+				skippedReason: `coalesced_${coalesce.reason}:${coalesce.jobId}`,
+				stagingJobId: coalesce.jobId,
+			};
+		}
+	}
+
 	const jobId = startStagingJob({
 		kind: 'hydrate_valuations',
 		profileId: profile.id,
 		entitySlug: profile.slug,
 		step: 'start',
+		metrics: opts.force ? { force: true } : null,
 	});
 
+	let pipelineTrace: InstanceType<typeof PipelineRunTrace> | null = null;
+	try {
+		const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
+		pipelineTrace = new PipelineRunTrace({
+			runId: jobId,
+			slug: profile.slug,
+			profileType: profile.profileType,
+			schemaVersion: '9',
+			anchors: {
+				sec_cik:
+					typeof meta.secCik === 'string' || typeof meta.secCik === 'number'
+						? String(meta.secCik)
+						: typeof meta.cik === 'string' || typeof meta.cik === 'number'
+							? String(meta.cik)
+							: null,
+				ticker: typeof meta.ticker === 'string' ? String(meta.ticker) : null,
+			},
+			summary: `Valuation hydrate · ${profile.name}`,
+		});
+		pipelineTrace.orchestrate({
+			kind: 'route',
+			summary: 'hydrate-valuations lane (no live mcap for acquired/private)',
+		});
+		pipelineTrace.enterStage('valuation', {
+			summary: '8/8 valuations (verified_filing > verified_transaction > estimate_secondary)',
+			lane: 'spine',
+			roleChip: 'spine',
+		});
+	} catch {
+		pipelineTrace = null;
+	}
+
 	const finish = (skippedReason: string | null, status: 'completed' | 'failed' | 'skipped' = 'completed') => {
+		if (pipelineTrace) {
+			try {
+				pipelineTrace.complete({
+					status: status === 'failed' ? 'error' : 'ok',
+					summary:
+						status === 'skipped'
+							? `Skipped: ${skippedReason || 'n/a'}`
+							: status === 'failed'
+								? `Failed: ${skippedReason || 'error'}`
+								: `Valuations updated: ${updated.length}`,
+					promoteSummary:
+						updated.length > 0
+							? `+${updated.length} valuations · ${updated.map((u) => u.metricType).join(', ')}`
+							: skippedReason || 'No valuation rows written',
+					diff: {
+						valuations: { before: 0, after: updated.length },
+					},
+				});
+			} catch {
+				/* ignore */
+			}
+		}
 		finishStagingJob(jobId, {
 			status,
 			step: skippedReason || (updated.length ? 'promoted' : 'done'),
@@ -569,15 +977,167 @@ export async function hydrateEntityValuationsForProfile(
 
 	try {
 		if (detail.profile.profileType === 'firm') {
+			// Acquired / historical / private — deal anchor, never Yahoo market_cap.
+			if (isHistoricalOrAcquiredFirm(detail)) {
+				const deal = buildTransactionValuationFromMetadata(detail);
+				if (!deal) {
+					if (pipelineTrace) {
+						pipelineTrace.fanOut({
+							summary: 'No deal anchor in metadata',
+							provider: 'deal_meta',
+							status: 'blocked',
+							roleChip: 'gate',
+						});
+					}
+					return finish('historical_no_deal_anchor', 'skipped');
+				}
+				if (pipelineTrace) {
+					const ioId = pipelineTrace.fanOut({
+						summary: `Deal anchor ${deal.amountDisplay}`,
+						provider: 'deal_meta',
+						toolCalls: [
+							{
+								tool: 'buildTransactionValuationFromMetadata',
+								provider: 'metadata',
+								ok: true,
+								cache: 'hit',
+								rows: 1,
+							},
+						],
+					});
+					const { endPipelineSpan, patchPipelineSpan } = await import(
+						'@/lib/research/profiles/pipelineSpans'
+					);
+					endPipelineSpan(ioId, {
+						status: 'ok',
+						gateVerdict: 'verified_transaction',
+						summary: `Deal anchor ${deal.amountDisplay}`,
+						toolCalls: [
+							{
+								tool: 'buildTransactionValuationFromMetadata',
+								provider: 'metadata',
+								ok: true,
+								cache: 'hit',
+								rows: 1,
+							},
+						],
+					});
+					patchPipelineSpan(pipelineTrace.currentSpineId, {
+						gateVerdict: 'verified_transaction > live market_cap skipped',
+					});
+				}
+				const promoteId = enqueuePromote({
+					jobId,
+					profileId: profile.id,
+					entitySlug: profile.slug,
+					payloadKind: 'valuation',
+					payload: {
+						metricType: 'private_valuation',
+						amountUsd: deal.amountUsd,
+						asOfDate: deal.asOfDate,
+						confidenceTier: 'verified_transaction',
+						sourceRecordId: deal.sourceRecordId,
+					},
+				});
+				const row = upsertEntityValuation({
+					profileId: profile.id,
+					entitySlug: profile.slug,
+					metricType: 'private_valuation',
+					amountUsd: deal.amountUsd,
+					amountDisplay: deal.amountDisplay,
+					asOfDate: deal.asOfDate,
+					confidenceTier: 'verified_transaction',
+					sourceRecordId: deal.sourceRecordId,
+					keyAssets: deal.keyAssets,
+					sourceCorpus: CORPUS,
+				});
+				updated.push(row);
+				if (promoteId) markPromote(promoteId, 'promoted');
+				return finish(null, 'completed');
+			}
+
 			const { ticker, cik } = resolveTickerAndCik(detail);
 			if (!ticker || !cik) {
+				const deal = buildTransactionValuationFromMetadata(detail);
+				if (deal) {
+					const row = upsertEntityValuation({
+						profileId: profile.id,
+						entitySlug: profile.slug,
+						metricType: 'private_valuation',
+						amountUsd: deal.amountUsd,
+						amountDisplay: deal.amountDisplay,
+						asOfDate: deal.asOfDate,
+						confidenceTier: 'verified_transaction',
+						sourceRecordId: deal.sourceRecordId,
+						keyAssets: deal.keyAssets,
+						sourceCorpus: CORPUS,
+					});
+					updated.push(row);
+					return finish(null, 'completed');
+				}
 				return finish(!ticker ? 'no_ticker' : 'no_sec_cik', 'skipped');
 			}
+
+			const yahooSpanId = pipelineTrace
+				? pipelineTrace.fanOut({
+						summary: `Yahoo chart ${ticker}`,
+						provider: 'yahoo',
+						roleChip: 'yahoo',
+					})
+				: null;
+			const secSpanId = pipelineTrace
+				? pipelineTrace.fanOut({
+						summary: `SEC XBRL diluted shares CIK ${cik}`,
+						provider: 'sec_edgar',
+						roleChip: 'sec',
+					})
+				: null;
 
 			const [px, shares] = await Promise.all([
 				fetchYahooRegularMarketPrice(ticker),
 				fetchSecDilutedShares(cik),
 			]);
+
+			if (pipelineTrace) {
+				const { endPipelineSpan } = await import('@/lib/research/profiles/pipelineSpans');
+				if (yahooSpanId) {
+					endPipelineSpan(yahooSpanId, {
+						status: px?.price != null ? 'ok' : 'error',
+						ioWaitMs: px?.attempt?.durationMs ?? null,
+						toolCalls: [
+							{
+								tool: 'yahoo_chart',
+								provider: 'yahoo',
+								url: px?.attempt?.url,
+								ok: Boolean(px?.attempt?.ok),
+								httpStatus: px?.attempt?.httpStatus ?? null,
+								cache: 'miss',
+								durationMs: px?.attempt?.durationMs ?? null,
+								error: px?.attempt?.error ?? null,
+							},
+						],
+					});
+				}
+				if (secSpanId) {
+					endPipelineSpan(secSpanId, {
+						status: shares?.shares != null ? 'ok' : 'error',
+						ioWaitMs: shares?.attempt?.durationMs ?? null,
+						toolCalls: [
+							{
+								tool: 'sec_companyfacts',
+								provider: 'sec_edgar',
+								url: shares?.attempt?.url,
+								ok: Boolean(shares?.attempt?.ok),
+								httpStatus: shares?.attempt?.httpStatus ?? null,
+								cache: 'miss',
+								rows: shares?.shares != null ? 1 : 0,
+								durationMs: shares?.attempt?.durationMs ?? null,
+								error: shares?.attempt?.error ?? null,
+							},
+						],
+					});
+				}
+			}
 
 			if (px?.attempt) {
 				logFetchAttempt({
@@ -624,14 +1184,65 @@ export async function hydrateEntityValuationsForProfile(
 				}
 			}
 
+			let marketCap = 0;
+			let asOf = '';
+			let sourceRecordId = '';
+			let confidenceTier: ValuationConfidenceTier = 'verified_filing';
+
 			const pxOk = px && px.attempt.ok && px.price > 0;
 			const sharesOk = shares && shares.attempt.ok && shares.shares > 0;
-			if (!pxOk || !sharesOk) {
+			if (pxOk && sharesOk) {
+				marketCap = px!.price * shares!.shares;
+				asOf = px!.asOf;
+				sourceRecordId = `yahoo:chart:${ticker}+sec:xbrl:${shares!.form}:${shares!.asOf}`;
+				confidenceTier = 'verified_filing';
+			} else {
+				// Optional keyed fallbacks when Yahoo throttles (still prefer SEC shares when present).
+				const fmp = await fetchFmpMarketCap(ticker);
+				if (fmp?.attempt) {
+					logFetchAttempt({
+						jobId,
+						profileId: profile.id,
+						provider: 'fmp',
+						url: fmp.attempt.url,
+						ok: fmp.attempt.ok,
+						httpStatus: fmp.attempt.httpStatus,
+						error: fmp.attempt.error,
+						durationMs: fmp.attempt.durationMs,
+					});
+				}
+				if (fmp && fmp.attempt.ok && fmp.marketCap > 0) {
+					marketCap = fmp.marketCap;
+					asOf = fmp.asOf;
+					sourceRecordId = `fmp:profile:${ticker}`;
+					confidenceTier = 'verified_filing';
+				} else if (sharesOk) {
+					const fh = await fetchFinnhubQuote(ticker);
+					if (fh?.attempt) {
+						logFetchAttempt({
+							jobId,
+							profileId: profile.id,
+							provider: 'finnhub',
+							url: fh.attempt.url,
+							ok: fh.attempt.ok,
+							httpStatus: fh.attempt.httpStatus,
+							error: fh.attempt.error,
+							durationMs: fh.attempt.durationMs,
+						});
+					}
+					if (fh && fh.attempt.ok && fh.price > 0) {
+						marketCap = fh.price * shares!.shares;
+						asOf = fh.asOf;
+						sourceRecordId = `finnhub:quote:${ticker}+sec:xbrl:${shares!.form}:${shares!.asOf}`;
+						confidenceTier = 'verified_filing';
+					}
+				}
+			}
+
+			if (!(marketCap > 0)) {
 				return finish(!pxOk ? 'yahoo_price_unavailable' : 'sec_shares_unavailable', 'failed');
 			}
 
-			const marketCap = px!.price * shares!.shares;
-			const asOf = px!.asOf;
 			let keyAssets = keyAssetsFromOwnership(detail);
 			if (/verizon/i.test(profile.slug) || /verizon/i.test(profile.name)) {
 				const crowns = verizonFallbackAssets();
@@ -649,7 +1260,7 @@ export async function hydrateEntityValuationsForProfile(
 					metricType: 'market_cap',
 					amountUsd: marketCap,
 					asOfDate: asOf,
-					confidenceTier: 'verified_filing',
+					confidenceTier,
 					ticker,
 					cik,
 				},
@@ -662,8 +1273,8 @@ export async function hydrateEntityValuationsForProfile(
 				amountUsd: marketCap,
 				amountDisplay: `${formatUsdCompact(marketCap)} Market Cap`,
 				asOfDate: asOf,
-				confidenceTier: 'verified_filing',
-				sourceRecordId: `yahoo:chart:${ticker}+sec:xbrl:${shares!.form}:${shares!.asOf}`,
+				confidenceTier,
+				sourceRecordId,
 				keyAssets,
 				sourceCorpus: CORPUS,
 			});

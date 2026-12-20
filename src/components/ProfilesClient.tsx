@@ -653,10 +653,13 @@ function ProfileValuationBanner({
 	hydrating?: boolean;
 	onRefresh?: () => void;
 }) {
-	if (!valuations.length && !onRefresh) return null;
+	const visible = valuations.filter(
+		(v) => (typeof v.amountDisplay === 'string' && v.amountDisplay.trim().length > 0) || v.amountUsd != null,
+	);
+	if (!visible.length) return null;
 	const keyAssets =
-		valuations.find((v) => (v.keyAssets || []).length > 0)?.keyAssets ||
-		valuations[0]?.keyAssets ||
+		visible.find((v) => (v.keyAssets || []).length > 0)?.keyAssets ||
+		visible[0]?.keyAssets ||
 		[];
 	return (
 		<div className='p-val-banner' aria-label='Valuation and key assets'>
@@ -668,28 +671,26 @@ function ProfileValuationBanner({
 						className='p-btn p-btn--ghost p-btn--xs p-val-banner__refresh'
 						disabled={hydrating}
 						onClick={onRefresh}
-						title='Refresh from Yahoo price × SEC diluted shares (and metadata net worth when present)'>
+						title='Refresh valuations: public equities = Yahoo×SEC (FMP/Finnhub fallback); acquired/private = deal anchors; persons = metadata net worth'>
 						{hydrating ? 'Refreshing…' : 'Refresh'}
 					</button>
 				:	null}
 			</div>
-			{valuations.length > 0 ?
-				<div className='p-val-banner__metrics'>
-					{valuations.map((v) => (
-						<div key={v.id || `${v.metricType}-${v.asOfDate}`} className='p-val-banner__metric'>
-							<span className='p-val-banner__amount'>{v.amountDisplay || valuationMetricLabel(v.metricType)}</span>
-							<span
-								className={`p-val-banner__tier p-val-banner__tier--${v.confidenceTier}`}
-								title={v.sourceRecordId || undefined}>
-								{valuationTierLabel(v.confidenceTier)}
-							</span>
-							{v.asOfDate ?
-								<span className='p-val-banner__asof'>as of {v.asOfDate}</span>
-							:	null}
-						</div>
-					))}
-				</div>
-			:	<p className='p-val-banner__empty'>No valuation yet — refresh to pull market cap / AUM when available.</p>}
+			<div className='p-val-banner__metrics'>
+				{visible.map((v) => (
+					<div key={v.id || `${v.metricType}-${v.asOfDate}`} className='p-val-banner__metric'>
+						<span className='p-val-banner__amount'>{v.amountDisplay || valuationMetricLabel(v.metricType)}</span>
+						<span
+							className={`p-val-banner__tier p-val-banner__tier--${v.confidenceTier}`}
+							title={v.sourceRecordId || undefined}>
+							{valuationTierLabel(v.confidenceTier)}
+						</span>
+						{v.asOfDate ?
+							<span className='p-val-banner__asof'>as of {v.asOfDate}</span>
+						:	null}
+					</div>
+				))}
+			</div>
 			{keyAssets.length > 0 ?
 				<ul className='p-val-banner__assets'>
 					{keyAssets.map((a, idx) => (
@@ -13915,6 +13916,12 @@ export default function ProfilesClient({
 							Dashboard
 						</a>
 						<a
+							href='/profiles/pipeline'
+							title='Pipeline & model telemetry — per-run execution trunk'
+							className={TOP_CHROME_BTN}>
+							Pipeline
+						</a>
+						<a
 							href='/notifications'
 							title='Watch stacks and crossing alerts'
 							className={TOP_CHROME_BTN}>
@@ -15441,6 +15448,24 @@ export default function ProfilesClient({
 														);
 													})()}
 													<code className='p-detail-head__slug'>{detail.profile.slug}</code>
+													{(() => {
+														const slug = String(detail.profile.slug || '');
+														const colon = slug.indexOf(':');
+														const typePart = colon > 0 ? slug.slice(0, colon) : detail.profile.profileType;
+														const namePart = colon > 0 ? slug.slice(colon + 1) : slug;
+														if (!typePart || !namePart) return null;
+														const base = `/profiles/${encodeURIComponent(typePart)}/${encodeURIComponent(namePart)}`;
+														return (
+															<span className='p-detail-head__studio-links'>
+																<a href={`${base}/graph`} className='p-detail-head__studio-link' title='Chart & Flow Studio (ECharts)'>
+																	Chart Studio
+																</a>
+																<a href={`${base}/logistics`} className='p-detail-head__studio-link' title='Logistics flow (stub)'>
+																	Logistics
+																</a>
+															</span>
+														);
+													})()}
 													{profileEditing ?
 														<span className='p-detail-head__dates-edit'>
 															<input
@@ -15958,9 +15983,11 @@ export default function ProfilesClient({
 														);
 													})()
 												}
-												{(detail.profile.profileType === 'firm' ||
-													detail.profile.profileType === 'person' ||
-													(detail.valuations || []).length > 0) ?
+												{(detail.valuations || []).some(
+													(v) =>
+														(typeof v.amountDisplay === 'string' && v.amountDisplay.trim().length > 0) ||
+														v.amountUsd != null,
+												) ?
 													<ProfileValuationBanner
 														valuations={detail.valuations || []}
 														hydrating={hydratingValuations}

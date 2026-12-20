@@ -53,6 +53,7 @@ import { verifyPersonIdentityWithOllama } from '@/lib/research/profiles/ollamaId
 import {
 	classifyOrgType,
 	looksLikeCalendarDateName,
+	looksLikeMoneyOrMetricAmountName,
 	makeProfileSlug,
 	normalizeIsoDate,
 	normalizeText,
@@ -113,10 +114,17 @@ import { hydrateEmploymentTenuresForProfile } from '@/lib/research/profiles/hydr
 import { hydrateEntityValuationsForProfile } from '@/lib/research/profiles/entityValuations';
 import {
 	finishStagingJob,
+	isStagingJobCancelRequested,
 	startStagingJob,
 	STAGING_BATCH_OLLAMA_HINT,
 	updateStagingJob,
 } from '@/lib/research/profiles/stagingDb';
+import {
+	endPipelineSpan,
+	PipelineRunTrace,
+	stageForAutoResearchStep,
+	type PipelineToolCall,
+} from '@/lib/research/profiles/pipelineSpans';
 import type {
 	IdentifierScheme,
 	ProfileDetail,
@@ -2670,7 +2678,7 @@ Return STRICT JSON ONLY with this exact shape:
   ],
   "entities": [
     {
-      "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation) mentioned in the profile or crawled sources — NEVER calendar/timeline date labels as names (e.g. 'Sep 1976', 'Jul 2002', 'September 1976', bare years like '1976'), NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'"
+      "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation) mentioned in the profile or crawled sources — NEVER calendar/timeline date labels as names (e.g. 'Sep 1976', 'Jul 2002', 'September 1976', bare years like '1976'), NEVER money/valuation amount chips as names (e.g. '$1.4B', '~$4.4B', '1.4 billion', 'USD 500M' — those belong on valuations/milestones, not firm profiles), NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'"
       "profileType": "person|firm|government|nonprofit|education|medical_hospital|historic_event|region|structure",
       "role": "concise role/title/category or null (for ownership: parent|ultimate parent|HoldCo|subsidiary|OpCo|division|predecessor|successor)",
       "affiliation": "employer/parent org/agency or null",
@@ -2686,7 +2694,7 @@ Rules:
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
-- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract calendar/timeline date labels as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976") — dates belong on milestones, not as firm/person profiles. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
+- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract calendar/timeline date labels as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
 - Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFinraInstructions}${ambiguousBareLender && !(p.profileType === 'firm' || p.profileType === 'nonprofit') ? ambiguousLenderInstructions : ''}
 
 === VERIFIED RESEARCH MATERIAL ===
@@ -2810,6 +2818,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		if (!VALID_ENTITY_TYPES.has(pType)) continue;
 		if (normalizeText(name) === selfNorm) continue;
 		if (looksLikeCalendarDateName(name)) continue;
+		if (looksLikeMoneyOrMetricAmountName(name)) continue;
 		if (NEWS_OUTLET_SKIP_RE.test(name) || GEO_OR_CONCEPT_SKIP_RE.test(name)) continue;
 		if (isGeneralTermEntity(name, pType)) continue;
 		// Never create single-word person, region, or historic_event profiles (strip honorifics first for people)
@@ -3742,6 +3751,7 @@ export async function runAutoProfileResearchPipeline(
 	});
 	// Staging job: step spam stays off profiles.sqlite until promote/finish.
 	let stagingJobId: string | null = null;
+	let pipelineTrace: PipelineRunTrace | null = null;
 	try {
 		stagingJobId = startStagingJob({
 			kind: 'auto_research',
@@ -3750,14 +3760,87 @@ export async function runAutoProfileResearchPipeline(
 			step: 'Selecting Ollama model',
 			metrics: { hint: STAGING_BATCH_OLLAMA_HINT, trigger: opts.trigger || 'update' },
 		});
+		if (stagingJobId && initialDetail?.profile?.slug) {
+			const meta = (initialDetail.profile.metadata || {}) as Record<string, unknown>;
+			pipelineTrace = new PipelineRunTrace({
+				runId: stagingJobId,
+				slug: initialDetail.profile.slug,
+				profileType: initialDetail.profile.profileType,
+				schemaVersion: '9',
+				anchors: {
+					finra_crd:
+						typeof meta.finraCrd === 'string' || typeof meta.finraCrd === 'number'
+							? String(meta.finraCrd)
+							: typeof meta.crd === 'string' || typeof meta.crd === 'number'
+								? String(meta.crd)
+								: null,
+					sec_cik:
+						typeof meta.secCik === 'string' || typeof meta.secCik === 'number'
+							? String(meta.secCik)
+							: typeof meta.cik === 'string' || typeof meta.cik === 'number'
+								? String(meta.cik)
+								: null,
+				},
+				summary: `Auto-research spine · ${initialDetail.profile.name}`,
+			});
+		}
 	} catch {
 		stagingJobId = null;
+		pipelineTrace = null;
 	}
 	// Capture Stop generation so status-strip Stop aborts this run between stages.
 	const startedAtStopGeneration = getResearchStopGeneration();
+	/** Open fork span ids so post-await receipts can attach tool_calls / timing. */
+	const traceForks: {
+		crawlFanOutId: string | null;
+		synthLlmId: string | null;
+		synthStartedAt: number | null;
+		factCheckModel: string | null;
+	} = {
+		crawlFanOutId: null,
+		synthLlmId: null,
+		synthStartedAt: null,
+		factCheckModel: null,
+	};
+	const emitFanOut = (opts: {
+		summary: string;
+		provider: string;
+		toolCalls?: PipelineToolCall[] | null;
+		ioWaitMs?: number | null;
+		status?: 'ok' | 'error' | 'blocked' | 'running';
+		roleChip?: string | null;
+		gateVerdict?: string | null;
+	}): string | null => {
+		if (!pipelineTrace) return null;
+		try {
+			const id = pipelineTrace.fanOut({
+				summary: opts.summary,
+				provider: opts.provider,
+				toolCalls: opts.toolCalls,
+				ioWaitMs: opts.ioWaitMs,
+				status: opts.status || 'ok',
+				roleChip: opts.roleChip || opts.provider,
+			});
+			if (opts.gateVerdict && opts.status !== 'running') {
+				endPipelineSpan(id, {
+					status: opts.status || 'ok',
+					summary: opts.summary,
+					toolCalls: opts.toolCalls,
+					ioWaitMs: opts.ioWaitMs,
+					gateVerdict: opts.gateVerdict,
+				});
+			}
+			return id;
+		} catch {
+			return null;
+		}
+	};
 	const setStep = (stepNumber: number, stepLabel: string, model?: string | null) => {
 		if (isResearchStopGenerationStale(startedAtStopGeneration)) {
 			throw new ResearchStopAbortError();
+		}
+		if (stagingJobId && isStagingJobCancelRequested(stagingJobId)) {
+			throw new ResearchStopAbortError('Stopped from Pipeline telemetry');
 		}
 		status.stepNumber = stepNumber;
 		status.totalSteps = 8;
@@ -3781,6 +3864,60 @@ export async function runAutoProfileResearchPipeline(
 				},
 				mergeMetrics: true,
 			});
+		}
+		if (pipelineTrace) {
+			try {
+				const stage = stageForAutoResearchStep(stepNumber);
+				if (stepNumber === 1) {
+					pipelineTrace.orchestrate({
+						kind: 'route',
+						summary: stepLabel,
+						model: model ?? status.model,
+					});
+					pipelineTrace.enterStage('orchestrate', {
+						summary: `1/8 ${stepLabel}`,
+						lane: 'spine',
+						roleChip: 'route',
+					});
+				} else if (stepNumber === 5) {
+					pipelineTrace.enterStage(stage, {
+						summary: `${stepNumber}/8 ${stepLabel}`,
+						model: status.model,
+						lane: 'spine',
+						roleChip: 'spine',
+					});
+					if (status.model) {
+						traceForks.synthLlmId = pipelineTrace.llmFork({
+							model: status.model,
+							summary: `${status.model} [tool-loop / synthesize]`,
+							roleChip: 'tool-loop',
+						});
+						traceForks.synthStartedAt = Date.now();
+					}
+				} else if (stepNumber === 4) {
+					pipelineTrace.enterStage(stage, {
+						summary: `${stepNumber}/8 ${stepLabel}`,
+						model: status.model,
+						lane: 'spine',
+						roleChip: 'spine',
+					});
+					traceForks.crawlFanOutId = pipelineTrace.fanOut({
+						summary: 'SearXNG / fetch_url mesh (in flight)',
+						provider: 'searxng',
+						roleChip: 'searxng',
+						status: 'running',
+					});
+				} else {
+					pipelineTrace.enterStage(stage, {
+						summary: `${stepNumber}/8 ${stepLabel}`,
+						model: status.model,
+						lane: 'spine',
+						roleChip: 'spine',
+					});
+				}
+			} catch {
+				/* telemetry must not break research */
+			}
 		}
 	};
 
@@ -3821,6 +3958,18 @@ export async function runAutoProfileResearchPipeline(
 					metrics: { reason: 'curated_skip' },
 				});
 			}
+			if (pipelineTrace) {
+				try {
+					pipelineTrace.complete({
+						status: 'ok',
+						summary: 'Skipped — curated lock',
+						promoteSummary: 'No promote (ollamaEnrichSkip / summaryLocked)',
+						diff: { auto_research: { before: 'queued', after: 'skipped' } },
+					});
+				} catch {
+					/* ignore */
+				}
+			}
 			return status;
 		}
 
@@ -3833,6 +3982,46 @@ export async function runAutoProfileResearchPipeline(
 		});
 		const autoModel = route.model;
 		status.model = autoModel;
+		traceForks.factCheckModel = route.factCheckModel || null;
+		if (pipelineTrace) {
+			try {
+				const routeReason = String(route.reason || '');
+				pipelineTrace.orchestrate({
+					kind: 'route',
+					summary: `Selected ${autoModel}`,
+					model: autoModel,
+					meta: {
+						routeReason: routeReason || null,
+						pipeline: route.pipeline || 'single',
+						factCheckModel: route.factCheckModel || null,
+						routerModel: route.routerModel || null,
+					},
+				});
+				const escalateHint =
+					route.pipeline === 'multi' ||
+					/escalat|deepseek|reason|heavy|spill|phi4-reasoning|qwen3\.8/i.test(routeReason);
+				if (escalateHint) {
+					pipelineTrace.orchestrate({
+						kind: 'escalate',
+						summary: routeReason || `pipeline=${route.pipeline}`,
+						model: autoModel,
+						gatePin: 'RESEARCH_HEAVY_REASON_AUTO',
+						meta: { pipeline: route.pipeline },
+					});
+				}
+				if (route.factCheckModel) {
+					pipelineTrace.orchestrate({
+						kind: 'gate',
+						summary: `Armed ${route.factCheckModel}`,
+						model: route.factCheckModel,
+						gatePin: 'bespoke-minicheck',
+						gateVerdict: 'armed',
+					});
+				}
+			} catch {
+				/* ignore */
+			}
+		}
 
 		// 2. Stage 1 — Local validation checks (built-in enrichProfile + DB duplicate/RSS cross-checks)
 		setStep(2, 'Local validation, deeds & RSS cross-checks', autoModel);
@@ -3858,6 +4047,39 @@ export async function runAutoProfileResearchPipeline(
 
 		const rssStateHits = checkLocalRssStateFiles(detail.profile.name);
 		status.stages.localValidation.rssFeedHits = rssStateHits.length;
+
+		emitFanOut({
+			summary: `Local SQLite / Redis CRD + duplicate alignments`,
+			provider: 'redis_sqlite',
+			status: 'ok',
+			roleChip: 'local',
+			toolCalls: [
+				{
+					tool: 'enrichProfile+runLocalDbCrossChecks',
+					provider: 'profiles.sqlite',
+					ok: true,
+					cache: 'hit',
+					rows:
+						(status.stages.localValidation.duplicateAlignments || 0) +
+						(status.stages.localValidation.rssEventsLinked || 0),
+				},
+			],
+		});
+		emitFanOut({
+			summary: `Local RSS state hits · ${rssStateHits.length}`,
+			provider: 'rss_local',
+			status: rssStateHits.length ? 'ok' : 'blocked',
+			roleChip: 'rss',
+			toolCalls: [
+				{
+					tool: 'checkLocalRssStateFiles',
+					provider: 'rss',
+					ok: true,
+					cache: 'hit',
+					rows: rssStateHits.length,
+				},
+			],
+		});
 
 		// 3. Stage 2 — External & Local Offline Wikipedia / Wikidata / ProPublica APIs
 		setStep(3, 'Looking up Wikipedia, Wikidata, ProPublica & TX SOS', autoModel);
@@ -4038,18 +4260,162 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
+		emitFanOut({
+			summary: wikiHit
+				? `Wikipedia · ${wikiHit.title}${wikiHit.qid ? ` · ${wikiHit.qid}` : ''}`
+				: 'Wikipedia / Wikidata · miss',
+			provider: 'wikipedia',
+			status: wikiHit ? 'ok' : 'blocked',
+			roleChip: 'wikipedia',
+			toolCalls: [
+				{
+					tool: 'lookupVerifiedWikipediaForProfile',
+					provider: 'wikipedia',
+					ok: Boolean(wikiHit),
+					cache: wikiHit ? 'miss' : null,
+					rows: wikiHit ? 1 : 0,
+					url: wikiHit?.url,
+				},
+			],
+		});
+		emitFanOut({
+			summary: pp ? `ProPublica · ${pp.name}` : 'ProPublica · miss',
+			provider: 'propublica',
+			status: pp ? 'ok' : 'blocked',
+			roleChip: 'propublica',
+			toolCalls: [
+				{
+					tool: 'lookupProPublica',
+					provider: 'propublica',
+					url: pp?.url,
+					ok: Boolean(pp),
+					cache: 'miss',
+					rows: pp ? 1 : 0,
+				},
+			],
+		});
+		emitFanOut({
+			summary: txSosHit
+				? `TX SOS · ${txSosHit.sosFileNumber || txSosHit.taxpayerNumber || 'hit'}`
+				: 'TX Comptroller / SOS · skip/miss',
+			provider: 'tx_sos',
+			status: txSosHit ? 'ok' : 'blocked',
+			roleChip: 'tx_sos',
+			toolCalls: [
+				{
+					tool: 'lookupTexasComptrollerEntity',
+					provider: 'tx_sos',
+					ok: Boolean(txSosHit),
+					cache: 'miss',
+					rows: txSosHit ? 1 : 0,
+				},
+			],
+		});
+		emitFanOut({
+			summary: fdicHit
+				? `FDIC BankFind · CERT ${fdicHit.cert || '—'}`
+				: 'FDIC BankFind · skip/miss',
+			provider: 'fdic',
+			status: fdicHit ? 'ok' : 'blocked',
+			roleChip: 'fdic',
+			toolCalls: [
+				{
+					tool: 'lookupFdicInstitution',
+					provider: 'fdic',
+					ok: Boolean(fdicHit),
+					cache: 'miss',
+					rows: fdicHit ? 1 : 0,
+				},
+			],
+		});
+
 		// 3b. Gather local county deeds (existing land_records timeline + FTS cross-check across recorder aliases)
 		detail = getProfileDetail(profileId) || detail;
 		const localDeeds = gatherLocalDeedsForProfile(detail);
+		emitFanOut({
+			summary: `Local land_records / deeds · ${localDeeds.length}`,
+			provider: 'deeds',
+			status: localDeeds.length ? 'ok' : 'blocked',
+			roleChip: 'deeds',
+			toolCalls: [
+				{
+					tool: 'gatherLocalDeedsForProfile',
+					provider: 'land_records',
+					ok: true,
+					cache: 'hit',
+					rows: localDeeds.length,
+				},
+			],
+		});
 
 		// 4. Stage 3 — New Internet Crawl for websites, PDFs, and data layers (person/deed-aware when applicable)
 		// Runs AFTER Sources & Identifiers so SearXNG can combine name + FDIC/RSSD/LEI/CRD/…
 		setStep(4, 'Crawling websites, PDFs & public data layers', autoModel);
+		const crawlStartedAt = Date.now();
 		const crawl = await crawlInternetForProfile(detail, localDeeds);
 		status.stages.internetCrawl.queriesRun = crawl.queriesRun;
 		status.stages.internetCrawl.urlsCrawled = crawl.resources.length;
 		status.stages.internetCrawl.pdfsExtracted = crawl.pdfsExtracted;
 		status.stages.internetCrawl.dataLayersFound = crawl.dataLayersFound;
+		{
+			const crawlMs = Math.max(0, Date.now() - crawlStartedAt);
+			const crawlTools: PipelineToolCall[] = [
+				{
+					tool: 'searxng_query_batch',
+					provider: 'searxng',
+					ok: crawl.queriesRun > 0,
+					cache: 'miss',
+					rows: crawl.queriesRun,
+					durationMs: crawlMs,
+				},
+				{
+					tool: 'fetch_url',
+					provider: 'fetch_mesh',
+					ok: crawl.resources.length > 0,
+					cache: 'miss',
+					rows: crawl.resources.length,
+					durationMs: crawlMs,
+				},
+			];
+			if (traceForks.crawlFanOutId) {
+				try {
+					endPipelineSpan(traceForks.crawlFanOutId, {
+						status: crawl.resources.length || crawl.searchSnippets.length ? 'ok' : 'blocked',
+						summary: `SearXNG ${crawl.queriesRun}q · ${crawl.resources.length} urls · ${crawl.pdfsExtracted} pdf · ${crawl.dataLayersFound} layers`,
+						ioWaitMs: crawlMs,
+						toolCalls: crawlTools,
+					});
+				} catch {
+					/* ignore */
+				}
+				traceForks.crawlFanOutId = null;
+			}
+			// Per-resource sample (cap) so the inspector shows concrete URLs.
+			for (const r of crawl.resources.slice(0, 6)) {
+				emitFanOut({
+					summary: `${r.kind || 'page'} · ${(r.title || r.url || '').slice(0, 72)}`,
+					provider: /brokercheck|finra/i.test(String(r.url || ''))
+						? 'brokercheck'
+						: /sec\.gov|edgar/i.test(String(r.url || ''))
+							? 'sec_edgar'
+							: /kiwix|wikipedia/i.test(String(r.url || ''))
+								? 'kiwix'
+								: 'fetch_url',
+					status: 'ok',
+					ioWaitMs: null,
+					toolCalls: [
+						{
+							tool: 'fetch_url',
+							provider: 'fetch_mesh',
+							url: r.url,
+							ok: true,
+							cache: 'miss',
+							rows: 1,
+						},
+					],
+				});
+			}
+		}
 
 		// Assemble grounded evidence bundle for Ollama "auto" extraction
 		const curDetail = getProfileDetail(profileId) || detail;
@@ -4216,6 +4582,62 @@ export async function runAutoProfileResearchPipeline(
 			autoModel,
 			{ hasLocalDeeds: localDeeds.length > 0, okOilProbe },
 		);
+		if (traceForks.synthLlmId) {
+			try {
+				const decodeMs =
+					traceForks.synthStartedAt != null
+						? Math.max(0, Date.now() - traceForks.synthStartedAt)
+						: null;
+				endPipelineSpan(traceForks.synthLlmId, {
+					status: 'ok',
+					summary: `${autoModel} synthesize · ${extracted.milestones.length} milestones · ${extracted.entities.length} entities · ${extracted.identifiers.length} ids`,
+					model: autoModel,
+					decodeMs,
+					// Wall clock from fork open ≈ queue+prefill+decode; surface as decode until TTFT is instrumented in ollamaChat.
+					ttftMs: null,
+					toolCalls: [
+						{
+							tool: 'ollamaChat',
+							provider: 'ollama',
+							ok: true,
+							cache: 'bypass',
+							rows: extracted.milestones.length + extracted.entities.length,
+							durationMs: decodeMs,
+						},
+					],
+				});
+			} catch {
+				/* ignore */
+			}
+			traceForks.synthLlmId = null;
+			traceForks.synthStartedAt = null;
+		}
+		if (pipelineTrace && traceForks.factCheckModel) {
+			try {
+				pipelineTrace.orchestrate({
+					kind: 'gate',
+					summary: `Minicheck gate available (${traceForks.factCheckModel}) — synthesis complete`,
+					model: traceForks.factCheckModel,
+					gatePin: 'bespoke-minicheck',
+					gateVerdict: 'available_not_run',
+				});
+				const auditId = pipelineTrace.llmFork({
+					stage: 'factcheck',
+					model: traceForks.factCheckModel,
+					summary: `${traceForks.factCheckModel} [audit armed · not invoked]`,
+					roleChip: 'fact-check',
+					gatePin: 'bespoke-minicheck',
+				});
+				endPipelineSpan(auditId, {
+					status: 'ok',
+					summary: `${traceForks.factCheckModel} [audit armed · not invoked]`,
+					gateVerdict: 'available_not_run',
+					model: traceForks.factCheckModel,
+				});
+			} catch {
+				/* ignore */
+			}
+		}
 
 		// Persist Ollama-emitted strong identifiers into Sources & Identifiers (validated schemes only).
 		{
@@ -4833,6 +5255,32 @@ export async function runAutoProfileResearchPipeline(
 				metrics: { stages: status.stages, model: status.model },
 			});
 		}
+		if (pipelineTrace) {
+			try {
+				const val = status.stages.entityValuations;
+				pipelineTrace.complete({
+					status: 'ok',
+					summary: `Completed · model ${status.model || '—'}`,
+					promoteSummary: [
+						'Promoted to profiles.sqlite',
+						val?.updated != null ? `+${val.updated} valuations` : null,
+						status.stages.entitiesDiscovered?.created != null
+							? `+${status.stages.entitiesDiscovered.created} entities created`
+							: null,
+						status.stages.internetCrawl?.milestonesAdded != null
+							? `+${status.stages.internetCrawl.milestonesAdded} milestones`
+							: null,
+					]
+						.filter(Boolean)
+						.join(' · '),
+					diff: {
+						pipeline_status: { before: 'running', after: 'completed' },
+					},
+				});
+			} catch {
+				/* ignore */
+			}
+		}
 		return status;
 	} catch (error: unknown) {
 		const stopped = error instanceof ResearchStopAbortError;
@@ -4848,6 +5296,17 @@ export async function runAutoProfileResearchPipeline(
 				step: status.currentStep || (stopped ? 'cancelled' : 'failed'),
 				metrics: { stages: status.stages, model: status.model },
 			});
+		}
+		if (pipelineTrace) {
+			try {
+				pipelineTrace.complete({
+					status: 'error',
+					summary: stopped ? 'Cancelled' : `Failed: ${status.error}`,
+					promoteSummary: stopped ? 'Run cancelled — no promote' : 'Failed before promote',
+				});
+			} catch {
+				/* ignore */
+			}
 		}
 		return status;
 	} finally {

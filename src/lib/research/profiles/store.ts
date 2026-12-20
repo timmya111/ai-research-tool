@@ -19,6 +19,7 @@ import {
 } from '@/lib/research/profiles/countries';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { getProfilesDeedsDb, isDeedTimelineWrite } from '@/lib/research/profiles/deedsDb';
+import { ensureProfileAliasTemporalColumns } from '@/lib/research/profiles/schema';
 import {
 	emitProfileEvent,
 	versionHashFromProfile,
@@ -2138,10 +2139,21 @@ export function addAlias(
 		aliasKind?: AliasKind;
 		confidence?: number;
 		sourceCorpus?: string | null;
+		/** ISO YYYY / YYYY-MM / YYYY-MM-DD — inclusive lower bound for name_at_date. */
+		validFrom?: string | null;
+		/** ISO bound — null means still current. */
+		validTo?: string | null;
+		/** Chart-oriented kind: legal_name | dba | brand | former_name | ticker */
+		nameKind?: string | null;
 	},
 	dbOverride?: DatabaseSync,
 ): boolean {
 	const db = dbOverride ?? getProfilesDb();
+	try {
+		ensureProfileAliasTemporalColumns(db);
+	} catch {
+		/* ignore */
+	}
 	let clean = String(input.alias || '').trim();
 	const kind = input.aliasKind || 'name';
 	const row = db
@@ -2209,11 +2221,15 @@ export function addAlias(
 	}
 
 	const id = crypto.randomUUID();
+	const validFrom = input.validFrom != null ? String(input.validFrom).trim() || null : null;
+	const validTo = input.validTo != null ? String(input.validTo).trim() || null : null;
+	const nameKind = input.nameKind != null ? String(input.nameKind).trim() || null : null;
 	const result = db
 		.prepare(
 			`INSERT OR IGNORE INTO profile_aliases(
-       id, profile_id, alias, normalized_alias, alias_kind, confidence, source_corpus
-     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       id, profile_id, alias, normalized_alias, alias_kind, confidence, source_corpus,
+       valid_from, valid_to, name_kind
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		.run(
 			id,
@@ -2223,6 +2239,9 @@ export function addAlias(
 			input.aliasKind || 'name',
 			input.confidence ?? 1.0,
 			input.sourceCorpus || null,
+			validFrom,
+			validTo,
+			nameKind,
 		);
 	return Number(result.changes || 0) > 0;
 }

@@ -229,6 +229,8 @@
     "profiles:patch-occ-live-well-names": "node scripts/patch-occ-live-well-names.mjs"
   },
   "dependencies": {
+    "echarts": "^6.1.0",
+    "echarts-for-react": "^3.1.0",
     "ioredis": "^6.1.0",
     "isomorphic-dompurify": "^4.8.0",
     "marked": "^18.2.1",

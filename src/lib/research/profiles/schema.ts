@@ -303,6 +303,24 @@ CREATE INDEX IF NOT EXISTS idx_ev_slug_date
 `);
 }
 
+/** Always-ensure temporal bounds on profile_aliases (schema v9 hygiene). Safe on every open. */
+export function ensureProfileAliasTemporalColumns(db: DatabaseSync): void {
+	const cols = db.prepare(`PRAGMA table_info(profile_aliases)`).all() as Array<{ name?: string }>;
+	const names = new Set(cols.map((c) => String(c.name || '')));
+	const add = (name: string, ddl: string) => {
+		if (names.has(name)) return;
+		db.exec(`ALTER TABLE profile_aliases ADD COLUMN ${ddl}`);
+		names.add(name);
+	};
+	add('valid_from', 'valid_from TEXT');
+	add('valid_to', 'valid_to TEXT');
+	add('name_kind', 'name_kind TEXT');
+	db.exec(`
+CREATE INDEX IF NOT EXISTS idx_aliases_temporal
+  ON profile_aliases(profile_id, valid_from, valid_to);
+`);
+}
+
 /** Always-ensure tenure columns on profile_links (schema v8). Safe on every open. */
 export function ensureProfileLinkTenureColumns(db: DatabaseSync): void {
 	const cols = db.prepare(`PRAGMA table_info(profile_links)`).all() as Array<{ name?: string }>;
@@ -405,6 +423,13 @@ CREATE INDEX IF NOT EXISTS idx_profile_events_slug_id ON profile_events(entity_s
 	} catch (error: unknown) {
 		const msg = error instanceof Error ? error.message : String(error);
 		if (!/no such table: profiles/i.test(msg)) throw error;
+	}
+	// Temporal alias bounds for long-range charts (schema v9 hygiene).
+	try {
+		ensureProfileAliasTemporalColumns(db);
+	} catch (error: unknown) {
+		const msg = error instanceof Error ? error.message : String(error);
+		if (!/no such table: profile_aliases/i.test(msg)) throw error;
 	}
 	const row = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get('version') as
 		| { value?: string }

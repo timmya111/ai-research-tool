@@ -11,6 +11,7 @@ import {
 	clampStartDateNotAfterToday,
 	looksLikeBareFunctionWordName,
 	looksLikeCalendarDateName,
+	looksLikeMoneyOrMetricAmountName,
 	looksLikePrepositionStateFragmentName,
 	looksLikeRegistryIdOnlyName,
 	normalizeIsoDate,
@@ -187,6 +188,17 @@ export async function POST(request: Request) {
 					ok: false,
 					error:
 						'Registry ID strings (e.g. NMLS ID 3274, CRD #7350, EIN, CIK, LEI) cannot be profile names — attach them as identifiers on the operating company.',
+				},
+				{ status: 400 },
+			);
+		}
+		// Currency / market-cap chips ("$1.4B", "1.4 billion") are valuations, not firms — even forceCreate.
+		if (looksLikeMoneyOrMetricAmountName(name)) {
+			return NextResponse.json(
+				{
+					ok: false,
+					error:
+						'Money / valuation amount labels (e.g. $1.4B, 1.4 billion, USD 500M) cannot be profile names — keep them on entity_valuations or summary prose.',
 				},
 				{ status: 400 },
 			);

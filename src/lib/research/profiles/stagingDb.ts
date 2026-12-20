@@ -111,6 +111,35 @@ CREATE TABLE IF NOT EXISTS promote_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_promote_status
   ON promote_queue(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS pipeline_spans (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  span_id TEXT NOT NULL UNIQUE,
+  parent_span_id TEXT,
+  stage TEXT NOT NULL,
+  lane TEXT NOT NULL,
+  model TEXT,
+  status TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  duration_ms INTEGER,
+  vram_mb REAL,
+  summary TEXT NOT NULL DEFAULT '',
+  role_chip TEXT,
+  gate_pin TEXT,
+  diff_json TEXT NOT NULL DEFAULT '{}',
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pipeline_spans_run
+  ON pipeline_spans(run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_pipeline_spans_slug
+  ON pipeline_spans(slug, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pipeline_spans_seq
+  ON pipeline_spans(seq);
 `);
 }
 
@@ -274,6 +303,174 @@ export function finishStagingJob(
 	} catch {
 		/* best-effort */
 	}
+}
+
+function readJobMetrics(jobId: string): Record<string, unknown> {
+	try {
+		const db = getProfilesStagingDb();
+		const prev = db.prepare(`SELECT metrics_json FROM job_runs WHERE id = ?`).get(jobId) as
+			| { metrics_json?: string }
+			| undefined;
+		return JSON.parse(String(prev?.metrics_json || '{}')) as Record<string, unknown>;
+	} catch {
+		return {};
+	}
+}
+
+/** True when the UI/API asked this job to stop (checked between auto-research stages). */
+export function isStagingJobCancelRequested(jobId: string | null | undefined): boolean {
+	if (!jobId) return false;
+	try {
+		const db = getProfilesStagingDb();
+		const row = db
+			.prepare(`SELECT status, metrics_json FROM job_runs WHERE id = ?`)
+			.get(jobId) as { status?: string; metrics_json?: string } | undefined;
+		if (!row) return false;
+		const status = String(row.status || '');
+		if (status === 'cancelled') return true;
+		const m = JSON.parse(String(row.metrics_json || '{}')) as { cancelRequested?: boolean };
+		return m.cancelRequested === true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Request cancel for one staging job: flag metrics, finish as cancelled when still
+ * running/queued, and close open pipeline spans so the telemetry UI flips immediately.
+ */
+export function requestCancelStagingJob(jobId: string): {
+	ok: boolean;
+	jobId: string;
+	slug: string | null;
+	wasRunning: boolean;
+} {
+	if (!jobId) return { ok: false, jobId: '', slug: null, wasRunning: false };
+	const db = getProfilesStagingDb();
+	const row = db
+		.prepare(
+			`SELECT id, entity_slug, status, metrics_json FROM job_runs WHERE id = ?`,
+		)
+		.get(jobId) as
+		| { id?: string; entity_slug?: string | null; status?: string; metrics_json?: string }
+		| undefined;
+	if (!row?.id) return { ok: false, jobId, slug: null, wasRunning: false };
+	const status = String(row.status || '');
+	const wasRunning = status === 'running' || status === 'queued';
+	const now = new Date().toISOString();
+	let metrics: Record<string, unknown> = {};
+	try {
+		metrics = JSON.parse(String(row.metrics_json || '{}')) as Record<string, unknown>;
+	} catch {
+		metrics = {};
+	}
+	metrics.cancelRequested = true;
+	metrics.cancelRequestedAt = now;
+	if (wasRunning) {
+		db.prepare(
+			`UPDATE job_runs SET
+         status = 'cancelled',
+         step = COALESCE(step, 'cancelled'),
+         error = COALESCE(error, 'Stopped by user'),
+         metrics_json = ?,
+         finished_at = COALESCE(finished_at, ?),
+         updated_at = ?
+       WHERE id = ?`,
+		).run(JSON.stringify(metrics), now, now, jobId);
+		try {
+			db.prepare(
+				`UPDATE pipeline_spans SET
+           status = 'error',
+           summary = CASE
+             WHEN summary IS NULL OR summary = '' THEN 'Stopped by user'
+             ELSE summary
+           END,
+           ended_at = COALESCE(ended_at, ?),
+           duration_ms = COALESCE(
+             duration_ms,
+             CAST((julianday(?) - julianday(started_at)) * 86400000 AS INTEGER)
+           ),
+           updated_at = ?
+         WHERE run_id = ? AND status = 'running'`,
+			).run(now, now, now, jobId);
+		} catch {
+			/* spans table may lag */
+		}
+	} else {
+		updateStagingJob(jobId, {
+			metrics: { cancelRequested: true, cancelRequestedAt: now },
+			mergeMetrics: true,
+		});
+	}
+	return {
+		ok: true,
+		jobId,
+		slug: row.entity_slug != null ? String(row.entity_slug) : null,
+		wasRunning,
+	};
+}
+
+/** Cancel every running/queued job for a profile slug (one tab → stop its processes). */
+export function requestCancelStagingJobsForSlug(slug: string): {
+	ok: boolean;
+	cancelled: string[];
+} {
+	const s = String(slug || '').trim();
+	if (!s) return { ok: false, cancelled: [] };
+	const db = getProfilesStagingDb();
+	const rows = db
+		.prepare(
+			`SELECT id FROM job_runs
+       WHERE entity_slug = ? AND status IN ('running', 'queued')
+       ORDER BY updated_at DESC`,
+		)
+		.all(s) as Array<{ id?: string }>;
+	const cancelled: string[] = [];
+	for (const r of rows) {
+		if (!r.id) continue;
+		const hit = requestCancelStagingJob(String(r.id));
+		if (hit.ok) cancelled.push(String(r.id));
+	}
+	return { ok: true, cancelled };
+}
+
+/** Hide a finished (or just-stopped) run from the pipeline tab strip / left rail. */
+export function dismissStagingJob(jobId: string): { ok: boolean; jobId: string } {
+	if (!jobId) return { ok: false, jobId: '' };
+	try {
+		const db = getProfilesStagingDb();
+		const now = new Date().toISOString();
+		const base = readJobMetrics(jobId);
+		// Preserve updated_at so dismissals do not jump to the front of ORDER BY windows.
+		db.prepare(`UPDATE job_runs SET metrics_json = ? WHERE id = ?`).run(
+			JSON.stringify({ ...base, dismissedAt: now }),
+			jobId,
+		);
+		return { ok: true, jobId };
+	} catch {
+		return { ok: false, jobId };
+	}
+}
+
+/** Dismiss every non-running job for a slug (close tab). Running jobs should be cancelled first. */
+export function dismissStagingJobsForSlug(slug: string): { ok: boolean; dismissed: string[] } {
+	const s = String(slug || '').trim();
+	if (!s) return { ok: false, dismissed: [] };
+	const db = getProfilesStagingDb();
+	const rows = db
+		.prepare(
+			`SELECT id, status FROM job_runs WHERE entity_slug = ? ORDER BY updated_at DESC LIMIT 40`,
+		)
+		.all(s) as Array<{ id?: string; status?: string }>;
+	const dismissed: string[] = [];
+	for (const r of rows) {
+		if (!r.id) continue;
+		const st = String(r.status || '');
+		if (st === 'running' || st === 'queued') continue;
+		dismissStagingJob(String(r.id));
+		dismissed.push(String(r.id));
+	}
+	return { ok: true, dismissed };
 }
 
 export function logFetchAttempt(input: {

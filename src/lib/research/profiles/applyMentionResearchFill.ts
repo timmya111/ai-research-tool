@@ -7,6 +7,7 @@ import { enrichProfile } from '@/lib/research/profiles/enrich';
 import {
 	looksLikeBareFunctionWordName,
 	looksLikeCalendarDateName,
+	looksLikeMoneyOrMetricAmountName,
 	looksLikePrepositionStateFragmentName,
 	looksLikeRegistryIdOnlyName,
 	makeProfileSlug,
@@ -218,6 +219,8 @@ function isValidMentionName(name: string): boolean {
 	if (looksLikeBareFunctionWordName(name)) return false;
 	// "NMLS ID 3274" / "CRD #7350" are identifiers, not entities
 	if (looksLikeRegistryIdOnlyName(name)) return false;
+	// "$1.4B" / "1.4 billion" valuation chips — never mint firm:1-4b
+	if (looksLikeMoneyOrMetricAmountName(name)) return false;
 	if (looksLikeDefinitionOrCategoryPhrase(name)) return false;
 	if (looksLikeSectionOrPlaceLabel(name)) return false;
 	// Reject "Sep 1976" / "Jul 2002" / bare years — timeline labels, not firms

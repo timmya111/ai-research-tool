@@ -25,7 +25,16 @@ export async function POST(request: Request, ctx: Ctx) {
 			return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 		}
 
-		const result = await hydrateEntityValuationsForProfile(profile.id);
+		let body: Record<string, unknown> = {};
+		try {
+			body = (await request.json()) as Record<string, unknown>;
+		} catch {
+			/* optional body */
+		}
+		const force =
+			body.force === true || body.force === 1 || body.force === '1' || body.force === 'true';
+
+		const result = await hydrateEntityValuationsForProfile(profile.id, { force });
 		const detail = getProfileDetail(profile.id);
 		return NextResponse.json(
 			{

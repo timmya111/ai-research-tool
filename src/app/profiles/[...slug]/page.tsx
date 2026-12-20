@@ -1,4 +1,5 @@
 import { headers } from 'next/headers';
+import { redirect } from 'next/navigation';
 import ProfilesClient from '@/components/ProfilesClient';
 import { isLocalResearchHost } from '@/lib/research/guard';
 
@@ -27,6 +28,18 @@ export default async function ProfilesCatchAllPage({
 
 	if (parts[0] === 'alignments') {
 		return <ProfilesClient initialView="alignments" />;
+	}
+
+	if (parts[0] === 'pipeline' || parts[0] === 'telemetry') {
+		redirect('/profiles/pipeline');
+	}
+
+	// /profiles/{type}/{slug}/graph|logistics → typed studio routes (avoid slug mash).
+	const trail = parts[parts.length - 1];
+	if ((trail === 'graph' || trail === 'logistics') && parts.length >= 3) {
+		const type = parts[0];
+		const slugPart = parts.slice(1, -1).join('-');
+		redirect(`/profiles/${encodeURIComponent(type)}/${encodeURIComponent(slugPart)}/${trail}`);
 	}
 
 	const initialProfileSlug =
