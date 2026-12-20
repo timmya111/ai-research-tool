@@ -18,6 +18,8 @@ import {
 	getCountryFilterHints,
 } from '@/lib/research/profiles/countries';
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import { getProfilesDeedsDb, isDeedTimelineWrite } from '@/lib/research/profiles/deedsDb';
+import { ensureProfileAliasTemporalColumns } from '@/lib/research/profiles/schema';
 import {
 	emitProfileEvent,
 	versionHashFromProfile,
@@ -31,12 +33,14 @@ import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/i
 import { preferLandRecordsSummary } from '@/lib/research/profiles/deedDenseSummary';
 import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
+import { listEntityValuationsForProfile } from '@/lib/research/profiles/entityValuations';
 import {
 	collectOwnershipGroupFirmIds,
 	listOwnershipBridgePeopleForFirm,
 	collectFocusSubtreeFirmIds,
 	buildOwnershipDepthMap,
 } from '@/lib/research/profiles/ownershipBridgePeople';
+import { attachGovernanceBoardBranch } from '@/lib/research/profiles/ownershipGovernanceBranch';
 import { listSharedRegulatoryOfficersForFirm } from '@/lib/research/profiles/sharedRegulatoryOfficers';
 import { listSoleBridgesForProfile } from '@/lib/research/profiles/soleFirmBridges';
 import {
@@ -99,6 +103,7 @@ import {
 	mergeTimelineMetadata,
 	normalizeUrlForDedupe as normalizeUrlForDedupeCanon,
 } from '@/lib/research/profiles/provenance';
+import { coerceTenureFields } from '@/lib/research/profiles/tenure';
 import {
 	PROFILE_TYPES,
 	type AliasKind,
@@ -202,6 +207,20 @@ function rowToLink(r: Record<string, unknown>): ProfileLink {
 		startDate: r.start_date != null ? String(r.start_date) : null,
 		endDate: r.end_date != null ? String(r.end_date) : null,
 		status: String(r.status || 'observed') as LinkStatus,
+		tenureStatus:
+			r.tenure_status != null && String(r.tenure_status).trim() ?
+				(String(r.tenure_status) as ProfileLink['tenureStatus'])
+			:	null,
+		startPrecision:
+			r.start_precision != null ? (String(r.start_precision) as ProfileLink['startPrecision']) : null,
+		endPrecision:
+			r.end_precision != null ? (String(r.end_precision) as ProfileLink['endPrecision']) : null,
+		asOfDate: r.as_of_date != null ? String(r.as_of_date) : null,
+		tenureVerification:
+			r.tenure_verification != null ?
+				(String(r.tenure_verification) as ProfileLink['tenureVerification'])
+			:	null,
+		roleClass: r.role_class != null ? (String(r.role_class) as ProfileLink['roleClass']) : null,
 		confidence: Number(r.confidence ?? 0.8),
 		angle: String(r.angle || 'general') as TimelineAngle,
 		sourceCorpus: String(r.source_corpus),
@@ -2120,10 +2139,21 @@ export function addAlias(
 		aliasKind?: AliasKind;
 		confidence?: number;
 		sourceCorpus?: string | null;
+		/** ISO YYYY / YYYY-MM / YYYY-MM-DD — inclusive lower bound for name_at_date. */
+		validFrom?: string | null;
+		/** ISO bound — null means still current. */
+		validTo?: string | null;
+		/** Chart-oriented kind: legal_name | dba | brand | former_name | ticker */
+		nameKind?: string | null;
 	},
 	dbOverride?: DatabaseSync,
 ): boolean {
 	const db = dbOverride ?? getProfilesDb();
+	try {
+		ensureProfileAliasTemporalColumns(db);
+	} catch {
+		/* ignore */
+	}
 	let clean = String(input.alias || '').trim();
 	const kind = input.aliasKind || 'name';
 	const row = db
@@ -2191,11 +2221,15 @@ export function addAlias(
 	}
 
 	const id = crypto.randomUUID();
+	const validFrom = input.validFrom != null ? String(input.validFrom).trim() || null : null;
+	const validTo = input.validTo != null ? String(input.validTo).trim() || null : null;
+	const nameKind = input.nameKind != null ? String(input.nameKind).trim() || null : null;
 	const result = db
 		.prepare(
 			`INSERT OR IGNORE INTO profile_aliases(
-       id, profile_id, alias, normalized_alias, alias_kind, confidence, source_corpus
-     ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       id, profile_id, alias, normalized_alias, alias_kind, confidence, source_corpus,
+       valid_from, valid_to, name_kind
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		.run(
 			id,
@@ -2205,6 +2239,9 @@ export function addAlias(
 			input.aliasKind || 'name',
 			input.confidence ?? 1.0,
 			input.sourceCorpus || null,
+			validFrom,
+			validTo,
+			nameKind,
 		);
 	return Number(result.changes || 0) > 0;
 }
@@ -2969,7 +3006,13 @@ export function upsertTimelineEntry(
 	},
 	dbOverride?: DatabaseSync,
 ): string {
-	const db = dbOverride ?? getProfilesDb();
+	const sorDb = dbOverride ?? getProfilesDb();
+	const deedWrite = isDeedTimelineWrite({
+		angle: input.angle,
+		sourceCorpus: input.sourceCorpus,
+	});
+	// Phase 3: land_records land on profiles_deeds.sqlite (ignore SoR dbOverride).
+	const db = deedWrite ? getProfilesDeedsDb() : sorDb;
 	const parsed = normalizeIsoDate(input.eventDate);
 	const eventDate = parsed.date;
 	const precision: DatePrecision = input.datePrecision || parsed.precision;
@@ -3011,21 +3054,34 @@ export function upsertTimelineEntry(
 		input.dedupeHint || cleanTitle,
 	]);
 
-	const existing = db
-		.prepare(
-			`SELECT id, summary, metadata_json, source_record_id, source_corpus, angle
-       FROM timeline_entries WHERE dedupe_key = ?`,
-		)
-		.get(dedupeKey) as
-		| {
-				id?: string;
-				summary?: string;
-				metadata_json?: string;
-				source_record_id?: string | null;
-				source_corpus?: string;
-				angle?: string | null;
-		  }
-		| undefined;
+	const selectExisting = (target: DatabaseSync) =>
+		target
+			.prepare(
+				`SELECT id, summary, metadata_json, source_record_id, source_corpus, angle
+         FROM timeline_entries WHERE dedupe_key = ?`,
+			)
+			.get(dedupeKey) as
+			| {
+					id?: string;
+					summary?: string;
+					metadata_json?: string;
+					source_record_id?: string | null;
+					source_corpus?: string;
+					angle?: string | null;
+			  }
+			| undefined;
+
+	// Prefer deeds hit; during dual-run, update SoR copy if not yet migrated.
+	let existing = selectExisting(db);
+	let writeDb = db;
+	if (!existing?.id && deedWrite) {
+		const sorHit = selectExisting(sorDb);
+		if (sorHit?.id) {
+			existing = sorHit;
+			writeDb = sorDb;
+		}
+	}
+
 	if (existing?.id) {
 		const prevMeta = safeJsonParse<Record<string, unknown>>(existing.metadata_json, {});
 		const mergedMeta = mergeTimelineMetadata(prevMeta, input.metadata || {}, {
@@ -3061,22 +3117,24 @@ export function upsertTimelineEntry(
 				: cleanSummary.length > existingSummary.length
 					? cleanSummary
 					: existingSummary;
-		db.prepare(
-			`UPDATE timeline_entries
-       SET summary = ?,
-           geo_key = COALESCE(geo_key, ?),
-           geo_label = COALESCE(geo_label, ?),
-           metadata_json = ?,
-           source_record_id = COALESCE(?, source_record_id)
-       WHERE id = ?`,
-		).run(
-			nextSummary,
-			input.geoKey || null,
-			input.geoLabel || null,
-			JSON.stringify(mergedMeta),
-			input.sourceRecordId || null,
-			String(existing.id),
-		);
+		writeDb
+			.prepare(
+				`UPDATE timeline_entries
+         SET summary = ?,
+             geo_key = COALESCE(geo_key, ?),
+             geo_label = COALESCE(geo_label, ?),
+             metadata_json = ?,
+             source_record_id = COALESCE(?, source_record_id)
+         WHERE id = ?`,
+			)
+			.run(
+				nextSummary,
+				input.geoKey || null,
+				input.geoLabel || null,
+				JSON.stringify(mergedMeta),
+				input.sourceRecordId || null,
+				String(existing.id),
+			);
 		return String(existing.id);
 	}
 
@@ -3097,7 +3155,7 @@ export function upsertTimelineEntry(
 		input.endDate || null,
 		cleanTitle,
 		cleanSummary,
-		input.angle || 'general',
+		input.angle || (deedWrite ? 'land_records' : 'general'),
 		input.entryKind || 'event',
 		input.geoKey || null,
 		input.geoLabel || null,
@@ -3125,11 +3183,28 @@ export function upsertProfileLink(
 		sourceRecordId?: string | null;
 		evidenceNote?: string;
 		dedupeHint?: string | null;
+		tenureStatus?: ProfileLink['tenureStatus'];
+		startPrecision?: ProfileLink['startPrecision'];
+		endPrecision?: ProfileLink['endPrecision'];
+		asOfDate?: string | null;
+		tenureVerification?: ProfileLink['tenureVerification'];
+		roleClass?: ProfileLink['roleClass'];
 	},
 	dbOverride?: DatabaseSync,
 ): string {
 	const db = dbOverride ?? getProfilesDb();
 	if (input.fromProfileId === input.toProfileId) return '';
+	const tenure = coerceTenureFields({
+		tenureStatus: input.tenureStatus ?? null,
+		startDate: input.startDate ?? null,
+		startPrecision: input.startPrecision ?? null,
+		endDate: input.endDate ?? null,
+		endPrecision: input.endPrecision ?? null,
+		asOfDate: input.asOfDate ?? null,
+		tenureVerification: input.tenureVerification ?? null,
+		roleClass: input.roleClass ?? null,
+		roleLabel: input.roleLabel ?? null,
+	});
 	const dedupeParts = [
 		input.fromProfileId,
 		input.toProfileId,
@@ -3151,14 +3226,29 @@ export function upsertProfileLink(
            start_date = COALESCE(?, start_date),
            end_date = COALESCE(?, end_date),
            evidence_note = CASE WHEN length(?) > length(evidence_note) THEN ? ELSE evidence_note END,
+           tenure_status = COALESCE(?, tenure_status),
+           start_precision = CASE WHEN ? != 'unknown' THEN ? ELSE start_precision END,
+           end_precision = CASE WHEN ? != 'unknown' THEN ? ELSE end_precision END,
+           as_of_date = COALESCE(?, as_of_date),
+           tenure_verification = CASE WHEN ? IS NOT NULL THEN ? ELSE tenure_verification END,
+           role_class = COALESCE(?, role_class),
            updated_at = ?
        WHERE id = ?`,
 		).run(
 			input.confidence ?? defaultConfidenceForRelation(input.relationType),
-			input.startDate || null,
-			input.endDate || null,
+			tenure.startDate,
+			tenure.endDate,
 			String(input.evidenceNote || ''),
 			String(input.evidenceNote || ''),
+			input.tenureStatus ?? null,
+			tenure.startPrecision,
+			tenure.startPrecision,
+			tenure.endPrecision,
+			tenure.endPrecision,
+			tenure.asOfDate,
+			input.tenureVerification ?? null,
+			input.tenureVerification ?? null,
+			tenure.roleClass,
 			now,
 			String(existing.id),
 		);
@@ -3170,8 +3260,9 @@ export function upsertProfileLink(
 		`INSERT INTO profile_links(
        id, dedupe_key, from_profile_id, to_profile_id, relation_type, role_label,
        start_date, end_date, status, confidence, angle, source_corpus,
-       source_record_id, evidence_note, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       source_record_id, evidence_note, created_at, updated_at,
+       tenure_status, start_precision, end_precision, as_of_date, tenure_verification, role_class
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	).run(
 		id,
 		dedupeKey,
@@ -3179,8 +3270,8 @@ export function upsertProfileLink(
 		input.toProfileId,
 		input.relationType,
 		input.roleLabel || null,
-		input.startDate || null,
-		input.endDate || null,
+		tenure.startDate,
+		tenure.endDate,
 		input.status || 'observed',
 		input.confidence ?? defaultConfidenceForRelation(input.relationType),
 		input.angle || 'general',
@@ -3189,6 +3280,12 @@ export function upsertProfileLink(
 		String(input.evidenceNote || '').slice(0, 2000),
 		now,
 		now,
+		tenure.tenureStatus,
+		tenure.startPrecision,
+		tenure.endPrecision,
+		tenure.asOfDate,
+		tenure.tenureVerification,
+		tenure.roleClass,
 	);
 	// New edges only — updates of existing links stay quiet to limit outbox flood.
 	try {
@@ -3251,6 +3348,12 @@ export function updateProfileLink(
 		endDate?: string | null;
 		evidenceNote?: string | null;
 		status?: LinkStatus;
+		tenureStatus?: ProfileLink['tenureStatus'];
+		startPrecision?: ProfileLink['startPrecision'];
+		endPrecision?: ProfileLink['endPrecision'];
+		asOfDate?: string | null;
+		tenureVerification?: ProfileLink['tenureVerification'];
+		roleClass?: ProfileLink['roleClass'];
 	},
 	dbOverride?: DatabaseSync,
 ): { ok: true; id: string } | { ok: false; error: string } {
@@ -3264,7 +3367,9 @@ export function updateProfileLink(
 			db
 				.prepare(
 					`SELECT id, from_profile_id, to_profile_id, relation_type, role_label,
-                  start_date, end_date, status, evidence_note, source_corpus
+                  start_date, end_date, status, evidence_note, source_corpus,
+                  tenure_status, start_precision, end_precision, as_of_date,
+                  tenure_verification, role_class
            FROM profile_links
            WHERE id = ? AND (from_profile_id = ? OR to_profile_id = ?)`,
 				)
@@ -3272,7 +3377,9 @@ export function updateProfileLink(
 		:	db
 				.prepare(
 					`SELECT id, from_profile_id, to_profile_id, relation_type, role_label,
-                  start_date, end_date, status, evidence_note, source_corpus
+                  start_date, end_date, status, evidence_note, source_corpus,
+                  tenure_status, start_precision, end_precision, as_of_date,
+                  tenure_verification, role_class
            FROM profile_links WHERE id = ?`,
 				)
 				.get(linkId)
@@ -3288,6 +3395,12 @@ export function updateProfileLink(
 				status: string;
 				evidence_note: string;
 				source_corpus: string;
+				tenure_status: string | null;
+				start_precision: string | null;
+				end_precision: string | null;
+				as_of_date: string | null;
+				tenure_verification: string | null;
+				role_class: string | null;
 		  }
 		| undefined;
 
@@ -3303,6 +3416,20 @@ export function updateProfileLink(
 	const evidenceNote =
 		input.evidenceNote !== undefined ? String(input.evidenceNote || '').slice(0, 2000) : String(row.evidence_note || '');
 	const status = (input.status ?? row.status) as LinkStatus;
+	const tenure = coerceTenureFields({
+		tenureStatus:
+			input.tenureStatus !== undefined ? input.tenureStatus : row.tenure_status,
+		startDate,
+		startPrecision:
+			input.startPrecision !== undefined ? input.startPrecision : row.start_precision,
+		endDate,
+		endPrecision: input.endPrecision !== undefined ? input.endPrecision : row.end_precision,
+		asOfDate: input.asOfDate !== undefined ? input.asOfDate : row.as_of_date,
+		tenureVerification:
+			input.tenureVerification !== undefined ? input.tenureVerification : row.tenure_verification,
+		roleClass: input.roleClass !== undefined ? input.roleClass : row.role_class,
+		roleLabel,
+	});
 
 	const dedupeKey = sha256Key([
 		row.from_profile_id,
@@ -3329,9 +3456,31 @@ export function updateProfileLink(
          end_date = ?,
          evidence_note = ?,
          status = ?,
+         tenure_status = ?,
+         start_precision = ?,
+         end_precision = ?,
+         as_of_date = ?,
+         tenure_verification = ?,
+         role_class = ?,
          updated_at = ?
      WHERE id = ?`,
-	).run(dedupeKey, relationType, roleLabel, startDate, endDate, evidenceNote, status, now, linkId);
+	).run(
+		dedupeKey,
+		relationType,
+		roleLabel,
+		tenure.startDate,
+		tenure.endDate,
+		evidenceNote,
+		status,
+		tenure.tenureStatus,
+		tenure.startPrecision,
+		tenure.endPrecision,
+		tenure.asOfDate,
+		tenure.tenureVerification,
+		tenure.roleClass,
+		now,
+		linkId,
+	);
 
 	return { ok: true, id: linkId };
 }
@@ -4200,7 +4349,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
        FROM profile_links pl
        JOIN profiles fp ON fp.id = pl.from_profile_id
        JOIN profiles tp ON tp.id = pl.to_profile_id
-       WHERE pl.from_profile_id = ? OR pl.to_profile_id = ?
+       WHERE (pl.from_profile_id = ? OR pl.to_profile_id = ?)
+         AND COALESCE(pl.status, '') NOT IN ('archived', 'superseded')
        ORDER BY
          /* Prefer structural/officer edges over registered_at flood on mega-firms (LINK_DETAIL_LIMIT). */
          CASE pl.relation_type
@@ -4256,25 +4406,56 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		.all(profile.id, profile.id) as Array<Record<string, unknown>>;
 	const alignments = alignRows.map(rowToAlignment);
 
+	// Overview recent strip: keep non-land milestones (land_records live on deeds lane / Timeline tab).
 	const timelineRows = db
 		.prepare(
 			`SELECT te.*, sr.source_url, sr.source_ref
        FROM timeline_entries te
        LEFT JOIN source_records sr ON sr.id = te.source_record_id
        WHERE te.profile_id = ?
+         AND te.angle != 'land_records'
        ORDER BY te.event_date IS NULL ASC, te.event_date DESC, te.created_at DESC
        LIMIT 50`,
 		)
 		.all(profile.id) as Array<Record<string, unknown>>;
 	const recentTimeline = timelineRows.map(rowToTimeline);
 
-	const timelineTotal = Number(
+	const sorTimelineTotal = Number(
 		(
 			db
-				.prepare('SELECT COUNT(*) AS c FROM timeline_entries WHERE profile_id = ?')
+				.prepare(
+					`SELECT COUNT(*) AS c FROM timeline_entries
+           WHERE profile_id = ? AND angle != 'land_records'`,
+				)
 				.get(profile.id) as { c?: number }
 		)?.c || 0,
 	);
+	const sorLandStill = Number(
+		(
+			db
+				.prepare(
+					`SELECT COUNT(*) AS c FROM timeline_entries
+           WHERE profile_id = ? AND angle = 'land_records'`,
+				)
+				.get(profile.id) as { c?: number }
+		)?.c || 0,
+	);
+	let deedsLand = 0;
+	try {
+		deedsLand = Number(
+			(
+				getProfilesDeedsDb()
+					.prepare(
+						`SELECT COUNT(*) AS c FROM timeline_entries
+             WHERE profile_id = ? AND angle = 'land_records'`,
+					)
+					.get(profile.id) as { c?: number }
+			)?.c || 0,
+		);
+	} catch {
+		deedsLand = 0;
+	}
+	const timelineTotal = sorTimelineTotal + sorLandStill + deedsLand;
 	// "Possible Alignments" badge = open proposals only (exclude dismissed / already-confirmed).
 	const alignTotal = Number(
 		(
@@ -4572,24 +4753,90 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 				(candOut ? 1 : 0);
 			winner = candScore > existScore ? { ...l } : { ...existing };
 			loser = candScore > existScore ? existing : l;
-			if (!bothFamily) {
+			const sameRelation = winner.relationType === loser.relationType;
+			const eitherOpenEnd =
+				!winner.endDate ||
+				!String(winner.endDate).trim() ||
+				!loser.endDate ||
+				!String(loser.endDate).trim();
+			// employed_by: single best stint role below. owned_by open+closed: keep open role only.
+			const skipRoleMerge =
+				winner.relationType === 'employed_by' ||
+				(winner.relationType === 'owned_by' && eitherOpenEnd);
+			if (!bothFamily && sameRelation && !skipRoleMerge) {
 				winner.roleLabel = mergeRoleLabels(winner.roleLabel, loser.roleLabel);
-			} else if (!winner.roleLabel && loser.roleLabel) {
+			} else if (!winner.roleLabel && loser.roleLabel && (bothFamily || sameRelation)) {
 				winner.roleLabel = loser.roleLabel;
 			}
 		}
-		winner.startDate =
-			winner.startDate && loser.startDate
-				? winner.startDate < loser.startDate
-					? winner.startDate
-					: loser.startDate
-				: winner.startDate || loser.startDate;
-		winner.endDate =
-			winner.endDate && loser.endDate
-				? winner.endDate > loser.endDate
-					? winner.endDate
-					: loser.endDate
-				: winner.endDate || loser.endDate;
+		// Only merge tenure across the same relationType. A historical business_tie
+		// must not stamp endDate/FORMER onto a live owned_by spine (e.g. BlackRock Finance).
+		const sameRelationForDates = winner.relationType === loser.relationType;
+		const openEnd = (d: string | null | undefined) => !d || !String(d).trim();
+		const stintScore = (l: ProfileLink): number => {
+			const open = openEnd(l.endDate) ? 1_000_000_000_000 : 0;
+			const key = String(l.endDate || l.startDate || '').replace(/-/g, '').slice(0, 8);
+			return open + (Number(key) || 0);
+		};
+		/** Prefer Chair / CEO taxonomy over plain DIRECTOR when open stints collide. */
+		const employedByRoleRank = (role: string | null | undefined): number => {
+			const r = String(role || '');
+			if (/^(?:BOARD_CHAIR_AT|EXECUTIVE_CHAIR|NON_EXECUTIVE_CHAIR|SUPERVISORY_BOARD_CHAIR)\b/i.test(r)) {
+				return 100;
+			}
+			if (/\b(?:chairman of the board|chair(?:person)? of the board|non-?executive chair|executive chair(?:man)?)\b/i.test(r)) {
+				return 95;
+			}
+			if (/^(?:CHIEF_EXECUTIVE_OFFICER|CEO|CO[_-]?CEO)\b/i.test(r)) return 90;
+			if (/^(?:CHIEF_|CFO|CTO|COO|CIO|CMO|CHRO|CLO|CPO|PRESIDENT)\b/i.test(r)) return 80;
+			if (/^(?:DIRECTOR|DIRECTOR_AT|BOARD_MEMBER|LEAD_INDEPENDENT_DIRECTOR)\b/i.test(r)) return 20;
+			return 40;
+		};
+		const copyTenureMeta = (from: ProfileLink, to: ProfileLink) => {
+			if (from.tenureStatus) to.tenureStatus = from.tenureStatus;
+			if (from.startPrecision) to.startPrecision = from.startPrecision;
+			if (from.endPrecision) to.endPrecision = from.endPrecision;
+			if (from.asOfDate) to.asOfDate = from.asOfDate;
+			if (from.tenureVerification) to.tenureVerification = from.tenureVerification;
+			if (from.roleClass) to.roleClass = from.roleClass;
+		};
+		if (sameRelationForDates && winner.relationType === 'employed_by') {
+			// Keep a single best stint for Connected Profiles — do not union CTO→Advisor spans
+			// or concatenate Chair/CEO/Advisor role labels onto one mega-edge.
+			const loserStint = stintScore(loser);
+			const winnerStint = stintScore(winner);
+			if (loserStint > winnerStint) {
+				winner.startDate = loser.startDate;
+				winner.endDate = loser.endDate;
+				if (loser.roleLabel) winner.roleLabel = loser.roleLabel;
+				copyTenureMeta(loser, winner);
+			} else if (
+				loserStint === winnerStint &&
+				employedByRoleRank(loser.roleLabel) > employedByRoleRank(winner.roleLabel)
+			) {
+				if (loser.roleLabel) winner.roleLabel = loser.roleLabel;
+				copyTenureMeta(loser, winner);
+			}
+		} else if (sameRelationForDates) {
+			// Open (null) end wins — e.g. Wireless JV closed 2014 + WHOLLY_OWNED open.
+			// Prefer the open edge's start/role before any min-start union (union would
+			// overwrite the open start with the earlier closed JV start).
+			if (openEnd(winner.endDate) || openEnd(loser.endDate)) {
+				const open = openEnd(loser.endDate) ? loser : winner;
+				winner.endDate = null;
+				winner.startDate = open.startDate || winner.startDate || loser.startDate;
+				if (open.roleLabel) winner.roleLabel = open.roleLabel;
+			} else {
+				winner.startDate =
+					winner.startDate && loser.startDate
+						? winner.startDate < loser.startDate
+							? winner.startDate
+							: loser.startDate
+						: winner.startDate || loser.startDate;
+				winner.endDate =
+					winner.endDate > loser.endDate! ? winner.endDate : loser.endDate;
+			}
+		}
 		winner.confidence = Math.max(winner.confidence, loser.confidence);
 		winner.evidenceNote = mergeEvidenceNotes(winner.evidenceNote, loser.evidenceNote);
 		const mergedSources = new Set<string>([
@@ -4811,7 +5058,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		.sort((a, b) => b.length - a.length)
 		.slice(0, 2);
 
-	const ownershipGroup = buildOwnershipGroup(profile, dedupedLinks, db);
+	const ownershipGroupBase = buildOwnershipGroup(profile, dedupedLinks, db);
 	const soleFirmBridges: SoleFirmBridge[] =
 		profile.profileType === 'person' || profile.profileType === 'firm' ?
 			listSoleBridgesForProfile(profile.id, profile.profileType, undefined, db)
@@ -4822,17 +5069,30 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		profile.profileType === 'firm' ?
 			listOwnershipBridgePeopleForFirm(
 				profile.id,
-				collectOwnershipGroupFirmIds(ownershipGroup),
+				collectOwnershipGroupFirmIds(ownershipGroupBase),
 				{
-					focusSubtreeIds: collectFocusSubtreeFirmIds(ownershipGroup, profile.id),
-					ownershipDepthByFirmId: buildOwnershipDepthMap(ownershipGroup),
-					ownershipRootId: ownershipGroup.root.id,
+					focusSubtreeIds: collectFocusSubtreeFirmIds(ownershipGroupBase, profile.id),
+					ownershipDepthByFirmId: buildOwnershipDepthMap(ownershipGroupBase),
+					ownershipRootId: ownershipGroupBase.root.id,
 				},
 				db,
 			)
 		:	[];
+	const interlockByPersonId = new Map<string, string>();
+	for (const b of ownershipBridgePeople) {
+		const note = `⇄ ${b.targetFirm.name}`;
+		const prev = interlockByPersonId.get(b.person.id);
+		if (!prev) interlockByPersonId.set(b.person.id, note);
+		else if (!prev.includes(b.targetFirm.name)) interlockByPersonId.set(b.person.id, `${prev}; ${note}`);
+	}
+	const ownershipGroup =
+		profile.profileType === 'firm' ?
+			attachGovernanceBoardBranch(ownershipGroupBase, links, { interlockByPersonId })
+		:	ownershipGroupBase;
 	const brokercheckDirectOwners: BrokercheckDirectOwner[] =
 		profile.profileType === 'firm' ? loadBrokercheckDirectOwnersForFirm(profile.metadata, identifiers) : [];
+	const valuations = listEntityValuationsForProfile(profile.id, db);
+	const includedTrusts: import('@/lib/research/profiles/types').IncludedTrust[] = [];
 
 	return {
 		profile,
@@ -4849,6 +5109,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		sharedRegulatoryOfficers,
 		ownershipBridgePeople,
 		brokercheckDirectOwners,
+		includedTrusts,
+		valuations,
 		counts: {
 			aliases: aliases.length,
 			identifiers: identifiers.length,
@@ -4861,6 +5123,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			sharedRegulatoryOfficers: sharedRegulatoryOfficers.length,
 			ownershipBridgePeople: ownershipBridgePeople.length,
 			brokercheckDirectOwners: brokercheckDirectOwners.length,
+			includedTrusts: includedTrusts.length,
+			valuations: valuations.length,
 		},
 	};
 }

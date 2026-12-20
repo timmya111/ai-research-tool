@@ -1410,6 +1410,67 @@ export function looksLikeRegistryIdOnlyName(raw: string | null | undefined): boo
 	return false;
 }
 
+/**
+ * Currency / market-cap / AUM amount tokens are valuations, not firm names
+ * (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M", slug `firm:1-4b`).
+ * Never mint Apply/Ollama stubs from bold valuation chips — keep them on
+ * entity_valuations / summary prose. Does not reject real tickers like "3M"
+ * (no currency, no decimal+suffix).
+ */
+export function looksLikeMoneyOrMetricAmountName(raw: string | null | undefined): boolean {
+	const name = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!name || name.length > 48) return false;
+
+	// Slug-shaped money stubs: firm:1-4b / firm:4-4b / person:1-4b
+	if (/^(?:firm|person|structure):\d+(?:-\d+)?[kmbt]?$/i.test(name.replace(/\s+/g, ''))) {
+		return true;
+	}
+
+	const hasCurrency = /[$€£¥]/.test(name);
+	const withoutCurrency = name.replace(/[$€£¥~≈∼]/g, '').replace(/\s+/g, ' ').trim();
+	const isoPrefixed = /^(?:usd|eur|gbp|jpy|cny|aud|cad|hkd|sgd)\b/i.test(withoutCurrency);
+	const body = withoutCurrency.replace(/^(?:usd|eur|gbp|jpy|cny|aud|cad|hkd|sgd)\s*/i, '').trim();
+
+	// "$1.4B" / "€500M" / "USD 1.4 billion" / "~$4.4B Acquisition" short chips
+	if (hasCurrency || isoPrefixed) {
+		if (
+			/^\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*(?:[KMBT]|bn|mm|b|m|t|k)?\b/i.test(body) ||
+			/^\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*(?:thousand|million|billion|trillion)\b/i.test(body)
+		) {
+			const rest = body
+				.replace(
+					/^\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*(?:[KMBT]|bn|mm|b|m|t|k|thousand|million|billion|trillion)\b\.?/i,
+					'',
+				)
+				.trim();
+			if (
+				!rest ||
+				/^(?:approx\.?|about|acquisition|deal|valuation|market\s*cap|aum|enterprise\s*value)$/i.test(
+					rest,
+				)
+			) {
+				return true;
+			}
+			if (
+				rest.length <= 18 &&
+				!/[a-z]{3,}/i.test(rest.replace(/\b(?:acquisition|deal|valuation)\b/i, ''))
+			) {
+				return true;
+			}
+		}
+	}
+
+	// Bare "1.4B" / "4.4B" / "1.4 billion" (decimal or spelled unit — avoids "3M")
+	if (/^\d+\.\d+\s*[KMBTbnm]\b\.?$/i.test(name)) return true;
+	if (/^\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*(?:thousand|million|billion|trillion)\b\.?$/i.test(name)) {
+		return true;
+	}
+
+	return false;
+}
+
 /** Stopwords / geo tokens that do not identify a distinctive firm for OCR cross-match. */
 const OCR_WEAK_GEO_STOPWORDS = new Set([
 	'of',

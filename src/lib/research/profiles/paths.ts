@@ -16,6 +16,27 @@ export function getProfilesDbPath(): string {
 	return path.join(getProfilesDir(), 'profiles.sqlite');
 }
 
+/** Volatile scrape / LLM / hydrate staging (Phase 1 write lane). */
+export function getProfilesStagingDbPath(): string {
+	const env = String(process.env.RESEARCH_PROFILES_STAGING_DB || '').trim();
+	if (env) return path.resolve(env);
+	return path.join(getProfilesDir(), 'profiles_staging.sqlite');
+}
+
+/** SSE outbox sidecar (Phase 2 — path reserved). */
+export function getProfilesEventsDbPath(): string {
+	const env = String(process.env.RESEARCH_PROFILES_EVENTS_DB || '').trim();
+	if (env) return path.resolve(env);
+	return path.join(getProfilesDir(), 'profiles_events.sqlite');
+}
+
+/** Deed / land_records timeline sidecar (Phase 3 — path reserved). */
+export function getProfilesDeedsDbPath(): string {
+	const env = String(process.env.RESEARCH_PROFILES_DEEDS_DB || '').trim();
+	if (env) return path.resolve(env);
+	return path.join(getProfilesDir(), 'profiles_deeds.sqlite');
+}
+
 export function getDataRootDir(): string {
 	const env = String(process.env.RESEARCH_DATA_DIR || '').trim();
 	if (env) return path.resolve(env, '..');

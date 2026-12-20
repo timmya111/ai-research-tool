@@ -8,6 +8,7 @@
  * (at least one identifier OR an ownership link).
  */
 import { getProfilesDb } from '@/lib/research/profiles/db';
+import { getProfilesDeedsDb } from '@/lib/research/profiles/deedsDb';
 import { extractDeedInstrumentId } from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeText } from '@/lib/research/profiles/normalize';
 import {
@@ -853,35 +854,63 @@ export function autoPromoteMatchedDeedsToSummary(
 	}
 
 	const limit = Math.max(1, Math.min(100_000, opts.limit ?? 50_000));
-	const rows = db
-		.prepare(
-			`
+	const landSelectSql = `
       SELECT id, title, summary, event_date AS eventDate, metadata_json AS metadataJson
       FROM timeline_entries
       WHERE profile_id = ? AND angle = 'land_records'
       ORDER BY event_date DESC, title ASC
       LIMIT ?
-    `,
-		)
-		.all(profile.id, limit) as Array<{
+    `;
+	const sorRows = db.prepare(landSelectSql).all(profile.id, limit) as Array<{
 		id: string;
 		title: string;
 		summary: string;
 		eventDate: string | null;
 		metadataJson: string;
 	}>;
+	let deedRows: typeof sorRows = [];
+	try {
+		deedRows = getProfilesDeedsDb().prepare(landSelectSql).all(profile.id, limit) as typeof sorRows;
+	} catch {
+		deedRows = [];
+	}
+	const seenLand = new Set<string>();
+	const rows: typeof sorRows = [];
+	for (const row of [...deedRows, ...sorRows]) {
+		if (!row.id || seenLand.has(row.id)) continue;
+		seenLand.add(row.id);
+		rows.push(row);
+		if (rows.length >= limit) break;
+	}
 
 	let matched = 0;
 	let pinned = 0;
 	let skippedAlready = 0;
 	const samples: AutoPromoteDeedsResult['samples'] = [];
-	const hubLandCount = (
-		db
-			.prepare(
-				`SELECT COUNT(*) AS n FROM timeline_entries WHERE profile_id = ? AND angle = 'land_records'`,
-			)
-			.get(profile.id) as { n: number }
-	).n;
+	const sorLandN = Number(
+		(
+			db
+				.prepare(
+					`SELECT COUNT(*) AS n FROM timeline_entries WHERE profile_id = ? AND angle = 'land_records'`,
+				)
+				.get(profile.id) as { n?: number }
+		)?.n || 0,
+	);
+	let deedsLandN = 0;
+	try {
+		deedsLandN = Number(
+			(
+				getProfilesDeedsDb()
+					.prepare(
+						`SELECT COUNT(*) AS n FROM timeline_entries WHERE profile_id = ? AND angle = 'land_records'`,
+					)
+					.get(profile.id) as { n?: number }
+			)?.n || 0,
+		);
+	} catch {
+		deedsLandN = 0;
+	}
+	const hubLandCount = sorLandN + deedsLandN;
 	// High-volume hubs (debt buyers / judgment filers): pin onto matched peers only.
 	const pinOntoHub = hubLandCount < 30;
 

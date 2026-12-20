@@ -1,7 +1,7 @@
 /**
  * Standing Grok CLI → Ollama hydration guardrails.
  * Injected into auto-research synthesis prompts so Research & Fill / enrich
- * runs enforce identifier, counsel-edge, timeline, chair/board, and merge hygiene.
+ * runs enforce identifier, counsel-edge, timeline, chair/board, investor/donor, and merge hygiene.
  *
  * Live relation model:
  * - counsel_for is NOT a ProfileRelationType — use business_tie + roleLabel
@@ -18,7 +18,8 @@ export const HYDRATION_GUARDRAILS_SYSTEM = [
 	'PROFILE HYDRATION GUARDRAILS: Emit only verified identifiers from evidence; leave securities/banking IDs (finra_crd, sec_cik, fdic_cert, us_rssd, lei) out unless the entity itself matches BrokerCheck/EDGAR/FDIC/GLEIF.',
 	'Prefer empty identifiers[] over invented values. Never merge profiles on name similarity alone. Never invent dates, addresses, or ownership.',
 	'Law firms / collection counsel: client counterparties are business_tie with role COUNSEL_FOR / RETAINED_COLLECTION_COUNSEL / RETAINED_DEBT_BUYER_COUNSEL and an OSCN/federal case number in the milestone — never owned_by or equity affiliated_with for a client.',
-	'Chair / board leadership: only after firm IDs are solidified (CIK/CRD/LEI/ticker/registry). Emit employed_by + BOARD_CHAIR_AT / EXECUTIVE_CHAIR / LEAD_INDEPENDENT_DIRECTOR / COMMITTEE_CHAIR_* from proxy/IR/registry only — never from surname or family association alone.',
+	'Chair / board leadership: only after firm IDs are solidified (CIK/CRD/LEI/ticker/registry). Every chair is a director; most directors are not the chair. DIRECTOR ≠ EXECUTIVE_CHAIR ≠ LEAD_INDEPENDENT_DIRECTOR. Emit employed_by + BOARD_CHAIR_AT / EXECUTIVE_CHAIR / NON_EXECUTIVE_CHAIR / LEAD_INDEPENDENT_DIRECTOR / COMMITTEE_CHAIR_* / DIRECTOR from proxy/IR/registry only — never from surname or family association alone. LID is not a second chair.',
+	'Major investors / donors: only after firm IDs are solid. Public float → business_tie INSTITUTIONAL_SHAREHOLDER / PASSIVE_13G / BENEFICIAL_OWNER (holder→issuer) from 13F/13D/G/proxy — never owned_by. Nonprofit donors → funded_by (recipient→donor) or business_tie DONOR_OF only when Form 990/official list names them.',
 	'Keep Midland Credit Management distinct from Encore Capital Group; Midland Funding distinct from Midland Credit Management; LVNV distinct from Resurgent.',
 	'Amicus / FDCPA co-defendant / garnishee roles are not client relationships. Private civil collection counsel is not a District Attorney or court clerk.',
 	'Bulk county land instruments stay on the Timeline land footer — Overview ## Timeline is corporate/litigation/regulatory rollups only.',
@@ -47,15 +48,17 @@ LAW FIRM / CREDITORS'-RIGHTS / COLLECTION COUNSEL (CRITICAL when evidence shows 
  */
 export const CHAIR_BOARD_LEADERSHIP_INSTRUCTIONS = `
 CHAIR / BOARD LEADERSHIP (only AFTER firm identifiers are solid — never on name-only stubs):
+- Model rule: a board member (director) votes on major decisions; the chair leads the board (agenda, meetings, liaison to management) and is still one vote. Every chair is a board member; most board members are not the chair. Keep roles separate so chair counts do not inflate.
+- Two chair structures: **EXECUTIVE_CHAIR** = Chair + executive (usually CEO) dual role; **NON_EXECUTIVE_CHAIR** / **BOARD_CHAIR_AT** = independent/non-executive chair. When CEO+Chair are combined, also emit **LEAD_INDEPENDENT_DIRECTOR** when named — LID is a counterweight, NOT a second chair.
 - Preconditions: firm has stable slug + at least one confirmed strong ID (sec_cik, finra_crd, lei, ticker, or country registry). If high-confidence IDs are null or conflicting across subsidiaries, STOP and flag for human review — do not invent chair edges.
 - Sources only: SEC proxy, company IR board page, official annual report, government registry, or BrokerCheck Schedule A. Never infer chair from surname, family association, or "related to" language alone.
-- Live encode (do NOT invent ProfileRelationType chair_of): person→firm **"employed_by"** with role:
-  - **"BOARD_CHAIR_AT"** — Board Chair / Chairman of the Board / Board Chair (foundations often use "Board Chair")
+- Live encode (do NOT invent ProfileRelationType director_of / chair_of / ceo_of): person→firm **"employed_by"** with role:
+  - **"DIRECTOR"** / **"DIRECTOR_AT"** — ordinary board seat (not chair)
+  - **"BOARD_CHAIR_AT"** — Board Chair / Chairman of the Board (foundations often use "Board Chair")
   - **"EXECUTIVE_CHAIR"** — Executive Chairman or Chair+CEO dual role
   - **"NON_EXECUTIVE_CHAIR"** — non-executive chair
-  - **"LEAD_INDEPENDENT_DIRECTOR"** — Lead Independent Director
+  - **"LEAD_INDEPENDENT_DIRECTOR"** — Lead Independent Director (not counted as Board Chair)
   - **"COMMITTEE_CHAIR_AUDIT"** / **"COMMITTEE_CHAIR_COMPENSATION"** / **"COMMITTEE_CHAIR_NOMINATING"** / **"COMMITTEE_CHAIR_RISK"** — only when explicitly listed
-  - Ordinary board seats stay **"DIRECTOR"** / **"DIRECTOR_AT"** — not chair roles
 - Date edges; end prior current chair before writing a successor. Historical chairs stay as dated edges.
 - Never mint a person solely to attach a chair edge if the person cannot be disambiguated.
 - Philanthropic / family-office nodes (e.g. Rockefeller Foundation, Rockefeller Brothers Fund): use the exact title from the latest official board page; keep finra_crd/sec_cik/lei null unless a direct filing matches.
@@ -64,8 +67,78 @@ CHAIR / BOARD LEADERSHIP (only AFTER firm identifiers are solid — never on nam
 
 /** Map abstract handoff edge_type → live employed_by roleLabel. */
 export const CHAIR_HANDOFF_EDGE_TO_ROLE: Record<string, string> = {
+	director_of: 'DIRECTOR',
+	non_executive_chairman_of: 'NON_EXECUTIVE_CHAIR',
 	chair_of: 'BOARD_CHAIR_AT',
 	executive_chairman_of: 'EXECUTIVE_CHAIR',
 	lead_independent_director_of: 'LEAD_INDEPENDENT_DIRECTOR',
 	committee_chair_of: 'COMMITTEE_CHAIR',
 };
+
+
+/**
+ * Major investors / donors after firm identifiers are solidified.
+ * Handoff edge names (investor_of, beneficial_owner_of, donor_of, grantor_of)
+ * are NOT ProfileRelationTypes — map to business_tie / funded_by + roleLabel.
+ */
+export const INVESTOR_DONOR_LEADERSHIP_INSTRUCTIONS = `
+MAJOR INVESTORS / DONORS (only AFTER firm identifiers are solid — never on name-only stubs):
+- Preconditions: firm has stable slug + confirmed strong ID (sec_cik, finra_crd, lei, ticker, or country registry). If primary IDs are null or conflicting, STOP and flag — do not invent investor/donor edges.
+- U.S. public companies — sources: SEC 13F, DEF 14A beneficial ownership table, Schedule 13D/G. Prefer filings over news.
+- Non-U.S. public — local registry major-shareholder list (+ 13F if dual-listed).
+- U.S. nonprofit / foundation — IRS Form 990 (ProPublica) only when donor names are actually disclosed (many 990s redact — do not invent).
+- Family foundation / philanthropic — official annual report or foundation website grant/donor list.
+- Live encode (do NOT invent ProfileRelationType investor_of / donor_of):
+  - Passive institutional float → person/firm→issuer **"business_tie"** with role **"INSTITUTIONAL_SHAREHOLDER"** / **"PASSIVE_13G"** / **"PASSIVE_13F"** (holder → issuer). Include % and as-of date in role or milestone. NEVER owned_by / CONTROLLING_PARENT for index/ETF float.
+  - Active 13D / control-seeking beneficial ownership → **"business_tie"** role **"BENEFICIAL_OWNER"** / **"SCHEDULE_13D"** (still not owned_by unless equity control is separately verified).
+  - Strategic private minority (<50%) → **"business_tie"** **"STRATEGIC_MINORITY_INVESTOR"** (existing pattern).
+  - Donor → nonprofit: prefer recipient→donor **"funded_by"** with role **"DONOR"** / **"GRANTOR"** / year+amount in evidence; alternate **"business_tie"** **"DONOR_OF"** / **"GRANTOR_OF"** (donor→recipient) when funded_by direction is awkward. Never invent undisclosed 990 names.
+- Direction: holder/investor → issuer for institutional float; recipient → funder for funded_by. Do not leave inverted issuer→holder INSTITUTIONAL_SHAREHOLDER edges as the only record.
+- Date edges (as_of / filing period); end prior current % before writing a newer filing for the same holder+role. Keep historical as dated edges.
+- Never infer investor/donor status from board seat, surname, family association, or "associated with" alone.
+- Securities IDs stay null on pure philanthropic nodes unless a direct SEC filing matches.
+`.trim();
+
+/** Map abstract handoff edge_type → live relation + roleLabel. */
+export const INVESTOR_DONOR_HANDOFF_TO_LIVE: Record<
+	string,
+	{ relationType: 'business_tie' | 'funded_by'; roleLabel: string; direction: 'holder_to_issuer' | 'recipient_to_funder' | 'donor_to_recipient' }
+> = {
+	investor_of: {
+		relationType: 'business_tie',
+		roleLabel: 'INSTITUTIONAL_SHAREHOLDER',
+		direction: 'holder_to_issuer',
+	},
+	beneficial_owner_of: {
+		relationType: 'business_tie',
+		roleLabel: 'BENEFICIAL_OWNER',
+		direction: 'holder_to_issuer',
+	},
+	donor_of: {
+		relationType: 'funded_by',
+		roleLabel: 'DONOR',
+		direction: 'recipient_to_funder',
+	},
+	grantor_of: {
+		relationType: 'funded_by',
+		roleLabel: 'GRANTOR',
+		direction: 'recipient_to_funder',
+	},
+};
+
+
+/**
+ * Person → firm board / executive tenure enrich (high-interlock careers).
+ * Prefer SEC DEF 14A / 8-K, then IR/PR, then Wikipedia only for lineage cross-check.
+ */
+export const PERSON_BOARD_TENURE_INSTRUCTIONS = `
+PERSON BOARD / EXECUTIVE TENURE (person cards — high-interlock careers):
+- Scope: named person + listed firms only. Prefer SEC DEF 14A / 8-K, then company IR/press, then Wikipedia for predecessor lineage only (cross-check dates).
+- Live encode: person→firm **"employed_by"** with role **"DIRECTOR"** / **"DIRECTOR_AT"** / **"BOARD_CHAIR_AT"** / **"EXECUTIVE_CHAIR"** / **"NON_EXECUTIVE_CHAIR"** / **"CHIEF_EXECUTIVE_OFFICER"** / **"PRESIDENT"** / **"LEAD_INDEPENDENT_DIRECTOR"** as applicable. Never invent ProfileRelationType director_of / chair_of / ceo_of.
+- Date every edge (YYYY-MM-DD when known). Year-only → YYYY-01-01 and note year precision in milestone/evidence. End prior role before writing a successor on the same firm+role.
+- Keep predecessor companies distinct (e.g. NYNEX, Bell Atlantic vs Verizon Communications). Merger ends the predecessor tenure and starts the successor separately.
+- Never create owned_by / controlling-parent from personal board seats. PERSON BRIDGE / interlocks are governance only.
+- Never infer board service from shared industry, conferences, or "worked with" language alone.
+- Output chronological spine first (operating career), then external boards sorted by start date.
+- Every edge needs a source citation / source_record_id style note (accession, proxy year, or PR URL).
+`.trim();

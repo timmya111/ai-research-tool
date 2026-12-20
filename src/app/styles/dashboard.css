@@ -318,7 +318,7 @@
 	display: inline-block;
 	margin: 0 0.2rem 0.15rem 0;
 	padding: 0.05rem 0.35rem;
-	border-radius: 999px;
+	border-radius: 5px;
 	font-size: 0.68rem;
 	font-weight: 600;
 	letter-spacing: 0.02em;
@@ -343,7 +343,7 @@
 }
 
 .dashboard-flow-subject--instrument {
-	border-color: color-mix(in srgb, #f97316 55%, var(--app-border));
+	border-color: color-mix(in srgb, var(--app-accent) 55%, var(--app-border));
 	color: #fdba74;
 }
 
@@ -370,7 +370,7 @@
 .dashboard-flow-node__perf {
 	margin: 0.25rem 0 0;
 	font-size: 0.78rem;
-	color: #f97316;
+	color: var(--app-accent);
 }
 
 .dashboard-flow-knobs {
@@ -412,7 +412,7 @@
 .dashboard-flow-knob__override {
 	font-size: 0.68rem;
 	padding: 0.05rem 0.35rem;
-	border-radius: 999px;
+	border-radius: 5px;
 	background: color-mix(in srgb, #3b82f6 28%, transparent);
 	color: var(--app-fg);
 }
@@ -480,31 +480,6 @@
 
 .dashboard-activity-item--compact {
 	padding: 0.375rem 0.5rem;
-}
-
-.dashboard-activity-item--model {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: space-between;
-	gap: 0.35rem 0.75rem;
-}
-
-.dashboard-activity-item__model-main {
-	min-width: 0;
-	flex: 1 1 12rem;
-}
-
-.dashboard-activity-item__model-meta {
-	opacity: 0.75;
-}
-
-.dashboard-model-unload {
-	flex-shrink: 0;
-	cursor: pointer;
-	padding: 0.125rem 0.5rem;
-	font-size: 0.75rem;
-	font-weight: 600;
 }
 
 .dashboard-activity-item__title {

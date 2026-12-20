@@ -54,6 +54,8 @@
     "profiles:repair-city-geokeys": "node scripts/repair-malformed-city-geokeys.mjs",
     "profiles:repair-city-geokeys:apply": "node scripts/repair-malformed-city-geokeys.mjs --apply",
     "profiles:enrich": "node scripts/profiles-enrich.mjs",
+    "profiles:cover-chairs-donors": "node scripts/cover-chairs-donors.mjs",
+    "profiles:cover-chairs-donors:test": "node scripts/test-chair-donor-relations.mjs",
     "profiles:enrich:milestones": "node scripts/enrich-sparse-milestone-timelines.mjs",
     "profiles:crawl:articles": "node scripts/crawl-article-entities.mjs",
     "profiles:import-ok-hospitals": "node scripts/import-oklahoma-hospitals.mjs",
@@ -227,6 +229,8 @@
     "profiles:patch-occ-live-well-names": "node scripts/patch-occ-live-well-names.mjs"
   },
   "dependencies": {
+    "echarts": "^6.1.0",
+    "echarts-for-react": "^3.1.0",
     "ioredis": "^6.1.0",
     "isomorphic-dompurify": "^4.8.0",
     "marked": "^18.2.1",
