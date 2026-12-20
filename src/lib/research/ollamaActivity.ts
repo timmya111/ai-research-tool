@@ -4,6 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+	buildOllamaActiveProfiles,
+	type OllamaActiveProfile,
+	type OllamaActiveWorkItem,
+} from '@/lib/research/ollamaActiveWork';
+import {
 	clearAllOllamaActivities as clearAllOllamaActivitiesStore,
 	finishOllamaActivity as finishOllamaActivityStore,
 	listOllamaInAppTasks,
@@ -17,6 +22,8 @@ import type {
 	OllamaGpuInfo,
 	OllamaLoadedModel,
 } from '@/lib/research/ollamaActivityTypes';
+
+export type { OllamaActiveProfile, OllamaActiveWorkItem };
 
 export { listOllamaInAppTasks };
 export type {
@@ -695,6 +702,50 @@ function listBackgroundWorkers(): OllamaBackgroundWorkerStatus[] {
 	}
 
 	return out;
+}
+
+const PROFILE_SLUG_RE =
+	/^(person|firm|education|nonprofit|medical_hospital|government|region|structure|historic_event):.+/i;
+
+function extractProfileSlugToken(raw: string | null | undefined): string | null {
+	const text = String(raw || '').trim();
+	if (!text) return null;
+	if (PROFILE_SLUG_RE.test(text)) return text;
+	for (const part of text.split(/[·|,;\s]+/)) {
+		const tok = part.trim();
+		if (PROFILE_SLUG_RE.test(tok)) return tok;
+	}
+	return null;
+}
+
+/**
+ * Profile slugs currently represented on the Ollama status bar (in-app tasks +
+ * alive workers). Used to prune zombie staging `running` rows so the pipeline
+ * Running rail matches "N active".
+ */
+export function listLivePipelineTargetSlugs(): Set<string> {
+	const out = new Set<string>();
+	for (const task of listOllamaInAppTasks()) {
+		const fromTarget = extractProfileSlugToken(task.targetSlug);
+		if (fromTarget) out.add(fromTarget);
+		const fromTitle = extractProfileSlugToken(task.title);
+		if (fromTitle) out.add(fromTitle);
+		const fromStep = extractProfileSlugToken(task.step);
+		if (fromStep) out.add(fromStep);
+	}
+	for (const w of listBackgroundWorkers()) {
+		if (!w.alive) continue;
+		const fromItem = extractProfileSlugToken(w.currentItem);
+		if (fromItem) out.add(fromItem);
+		const fromStep = extractProfileSlugToken(w.step);
+		if (fromStep) out.add(fromStep);
+	}
+	return out;
+}
+
+/** Distinct profiles currently processed — same set as status-bar "{n} active". */
+export function listPipelineActiveItems(): OllamaActiveProfile[] {
+	return buildOllamaActiveProfiles(listOllamaInAppTasks(), listBackgroundWorkers());
 }
 
 async function fetchOllamaPs(baseUrl: string): Promise<{ reachable: boolean; models: OllamaLoadedModel[] }> {
