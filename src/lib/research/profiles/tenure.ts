@@ -28,7 +28,14 @@ const TENURE_VERIFICATION = new Set<TenureVerification>([
 	'observed',
 	'disputed',
 ]);
-const ROLE_CLASS = new Set<TenureRoleClass>(['chair', 'board', 'c_suite', 'executive', 'staff']);
+const ROLE_CLASS = new Set<TenureRoleClass>([
+	'chair',
+	'board',
+	'c_suite',
+	'executive',
+	'staff',
+	'government_cabinet',
+]);
 const PRECISION = new Set<DatePrecision>(['day', 'month', 'year', 'range', 'unknown']);
 
 export function inferDatePrecision(raw: string | null | undefined): DatePrecision {
@@ -69,6 +76,15 @@ export function normalizeTenureDate(
 export function inferTenureRoleClass(roleLabel: string | null | undefined): TenureRoleClass | null {
 	const role = String(roleLabel || '');
 	if (!role) return null;
+	if (
+		/\bSECRETARY OF (?:EDUCATION|STATE|DEFENSE|TREASURY|COMMERCE|LABOR|ENERGY|TRANSPORTATION|AGRICULTURE|INTERIOR|HOMELAND SECURITY|VETERANS AFFAIRS|HOUSING)\b/i.test(
+			role,
+		) ||
+		/\b(?:ATTORNEY GENERAL|U\.?S\. SECRETARY|CABINET SECRETARY|SECRETARY_OF_EDUCATION)\b/i.test(role) ||
+		/\bgovernment_cabinet\b/i.test(role)
+	) {
+		return 'government_cabinet';
+	}
 	if (/^(?:BOARD_CHAIR_AT|EXECUTIVE_CHAIR|NON_EXECUTIVE_CHAIR|SUPERVISORY_BOARD_CHAIR)\b/i.test(role)) {
 		return 'chair';
 	}

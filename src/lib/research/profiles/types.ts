@@ -131,7 +131,14 @@ export type TenureStatus = 'current' | 'historical' | 'pending' | 'unknown';
 export type TenureVerification = 'verified' | 'needs_filing_check' | 'observed' | 'disputed';
 
 /** UI / query bucket for person→firm employment edges. */
-export type TenureRoleClass = 'chair' | 'board' | 'c_suite' | 'executive' | 'staff';
+export type TenureRoleClass =
+	| 'chair'
+	| 'board'
+	| 'c_suite'
+	| 'executive'
+	| 'staff'
+	/** US cabinet / ministerial office (Chart Studio tenure_gantt). */
+	| 'government_cabinet';
 
 export type TimelineAngle =
 	| 'civilian_health'
