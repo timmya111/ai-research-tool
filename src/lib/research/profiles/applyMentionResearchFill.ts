@@ -10,6 +10,7 @@ import {
 	looksLikeMoneyOrMetricAmountName,
 	looksLikePrepositionStateFragmentName,
 	looksLikeRegistryIdOnlyName,
+	looksLikeTooShortOrNonEntityMentionName,
 	makeProfileSlug,
 	normalizeText,
 } from '@/lib/research/profiles/normalize';
@@ -223,8 +224,9 @@ function isValidMentionName(name: string): boolean {
 	if (looksLikeMoneyOrMetricAmountName(name)) return false;
 	if (looksLikeDefinitionOrCategoryPhrase(name)) return false;
 	if (looksLikeSectionOrPlaceLabel(name)) return false;
-	// Reject "Sep 1976" / "Jul 2002" / bare years — timeline labels, not firms
+	// Reject "Sep 1976" / "Jul 2002" / bare years / "Pre-2016" / "Mid-2016" — timeline labels, not firms
 	if (looksLikeCalendarDateName(name)) return false;
+	if (looksLikeTooShortOrNonEntityMentionName(name)) return false;
 	// Reject "OF, OKLAHOMA INC" / "of oklahoma" deed truncations
 	if (looksLikePrepositionStateFragmentName(name)) return false;
 	if (
@@ -333,6 +335,8 @@ export function extractMentionCandidatesFromContent(
 		const inner = m[1]!.trim();
 		// Skip dated bullets / label: value / section lead-ins
 		if (/^\d{4}/.test(inner)) continue;
+		// Skip temporal period chips used as timeline headings (Pre-2016, Mid-2016, H1 2017…)
+		if (looksLikeCalendarDateName(inner) || looksLikeTooShortOrNonEntityMentionName(inner)) continue;
 		if (/:\s*$/.test(inner)) continue;
 		if (/\.\s*$/.test(inner) && inner.split(/\s+/).length <= 6) continue;
 		if (/^[A-Z0-9 _\-\/]{2,40}$/.test(inner) && !/[a-z]/.test(inner) && inner.includes(' ')) {

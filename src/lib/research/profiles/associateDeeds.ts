@@ -114,6 +114,11 @@ export type AssociateDeedsOptions = {
 	/** Restrict to knowledge project name substring (e.g. "Pawnee", "Dallas"). */
 	projectNameIncludes?: string;
 	dryRun?: boolean;
+	/**
+	 * When set, only these profile ids are indexed for Grantor/Grantee name match.
+	 * Use for overnight strong-ID bank/person batches so thin name-only stubs cannot absorb deeds.
+	 */
+	profileIdAllowlist?: Iterable<string> | null;
 };
 
 export type AssociateDeedsReport = {
@@ -330,10 +335,26 @@ function parseParties(rawText: string): Array<{ role: string; name: string }> {
 	return collapseTruncatedDeedPartyNames(out);
 }
 
-function buildNameIndex(db: DatabaseSync): {
+function normalizeProfileIdAllowlist(
+	raw: Iterable<string> | null | undefined,
+): Set<string> | null {
+	if (raw == null) return null;
+	const set = new Set<string>();
+	for (const id of raw) {
+		const s = String(id || '').trim();
+		if (s) set.add(s);
+	}
+	return set.size ? set : null;
+}
+
+function buildNameIndex(
+	db: DatabaseSync,
+	profileIdAllowlist?: Iterable<string> | null,
+): {
 	nameIndex: Map<string, string[]>;
 	slugById: Map<string, string>;
 } {
+	const allowlist = normalizeProfileIdAllowlist(profileIdAllowlist);
 	const map = new Map<string, string[]>();
 	const slugById = new Map<string, string>();
 	const structureOrRegionIds = new Set<string>();
@@ -367,6 +388,7 @@ function buildNameIndex(db: DatabaseSync): {
 
 	const push = (norm: string, profileId: string) => {
 		if (!isSafeDeedPartyKey(norm)) return;
+		if (allowlist && !allowlist.has(profileId)) return;
 		if (deedBrandSkipIds.has(profileId)) return;
 		if (structureOrRegionIds.has(profileId) && !mayIndexStructureOrRegionDeedKey(norm)) return;
 		const list = map.get(norm) || [];
@@ -467,7 +489,7 @@ export function associateDeedsToProfiles(
 
 	const kdb = new DatabaseSync(knowledgePath, { readOnly: true });
 	const pdb = getProfilesDb();
-	const { nameIndex, slugById } = buildNameIndex(pdb);
+	const { nameIndex, slugById } = buildNameIndex(pdb, opts.profileIdAllowlist);
 
 	const limit = Math.max(1, Math.min(opts.limit || 5000, 500_000));
 	const params: Array<string | number> = [];
@@ -668,6 +690,8 @@ export type AssociateTylerJsonlOptions = {
 	/** Max JSONL rows to scan (default all). */
 	limit?: number;
 	dryRun?: boolean;
+	/** Same as AssociateDeedsOptions.profileIdAllowlist — strong-ID gated name index. */
+	profileIdAllowlist?: Iterable<string> | null;
 };
 
 function parseTylerRecordedDate(raw: unknown): string | null {
@@ -786,7 +810,7 @@ export function associateTylerJsonlToProfiles(
 	if (!root || !fs.existsSync(root)) return report;
 
 	const pdb = getProfilesDb();
-	const { nameIndex, slugById } = buildNameIndex(pdb);
+	const { nameIndex, slugById } = buildNameIndex(pdb, opts.profileIdAllowlist);
 	const county = String(opts.countyLabel || 'Tyler County').trim() || 'Tyler County';
 	const state = normalizeStateCode(opts.stateCode);
 	const stateSlug = state.toLowerCase();
