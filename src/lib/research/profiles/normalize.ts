@@ -1225,11 +1225,15 @@ export function pickBestLocation<
 
 /**
  * Calendar / timeline date labels that must never become profile names
- * (Apply mention fan-out + create API). Examples: "Sep 1976", "Jul 2002",
- * "September 1976", "4 July 1994", "1976-09", "1976".
+ * (Apply mention fan-out + create API + Ollama entity filter). Examples:
+ * "Sep 1976", "Jul 2002", "September 1976", "4 July 1994", "1976-09", "1976",
+ * "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016",
+ * "Q3 2017", "2016–2017", "circa 2016".
  */
 const CALENDAR_MONTH_TOKEN =
 	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+
+const YEAR_TOKEN = '(?:1[6-9]|20)\\d{2}';
 
 export function looksLikeCalendarDateName(raw: string | null | undefined): boolean {
 	const name = String(raw || '')
@@ -1237,15 +1241,30 @@ export function looksLikeCalendarDateName(raw: string | null | undefined): boole
 		.trim();
 	if (!name) return false;
 	// Bare year
-	if (/^(?:1[6-9]|20)\d{2}$/.test(name)) return true;
+	if (new RegExp(`^${YEAR_TOKEN}$`).test(name)) return true;
 	// ISO-ish YYYY / YYYY-MM / YYYY-MM-DD
-	if (/^(?:1[6-9]|20)\d{2}(?:[-/]\d{1,2}){0,2}$/.test(name)) return true;
+	if (new RegExp(`^${YEAR_TOKEN}(?:[-/]\\d{1,2}){0,2}$`).test(name)) return true;
+	// Year range as a name (2016-2017 / 2016–2017 / 2016/17)
+	if (new RegExp(`^${YEAR_TOKEN}\\s*[–—/-]\\s*(?:${YEAR_TOKEN}|\\d{2})$`).test(name)) return true;
+	// Pre-/Mid-/Post-/Early-/Late- YEAR (Pre-2016, Mid 2016, Late-2017)
+	if (
+		new RegExp(
+			`^(?:Pre|Mid|Post|Early|Late|Prior|Before|After|Since|Until|Thru|Through)[- ]?${YEAR_TOKEN}s?$`,
+			'i',
+		).test(name)
+	) {
+		return true;
+	}
+	// H1/H2 / Q1–Q4 YEAR
+	if (new RegExp(`^(?:H[12]|Q[1-4])\\s*[- ]?${YEAR_TOKEN}$`, 'i').test(name)) return true;
+	// circa / c. / ca. YEAR
+	if (new RegExp(`^(?:circa|c\\.?|ca\\.?)\\s*${YEAR_TOKEN}$`, 'i').test(name)) return true;
 	// Mon YYYY / Month YYYY (Sep 1976, July 2002)
-	if (new RegExp(`^${CALENDAR_MONTH_TOKEN}\\.?\\s+(?:1[6-9]|20)\\d{2}$`, 'i').test(name)) return true;
+	if (new RegExp(`^${CALENDAR_MONTH_TOKEN}\\.?\\s+${YEAR_TOKEN}$`, 'i').test(name)) return true;
 	// Mon D, YYYY / Month D, YYYY
 	if (
 		new RegExp(
-			`^${CALENDAR_MONTH_TOKEN}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+(?:1[6-9]|20)\\d{2}$`,
+			`^${CALENDAR_MONTH_TOKEN}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+${YEAR_TOKEN}$`,
 			'i',
 		).test(name)
 	) {
@@ -1254,14 +1273,31 @@ export function looksLikeCalendarDateName(raw: string | null | undefined): boole
 	// D Mon YYYY / D Month YYYY (4 July 1994)
 	if (
 		new RegExp(
-			`^\\d{1,2}(?:st|nd|rd|th)?\\s+${CALENDAR_MONTH_TOKEN}\\.?\\s+(?:1[6-9]|20)\\d{2}$`,
+			`^\\d{1,2}(?:st|nd|rd|th)?\\s+${CALENDAR_MONTH_TOKEN}\\.?\\s+${YEAR_TOKEN}$`,
 			'i',
 		).test(name)
 	) {
 		return true;
 	}
 	// MM/YYYY or MM-YYYY
-	if (/^(0?[1-9]|1[0-2])[-/](?:1[6-9]|20)\d{2}$/.test(name)) return true;
+	if (new RegExp(`^(0?[1-9]|1[0-2])[-/]${YEAR_TOKEN}$`).test(name)) return true;
+	return false;
+}
+
+/**
+ * Very short non-entity strings that must never mint firm/person stubs from
+ * Apply mention fan-out or Ollama entity extraction (temporal crumbs, chips).
+ */
+export function looksLikeTooShortOrNonEntityMentionName(raw: string | null | undefined): boolean {
+	const name = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!name) return true;
+	if (looksLikeCalendarDateName(name)) return true;
+	// 1–2 char tokens / punctuation-only
+	if (name.replace(/[^a-z0-9]/gi, '').length < 3) return true;
+	// Pure ordinal / numeric chips ("1st", "2nd", "#3")
+	if (/^#?\d{1,4}(?:st|nd|rd|th)?$/i.test(name)) return true;
 	return false;
 }
 
@@ -2018,6 +2054,38 @@ export function clampStartDateNotAfterToday(
 	if (!date) return null;
 	if (isIsoDateAfterLocalToday(date, timeZone, at)) return null;
 	return date;
+}
+
+
+/**
+ * Active/pinned orgs must not carry endDate equal to startDate (treats a living
+ * firm as one-day/defunct). Returns null endDate in that case; otherwise the
+ * normalized endDate. Used by enrich + updateProfileFields so Ollama/wiki
+ * hydrates cannot re-pin start=end on open companies (e.g. Verizon 2000-06-30).
+ */
+export function sanitizeActiveOrgEndDate(input: {
+	profileType?: string | null;
+	status?: string | null;
+	startDate?: string | null;
+	endDate?: string | null;
+}): string | null {
+	const endRaw = input.endDate != null ? String(input.endDate).trim() : '';
+	if (!endRaw) return null;
+	const end = normalizeIsoDate(endRaw).date || endRaw;
+	const type = String(input.profileType || '').trim();
+	const status = String(input.status || '').trim();
+	const orgLike = type === 'firm' || type === 'government' || type === 'structure';
+	const openStatus = !status || status === 'active' || status === 'pinned';
+	if (!orgLike || !openStatus) return end;
+	const startRaw = input.startDate != null ? String(input.startDate).trim() : '';
+	if (!startRaw) return end;
+	const start = normalizeIsoDate(startRaw).date || startRaw;
+	if (start === end) return null;
+	const startY = start.slice(0, 4);
+	const endY = end.slice(0, 4);
+	if (/^\d{4}$/.test(end) && startY === endY && start.length > 4) return null;
+	if (/^\d{4}$/.test(start) && startY === endY && end.length > 4) return null;
+	return end;
 }
 
 /**
