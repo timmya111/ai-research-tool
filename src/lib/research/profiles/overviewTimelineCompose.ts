@@ -96,7 +96,15 @@ function formatLandMilestoneText(title: string, summary: string, geoLabel: strin
 
 type Milestone = { date: string; text: string; land: boolean };
 
-function loadMilestones(profileId: string, name: string, summary: string, startDate: string | null, endDate: string | null, meta: Record<string, unknown>): Milestone[] {
+function loadMilestones(
+	profileId: string,
+	name: string,
+	summary: string,
+	startDate: string | null,
+	endDate: string | null,
+	meta: Record<string, unknown>,
+	profileType?: string | null,
+): Milestone[] {
 	const db = getProfilesDb();
 	const rows = db
 		.prepare(
@@ -149,20 +157,30 @@ function loadMilestones(profileId: string, name: string, summary: string, startD
 
 	const start =
 		isoDate(startDate) ||
+		isoDate(meta.birthDate as string) ||
+		isoDate(meta.dateOfBirth as string) ||
 		isoDate(meta.finraApprovedDate as string) ||
 		isoDate(meta.finraFormedDate as string);
-	const end = isoDate(endDate) || isoDate(meta.finraFirmStatusDate as string);
+	const end =
+		isoDate(endDate) ||
+		isoDate(meta.deathDate as string) ||
+		isoDate(meta.finraFirmStatusDate as string);
+	const isPerson = String(profileType || '').toLowerCase() === 'person';
 	if (start) {
 		out.push({
 			date: start.slice(0, 10),
-			text: `${name} formation / start date on record`,
+			text: isPerson
+				? `${name} born (${start.slice(0, 10)})`
+				: `${name} formation / start date on record`,
 			land: false,
 		});
 	}
 	if (end) {
 		out.push({
 			date: end.slice(0, 10),
-			text: `${name} end / termination date on record`,
+			text: isPerson
+				? `${name} died (${end.slice(0, 10)})`
+				: `${name} end / termination date on record`,
 			land: false,
 		});
 	}
@@ -254,6 +272,7 @@ export function ensureOverviewTimelineCompose(
 		profile.startDate,
 		profile.endDate,
 		meta,
+		profile.profileType,
 	);
 	if (milestones.length < 1) {
 		return {

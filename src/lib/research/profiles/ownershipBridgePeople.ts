@@ -256,6 +256,23 @@ function bridgeAnchorScore(
 	return score;
 }
 
+/** Higher = more recent target tenure. Open (no end) ranks above closed; then end/start desc. */
+function bridgeTargetRecencyKey(startDate?: string | null, endDate?: string | null): number {
+	const toNum = (raw: string): number => {
+		const t = String(raw || '').trim();
+		if (!t) return 0;
+		const iso = t.match(/^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/);
+		if (iso) return Number(`${iso[1]}${iso[2] || '01'}${iso[3] || '01'}`);
+		const my = t.match(/^(\d{2})-(\d{4})$/);
+		if (my) return Number(`${my[2]}${my[1]}01`);
+		return Number(t.replace(/-/g, '').slice(0, 8)) || 0;
+	};
+	const s = String(startDate || '').trim();
+	const e = String(endDate || '').trim();
+	if (!e) return 900_000_000 + (s ? toNum(s) : 0);
+	return toNum(e);
+}
+
 type OwnershipTreeNode = { id: string; children?: OwnershipTreeNode[] };
 
 /** Collect firm IDs in the Ownership / Group tree (root + descendants). */
@@ -642,7 +659,8 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 	}
 
 	// Prefer deeper OpCo / focus anchors over ultimate-parent for the same legacy target,
-	// then focus-anchored, then targets outside the open component, then lower degree.
+	// then focus-anchored, then targets outside the open component, then lower degree,
+	// then newest target tenure first (open > closed; then end/start desc).
 	out.sort((a, b) => {
 		const as = bridgeAnchorScore(a, focusId, ownershipDepthByFirmId, ownershipRootId);
 		const bs = bridgeAnchorScore(b, focusId, ownershipDepthByFirmId, ownershipRootId);
@@ -654,7 +672,13 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 		const bo = openComponentIds.has(b.targetFirm.id) ? 1 : 0;
 		if (ao !== bo) return ao - bo;
 		if (a.firmDegree !== b.firmDegree) return a.firmDegree - b.firmDegree;
-		return a.person.name.localeCompare(b.person.name);
+		const pn = a.person.name.localeCompare(b.person.name);
+		if (pn !== 0) return pn;
+		const rk =
+			bridgeTargetRecencyKey(b.startDateAtTarget, b.endDateAtTarget) -
+			bridgeTargetRecencyKey(a.startDateAtTarget, a.endDateAtTarget);
+		if (rk !== 0) return rk;
+		return a.targetFirm.name.localeCompare(b.targetFirm.name);
 	});
 
 	// One bridge row per person+target (best anchor) — suppresses duplicate PERSON BRIDGE
@@ -669,10 +693,23 @@ FROM profiles p WHERE p.id = ? AND p.profile_type = 'person'
 	const scoped = [...bestByPersonTarget.values()].filter((b) => subtreeIds.has(b.anchorFirmId));
 
 	scoped.sort((a, b) => {
+		// Group by person, then most recent → oldest target tenure within each PERSON BRIDGE
+		// (do not let sequential_lineage anchor-score boost push Blackwater/Xe above current interlocks).
+		const pn = a.person.name.localeCompare(b.person.name);
+		if (pn !== 0) {
+			const ar = bridgeTargetRecencyKey(a.startDateAtTarget, a.endDateAtTarget);
+			const br = bridgeTargetRecencyKey(b.startDateAtTarget, b.endDateAtTarget);
+			if (ar !== br) return br - ar;
+			return pn;
+		}
+		const rk =
+			bridgeTargetRecencyKey(b.startDateAtTarget, b.endDateAtTarget) -
+			bridgeTargetRecencyKey(a.startDateAtTarget, a.endDateAtTarget);
+		if (rk !== 0) return rk;
 		const as = bridgeAnchorScore(a, focusId, ownershipDepthByFirmId, ownershipRootId);
 		const bs = bridgeAnchorScore(b, focusId, ownershipDepthByFirmId, ownershipRootId);
 		if (as !== bs) return bs - as;
-		return a.person.name.localeCompare(b.person.name);
+		return a.targetFirm.name.localeCompare(b.targetFirm.name);
 	});
 
 	return scoped.slice(0, limit);

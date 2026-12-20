@@ -89,7 +89,19 @@ function formatProfileDossierForVerifier(ctx: ProfileIdentityContext, detail?: P
 		`Profile Type: ${ctx.profileType}`,
 	];
 	if (ctx.aliases.length) lines.push(`Aliases / Other Names: ${ctx.aliases.slice(0, 10).join('; ')}`);
-	if (ctx.startDate || ctx.endDate) lines.push(`Lifespan / Dates: ${ctx.startDate || '?'} → ${ctx.endDate || 'present'}`);
+	if (ctx.startDate || ctx.endDate) {
+		lines.push(`Lifespan / Dates: ${ctx.startDate || '?'} → ${ctx.endDate || 'present'}`);
+		if (
+			(ctx.profileType === 'firm' || ctx.profileType === 'government' || ctx.profileType === 'structure') &&
+			ctx.startDate &&
+			ctx.endDate &&
+			String(ctx.startDate).trim() === String(ctx.endDate).trim()
+		) {
+			lines.push(
+				'DATE HYGIENE FLAG: endDate equals startDate on an org — for a living/active company this is almost always a bad defunct stamp; recommend clearing endDate (keep startDate/formation).',
+			);
+		}
+	}
 	if (ctx.identifiers.length) {
 		lines.push(
 			`Strict Identifiers: ${ctx.identifiers
@@ -216,6 +228,7 @@ Rules:
 3. Use Yahoo Finance only as independent corroboration for the SEC issuer name, listing, website, and business description; do not infer identity from a ticker alone.
 4. Require at least two concrete matched signals, such as exact legal-name plus SEC CIK, matching EIN plus CIK, or name plus verified listing and matching business context.
 5. Do not invent evidence. Treat missing/conflicting data as a verification gap.
+6. If Lifespan shows endDate equal to startDate (or the DATE HYGIENE FLAG appears) for a still-operating NYSE/Nasdaq issuer, list that as a conflict: living firms must have endDate null/present, not a one-day defunct stamp.
 
 === EXISTING PROFILE ===
 ${profileDossier}
