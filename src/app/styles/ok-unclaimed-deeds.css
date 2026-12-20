@@ -1,0 +1,248 @@
+/*
+  Oklahoma Unclaimed Deeds & Excess Resale Funds
+  /profiles/ok-unclaimed-deeds and /profiles/ok-unclaimed-deeds/[year]
+*/
+
+.okud-page {
+	min-height: 100dvh;
+}
+
+.okud-main {
+	margin: 0 auto;
+	display: flex;
+	width: 100%;
+	max-width: 1280px;
+	flex-direction: column;
+	padding: 1.25rem 1rem 2.5rem;
+	gap: 1rem;
+}
+
+.okud-header__row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.okud-header__title {
+	margin: 0;
+	font-size: 1.15rem;
+	font-weight: 650;
+	opacity: 0.98;
+}
+
+.okud-header__sub {
+	margin: 0.35rem 0 0;
+	font-size: 0.85rem;
+	opacity: 0.72;
+	line-height: 1.45;
+}
+
+.okud-id-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	margin-top: 0.55rem;
+}
+
+.okud-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	padding: 0.2rem 0.55rem;
+	border-radius: 999px;
+	border: 1px solid rgba(148, 163, 184, 0.28);
+	background: rgba(15, 23, 42, 0.55);
+	font-size: 0.75rem;
+	font-weight: 560;
+	letter-spacing: 0.01em;
+}
+
+.okud-badge--open {
+	border-color: rgba(52, 211, 153, 0.45);
+	color: #6ee7b7;
+	background: rgba(16, 185, 129, 0.1);
+}
+
+.okud-badge--closed {
+	border-color: rgba(248, 113, 113, 0.4);
+	color: #fca5a5;
+	background: rgba(239, 68, 68, 0.08);
+}
+
+.okud-badge--partial {
+	border-color: rgba(251, 191, 36, 0.4);
+	color: #fbbf24;
+	background: rgba(251, 191, 36, 0.08);
+}
+
+.okud-callout {
+	padding: 0.85rem 1rem;
+	border-radius: var(--radius-lg, 12px);
+	border: 1px solid rgba(96, 165, 250, 0.35);
+	background: rgba(37, 99, 235, 0.1);
+}
+
+.okud-callout__title {
+	margin: 0 0 0.5rem;
+	font-size: 0.95rem;
+	font-weight: 650;
+}
+
+.okud-callout__list {
+	margin: 0;
+	padding-left: 1.1rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+	font-size: 0.86rem;
+	line-height: 1.45;
+	opacity: 0.92;
+}
+
+.okud-section {
+	padding: 0.85rem 1rem;
+	border-radius: var(--radius-lg, 12px);
+	border: 1px solid rgba(148, 163, 184, 0.18);
+	background: rgba(15, 23, 42, 0.45);
+}
+
+.okud-section__header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 0.5rem;
+	margin-bottom: 0.75rem;
+}
+
+.okud-section__title {
+	margin: 0;
+	font-size: 1rem;
+	font-weight: 600;
+}
+
+.okud-section__hint {
+	margin: 0;
+	opacity: 0.7;
+	font-size: 0.85rem;
+}
+
+.okud-kpi-strip {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+	gap: 0.55rem;
+}
+
+.okud-kpi {
+	padding: 0.65rem 0.75rem;
+	border-radius: 10px;
+	border: 1px solid rgba(148, 163, 184, 0.2);
+	background: rgba(2, 6, 23, 0.35);
+}
+
+.okud-kpi__label {
+	margin: 0;
+	font-size: 0.72rem;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	opacity: 0.65;
+}
+
+.okud-kpi__value {
+	margin: 0.25rem 0 0;
+	font-size: 1.05rem;
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+}
+
+.okud-filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	align-items: center;
+}
+
+.okud-filters select,
+.okud-filters input[type='search'] {
+	min-width: 140px;
+}
+
+.okud-filters input[type='search'] {
+	flex: 1 1 220px;
+	min-width: 180px;
+}
+
+.okud-table-wrap {
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+}
+
+.okud-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.84rem;
+}
+
+.okud-table th,
+.okud-table td {
+	padding: 0.45rem 0.55rem;
+	text-align: left;
+	border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+	vertical-align: top;
+}
+
+.okud-table th {
+	font-size: 0.72rem;
+	text-transform: uppercase;
+	letter-spacing: 0.03em;
+	opacity: 0.7;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.okud-table tbody tr:hover {
+	background: rgba(148, 163, 184, 0.06);
+}
+
+.okud-table a {
+	color: #93c5fd;
+	text-decoration: none;
+	font-weight: 560;
+}
+
+.okud-table a:hover {
+	text-decoration: underline;
+}
+
+.okud-muted {
+	opacity: 0.55;
+}
+
+.okud-empty {
+	margin: 0.5rem 0 0;
+	padding: 0.85rem;
+	border-radius: 10px;
+	border: 1px dashed rgba(148, 163, 184, 0.28);
+	opacity: 0.8;
+	font-size: 0.9rem;
+	line-height: 1.45;
+}
+
+.okud-pager {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	margin-top: 0.75rem;
+	font-size: 0.85rem;
+}
+
+.okud-error {
+	margin: 0;
+	padding: 0.65rem 0.85rem;
+	border-radius: var(--radius-lg, 12px);
+	border: 1px solid rgba(248, 113, 113, 0.4);
+	background: rgba(239, 68, 68, 0.1);
+	color: #fecaca;
+}

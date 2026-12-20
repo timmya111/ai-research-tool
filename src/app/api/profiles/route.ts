@@ -148,13 +148,13 @@ export async function POST(request: Request) {
 				{ status: 400 },
 			);
 		}
-		// Timeline date labels ("Sep 1976", "Jul 2002") are never profile names.
+		// Timeline date labels ("Sep 1976", "Jul 2002", "Pre-2016", "Mid-2016") are never profile names.
 		if (looksLikeCalendarDateName(name)) {
 			return NextResponse.json(
 				{
 					ok: false,
 					error:
-						'Calendar date labels (e.g. Sep 1976, Jul 2002, 1976-09) cannot be profile names — use timeline entries instead.',
+						'Calendar date / period labels (e.g. Sep 1976, Jul 2002, 1976-09, Pre-2016, Mid-2016) cannot be profile names — use timeline entries instead.',
 				},
 				{ status: 400 },
 			);

@@ -34,6 +34,7 @@ function paths() {
 		paused: path.join(lrbt, 'research_fill_all.PAUSED'),
 		state: path.join(lrbt, 'research_fill_all.state.json'),
 		log: path.join(lrbt, 'research_fill_all.log'),
+		excludeSlugs: path.join(lrbt, 'research_fill_all.exclude-slugs.json'),
 		ollamaMon: path.join(os.tmpdir(), 'ai-research-ollama-monitors', 'research-fill-all-ollama.json'),
 	};
 }
@@ -340,6 +341,22 @@ export async function POST(request: Request) {
 			}
 			if (body.noLegal === true) extra.push('--no-legal');
 			if (body.legacyPriority === true) extra.push('--legacy-priority');
+			// Purple completed left-rail cards (client localStorage) — skip this run.
+			const excludeRaw = Array.isArray(body.excludeSlugs) ? body.excludeSlugs : [];
+			const excludeSlugs = [
+				...new Set(
+					excludeRaw
+						.map((s: unknown) => String(s || '').trim())
+						.filter((s: string) => Boolean(s) && s.length < 240),
+				),
+			].slice(0, 500);
+			try {
+				fs.mkdirSync(p.lrbt, { recursive: true });
+				fs.writeFileSync(p.excludeSlugs, JSON.stringify({ slugs: excludeSlugs, at: new Date().toISOString() }));
+				extra.push(`--exclude-slugs-file=${p.excludeSlugs}`);
+			} catch {
+				/* non-fatal — worker still has researchFillAllAt skip */
+			}
 			// Clear leftover pause marker so a fresh start is not stuck idle.
 			try {
 				if (fs.existsSync(p.paused)) fs.unlinkSync(p.paused);
@@ -362,6 +379,7 @@ export async function POST(request: Request) {
 					alreadyRunning: started.error === 'already running',
 					pid: started.pid,
 					type: typeArg || 'all',
+					excludedCount: excludeSlugs.length,
 					...statusPayload(),
 					running: true,
 				},
