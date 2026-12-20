@@ -1829,6 +1829,9 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	nrhp: 'NRHP',
 	nps_unit: 'NPS unit',
 	sec_file: 'SEC File',
+	us_sam_uei: 'SAM UEI',
+	cage: 'CAGE',
+	naics: 'NAICS',
 };
 
 /**
@@ -1950,6 +1953,32 @@ function stateSosDisplayFromSourceId(value: string): { scheme: string; value: st
 		return { scheme: 'ny_dos_file', value: num, label: 'NY DOS' };
 	}
 	return null;
+}
+
+/**
+ * Promote federal procurement `source_id` prefixes (SAM UEI / CAGE / NAICS) into Identifiers chips.
+ * Underlying rows stay `source_id`; UI maps them to labeled chips so GSA/SAM crosswalks are visible.
+ */
+function federalProcurementDisplayFromSourceId(
+	value: string,
+): { scheme: string; value: string; label: string } | null {
+	const v = String(value || '').trim();
+	if (!v) return null;
+	const m = v.match(/^(us-sam-uei|sam-uei|uei|cage|naics):(.+)$/i);
+	if (!m) return null;
+	const kind = m[1].toLowerCase();
+	const num = String(m[2] || '').trim();
+	if (!num) return null;
+	const map: Record<string, { scheme: string; label: string }> = {
+		'us-sam-uei': { scheme: 'us_sam_uei', label: 'SAM UEI' },
+		'sam-uei': { scheme: 'us_sam_uei', label: 'SAM UEI' },
+		uei: { scheme: 'us_sam_uei', label: 'SAM UEI' },
+		cage: { scheme: 'cage', label: 'CAGE' },
+		naics: { scheme: 'naics', label: 'NAICS' },
+	};
+	const hit = map[kind];
+	if (!hit) return null;
+	return { scheme: hit.scheme, value: num, label: hit.label };
 }
 
 /**
@@ -2241,7 +2270,24 @@ function collectHistoricEventSourceTags(opts: {
 		low === 'auto-profile-pipeline' ||
 		low === 'auto_profile_pipeline' ||
 		low === 'summary-timeline' ||
-		low === 'summary_timeline';
+		low === 'summary_timeline' ||
+		// Date-stamped curated seed corpora (e.g. czech-polka-corridor-2026-12-20) — ops only, not under-title chips
+		/-\d{4}-\d{2}-\d{2}$/.test(low) ||
+		low.startsWith('czech-polka-corridor') ||
+		low.startsWith('czech-surnames-tx-ok') ||
+		low.startsWith('winona-schendel-fort-bend') ||
+		low.startsWith('brave-combo-westfest') ||
+		low.startsWith('croatia-us-migration-money') ||
+		low.startsWith('portugal-us-migration-money') ||
+		low.startsWith('thailand-us-migration-money') ||
+		low.startsWith('sweden-us-migration-money') ||
+		low.startsWith('slovenia-us-migration-money') ||
+		low.startsWith('bosnia-us-migration-money') ||
+		low.startsWith('hungary-us-migration-money') ||
+		low.startsWith('serbia-us-migration-money') ||
+		low.startsWith('latvia-us-migration-money') ||
+		low.startsWith('slavic-ethno-linguistic') ||
+		low.startsWith('slavic-us-migration-money');
 
 	const corpora = Array.isArray(meta.corpora) ? meta.corpora.map(String) : [];
 	for (const c of corpora) {
@@ -4229,6 +4275,7 @@ function buildProfileDossierCopyText(
 		const promoted =
 			scheme.toLowerCase() === 'source_id'
 				? bankRegulatoryDisplayFromSourceId(value) ||
+					federalProcurementDisplayFromSourceId(value) ||
 					countryRegistryDisplayFromSourceId(value) ||
 					historicSiteDisplayFromSourceId(value) ||
 					stateSosDisplayFromSourceId(value)
@@ -9333,8 +9380,9 @@ export default function ProfilesClient({
 	const [profiles, setProfiles] = useState<Profile[]>([]);
 	const [totalProfiles, setTotalProfiles] = useState(0);
 	const [loadingList, setLoadingList] = useState(false);
-	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>(() => (typeof window !== 'undefined' ? readViewHistory() : []));
-	const viewHistoryRef = useRef<ViewHistoryEntry[]>(typeof window !== 'undefined' ? readViewHistory() : []);
+	/** Start empty on server + first client paint; restore from localStorage after mount (avoids hydration mismatch). */
+	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>([]);
+	const viewHistoryRef = useRef<ViewHistoryEntry[]>([]);
 	const [bookmarkCount, setBookmarkCount] = useState(0);
 
 	// Filters
@@ -9421,6 +9469,13 @@ export default function ProfilesClient({
 
 	// Sync, Enrich & Create states
 	const [syncing, setSyncing] = useState(false);
+	/**
+	 * Durable background Sync Names receipt (sky-blue strip) — shown when
+	 * auto/nightly sync flags matches or mistakes. Survives refresh until dismissed.
+	 */
+	type SyncNamesReceipt = { jobId: string; slug: string; summary: string };
+	const SYNC_NAMES_RECEIPT_DISMISS_LS = 'profiles.syncNamesReceiptDismissed.v1';
+	const [syncNamesReceipt, setSyncNamesReceipt] = useState<SyncNamesReceipt | null>(null);
 	const [researchFillAllStarting, setResearchFillAllStarting] = useState(false);
 	const [researchFillAllRunning, setResearchFillAllRunning] = useState(false);
 	const [researchFillAllCurrentSlug, setResearchFillAllCurrentSlug] = useState<string | null>(null);
@@ -9429,11 +9484,49 @@ export default function ProfilesClient({
 	const [autoResearchWatchKey, setAutoResearchWatchKey] = useState<string | null>(null);
 	/**
 	 * Left-card purple highlight + hydration-flow queue:
-	 * while Research & Fill / enrich / auto-research runs, the left column shows ONLY
-	 * completed hydrated cards (purple) until clicked. Outside that flow, normal list.
+	 * completed hydrated cards stay purple until clicked. Persisted in localStorage so a
+	 * browser refresh keeps them; Research & Fill All excludes these slugs on the next start.
 	 */
+	const HYDRATED_UNREAD_LS = 'profiles.hydratedUnread.v1';
+	type HydratedUnreadStore = { keys: string[]; cards: Profile[] };
+	const readHydratedUnreadStore = (): HydratedUnreadStore => {
+		if (typeof window === 'undefined') return { keys: [], cards: [] };
+		try {
+			const raw = window.localStorage.getItem(HYDRATED_UNREAD_LS);
+			if (!raw) return { keys: [], cards: [] };
+			const parsed = JSON.parse(raw) as HydratedUnreadStore;
+			const keys = Array.isArray(parsed?.keys)
+				? [...new Set(parsed.keys.map((k) => String(k || '').trim()).filter(Boolean))]
+				: [];
+			const cards = Array.isArray(parsed?.cards)
+				? parsed.cards.filter((c) => c && typeof c === 'object' && c.id && c.slug)
+				: [];
+			return { keys, cards };
+		} catch {
+			return { keys: [], cards: [] };
+		}
+	};
+	const writeHydratedUnreadStore = (keys: Set<string> | string[], cards: Profile[]) => {
+		if (typeof window === 'undefined') return;
+		try {
+			const keyList = [...(keys instanceof Set ? keys : new Set(keys))];
+			const keySet = new Set(keyList);
+			const keptCards = cards.filter((c) => keySet.has(c.id) || keySet.has(c.slug)).slice(0, 80);
+			window.localStorage.setItem(
+				HYDRATED_UNREAD_LS,
+				JSON.stringify({ keys: keyList, cards: keptCards } satisfies HydratedUnreadStore),
+			);
+		} catch {
+			/* quota / private mode — non-fatal */
+		}
+	};
+	/** Empty until mount restore — reading localStorage in useState caused SSR empty sidebar vs client purple rows. */
 	const [hydratedUnreadKeys, setHydratedUnreadKeys] = useState<Set<string>>(() => new Set());
 	const [hydrationFinishedProfiles, setHydrationFinishedProfiles] = useState<Profile[]>([]);
+	const hydratedUnreadKeysRef = useRef(hydratedUnreadKeys);
+	const hydrationFinishedProfilesRef = useRef(hydrationFinishedProfiles);
+	hydratedUnreadKeysRef.current = hydratedUnreadKeys;
+	hydrationFinishedProfilesRef.current = hydrationFinishedProfiles;
 	const inHydrationFlowRef = useRef(false);
 	const fetchHydrationFinishedCard = useCallback(async (key: string) => {
 		const idOrSlug = String(key || '').trim();
@@ -9471,7 +9564,9 @@ export default function ProfilesClient({
 			};
 			setHydrationFinishedProfiles((prev) => {
 				const without = prev.filter((x) => x.id !== card.id && x.slug !== card.slug);
-				return [card, ...without];
+				const next = [card, ...without];
+				writeHydratedUnreadStore(hydratedUnreadKeysRef.current, next);
+				return next;
 			});
 		} catch {
 			/* non-fatal */
@@ -9490,6 +9585,7 @@ export default function ProfilesClient({
 						changed = true;
 					}
 				}
+				if (changed) writeHydratedUnreadStore(next, hydrationFinishedProfilesRef.current);
 				return changed ? next : prev;
 			});
 			for (const k of add) void fetchHydrationFinishedCard(k);
@@ -9499,21 +9595,20 @@ export default function ProfilesClient({
 	const clearHydratedUnread = useCallback((keys: Array<string | null | undefined>) => {
 		const drop = keys.map((k) => String(k || '').trim()).filter(Boolean);
 		if (!drop.length) return;
-		setHydratedUnreadKeys((prev) => {
-			if (!prev.size) return prev;
-			let changed = false;
-			const next = new Set(prev);
-			for (const k of drop) {
-				if (next.delete(k)) changed = true;
-			}
-			return changed ? next : prev;
-		});
-		setHydrationFinishedProfiles((prev) => {
-			if (!prev.length) return prev;
-			const dropSet = new Set(drop);
-			const next = prev.filter((p) => !dropSet.has(p.id) && !dropSet.has(p.slug));
-			return next.length === prev.length ? prev : next;
-		});
+		const dropSet = new Set(drop);
+		const prevKeys = hydratedUnreadKeysRef.current;
+		const prevCards = hydrationFinishedProfilesRef.current;
+		const nextKeys = new Set(prevKeys);
+		let keysChanged = false;
+		for (const k of drop) {
+			if (nextKeys.delete(k)) keysChanged = true;
+		}
+		const nextCards = prevCards.filter((p) => !dropSet.has(p.id) && !dropSet.has(p.slug));
+		const cardsChanged = nextCards.length !== prevCards.length;
+		if (!keysChanged && !cardsChanged) return;
+		if (keysChanged) setHydratedUnreadKeys(nextKeys);
+		if (cardsChanged) setHydrationFinishedProfiles(nextCards);
+		writeHydratedUnreadStore(nextKeys, nextCards);
 	}, []);
 	const prevFillAllSlugRef = useRef<string | null>(null);
 	const wasInHydrationFlowRef = useRef(false);
@@ -11003,6 +11098,20 @@ export default function ProfilesClient({
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only hydrate
 	}, []);
 
+	// Restore purple “hydration finished” sidebar pins after mount (SSR-stable empty first paint).
+	useEffect(() => {
+		const { keys, cards } = readHydratedUnreadStore();
+		if (keys.length) {
+			const next = new Set(keys);
+			hydratedUnreadKeysRef.current = next;
+			setHydratedUnreadKeys(next);
+		}
+		if (cards.length) {
+			hydrationFinishedProfilesRef.current = cards;
+			setHydrationFinishedProfiles(cards);
+		}
+	}, []);
+
 	// Remember the type tab (All Profiles, People, …) across browser refresh.
 	useEffect(() => {
 		if (!typeFilterReady) return;
@@ -11971,30 +12080,160 @@ export default function ProfilesClient({
 		return () => clearTimeout(timer);
 	}, [mainView, loadGlobalAlignments]);
 
-	async function handleSync(mode: 'full' | 'align_only') {
+	/** Banner / OS-notif body for Sync Names / Sync All Names from alignment counts. */
+	function formatNamesSyncDetails(alignment: Record<string, unknown> | null | undefined): string {
+		const ms = Number(alignment?.durationMs ?? 0);
+		const alias = Number(alignment?.sameEntityAlias ?? 0);
+		const nameText = Number(alignment?.possibleMatchNameOnly ?? 0);
+		const upserted = Number(alignment?.totalUpserted ?? 0);
+		const bits: string[] = [];
+		if (alias > 0) bits.push(`${alias.toLocaleString()} same-entity alias`);
+		if (nameText > 0) bits.push(`${nameText.toLocaleString()} name/text match${nameText === 1 ? '' : 'es'}`);
+		const breakdown =
+			bits.length > 0
+				? `${bits.join(', ')} (${upserted.toLocaleString()} total)`
+				: `${upserted.toLocaleString()} name/text match candidate${upserted === 1 ? '' : 's'}`;
+		return `${(ms / 1000).toFixed(1)}s — ${breakdown}`;
+	}
+
+	function applySyncNamesReceipt(raw: unknown, fallbackSummary: string) {
+		const r = raw as { jobId?: string; slug?: string; summary?: string; step?: string } | null;
+		const jobId = String(r?.jobId || '').trim();
+		const summary = String(r?.summary || r?.step || fallbackSummary).trim();
+		if (!jobId || !summary) {
+			setSyncNamesReceipt({
+				jobId: `local-${Date.now()}`,
+				slug: 'system:sync-all-names',
+				summary: fallbackSummary,
+			});
+			return;
+		}
+		try {
+			localStorage.removeItem(SYNC_NAMES_RECEIPT_DISMISS_LS);
+		} catch {
+			/* ignore */
+		}
+		setSyncNamesReceipt({
+			jobId,
+			slug: String(r?.slug || 'system:sync-all-names'),
+			summary,
+		});
+	}
+
+	function dismissSyncNamesReceipt() {
+		if (syncNamesReceipt?.jobId) {
+			try {
+				localStorage.setItem(SYNC_NAMES_RECEIPT_DISMISS_LS, syncNamesReceipt.jobId);
+			} catch {
+				/* ignore */
+			}
+		}
+		setSyncNamesReceipt(null);
+	}
+
+	/** Rehydrate sky-blue Sync Names receipt from Pipeline after refresh. */
+	useEffect(() => {
+		let cancelled = false;
+		(async () => {
+			try {
+				const res = await fetch('/api/profiles/pipeline/runs?limit=40', { cache: 'no-store' });
+				const data = await res.json();
+				if (!res.ok || !data?.ok || cancelled) return;
+				const runs = Array.isArray(data.runs) ? data.runs : [];
+				const hit = runs.find(
+					(r: { kind?: string; status?: string; step?: string; run_id?: string; slug?: string }) =>
+						String(r?.kind || '') === 'sync_names' &&
+						(String(r?.status || '') === 'completed' || String(r?.status || '') === 'ok') &&
+						String(r?.step || '').trim(),
+				) as
+					| { kind?: string; status?: string; step?: string; run_id?: string; slug?: string }
+					| undefined;
+				if (!hit?.run_id || !hit.step) return;
+				let dismissed = '';
+				try {
+					dismissed = localStorage.getItem(SYNC_NAMES_RECEIPT_DISMISS_LS) || '';
+				} catch {
+					dismissed = '';
+				}
+				if (dismissed && dismissed === hit.run_id) return;
+				if (cancelled) return;
+				setSyncNamesReceipt({
+					jobId: String(hit.run_id),
+					slug: String(hit.slug || 'system:sync-all-names'),
+					summary: String(hit.step),
+				});
+			} catch {
+				/* best-effort */
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
+	async function handleSync(
+		mode: 'names_only' | 'full' | 'align_only',
+		opts?: { activityTitle?: string },
+	) {
 		setSyncing(true);
 		setError(null);
 		setBanner(null);
+		const activityTitle = String(opts?.activityTitle || '').trim();
 		try {
 			const res = await fetch('/api/profiles/sync', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ mode, includeKnowledgeCrossMatch: true }),
+				body: JSON.stringify({
+					mode,
+					includeKnowledgeCrossMatch: mode !== 'names_only',
+					activityTitle: activityTitle || undefined,
+				}),
 			});
 			const data = await res.json();
 			if (!res.ok || !data?.ok) throw new Error(data?.error || `Sync failed (${res.status})`);
 			if (data.stats) setStats(data.stats as ProfileStats);
 			const ms = data.report?.durationMs ?? data.alignment?.durationMs ?? 0;
-			setBanner(
-				mode === 'full' ?
-					`Synced all corpora & recomputed alignments in ${(ms / 1000).toFixed(1)}s (${data.stats?.totalProfiles ?? 0} profiles, ${data.stats?.totalAlignments ?? 0} alignments).`
-				:	`Recomputed alignments in ${ms}ms (${data.alignment?.totalUpserted ?? 0} candidates).`,
-			);
+			const upserted = Number(data.alignment?.totalUpserted ?? 0);
+			if (mode === 'names_only') {
+				const details = formatNamesSyncDetails(data.alignment as Record<string, unknown>);
+				const msg = `${activityTitle || 'Sync Names'} finished in ${details}.`;
+				applySyncNamesReceipt(data.receipt, msg);
+				void notifyJobComplete({
+					title: `${activityTitle || 'Sync Names'} complete`,
+					body: msg,
+					url: '/profiles/pipeline',
+					tag: 'sync-names',
+				});
+			} else if (mode === 'full' && /sync all names/i.test(activityTitle)) {
+				const msg = `Sync All Names finished in ${(ms / 1000).toFixed(1)}s — corpus ingest + full alignment (${data.stats?.totalProfiles ?? 0} profiles, ${data.stats?.totalAlignments ?? 0} alignments, ${upserted} new candidates).`;
+				setBanner(msg);
+				void notifyJobComplete({
+					title: 'Sync All Names complete',
+					body: msg,
+					url: '/profiles/pipeline',
+					tag: 'sync-all-names',
+				});
+			} else {
+				setBanner(
+					mode === 'full'
+						? `Synced all corpora & recomputed alignments in ${(ms / 1000).toFixed(1)}s (${data.stats?.totalProfiles ?? 0} profiles, ${data.stats?.totalAlignments ?? 0} alignments).`
+						: `Recomputed alignments in ${ms}ms (${upserted} candidates).`,
+				);
+			}
 			await loadList();
 			if (selectedId) await loadDetail(selectedId);
 			if (mainView === 'alignments') await loadGlobalAlignments();
 		} catch (e: unknown) {
-			setError(e instanceof Error ? e.message : String(e));
+			const message = e instanceof Error ? e.message : String(e);
+			setError(message);
+			if (mode === 'full' && /sync all names/i.test(activityTitle)) {
+				void notifyJobComplete({
+					title: 'Sync All Names failed',
+					body: message,
+					url: typeof window !== 'undefined' ? window.location.pathname : '/profiles',
+					tag: 'sync-all-names',
+				});
+			}
 		} finally {
 			setSyncing(false);
 		}
@@ -12006,11 +12245,26 @@ export default function ProfilesClient({
 		setResearchFillAllStarting(true);
 		setError(null);
 		const scope = researchFillScopeFromTypeFilter(typeFilter);
+		// Purple completed cards (persisted until click) — skip on this run.
+		const excludeSlugs = [
+			...new Set(
+				[
+					...hydratedUnreadKeysRef.current,
+					...hydrationFinishedProfilesRef.current.flatMap((p) => [p.slug, p.id]),
+				]
+					.map((k) => String(k || '').trim())
+					.filter(Boolean),
+			),
+		];
 		try {
 			const res = await fetch('/api/profiles/research-fill-all', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ action: 'start', type: scope.type }),
+				body: JSON.stringify({
+					action: 'start',
+					type: scope.type,
+					excludeSlugs,
+				}),
 			});
 			const data = await res.json().catch(() => null);
 			if (!res.ok || !data?.ok) {
@@ -12018,10 +12272,13 @@ export default function ProfilesClient({
 				return;
 			}
 			setResearchFillAllRunning(true);
+			const excludedN = Number(data.excludedCount ?? excludeSlugs.length) || 0;
 			setBanner(
 				data.alreadyRunning
 					? `Research & Fill is already running (${data.scopeLabel || scope.label}). Stop from the Ollama strip.`
-					: `Research & Fill started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
+					: excludedN > 0
+						? `Research & Fill started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
+						: `Research & Fill started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
 			);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -12730,6 +12987,47 @@ export default function ProfilesClient({
 			} else {
 				setBanner(`Applied profile edits.${skippedTitleNote}`);
 			}
+			// Quiet background Sync Names (strict, this page) after Apply — flag mistakes.
+			void (async () => {
+				const syncKey = latest.profile.slug || latest.profile.id;
+				try {
+					const syncRes = await fetch(`/api/profiles/${encodeURIComponent(syncKey)}/sync-names`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						keepalive: true,
+						body: JSON.stringify({ namesStrict: true, quiet: true }),
+					});
+					const syncData = await syncRes.json().catch(() => null);
+					if (!syncRes.ok || !syncData?.ok) return;
+					const alignment = (syncData.alignment || {}) as Record<string, unknown>;
+					const mistakes = Number(alignment.nameMistakeFlags || 0);
+					const upserted = Number(alignment.totalUpserted || 0);
+					// Only surface the sky strip when something matched or a mistake was flagged.
+					if (mistakes > 0 || upserted > 0) {
+						const details = formatNamesSyncDetails(alignment);
+						const label = String(syncData.name || syncData.slug || syncKey);
+						const mistakeNote =
+							mistakes > 0
+								? ` · ${mistakes} mistake flag${mistakes === 1 ? '' : 's'} (see Alignment Triage / Notifications)`
+								: '';
+						applySyncNamesReceipt(
+							syncData.receipt,
+							`Background Sync Names for ${label}: ${details}${mistakeNote}.`,
+						);
+					}
+					if (
+						mistakes > 0 &&
+						(selectedId === syncKey ||
+							selectedId === syncData.slug ||
+							selectedId === syncData.profileId)
+					) {
+						await loadDetail(selectedId);
+					}
+				} catch {
+					/* non-fatal — Apply already succeeded */
+				}
+			})();
+
 			// Kick Research & Fill for this page + named profiles in the applied content.
 			void (async () => {
 				const rfKey = latest.profile.slug || latest.profile.id;
@@ -14135,17 +14433,6 @@ export default function ProfilesClient({
 											}`.trim()}>
 											Bookmarks ({bookmarkCount.toLocaleString()})
 										</button>
-										<button
-											type='button'
-											role='menuitem'
-											disabled={syncing || researchFillAllStarting}
-											onClick={() => {
-												setShowChromeMenu(false);
-												void handleSync('full');
-											}}
-											className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
-											{syncing ? 'Syncing & Aligning…' : 'Sync & Align All Data'}
-										</button>
 									<button
 										type='button'
 										role='menuitem'
@@ -14177,6 +14464,32 @@ export default function ProfilesClient({
 				</div>
 
 				<WikipediaFirstRunBanner />
+
+				{syncNamesReceipt ?
+					<div
+						className='p-banner p-banner--sky'
+						role='status'
+						aria-label='Sync Names status'>
+						<span className='p-banner__sky-pulse' aria-hidden='true' />
+						<span className='p-banner__sky-body'>
+							<span className='p-banner__sky-label'>Sync Names</span>
+							<span className='p-banner__sky-msg'>{syncNamesReceipt.summary}</span>
+							<a
+								href='/profiles/pipeline'
+								className='p-banner__sky-link'
+								title='Open Pipeline Recent card'>
+								Pipeline
+							</a>
+						</span>
+						<button
+							type='button'
+							onClick={dismissSyncNamesReceipt}
+							className='p-banner__close'
+							aria-label='Dismiss Sync Names status'>
+							✕
+						</button>
+					</div>
+				:	null}
 
 				{banner ?
 					<div className='p-banner'>
@@ -14981,6 +15294,11 @@ export default function ProfilesClient({
 											: 'p-row--inactive';
 										const hydratedUnread =
 											hydratedUnreadKeys.has(p.id) || hydratedUnreadKeys.has(p.slug);
+										const fillProcessing =
+											Boolean(researchFillAllRunning) &&
+											Boolean(researchFillAllCurrentSlug) &&
+											(researchFillAllCurrentSlug === p.slug ||
+												researchFillAllCurrentSlug === p.id);
 										const badgeTone =
 											p.profileType === 'firm' ? firmTypeBadgeClass(p)
 											: current ? CURRENT_ACTOR_BADGE
@@ -14991,14 +15309,18 @@ export default function ProfilesClient({
 												key={p.id}
 												ref={active ? selectedRowRef : undefined}
 												type='button'
-												title={hydratedUnread ? 'Hydration finished — click to open' : undefined}
+												title={
+													fillProcessing ? 'Research & Fill processing…'
+													: hydratedUnread ? 'Hydration finished — click to open'
+													: undefined
+												}
 												onClick={() => {
 													clearHydratedUnread([p.id, p.slug]);
 													setSelectedId(p.slug || p.id);
 													setLastEnrichReport(null);
 													setTimelineFocusTitle(null);
 												}}
-												className={`p-sidebar__row ${rowTone}${hydratedUnread ? ' p-row--hydrated-unread' : ''}`.trim()}>
+												className={`p-sidebar__row ${rowTone}${fillProcessing ? ' p-row--processing' : ''}${hydratedUnread ? ' p-row--hydrated-unread' : ''}`.trim()}>
 												{typeFilter === 'all' ||
 												typeFilter === 'actors' ||
 												typeFilter === HISTORY_FILTER ||
@@ -16587,6 +16909,31 @@ export default function ProfilesClient({
 															const key = `${promoted.scheme}:${promoted.value}`.toLowerCase();
 															if (seenBankReg.has(key)) continue;
 															seenBankReg.add(key);
+															out.push({
+																...idItem,
+																scheme: promoted.scheme as typeof idItem.scheme,
+																value: promoted.value,
+															});
+														}
+														// Promote SAM UEI / CAGE / NAICS source_id rows into Identifiers.
+														const seenFedProc = new Set(
+															out
+																.filter((idItem) =>
+																	/^(us_sam_uei|cage|naics)$/i.test(String(idItem.scheme || '')),
+																)
+																.map(
+																	(idItem) =>
+																		`${String(idItem.scheme).toLowerCase()}:${String(idItem.value).trim().toLowerCase()}`,
+																),
+														);
+														for (const idItem of detail.identifiers) {
+															if (String(idItem.scheme || '').toLowerCase() !== 'source_id') continue;
+															if (isHiddenEpsteinSourceIdentifier(idItem.scheme, idItem.value)) continue;
+															const promoted = federalProcurementDisplayFromSourceId(idItem.value);
+															if (!promoted) continue;
+															const key = `${promoted.scheme}:${promoted.value}`.toLowerCase();
+															if (seenFedProc.has(key) || seenBankReg.has(key)) continue;
+															seenFedProc.add(key);
 															out.push({
 																...idItem,
 																scheme: promoted.scheme as typeof idItem.scheme,
