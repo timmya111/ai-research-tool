@@ -2985,6 +2985,19 @@ const INVALID_DISCOVERED_ENTITY_NAMES = new Set([
 	'oilfield',
 	'oil company',
 	'oil companies',
+	// Employment / board titles — never mint as standalone profiles
+	'board chair',
+	'board chairman',
+	'board chairwoman',
+	'board chairperson',
+	'chairman',
+	'chairwoman',
+	'chairperson',
+	'ceo',
+	'chief executive officer',
+	'president',
+	'vice president',
+	'director',
 ]);
 
 /** Heuristic firm-tree peers from overview prose when Ollama returns zero entities. */

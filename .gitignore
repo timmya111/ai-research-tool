@@ -87,5 +87,9 @@ scripts/**/__pycache__/
 *.tmp/
 **/*.tmp/**
 *.tmp
-scripts/cure_nrg_asset_management_deed_dense_2026-12-19.py
-scripts/ollama-dedupe-merge.py
+
+# Ephemeral densify/cure STATUS scratchpads (applied passes — do not commit)
+scripts/STATUS_*.md
+**/STATUS_*.md
+notes.md
+.gitignore

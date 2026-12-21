@@ -1046,7 +1046,9 @@ function isCSuiteLink(l: { relationType?: string | null; roleLabel?: string | nu
 			role,
 		);
 	const hasPresident =
-		/\bPRESIDENT\b/i.test(role) && !/\bVICE[ _-]?PRESIDENT\b/i.test(role);
+		/\bPRESIDENT\b/i.test(role) &&
+		!/\bVICE[ _-]?PRESIDENT\b/i.test(role) &&
+		!/\bCHAPTER_PRESIDENT\b|\bFOUNDING_PRESIDENT\b/i.test(role);
 	const hasGroupCeo = /\bGROUP_CEO\b/i.test(role);
 	// Exclude ordinary VPs / SVPs unless they also carry a chief / President / Group CEO token.
 	if (/\b(?:VICE[ _-]?PRESIDENT|SVP|EVP|AVP)\b/i.test(role)) {
@@ -4288,7 +4290,12 @@ function buildProfileDossierCopyText(
 	}
 
 	const typeLabel = TYPE_META[p.profileType]?.label || p.profileType;
-	const life = formatDateSpan(p.startDate, p.endDate, !p.endDate);
+	// Historical / archived people without a known death date: show birth only — not "→ Present".
+	const lifeOpen =
+		Boolean(p.endDate) ? false
+		: p.status === 'archived' || Boolean((p.metadata as { deceased?: boolean; deathDateUnknown?: boolean } | undefined)?.deceased) || Boolean((p.metadata as { deathDateUnknown?: boolean } | undefined)?.deathDateUnknown) ? false
+		: true;
+	const life = formatDateSpan(p.startDate, p.endDate, lifeOpen);
 	const headerBits = [typeLabel, p.status || null, life].filter(Boolean);
 
 	const blocks: string[] = [
@@ -9384,6 +9391,17 @@ export default function ProfilesClient({
 	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>([]);
 	const viewHistoryRef = useRef<ViewHistoryEntry[]>([]);
 	const [bookmarkCount, setBookmarkCount] = useState(0);
+	/** Left-rail multi-select (Shift+click range). Ids only — does not change the open profile. */
+	const [sidebarMultiIds, setSidebarMultiIds] = useState<string[]>([]);
+	const sidebarMultiIdsRef = useRef<string[]>([]);
+	sidebarMultiIdsRef.current = sidebarMultiIds;
+	const [sidebarRangeAnchorId, setSidebarRangeAnchorId] = useState<string | null>(null);
+	const visibleSidebarProfilesRef = useRef<Profile[]>([]);
+	const [sidebarListMenu, setSidebarListMenu] = useState<{ x: number; y: number; count: number } | null>(
+		null,
+	);
+	const sidebarListMenuRef = useRef<HTMLDivElement | null>(null);
+	const [sidebarListMenuBusy, setSidebarListMenuBusy] = useState(false);
 
 	// Filters
 	/** Committed list search term (applied only via Search button / Enter). */
@@ -10550,6 +10568,108 @@ export default function ProfilesClient({
 		}
 	}
 
+	function clearSidebarMultiSelect() {
+		setSidebarMultiIds([]);
+		setSidebarRangeAnchorId(null);
+		setSidebarListMenu(null);
+	}
+
+	function sidebarRangeIds(list: Profile[], fromId: string | null, toId: string): string[] {
+		const ids = list.map((p) => p.id);
+		const toIdx = ids.indexOf(toId);
+		if (toIdx < 0) return toId ? [toId] : [];
+		let fromIdx = fromId ? ids.indexOf(fromId) : -1;
+		if (fromIdx < 0) {
+			const open = list.find((p) => p.id === selectedId || p.slug === selectedId);
+			fromIdx = open ? ids.indexOf(open.id) : toIdx;
+		}
+		const lo = Math.min(fromIdx, toIdx);
+		const hi = Math.max(fromIdx, toIdx);
+		return ids.slice(lo, hi + 1);
+	}
+
+	function handleSidebarRowClick(e: React.MouseEvent, p: Profile) {
+		if (e.shiftKey) {
+			e.preventDefault();
+			e.stopPropagation();
+			const list = visibleSidebarProfilesRef.current;
+			const anchor =
+				sidebarRangeAnchorId ||
+				list.find((x) => x.id === selectedId || x.slug === selectedId)?.id ||
+				sidebarMultiIdsRef.current[0] ||
+				null;
+			const next = sidebarRangeIds(list, anchor, p.id);
+			setSidebarMultiIds(next);
+			if (!sidebarRangeAnchorId) {
+				setSidebarRangeAnchorId(anchor || p.id);
+			}
+			setSidebarListMenu(null);
+			return;
+		}
+		clearSidebarMultiSelect();
+		setSidebarRangeAnchorId(p.id);
+		clearHydratedUnread([p.id, p.slug]);
+		setSelectedId(p.slug || p.id);
+		setLastEnrichReport(null);
+		setTimelineFocusTitle(null);
+	}
+
+	function handleSidebarRowContextMenu(e: React.MouseEvent, p: Profile) {
+		e.preventDefault();
+		e.stopPropagation();
+		let ids = sidebarMultiIdsRef.current;
+		if (!ids.includes(p.id)) {
+			ids = [p.id];
+			setSidebarMultiIds(ids);
+			setSidebarRangeAnchorId(p.id);
+		}
+		const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+		const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+		const x = Math.max(12, Math.min(e.clientX, vw - 280));
+		const y = Math.max(12, Math.min(e.clientY, vh - 200));
+		setSidebarListMenu({ x, y, count: ids.length });
+	}
+
+	async function handleSidebarBulkBookmarks(mode: 'add' | 'remove') {
+		const ids = sidebarMultiIdsRef.current.slice();
+		if (!ids.length || sidebarListMenuBusy) return;
+		setSidebarListMenuBusy(true);
+		setSidebarListMenu(null);
+		try {
+			for (const id of ids) {
+				const method = mode === 'add' ? 'PUT' : 'DELETE';
+				await fetch(`/api/profiles/${encodeURIComponent(id)}/bookmark`, { method });
+			}
+			void fetch('/api/profiles/bookmarks?countOnly=1', { cache: 'no-store' })
+				.then((r) => r.json())
+				.then((d) => {
+					if (d?.ok && typeof d.total === 'number') setBookmarkCount(d.total);
+				})
+				.catch(() => undefined);
+			if (typeFilter === BOOKMARKS_FILTER) void loadList();
+			const openId = detail?.profile?.id;
+			if (openId && ids.includes(openId)) {
+				setDetailBookmarked(mode === 'add');
+			}
+		} catch (err: unknown) {
+			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setSidebarListMenuBusy(false);
+		}
+	}
+
+	async function handleSidebarResearchFillSelected() {
+		const list = visibleSidebarProfilesRef.current;
+		const idSet = new Set(sidebarMultiIdsRef.current);
+		const keys = list
+			.filter((p) => idSet.has(p.id))
+			.flatMap((p) => [p.slug, p.id].filter(Boolean) as string[]);
+		const onlySlugs = [...new Set(keys)];
+		if (!onlySlugs.length) return;
+		setSidebarListMenu(null);
+		await handleResearchFillAll({ onlySlugs });
+	}
+
 	async function handleCopyProfileDossier() {
 		if (!detail) return;
 		const pageUrl = profileDossierCopyPageUrl(detail.profile.slug);
@@ -10862,6 +10982,31 @@ export default function ProfilesClient({
 			window.removeEventListener('mousedown', onPointerDown);
 		};
 	}, [selectionMenu]);
+
+	// Clear left-rail multi-select when the list scope changes
+	useEffect(() => {
+		clearSidebarMultiSelect();
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: reset on list identity change
+	}, [typeFilter, offset, query, countryCode]);
+
+	// Dismiss left-rail multi-select context menu
+	useEffect(() => {
+		if (!sidebarListMenu) return;
+		const onKey = (ev: KeyboardEvent) => {
+			if (ev.key === 'Escape') setSidebarListMenu(null);
+		};
+		const onPointerDown = (ev: MouseEvent) => {
+			if (sidebarListMenuRef.current && !sidebarListMenuRef.current.contains(ev.target as Node)) {
+				setSidebarListMenu(null);
+			}
+		};
+		window.addEventListener('keydown', onKey);
+		window.addEventListener('mousedown', onPointerDown);
+		return () => {
+			window.removeEventListener('keydown', onKey);
+			window.removeEventListener('mousedown', onPointerDown);
+		};
+	}, [sidebarListMenu]);
 
 	// Live profile search when connecting selected text to an existing profile
 	useEffect(() => {
@@ -12239,31 +12384,42 @@ export default function ProfilesClient({
 		}
 	}
 
-	async function handleResearchFillAll() {
+	async function handleResearchFillAll(opts?: { onlySlugs?: string[] }) {
 		if (researchFillAllStarting || researchFillAllRunning) return;
 		researchStopHoldRef.current = false;
 		setResearchFillAllStarting(true);
 		setError(null);
 		const scope = researchFillScopeFromTypeFilter(typeFilter);
-		// Purple completed cards (persisted until click) — skip on this run.
-		const excludeSlugs = [
+		const onlySlugs = [
 			...new Set(
-				[
-					...hydratedUnreadKeysRef.current,
-					...hydrationFinishedProfilesRef.current.flatMap((p) => [p.slug, p.id]),
-				]
+				(opts?.onlySlugs || [])
 					.map((k) => String(k || '').trim())
-					.filter(Boolean),
+					.filter((k) => Boolean(k) && k.length < 240),
 			),
-		];
+		].slice(0, 500);
+		// Purple completed cards (persisted until click) — skip on this run (category fill only).
+		const excludeSlugs =
+			onlySlugs.length > 0
+				? []
+				: [
+						...new Set(
+							[
+								...hydratedUnreadKeysRef.current,
+								...hydrationFinishedProfilesRef.current.flatMap((p) => [p.slug, p.id]),
+							]
+								.map((k) => String(k || '').trim())
+								.filter(Boolean),
+						),
+					];
 		try {
 			const res = await fetch('/api/profiles/research-fill-all', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					action: 'start',
-					type: scope.type,
+					type: onlySlugs.length ? 'selection' : scope.type,
 					excludeSlugs,
+					...(onlySlugs.length ? { onlySlugs } : {}),
 				}),
 			});
 			const data = await res.json().catch(() => null);
@@ -12273,12 +12429,15 @@ export default function ProfilesClient({
 			}
 			setResearchFillAllRunning(true);
 			const excludedN = Number(data.excludedCount ?? excludeSlugs.length) || 0;
+			const onlyN = Number(data.onlyCount ?? onlySlugs.length) || 0;
 			setBanner(
 				data.alreadyRunning
 					? `Research & Fill is already running (${data.scopeLabel || scope.label}). Stop from the Ollama strip.`
-					: excludedN > 0
-						? `Research & Fill started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
-						: `Research & Fill started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
+					: onlyN > 0
+						? `Research & Fill started for ${onlyN} selected profile${onlyN === 1 ? '' : 's'} — then stops. Stop early from the Ollama strip.`
+						: excludedN > 0
+							? `Research & Fill started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
+							: `Research & Fill started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
 			);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -15262,6 +15421,7 @@ export default function ProfilesClient({
 										(p) => !purpleKeys.has(p.id) && !purpleKeys.has(p.slug),
 									);
 									const visibleProfiles = [...purpleTop, ...restList];
+									visibleSidebarProfilesRef.current = visibleProfiles;
 
 									if (visibleProfiles.length === 0 && !loadingList) {
 										return (
@@ -15304,23 +15464,22 @@ export default function ProfilesClient({
 											: current ? CURRENT_ACTOR_BADGE
 											: tm.badge;
 										const typeLabel = p.profileType === 'firm' ? firmTypeBadgeLabel(p) : tm.label;
+										const multiSelected = sidebarMultiIds.includes(p.id);
 										return (
 											<button
 												key={p.id}
 												ref={active ? selectedRowRef : undefined}
 												type='button'
+												aria-selected={multiSelected || active}
 												title={
 													fillProcessing ? 'Research & Fill processing…'
 													: hydratedUnread ? 'Hydration finished — click to open'
-													: undefined
+													: multiSelected ? 'In multi-select (Shift+click range · right-click for actions)'
+													: 'Click to open · Shift+click to range-select · right-click for bookmarks / Research & Fill'
 												}
-												onClick={() => {
-													clearHydratedUnread([p.id, p.slug]);
-													setSelectedId(p.slug || p.id);
-													setLastEnrichReport(null);
-													setTimelineFocusTitle(null);
-												}}
-												className={`p-sidebar__row ${rowTone}${fillProcessing ? ' p-row--processing' : ''}${hydratedUnread ? ' p-row--hydrated-unread' : ''}`.trim()}>
+												onClick={(e) => handleSidebarRowClick(e, p)}
+												onContextMenu={(e) => handleSidebarRowContextMenu(e, p)}
+												className={`p-sidebar__row ${rowTone}${fillProcessing ? ' p-row--processing' : ''}${hydratedUnread ? ' p-row--hydrated-unread' : ''}${multiSelected ? ' p-sidebar__row--multi-selected' : ''}`.trim()}>
 												{typeFilter === 'all' ||
 												typeFilter === 'actors' ||
 												typeFilter === HISTORY_FILTER ||
@@ -20088,6 +20247,73 @@ export default function ProfilesClient({
 					</div>
 				}
 			</main>
+
+			{/* Left-rail multi-select context menu */}
+			{sidebarListMenu ?
+				<div
+					ref={sidebarListMenuRef}
+					role='menu'
+					aria-label='Selected profiles actions'
+					style={{ left: `${sidebarListMenu.x}px`, top: `${sidebarListMenu.y}px` }}
+					className='p-sel-menu p-sidebar-multi-menu'>
+					<div className='p-sel-menu__head'>
+						<div className='p-sel-menu__head-text'>
+							<div className='p-sel-menu__kicker'>Left list</div>
+							<div className='p-sel-menu__quote'>
+								{sidebarListMenu.count} selected
+							</div>
+						</div>
+						<button
+							type='button'
+							onClick={() => setSidebarListMenu(null)}
+							className='p-btn p-btn--ghost'
+							aria-label='Close list menu'>
+							✕
+						</button>
+					</div>
+					<div className='p-sel-menu__list'>
+						<button
+							type='button'
+							role='menuitem'
+							disabled={sidebarListMenuBusy || researchFillAllStarting || researchFillAllRunning}
+							onClick={() => {
+								void handleSidebarBulkBookmarks('add');
+							}}
+							className='p-sel-menu__item p-sel-menu__item--accent'>
+							Add all to bookmarks
+						</button>
+						<button
+							type='button'
+							role='menuitem'
+							disabled={sidebarListMenuBusy || researchFillAllStarting || researchFillAllRunning}
+							onClick={() => {
+								void handleSidebarBulkBookmarks('remove');
+							}}
+							className='p-sel-menu__item'>
+							Remove from bookmarks
+						</button>
+						<button
+							type='button'
+							role='menuitem'
+							disabled={sidebarListMenuBusy || researchFillAllStarting || researchFillAllRunning}
+							onClick={() => {
+								void handleSidebarResearchFillSelected();
+							}}
+							className='p-sel-menu__item p-sel-menu__item--emerald'>
+							Research &amp; Fill selected
+							<span className='p-sel-menu__item-hint'>Only these · then stop</span>
+						</button>
+						<button
+							type='button'
+							role='menuitem'
+							disabled={sidebarListMenuBusy}
+							onClick={() => clearSidebarMultiSelect()}
+							className='p-sel-menu__item'>
+							Clear selection
+						</button>
+					</div>
+				</div>
+			:	null}
 
 			{/* Floating Right-Click Selection Menu: Create new page or Connect phrase to existing profile's Other names */}
 			{selectionMenu ?

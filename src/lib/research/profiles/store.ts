@@ -80,11 +80,11 @@ import {
 	nearAddressCollapseKey,
 	normalizeCorporateLegalName,
 	normalizeIsoDate,
-	sanitizeActiveOrgEndDate,
 	normalizeLocationRecord,
 	normalizeText,
 	pickBestFullAddress,
 	pickBestLocation,
+	sanitizeActiveOrgEndDate,
 	sha256Key,
 	splitTrailingShortAliasParenthetical,
 	stripLegalSuffixes,
@@ -288,9 +288,12 @@ function syncLifeDateMetadata(
 	if (endDate) {
 		next.deathDate = endDate;
 		next.deceased = true;
+		delete next.deathDateUnknown;
 	} else {
 		delete next.deathDate;
-		if (next.deceased === true) delete next.deceased;
+		// Keep explicit historical deceased flag when death date is still unknown
+		// (e.g. 19th-c. staging cards awaiting cemetery/obit).
+		if (next.deceased === true && next.deathDateUnknown !== true) delete next.deceased;
 	}
 	return next;
 }
@@ -4625,6 +4628,27 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 
 			const roleStr = l.roleLabel || '';
 			const noteStr = l.evidenceNote || '';
+			// Fraternal MEMBER_OF / MEMBER_LODGE stay on Connected Profiles — not Employment History.
+			if (
+				l.relationType === 'affiliated_with' &&
+				/\bMEMBER_OF\b|\bMEMBER_LODGE\b|\bFRATERNAL\b|\bLODGE\b|\bSHRINER\b|\bMASON(?:IC)?\b|\bEASTERN\s+STAR\b|\bOES\b|\bVFW\b|\bAMERICAN\s+LEGION\b|\bROTARY\b|\bWOODMEN\b|\bZCBJ\b|\bWFLA\b|\bSPJST\b|\bKJT\b|\bKJZT\b|\bSOKOL\b/i.test(
+					roleStr,
+				)
+			) {
+				continue;
+			}
+			// Civic / nonprofit chapter officer & volunteer roles (NFB, church, etc.) — not paid Employment History.
+			if (l.relationType === 'affiliated_with') {
+				const civicOfficer =
+					/\b(?:CHAPTER_PRESIDENT|FOUNDING_PRESIDENT|CHAPTER_VICE[_ ]?PRESIDENT|CHAPTER_SECRETARY|CHAPTER_TREASURER|CHAPLAIN|ORGANIST(?:_PIANIST)?|CIVIC|ORG_AFFILIATION|VOLUNTEER)\b/i.test(
+						roleStr,
+					);
+				const nonprofitMember =
+					peerType === 'nonprofit' &&
+					/\b(?:MEMBER(?:_OF)?\b|BOARD_SEAT)\b/i.test(roleStr) &&
+					!/\b(?:EMPLOYEE|STAFF|EXECUTIVE_DIRECTOR|CEO|CFO|PAID)\b/i.test(roleStr);
+				if (civicOfficer || nonprofitMember) continue;
+			}
 			let isCurrent: boolean | null = null;
 			if (
 				/current/i.test(roleStr) ||

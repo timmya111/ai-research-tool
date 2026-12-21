@@ -1000,10 +1000,10 @@ const PERSON_LEADING_ROLE_PREFIX_RE =
 	/^(?:ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)\s*[:\-–—,]?\s+/i;
 
 const PERSON_EMPLOYMENT_TITLE_RE =
-	/^(?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ceo\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|vice\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|executive\s+vice\s+president(?:,\s*[\w\-]+(?:\s+[\w\-]+){0,6})?|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)$/i;
+	/^(?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|board\s+chair(?:man|woman|person)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ceo\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|vice\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|executive\s+vice\s+president(?:,\s*[\w\-]+(?:\s+[\w\-]+){0,6})?|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)$/i;
 
 const PERSON_NAME_TITLE_SPLIT_RE =
-	/^(.+?)(?:\s*[,:]\s*|\s+[—–\-]\s+|\s+)((?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)(?:\s+[\w\-./]+(?:\s+[\w\-./]+){0,6})?)\s*$/i;
+	/^(.+?)(?:\s*[,:]\s*|\s+[—–\-]\s+|\s+)((?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|board\s+chair(?:man|woman|person)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)(?:\s+[\w\-./]+(?:\s+[\w\-./]+){0,6})?)\s*$/i;
 
 function titleCaseEmploymentTitle(title: string): string {
 	const t = String(title || '').replace(/\s+/g, ' ').trim();
@@ -2056,7 +2056,6 @@ export function clampStartDateNotAfterToday(
 	return date;
 }
 
-
 /**
  * Active/pinned orgs must not carry endDate equal to startDate (treats a living
  * firm as one-day/defunct). Returns null endDate in that case; otherwise the
@@ -2081,6 +2080,8 @@ export function sanitizeActiveOrgEndDate(input: {
 	if (!startRaw) return end;
 	const start = normalizeIsoDate(startRaw).date || startRaw;
 	if (start === end) return null;
+	// Also reject year-only equality when start is a fuller ISO of the same year
+	// (e.g. start 2000-06-30 vs end 2000) — still looks like a mistaken defunct stamp.
 	const startY = start.slice(0, 4);
 	const endY = end.slice(0, 4);
 	if (/^\d{4}$/.test(end) && startY === endY && start.length > 4) return null;

@@ -38,8 +38,8 @@ import {
 	isAcademicDegreeOnlyToken,
 	normalizeIsoDate,
 	normalizeText,
-	sanitizeActiveOrgEndDate,
 	parseAddressParts,
+	sanitizeActiveOrgEndDate,
 	sha256Key,
 	splitPersonNameAndTitle,
 	stripParentheticalDegrees,
@@ -1351,7 +1351,13 @@ function applyValidatedWikipediaEnrichment(
 					const clean = personName.trim();
 					// Skip title-only / legal-role-only rows ("CEO", "UBO") — not people.
 					if (!clean || clean.length < 4 || clean.length > 60 || !clean.includes(' ')) continue;
-					if (/^(chairman|ceo|president|director|executive|founder|ubo|trustee|grantor|grantee)/i.test(clean)) continue;
+					if (
+						/^(board\s+chair(?:man|woman|person)?|chairman|ceo|president|director|executive|founder|ubo|trustee|grantor|grantee)/i.test(
+							clean,
+						)
+					) {
+						continue;
+					}
 					// Never mint person stubs whose cleaned name still embeds role tokens
 					// (scraper/NER false positives like "Nikita Prudnikov UBO").
 					if (/\b(ubo|beneficial\s+owner|trustee|grantor|grantee)\b/i.test(clean)) continue;

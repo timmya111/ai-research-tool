@@ -105,6 +105,19 @@ const STOP_BOLD = new Set(
 		'ltd',
 		'corp',
 		'co',
+		// Employment / board titles — never mint as standalone profiles
+		'board chair',
+		'board chairman',
+		'board chairwoman',
+		'board chairperson',
+		'chairman',
+		'chairwoman',
+		'chairperson',
+		'ceo',
+		'chief executive officer',
+		'president',
+		'vice president',
+		'director',
 	].map((s) => s.toLowerCase()),
 );
 

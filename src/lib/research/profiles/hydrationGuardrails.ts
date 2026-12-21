@@ -3,6 +3,11 @@
  * Injected into auto-research synthesis prompts so Research & Fill / enrich
  * runs enforce identifier, counsel-edge, timeline, chair/board, investor/donor, and merge hygiene.
  *
+ * CRD policy (2026-12-20): when hydrating firms and people, do NOT attach or
+ * chase FINRA CRDs — BrokerCheck / IAPD detail already lives on the CRD
+ * details page. Leave finra_crd null unless this run is an explicit CRD
+ * dossier / BrokerCheck-targeted enrich.
+ *
  * Live relation model:
  * - counsel_for is NOT a ProfileRelationType — use business_tie + roleLabel
  *   COUNSEL_FOR / RETAINED_COLLECTION_COUNSEL / RETAINED_DEBT_BUYER_COUNSEL
@@ -15,8 +20,9 @@
 
 /** Compact system-role reminder (keep short — prepended to the analyst system prompt). */
 export const HYDRATION_GUARDRAILS_SYSTEM = [
-	'PROFILE HYDRATION GUARDRAILS: Emit only verified identifiers from evidence; leave securities/banking IDs (finra_crd, sec_cik, fdic_cert, us_rssd, lei) out unless the entity itself matches BrokerCheck/EDGAR/FDIC/GLEIF.',
-	'Prefer empty identifiers[] over invented values. Never merge profiles on name similarity alone. Never invent dates, addresses, or ownership.',
+	'PROFILE HYDRATION GUARDRAILS: When hydrating firms and people, do NOT emit or attach finra_crd / BrokerCheck registrations — that payload already lives on the CRD details page. Leave us_finra_crd / finra_crd null on general hydrate; only include CRD on explicit CRD-dossier / BrokerCheck-targeted runs.',
+	'Emit only verified non-CRD identifiers from evidence (Wikidata, Wikipedia, SOS, EIN, bar, etc.). Leave sec_cik / fdic_cert / us_rssd / lei out unless the entity itself matches EDGAR/FDIC/GLEIF. Prefer empty identifiers[] over invented values.',
+	'Never merge profiles on name similarity alone. Never invent dates, addresses, or ownership. Do not copy a same-name peer’s FINRA CRD onto a historic / non-securities person or firm.',
 	'Law firms / collection counsel: client counterparties are business_tie with role COUNSEL_FOR / RETAINED_COLLECTION_COUNSEL / RETAINED_DEBT_BUYER_COUNSEL and an OSCN/federal case number in the milestone — never owned_by or equity affiliated_with for a client.',
 	'Chair / board leadership: only after firm IDs are solidified (CIK/CRD/LEI/ticker/registry). Every chair is a director; most directors are not the chair. DIRECTOR ≠ EXECUTIVE_CHAIR ≠ LEAD_INDEPENDENT_DIRECTOR. Emit employed_by + BOARD_CHAIR_AT / EXECUTIVE_CHAIR / NON_EXECUTIVE_CHAIR / LEAD_INDEPENDENT_DIRECTOR / COMMITTEE_CHAIR_* / DIRECTOR from proxy/IR/registry only — never from surname or family association alone. LID is not a second chair.',
 	'Major investors / donors: only after firm IDs are solid. Public float → business_tie INSTITUTIONAL_SHAREHOLDER / PASSIVE_13G / BENEFICIAL_OWNER (holder→issuer) from 13F/13D/G/proxy — never owned_by. Nonprofit donors → funded_by (recipient→donor) or business_tie DONOR_OF only when Form 990/official list names them.',

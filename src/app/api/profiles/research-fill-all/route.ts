@@ -35,6 +35,7 @@ function paths() {
 		state: path.join(lrbt, 'research_fill_all.state.json'),
 		log: path.join(lrbt, 'research_fill_all.log'),
 		excludeSlugs: path.join(lrbt, 'research_fill_all.exclude-slugs.json'),
+		onlySlugs: path.join(lrbt, 'research_fill_all.only-slugs.json'),
 		ollamaMon: path.join(os.tmpdir(), 'ai-research-ollama-monitors', 'research-fill-all-ollama.json'),
 	};
 }
@@ -350,10 +351,35 @@ export async function POST(request: Request) {
 						.filter((s: string) => Boolean(s) && s.length < 240),
 				),
 			].slice(0, 500);
+			// Left-rail Shift-range multi-select — process only these, then stop.
+			const onlyRaw = Array.isArray(body.onlySlugs) ? body.onlySlugs : [];
+			const onlySlugs = [
+				...new Set(
+					onlyRaw
+						.map((s: unknown) => String(s || '').trim())
+						.filter((s: string) => Boolean(s) && s.length < 240),
+				),
+			].slice(0, 500);
 			try {
 				fs.mkdirSync(p.lrbt, { recursive: true });
-				fs.writeFileSync(p.excludeSlugs, JSON.stringify({ slugs: excludeSlugs, at: new Date().toISOString() }));
-				extra.push(`--exclude-slugs-file=${p.excludeSlugs}`);
+				if (onlySlugs.length) {
+					fs.writeFileSync(
+						p.onlySlugs,
+						JSON.stringify({ slugs: onlySlugs, at: new Date().toISOString() }),
+					);
+					extra.push(`--only-slugs-file=${p.onlySlugs}`);
+				} else {
+					try {
+						if (fs.existsSync(p.onlySlugs)) fs.unlinkSync(p.onlySlugs);
+					} catch {
+						/* ignore */
+					}
+					fs.writeFileSync(
+						p.excludeSlugs,
+						JSON.stringify({ slugs: excludeSlugs, at: new Date().toISOString() }),
+					);
+					extra.push(`--exclude-slugs-file=${p.excludeSlugs}`);
+				}
 			} catch {
 				/* non-fatal — worker still has researchFillAllAt skip */
 			}
@@ -378,8 +404,9 @@ export async function POST(request: Request) {
 					started: true,
 					alreadyRunning: started.error === 'already running',
 					pid: started.pid,
-					type: typeArg || 'all',
-					excludedCount: excludeSlugs.length,
+					type: onlySlugs.length ? 'selection' : typeArg || 'all',
+					excludedCount: onlySlugs.length ? 0 : excludeSlugs.length,
+					onlyCount: onlySlugs.length,
 					...statusPayload(),
 					running: true,
 				},
