@@ -30,6 +30,10 @@ export default async function ProfilesCatchAllPage({
 		return <ProfilesClient initialView="alignments" />;
 	}
 
+	if (parts[0] === 'tree') {
+		return <ProfilesClient initialView="tree" />;
+	}
+
 	if (parts[0] === 'pipeline' || parts[0] === 'telemetry') {
 		redirect('/profiles/pipeline');
 	}

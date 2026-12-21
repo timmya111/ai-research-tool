@@ -3458,6 +3458,11 @@
 	color: var(--accent, #38bdf8);
 	text-decoration: none;
 	opacity: 0.9;
+	background: none;
+	border: none;
+	padding: 0;
+	cursor: pointer;
+	font-family: inherit;
 }
 
 .p-detail-head__studio-link:hover {

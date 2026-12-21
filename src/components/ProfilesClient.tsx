@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
 import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerView';
+import TreeStudioPanel from '@/components/TreeStudioPanel';
 
 import AppFontPicker from '@/components/AppFontPicker';
 import OllamaStatusBar from '@/components/OllamaStatusBar';
@@ -9358,7 +9359,7 @@ function slugToProfilePath(slug?: string | null): string {
 }
 
 function parseProfilesPathname(pathname: string): {
-	view: 'profile' | 'alignments';
+	view: 'profile' | 'alignments' | 'tree';
 	profileSlug: string | null;
 } {
 	const clean = String(pathname || '').replace(/^\/+|\/+$/g, '');
@@ -9369,6 +9370,9 @@ function parseProfilesPathname(pathname: string): {
 	const rest = segments.slice(1).map((s) => decodeURIComponent(s));
 	if (rest[0] === 'alignments') {
 		return { view: 'alignments', profileSlug: null };
+	}
+	if (rest[0] === 'tree') {
+		return { view: 'tree', profileSlug: null };
 	}
 	if (rest.length >= 2) {
 		return { view: 'profile', profileSlug: `${rest[0]}:${rest.slice(1).join('-')}` };
@@ -9381,7 +9385,7 @@ export default function ProfilesClient({
 	initialView,
 }: {
 	initialProfileSlug?: string;
-	initialView?: 'profile' | 'alignments';
+	initialView?: 'profile' | 'alignments' | 'tree';
 } = {}) {
 	const [stats, setStats] = useState<ProfileStats | null>(null);
 	const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -9422,7 +9426,7 @@ export default function ProfilesClient({
 	const [offset, setOffset] = useState(0);
 
 	// Workspace mode & URL/scroll sync
-	const [mainView, setMainView] = useState<'profile' | 'alignments'>(initialView || 'profile');
+	const [mainView, setMainView] = useState<'profile' | 'alignments' | 'tree'>(initialView || 'profile');
 	const [selectedId, setSelectedId] = useState<string | null>(initialProfileSlug || null);
 	const selectedIdRef = useRef<string | null>(initialProfileSlug || null);
 	selectedIdRef.current = selectedId;
@@ -9890,10 +9894,11 @@ export default function ProfilesClient({
 		setHistNav((prev) => (prev.back === next.back && prev.forward === next.forward ? prev : next));
 	}, []);
 
-	const syncUrl = useCallback((next: { profile?: string | null; view?: 'profile' | 'alignments' }, mode: 'push' | 'replace' = 'push') => {
+	const syncUrl = useCallback((next: { profile?: string | null; view?: 'profile' | 'alignments' | 'tree' }, mode: 'push' | 'replace' = 'push') => {
 		if (typeof window === 'undefined') return;
 		const nextHref =
 			next.view === 'alignments' ? '/profiles/alignments'
+			: next.view === 'tree' ? '/profiles/tree'
 			: next.profile ? slugToProfilePath(next.profile)
 			: '/profiles';
 		const curHref = `${window.location.pathname}${window.location.search}`;
@@ -9915,7 +9920,7 @@ export default function ProfilesClient({
 		refreshHistNav();
 	}, [refreshHistNav]);
 
-	// Initialize from path (/profiles/<type>/<slug> or /profiles/alignments) & support browser Back/Forward
+	// Initialize from path (/profiles/<type>/<slug>, /profiles/alignments, /profiles/tree) & support browser Back/Forward
 	useEffect(() => {
 		if (typeof window === 'undefined') return;
 		const applyFromLocation = () => {
@@ -9931,6 +9936,8 @@ export default function ProfilesClient({
 			refreshHistNav();
 			if (parsed.view === 'alignments') {
 				setMainView('alignments');
+			} else if (parsed.view === 'tree') {
+				setMainView('tree');
 			} else {
 				setMainView('profile');
 				if (parsed.profileSlug) {
@@ -11304,7 +11311,7 @@ export default function ProfilesClient({
 	 * keep a slow poll when SSE is down or as a safety net.
 	 */
 	useEffect(() => {
-		if (mainView !== 'profile') return;
+		if (mainView !== 'profile' && mainView !== 'tree') return;
 		let cancelled = false;
 		const refreshLeft = () => {
 			if (cancelled) return;
@@ -11329,7 +11336,7 @@ export default function ProfilesClient({
 	 * writes float into the left list (and open profile) without a hard reload.
 	 */
 	useEffect(() => {
-		if (mainView !== 'profile') {
+		if (mainView !== 'profile' && mainView !== 'tree') {
 			setProfileEventsSseConnected(false);
 			return;
 		}
@@ -11618,7 +11625,7 @@ export default function ProfilesClient({
 	}, [showChromeMenu]);
 
 	useEffect(() => {
-		if (!selectedId || mainView !== 'profile') return;
+		if (!selectedId || (mainView !== 'profile' && mainView !== 'tree')) return;
 		const timer = setTimeout(() => {
 			setConnStatusFilter('all');
 			setConnKindFilter('direct');
@@ -11736,12 +11743,16 @@ export default function ProfilesClient({
 		};
 	}, [detail?.profile?.id, detail?.profile?.slug, detail?.profile?.profileType, detail?.profile?.metadata, detailFinraCrd, mainView, loadDetail]);
 
-	// Browser tab: "Profile Name · Profiles" (or Alignments / Profiles browse).
+	// Browser tab: "Profile Name · Profiles" (or Alignments / Tree Studio / Profiles browse).
 	useEffect(() => {
 		const prev = document.title;
 		let next = 'Profiles';
 		if (mainView === 'alignments') {
 			next = 'Alignment Triage · Profiles';
+		} else if (mainView === 'tree') {
+			next = detail?.profile?.name?.trim()
+				? `Tree Studio · ${detail.profile.name.trim()}`
+				: 'Tree Studio · Profiles';
 		} else if (detail?.profile?.name?.trim()) {
 			next = `${detail.profile.name.trim()} · Profiles`;
 		}
@@ -14565,6 +14576,22 @@ export default function ProfilesClient({
 										<button
 											type='button'
 											role='menuitem'
+											title='Family / business graph builder (left list stays)'
+											onClick={() => {
+												const nextView = mainView === 'tree' ? 'profile' : 'tree';
+												setMainView(nextView);
+												syncUrl({
+													view: nextView,
+													profile: nextView === 'profile' ? detail?.profile.slug || selectedId : null,
+												});
+												setShowChromeMenu(false);
+											}}
+											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${mainView === 'tree' ? 'p-chrome-btn--active' : ''}`.trim()}>
+											{mainView === 'tree' ? 'Back to Profiles' : 'Tree Studio'}
+										</button>
+										<button
+											type='button'
+											role='menuitem'
 											onClick={() => {
 												setShowCreate(true);
 												setShowChromeMenu(false);
@@ -15578,7 +15605,49 @@ export default function ProfilesClient({
 							className={`profile-detail-font-root p-detail-pane ${
 								detail && isCurrentPersonOrFirm(detail.profile, detail.identifiers) ? CURRENT_ACTOR_DETAIL_OUTLINE : DETAIL_PANEL_OUTLINE
 							}`}>
-							{loadingDetail && !detail ?
+							{mainView === 'tree' ?
+								<TreeStudioPanel
+									root={
+										detail?.profile ?
+											{
+												id: detail.profile.id,
+												slug: detail.profile.slug,
+												name: detail.profile.name,
+												profileType: detail.profile.profileType,
+											}
+										: selectedId ?
+											{
+												id: selectedId,
+												slug: selectedId,
+												name: selectedId,
+												profileType: 'person',
+											}
+										:	null
+									}
+									listSelection={
+										detail?.profile ?
+											{
+												id: detail.profile.id,
+												slug: detail.profile.slug,
+												name: detail.profile.name,
+												profileType: detail.profile.profileType,
+											}
+										:	null
+									}
+									onOpenProfile={(slug) => {
+										setMainView('profile');
+										syncUrl({ view: 'profile', profile: slug });
+										setSelectedId(slug);
+									}}
+									onExit={() => {
+										setMainView('profile');
+										syncUrl({
+											view: 'profile',
+											profile: detail?.profile.slug || selectedId,
+										});
+									}}
+								/>
+							: loadingDetail && !detail ?
 								<p className='p-muted-note'>Loading profile…</p>
 							: !detail ?
 								<p className='p-muted-note'>Select a profile on the left to inspect its dossier, timeline gaps, and alignments.</p>
@@ -15941,6 +16010,16 @@ export default function ProfilesClient({
 																<a href={`${base}/graph`} className='p-detail-head__studio-link' title='Chart & Flow Studio (ECharts)'>
 																	Chart Studio
 																</a>
+																<button
+																	type='button'
+																	className='p-detail-head__studio-link'
+																	title='Tree Studio — family / business graph builder'
+																	onClick={() => {
+																		setMainView('tree');
+																		syncUrl({ view: 'tree' });
+																	}}>
+																	Tree Studio
+																</button>
 																<a href={`${base}/logistics`} className='p-detail-head__studio-link' title='Logistics flow (stub)'>
 																	Logistics
 																</a>
@@ -16855,7 +16934,19 @@ export default function ProfilesClient({
 																			))}
 																			{familyPeers.length > 0 ?
 																				<div className={`p-enriched-card p-enriched-card--full ${enrichedDetailCardClass('familyAndRelatives')}`}>
-																					<div className='p-enriched-card__label'>Family / Relatives</div>
+																					<div className='p-enriched-card__label' style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+																						<span>Family / Relatives</span>
+																						<button
+																							type='button'
+																							className='p-btn p-btn--xs'
+																							title='Open Tree Studio with this profile as root'
+																							onClick={() => {
+																								setMainView('tree');
+																								syncUrl({ view: 'tree' });
+																							}}>
+																							Open in Tree Studio
+																						</button>
+																					</div>
 																					<FamilyRelativesTree
 																						peers={familyPeers}
 																						onJump={jumpToProfile}
