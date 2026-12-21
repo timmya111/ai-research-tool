@@ -21,7 +21,10 @@ import {
 	updateProfileFields,
 } from '@/lib/research/profiles/store';
 import type { EnrichSourceOutcome } from '@/lib/research/profiles/types';
-import { clearResearchStopLatch } from '@/lib/research/ollamaActivity';
+import {
+	clearResearchStopLatch,
+	startOllamaActivity,
+} from '@/lib/research/ollamaActivity';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -58,6 +61,24 @@ export async function POST(request: Request, context: Ctx) {
 			body = (await request.json()) as Record<string, unknown>;
 		} catch {
 			/* optional body */
+		}
+
+		const scheduleFullFlowEarly = body.includeFullFlow !== false;
+		// Stamp the Ollama strip as soon as Research & Fill is requested — local enrich
+		// can take seconds before `after()` starts the pipeline, which used to leave the
+		// bottom bar stuck on Idle/Ready while the dossier chip already showed progress.
+		const existingEarly = getProfileDetail(key);
+		if (scheduleFullFlowEarly && existingEarly?.profile?.id) {
+			clearResearchStopLatch();
+			startOllamaActivity({
+				id: `auto_research:${existingEarly.profile.id}`,
+				kind: 'auto_research',
+				title: `Auto-Research: ${existingEarly.profile.name}`,
+				step: 'Local validated enrichment',
+				stepNumber: 0,
+				totalSteps: 8,
+				targetSlug: existingEarly.profile.slug || null,
+			});
 		}
 
 		// Stage 1: Local validated enrichment (BrokerCheck, local Wikipedia ZIM, Free Org APIs, County Deeds/Knowledge) — NO bryan_ucc
@@ -151,11 +172,22 @@ export async function POST(request: Request, context: Ctx) {
 			body.createMissingMentions !== 'false';
 
 		let autoResearch: AutoResearchStatus | { scheduled: true; status: 'queued' } | null = null;
-		let mentionFanOutPreview: ReturnType<typeof resolveMentionsFromContent> | null = null;
+		let mentionFanOutPreview: Awaited<ReturnType<typeof resolveMentionsFromContent>> | null = null;
 		if (scheduleFullFlow) {
 			// Explicit Research & Fill — clear Stop latch so this run (and its mention peers) may proceed.
 			clearResearchStopLatch();
 			const beforeBg = getProfileDetail(profileId);
+			startOllamaActivity({
+				id: `auto_research:${profileId}`,
+				kind: 'auto_research',
+				title: beforeBg?.profile?.name
+					? `Auto-Research: ${beforeBg.profile.name}`
+					: 'Profile Auto-Research',
+				step: 'Queued — Research & Fill continues in background',
+				stepNumber: 0,
+				totalSteps: 8,
+				targetSlug: beforeBg?.profile?.slug || null,
+			});
 			const queuedAt = new Date().toISOString();
 			const queuedMeta = {
 				status: 'queued' as const,
@@ -213,7 +245,7 @@ export async function POST(request: Request, context: Ctx) {
 				try {
 					const detailNow = getProfileDetail(profileId);
 					const content = String(detailNow?.profile.summary || '');
-					mentionFanOutPreview = resolveMentionsFromContent(profileId, content, {
+					mentionFanOutPreview = await resolveMentionsFromContent(profileId, content, {
 						createMissing: createMissingMentions,
 						maxMentions: 15,
 						linkMentions: true,

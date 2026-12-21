@@ -6,6 +6,7 @@ import { runAutoProfileResearchPipeline } from '@/lib/research/profiles/autoRese
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import {
 	looksLikeBareFunctionWordName,
+	looksLikePhoneNumberName,
 	looksLikeCalendarDateName,
 	looksLikeMoneyOrMetricAmountName,
 	looksLikePrepositionStateFragmentName,
@@ -231,6 +232,8 @@ function isValidMentionName(name: string): boolean {
 	if (STOP_BOLD.has(lower)) return false;
 	// Single-token stopwords / legal suffixes ("not", "inc", …) — never mint firm:not
 	if (looksLikeBareFunctionWordName(name)) return false;
+	// "(817) 460-8175" / tel:+1… are contact IDs, not entities
+	if (looksLikePhoneNumberName(name)) return false;
 	// "NMLS ID 3274" / "CRD #7350" are identifiers, not entities
 	if (looksLikeRegistryIdOnlyName(name)) return false;
 	// "$1.4B" / "1.4 billion" valuation chips — never mint firm:1-4b
@@ -256,13 +259,14 @@ function isValidMentionName(name: string): boolean {
 	// National IDs / tax codes / bare CRDs (e.g. B50595743, 7824576)
 	if (/^[A-Z]?\d{5,12}[A-Z]?$/i.test(name.replace(/\s+/g, ''))) return false;
 	if (/^(?:CIF|NIF|CRD|CIK|EIN|CNAE|ISO)\b/i.test(name)) return false;
-	// Street addresses / plants — not profile names
+	// Street addresses / plants / bare parcels — not profile names (keep as locations)
 	if (
-		/\b(?:Calle|Street|Avenue|Avda\.?|Road|Rd\.?|Boulevard|Blvd\.?|Polígono|Poligono|Nave|Suite|Floor|Zip|Postal)\b/i.test(
+		/\b(?:Calle|Street|Avenue|Avda\.?|Road|Rd\.?|Boulevard|Blvd\.?|Drive|Dr\.?|Lane|Ln\.?|Court|Ct\.?|Circle|Cir\.?|Way|Place|Pl\.?|Parkway|Pkwy\.?|Polígono|Poligono|Nave|Suite|Floor|Zip|Postal)\b/i.test(
 			name,
 		) ||
+		/^\d{1,6}[A-Za-z]?\s+\S+/.test(name) ||
 		/\b\d{5}\b/.test(name) ||
-		/\b(?:Spain|Zaragoza|Madrid|Havana|La Muela)\b/i.test(name) && /,/.test(name)
+		(/\b(?:Spain|Zaragoza|Madrid|Havana|La Muela)\b/i.test(name) && /,/.test(name))
 	) {
 		return false;
 	}
@@ -365,11 +369,11 @@ export function extractMentionCandidatesFromContent(
 	return out.slice(0, max);
 }
 
-function resolveOrCreateMention(
+async function resolveOrCreateMention(
 	candidate: MentionCandidate,
 	subjectId: string,
 	opts: { createMissing: boolean },
-): MentionResolveResult {
+): Promise<MentionResolveResult> {
 	const base: MentionResolveResult = {
 		name: candidate.name,
 		profileType: candidate.profileType,
@@ -437,6 +441,42 @@ function resolveOrCreateMention(
 
 		if (!opts.createMissing) {
 			return { ...base, action: 'skipped_ambiguous' };
+		}
+
+		// Chart Studio create-gate: typed CREATE vs LEXICAL_COLLISION_SKIP before minting mention stubs
+		try {
+			const { applyCreateGateToMintAction, runChartStudioCreateGate } = await import(
+				'@/lib/research/profiles/chartStudioCreateGate'
+			);
+			const gate = await runChartStudioCreateGate({
+				keyword: candidate.name,
+				surroundingSnippet: String(candidate.source || '').slice(0, 800),
+				profileTypeHint: candidate.profileType,
+				existingAnchors: byExpected
+					? [{ slug: byExpected.slug, name: byExpected.name, profileType: byExpected.profileType }]
+					: dup?.profile
+						? [
+								{
+									slug: dup.profile.slug,
+									name: dup.profile.name,
+									profileType: dup.profile.profileType,
+								},
+							]
+						: [],
+			});
+			if (gate) {
+				const mint = applyCreateGateToMintAction(gate);
+				if (mint !== 'create') {
+					return {
+						...base,
+						action: 'skipped_ambiguous',
+						profileId: gate.linkSlug ? getProfile(gate.linkSlug)?.id : undefined,
+						slug: gate.linkSlug || undefined,
+					};
+				}
+			}
+		} catch {
+			/* non-fatal */
 		}
 
 		const created = upsertProfile({
@@ -534,7 +574,7 @@ export async function fanOutMentionResearchFill(
 	const seenPeer = new Set<string>([subjectId]);
 
 	for (const c of candidates) {
-		const res = resolveOrCreateMention(c, subjectId, { createMissing });
+		const res = await resolveOrCreateMention(c, subjectId, { createMissing });
 		resolved.push(res);
 		if ((res.action === 'matched' || res.action === 'created') && res.profileId) {
 			if (seenPeer.has(res.profileId)) continue;
@@ -585,11 +625,11 @@ export async function fanOutMentionResearchFill(
 }
 
 /** Resolve mentions only (no peer R&F) — for enrich response preview. */
-export function resolveMentionsFromContent(
+export async function resolveMentionsFromContent(
 	subjectId: string,
 	content: string,
 	opts?: { createMissing?: boolean; maxMentions?: number; linkMentions?: boolean },
-): FanOutMentionResearchResult {
+): Promise<FanOutMentionResearchResult> {
 	const subject = getProfileDetail(subjectId);
 	if (!subject) {
 		return {
@@ -611,7 +651,7 @@ export function resolveMentionsFromContent(
 	const errors: string[] = [];
 
 	for (const c of candidates) {
-		const res = resolveOrCreateMention(c, subjectId, { createMissing });
+		const res = await resolveOrCreateMention(c, subjectId, { createMissing });
 		resolved.push(res);
 		if ((res.action === 'matched' || res.action === 'created') && res.profileId) {
 			if (seenPeer.has(res.profileId)) continue;

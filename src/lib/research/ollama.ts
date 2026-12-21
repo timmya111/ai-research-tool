@@ -99,16 +99,39 @@ export const PREFERRED_VISION_OCR_MODELS: readonly string[] = [
 /** Optional post-answer fact-check specialist (not a general chat model). */
 export const PREFERRED_FACTCHECK_MODELS: readonly string[] = ['bespoke-minicheck:7b'];
 
-/** Optional local decision models usable with Ollama `/v1/systemone` (TypeSafe Jev API). */
+/**
+ * Optional local decision models usable with Ollama `/v1/systemone` (TypeSafe Jev API).
+ * Chart Studio Stage-1 gate (16 GB eGPU): nimble-v3 typed classification → tev1 batch
+ * prefilter → nemotron-3.5-decision. Custom SYSTEM tag `nimble-chart-studio` wins when present.
+ * Skip 100B+ (mistral-5-flash / nemotron-3.5-super / ornith-1.5:122b) on this VRAM budget.
+ */
 export const PREFERRED_DECISION_MODELS: readonly string[] = [
+	'nimble-chart-studio:latest',
+	'nimble-v3:latest',
+	'nimble:latest',
+	'tev1:latest',
 	'nemotron-3.5-decision:8b',
 	'nemotron-3.5-decision:latest',
-	'nimble:latest',
 	'autotrust-jev:9b',
 	'autotrust-jev:latest',
 	'clef-flash:latest',
 	'd3:latest',
-	'tev1:latest',
+];
+
+/**
+ * Stage-2 nuance escalate when create-gate returns NEEDS_REVIEW / low confidence.
+ * Prefer fast MoE (3B active) then Qwen 27B tier; keep ornith/qwen3.5 as warm-core fallbacks.
+ */
+export const PREFERRED_NUANCE_MODELS: readonly string[] = [
+	'laguna-xs-2.1:latest',
+	'laguna-xs-2.1',
+	'nemotron-3.5-lightning:latest',
+	'nemotron-3.5-lightning',
+	'qwen3.8:27b',
+	'qwen3.8:latest',
+	'qwen3.6:latest',
+	'qwen3.5:9b',
+	'ornith:latest',
 ];
 
 /**
@@ -798,8 +821,11 @@ export async function ollamaChatStream(options: {
 export type OllamaDecisionQuestion = {
 	id?: string;
 	question: string;
-	type?: 'boolean' | 'choice' | 'rating';
+	/** Caller-facing types; mapped to Ollama 0.40 systemone `choice` | `score` | `noul`. */
+	type?: 'boolean' | 'choice' | 'rating' | 'score' | 'noul';
 	choices?: string[];
+	/** Optional criteria map (required by Ollama 0.40 systemone for choice/score). */
+	criteria?: Record<string, string>;
 };
 
 export type OllamaDecisionAnswer = {
@@ -833,8 +859,9 @@ export async function findInstalledDecisionModel(
 }
 
 /**
- * Call Ollama's `/v1/systemone` endpoint (TypeSafe Jev API) with a local decision model.
- * Gracefully returns `null` if no local decision model is installed or the endpoint fails.
+ * Call Ollama's `/v1/systemone` endpoint (TypeSafe Jev / decision API).
+ * Ollama 0.40 expects `questions` as a named object map with `instructions` + `criteria`
+ * (not an array of `{question,type}`). Gracefully returns `null` on failure.
  */
 export async function ollamaDecide(options: {
 	model?: string | null;
@@ -846,6 +873,46 @@ export async function ollamaDecide(options: {
 	const model = options.model || (await findInstalledDecisionModel(undefined, baseUrl));
 	if (!model || !options.questions.length) return null;
 
+	const questionsObj: Record<string, Record<string, unknown>> = {};
+	for (let idx = 0; idx < options.questions.length; idx++) {
+		const q = options.questions[idx]!;
+		const id = q.id || `q${idx + 1}`;
+		const callerType = q.type || (q.choices?.length ? 'choice' : 'boolean');
+		if (callerType === 'boolean') {
+			questionsObj[id] = {
+				type: 'choice',
+				instructions: q.question,
+				criteria: q.criteria || {
+					yes: 'Affirmative / true / same entity / relevant',
+					no: 'Negative / false / distinct namesake / irrelevant',
+				},
+			};
+		} else if (callerType === 'rating' || callerType === 'score') {
+			// Ollama 0.40 systemone: score criteria MUST be an array of 2–10 levels
+			// (object maps → 400 "score criteria must be an array of 2–10 levels").
+			const scoreLevels = Array.isArray((q as { criteriaLevels?: string[] }).criteriaLevels)
+				? (q as { criteriaLevels?: string[] }).criteriaLevels!
+				: ['uncertain', 'weak', 'mixed', 'strong', 'certain'];
+			questionsObj[id] = {
+				type: 'score',
+				instructions: q.question,
+				criteria: scoreLevels.slice(0, 10),
+			};
+		} else {
+			const choices = q.choices?.length
+				? q.choices
+				: ['CREATE_NEW_PROFILE', 'LINK_EXISTING_PROFILE', 'LEXICAL_COLLISION_SKIP', 'NEEDS_REVIEW'];
+			const criteria =
+				q.criteria ||
+				Object.fromEntries(choices.map((c) => [c, c.replace(/_/g, ' ').toLowerCase()]));
+			questionsObj[id] = {
+				type: 'choice',
+				instructions: q.question,
+				criteria,
+			};
+		}
+	}
+
 	try {
 		const res = await fetch(`${baseUrl}/v1/systemone`, {
 			method: 'POST',
@@ -853,18 +920,24 @@ export async function ollamaDecide(options: {
 			body: JSON.stringify({
 				model,
 				state: options.state,
-				questions: options.questions.map((q, idx) => ({
-					id: q.id || `q${idx + 1}`,
-					question: q.question,
-					...(q.type ? { type: q.type } : {}),
-					...(q.choices?.length ? { choices: q.choices } : {}),
-				})),
+				questions: questionsObj,
 			}),
-			signal: AbortSignal.timeout(8000),
+			// Decision models cold-load ~9GB on the 5060 Ti; 30s was truncating Chart Studio gates.
+			signal: AbortSignal.timeout(120000),
 			cache: 'no-store',
 		});
-		if (!res.ok) return null;
+		if (!res.ok) {
+			if (String(process.env.RESEARCH_CREATE_GATE_DEBUG || '').trim() === '1') {
+				const errBody = await res.text().catch(() => '');
+				console.error(`[ollamaDecide] ${res.status} ${model}: ${errBody.slice(0, 400)}`);
+			}
+			return null;
+		}
 		const raw = (await res.json()) as Record<string, unknown>;
+		const answersMap =
+			raw.answers && typeof raw.answers === 'object' && !Array.isArray(raw.answers)
+				? (raw.answers as Record<string, Record<string, unknown>>)
+				: null;
 		const rawAnswers = Array.isArray(raw.answers)
 			? raw.answers
 			: Array.isArray(raw.results)
@@ -873,7 +946,12 @@ export async function ollamaDecide(options: {
 					? raw.decisions
 					: [];
 		const answers: OllamaDecisionAnswer[] = options.questions.map((q, idx) => {
-			const item = (rawAnswers[idx] || {}) as Record<string, unknown>;
+			const id = q.id || `q${idx + 1}`;
+			const item = (
+				answersMap?.[id] ||
+				rawAnswers[idx] ||
+				{}
+			) as Record<string, unknown>;
 			const probs =
 				item.probabilities && typeof item.probabilities === 'object'
 					? (item.probabilities as Record<string, unknown>)
@@ -884,14 +962,20 @@ export async function ollamaDecide(options: {
 					: typeof item.probability === 'number'
 						? item.probability
 						: typeof probs?.yes === 'number'
-							? probs.yes
+							? Number(probs.yes)
 							: typeof probs?.true === 'number'
-								? probs.true
-								: typeof item.answer === 'boolean'
-									? item.answer
-										? 1
-										: 0
-									: undefined;
+								? Number(probs.true)
+								: typeof item.choice === 'string' && /^(yes|true)$/i.test(item.choice)
+									? typeof item.confidence === 'number'
+										? Number(item.confidence)
+										: 1
+									: typeof item.choice === 'string' && /^(no|false)$/i.test(item.choice)
+										? 0
+										: typeof item.answer === 'boolean'
+											? item.answer
+												? 1
+												: 0
+											: undefined;
 			const choice =
 				typeof item.choice === 'string'
 					? item.choice
@@ -900,9 +984,26 @@ export async function ollamaDecide(options: {
 						: typeof item.answer === 'string'
 							? item.answer
 							: undefined;
-			const score = typeof item.score === 'number' ? item.score : typeof item.rating === 'number' ? item.rating : undefined;
+			// Choice answers expose `confidence` (0–1); score answers expose index-ish `score`
+			// plus optional `confidence`. Normalize score to ~0–10 for callers.
+			let score: number | undefined;
+			if (typeof item.score === 'number') {
+				const legend =
+					item.legend && typeof item.legend === 'object'
+						? Object.keys(item.legend as object).length
+						: 0;
+				score =
+					legend > 1 && Number(item.score) <= legend
+						? (Number(item.score) / (legend - 1)) * 10
+						: Number(item.score);
+			} else if (typeof item.rating === 'number') {
+				score = Number(item.rating);
+			} else if (typeof item.confidence === 'number') {
+				const c = Number(item.confidence);
+				score = c <= 1 ? c * 10 : c;
+			}
 			return {
-				id: q.id || `q${idx + 1}`,
+				id,
 				question: q.question,
 				yesProbability: yesProb,
 				choice,

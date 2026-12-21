@@ -54,6 +54,7 @@ import {
 	classifyOrgType,
 	looksLikeCalendarDateName,
 	looksLikeMoneyOrMetricAmountName,
+	looksLikePhoneNumberName,
 	looksLikeTooShortOrNonEntityMentionName,
 	makeProfileSlug,
 	normalizeIsoDate,
@@ -88,6 +89,7 @@ import {
 	sanitizeLeadText,
 	sanitizeMilestoneClaim,
 } from '@/lib/research/profiles/claimSanitize';
+import { HYDRATION_GUARDRAILS_SYSTEM } from '@/lib/research/profiles/hydrationGuardrails';
 import {
 	ingestMatchedMilestone,
 	loadNotableProfilesForMatching,
@@ -139,6 +141,10 @@ import {
 	ollamaDecide,
 	ollamaTags,
 } from '@/lib/research/ollama';
+import {
+	applyCreateGateToMintAction,
+	runChartStudioCreateGate,
+} from '@/lib/research/profiles/chartStudioCreateGate';
 import {
 	finishOllamaActivity,
 	getResearchStopGeneration,
@@ -193,6 +199,38 @@ const GENERAL_TERM_SKIP_RE =
 const SPECIFIC_REGION_CUE_RE =
 	/\b(?:aquifer|lake|reservoir|dam|creek|river|basin|watershed|valley|canyon|bay|gulf|strait|island|mountain|peak|ridge|fault|shale|oilfield|gas field|reservation|national park|state park|park|forest|trail|corridor|port|harbor|harbour|canal|mine)\b/i;
 
+/**
+ * Auto-created `structure` profiles must name a durable built work / city capital asset
+ * (bridge, dam, named building, civic/commercial landmark) — not a bare street situs or house.
+ * "Money that doesn't degrade": landmark / commercial / civic buildings tied to the address.
+ */
+const SPECIFIC_STRUCTURE_CUE_RE =
+	/\b(?:bridge|dam|lock|building|tower|skyscraper|courthouse|city hall|town hall|county hall|stadium|arena|coliseum|cathedral|basilica|temple|mosque|synagogue|museum|library|terminal|depot|station|plant|mill|refinery|warehouse|factory|hotel|resort|casino|mall|plaza|centre|complex|campus|headquarters|hq|pier|wharf|lighthouse|monument|memorial|palace|castle|fort|armou?ry|theat(?:re|er)|opera house|auditorium|convention center|civic center|data center|powerhouse|substation|hangar|silo)\b/i;
+
+/** House-number + street-type (or City, ST ZIP) — residential/parcel situs, not a structure card. */
+const STREET_ADDRESS_OR_PARCEL_RE =
+	/^(?:\d{1,6}[A-Za-z]?(?:-\d{1,4})?\s+).*\b(?:st|street|ave|avenue|av|dr|drive|rd|road|ln|lane|blvd|boulevard|ct|court|cir|circle|way|pl|place|pkwy|parkway|hwy|highway|trl|trail|ter|terrace|loop|run|pass|xing|crossing|fwy|freeway|expy|expressway|aly|alley)\b/i;
+
+const CITY_ST_ZIP_RE = /,\s*[A-Za-z .'-]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b/;
+
+/** True when the name is a street/parcel situs without a named durable building cue. */
+export function looksLikeBareStreetAddressStructure(name: string): boolean {
+	const cleaned = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!cleaned) return false;
+	if (SPECIFIC_STRUCTURE_CUE_RE.test(cleaned)) return false;
+	if (STREET_ADDRESS_OR_PARCEL_RE.test(cleaned)) return true;
+	if (CITY_ST_ZIP_RE.test(cleaned) && /^\d{1,6}\b/.test(cleaned)) return true;
+	return false;
+}
+
+/** Structure mint gate: named durable built work only — never bare residential/parcel situs. */
+export function structureQualifiesForHydrateMint(name: string): boolean {
+	const cleaned = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!cleaned) return false;
+	if (looksLikeBareStreetAddressStructure(cleaned)) return false;
+	return SPECIFIC_STRUCTURE_CUE_RE.test(cleaned);
+}
+
 /** Wikipedia leads that explicitly define the subject as a general/umbrella term rather than a specific entity. */
 const WIKI_GENERAL_TERM_LEAD_RE =
 	/\b(?:is a (?:general |broad |collective |umbrella )?term|are terms? that (?:generally )?describe|refers? generally to|general term for|umbrella term|collective term|loosely defined (?:region|area|territory)|informal (?:region|name|term)|broad geographic(?:al)?|geographical concept)\b/i;
@@ -207,7 +245,10 @@ function isGeneralTermEntity(
 	if (GENERAL_TERM_SKIP_RE.test(cleaned)) return true;
 	// Broad historical/colonial territories (e.g. "Indian Territory", "Missouri Territory") are general terms, not specific entities.
 	if (/\bterritor(?:y|ies)\b/i.test(cleaned)) return true;
-	if ((profileType === 'region' || profileType === 'structure') && !SPECIFIC_REGION_CUE_RE.test(cleaned)) return true;
+	if (profileType === 'region' && !SPECIFIC_REGION_CUE_RE.test(cleaned)) return true;
+	// Structures: durable built works only. Do NOT reuse region cues (park/creek/trail) —
+	// those match street names and mint bare address cards on thin/unknown hydrate.
+	if (profileType === 'structure' && !structureQualifiesForHydrateMint(cleaned)) return true;
 	if (wikiExtract) {
 		const lead = String(wikiExtract).split(/\n{2,}/)[0]?.slice(0, 420) || '';
 		if (WIKI_GENERAL_TERM_LEAD_RE.test(lead)) return true;
@@ -1899,19 +1940,24 @@ async function crawlInternetForProfile(
 		}
 	}
 
-	// Once CIK / ticker / FDIC / RSSD / LEI / EIN / CRD exist, deepen with name+ID combo queries.
-	// Prefer ID-keyed searches first so crawl evidence stays locked to the same institution.
+	// Once CIK / ticker / FDIC / RSSD / LEI / EIN / CRD / CUSIP / ISIN exist, deepen with
+	// name+ID combo queries. Prefer ID-keyed searches first so crawl evidence (including
+	// existence / founding / charter dates) stays locked to the same institution — a single
+	// strong firm ID is enough to hunt EDGAR Exhibit 3.1 / About / 10-K formation dates.
 	let strongAnchors: StrongAnchor[] = collectStrongAnchors(detail);
 	const bankIdAnchors = strongAnchors.filter((a) =>
 		['fdic_cert', 'us_rssd', 'lei', 'occ_charter', 'fdic_uninum'].includes(a.kind),
 	);
-	const deepenLimit = bankIdAnchors.length ? 10 : 6;
+	const firmIdAnchors = strongAnchors.filter((a) =>
+		['sec_cik', 'irs_ein', 'ticker', 'cusip', 'isin', 'lei', 'bd_sec_file'].includes(a.kind),
+	);
+	const deepenLimit = bankIdAnchors.length || firmIdAnchors.length ? 12 : 6;
 	const deepen = buildStrongAnchorDeepenQueries(name, strongAnchors, {
 		locHint,
 		limit: deepenLimit,
 	});
-	if (bankIdAnchors.length) {
-		// Prepend name+ID bank searches ahead of generic name/history queries.
+	if (bankIdAnchors.length || firmIdAnchors.length) {
+		// Prepend name+ID / existence-date searches ahead of generic name/history queries.
 		const idFirst = deepen.map((d) => ({ q: d.q, preferKind: d.preferKind }));
 		const generic = queries.filter((q) => !idFirst.some((d) => d.q === q.q));
 		queries.length = 0;
@@ -2524,10 +2570,15 @@ function normalizeSynthesizedIdentifier(
 		}
 		if (
 			(lower === 'sec_file' || lower === 'sec-file' || lower === 'sec_file_number') &&
-			/^0{0,3}-\d{4,6}$/.test(value)
+			/^(?:0{0,3}-|\d{1,3}-)\d{4,6}$/.test(value)
 		) {
-			const digits = value.replace(/^0{0,3}-/, '');
-			return { scheme: 'source_id', value: `sec-file:000-${digits}`, source };
+			return { scheme: 'source_id', value: `sec-file:${value}`, source };
+		}
+		if (lower === 'isin' && /^[A-Za-z]{2}[A-Za-z0-9]{9}\d$/.test(value)) {
+			return { scheme: 'source_id', value: `isin:${value.toUpperCase()}`, source };
+		}
+		if (lower === 'sic' && /^\d{4}$/.test(value)) {
+			return { scheme: 'source_id', value: `sic:${value}`, source };
 		}
 		return null;
 	}
@@ -2552,8 +2603,22 @@ function normalizeSynthesizedIdentifier(
 	} else if (scheme === 'url') {
 		if (!/^https?:\/\//i.test(value)) return null;
 	} else if (scheme === 'ticker') {
-		value = value.toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
-		if (value.length < 1 || value.length > 6) return null;
+		const upper = value.toUpperCase().trim();
+		const parts = upper
+			.split(':')
+			.map((p) => p.trim())
+			.filter(Boolean);
+		if (parts.length >= 2) {
+			const sym = parts[parts.length - 1]!.replace(/[^A-Z0-9.\-]/g, '');
+			if (sym.length < 1 || sym.length > 6) return null;
+			value = parts.length >= 3 ? `${parts[0]}:${parts[1]}:${sym}` : `${parts[0]}:${sym}`;
+		} else {
+			value = upper.replace(/[^A-Z0-9.\-]/g, '');
+			if (value.length < 1 || value.length > 6) return null;
+		}
+	} else if (scheme === 'cusip') {
+		value = value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+		if (value.length < 8 || value.length > 9) return null;
 	} else if (scheme === 'ror') {
 		const m = value.match(/\b(0[a-z0-9]{6}\d{2})\b/i);
 		if (!m) return null;
@@ -2564,6 +2629,12 @@ function normalizeSynthesizedIdentifier(
 		if (nrhpPref) value = `nrhp:${nrhpPref[1]}`;
 		const npsPref = value.match(/^nps[_-]?unit[:\s]+([A-Za-z]{4,6})$/i);
 		if (npsPref) value = `nps-unit:${npsPref[1]!.toUpperCase()}`;
+		const isinPref = value.match(/^isin[:\s]+([A-Za-z]{2}[A-Za-z0-9]{9}\d)$/i);
+		if (isinPref) value = `isin:${isinPref[1]!.toUpperCase()}`;
+		const secFilePref = value.match(/^sec[_-]?file[:\s]+(\d{1,3}-\d{4,6})$/i);
+		if (secFilePref) value = `sec-file:${secFilePref[1]}`;
+		const sicPref = value.match(/^sic[:\s]+(\d{4})$/i);
+		if (sicPref) value = `sic:${sicPref[1]}`;
 	}
 
 	return { scheme, value, source };
@@ -2664,8 +2735,10 @@ AMBIGUOUS BARE LENDER / DBA NAME (CRITICAL — "${p.name}" has no LLC/Inc/Corp/N
 			? `
 FIRM / CORPORATE STRUCTURE FORMAT (CRITICAL):
 - "lead": 2-3 sentences on what the firm does, HQ, and current corporate status (public ticker/parent/successor if stated). NEVER open with a Schedule A role label ("OWNER at…", "PARENT COMPANY at…") and NEVER leave the literal word "null" in the lead.
-- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, mergers, acquisitions, rebrands, charter conversions, IPOs, bankruptcies, major divestitures, CFPB/enforcement actions). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary". Do NOT pad corporate Timeline with dozens of county land_records / abstract-of-judgment instrument rows — those stay on the Timeline tab Land Records footer.
-- "entities": ALWAYS extract the corporate tree peers named in the evidence — bank holding companies / BHCs / one-bank HoldCos, parents, subsidiaries/OpCos, acquired banks that were merged in, former charter/legal names, predecessors, and successors. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Bancshares/Bank/N.A.).
+- EXISTENCE DATES (when evidence has CIK / EIN / ticker / CUSIP / ISIN / company site / Exhibit 3.1): distinguish (a) **operating/founding year** of the continuous business (profile startDate) from (b) **legal Delaware / restated charter incorporation date** if later or under a holding-shell name (e.g. GGI Holding Corporation). Emit both as milestones when stated; do not overwrite operating founding with a later MBO shell charter date. A single strong registry ID is enough — hunt founding/incorporation language in EDGAR / About / 10-K when present.
+- IDENTIFIERS SPREAD: when evidence shows the public issuer set, emit them all — official website URL, ticker as US:EXCHANGE:SYM, CUSIP, IRS EIN, SEC CIK, SEC file number as source_id "sec-file:…", ISIN as source_id "isin:…", SIC as source_id "sic:…". Never invent any of these.
+- "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, charter incorporation, mergers, acquisitions, rebrands, charter conversions, IPOs, bankruptcies, major divestitures, CFPB/enforcement actions). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary". Do NOT pad corporate Timeline with dozens of county land_records / abstract-of-judgment instrument rows — those stay on the Timeline tab Land Records footer.
+- "entities": ALWAYS extract the corporate tree peers named in the evidence — bank holding companies / BHCs / one-bank HoldCos, parents, subsidiaries/OpCos, acquired banks that were merged in, former charter/legal names (including MBO shells), predecessors, and successors. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Bancshares/Bank/N.A.).
 - LIVE EQUITY ONLY → relationType **"owned_by"**: set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** / **"bank holding company"** / **"one-bank holding company"** when the peer owns or parents "${p.name}", or **"subsidiary"** / **"OpCo"** / **"division"** when "${p.name}" owns the peer. U.S. community banks almost always sit under a BHC (e.g. Vision Bancshares, Inc. → Vision Bank) — extract that HoldCo when named.
 - CONSUMER DEBT BUYERS / ASSET RECOVERY (e.g. Midland Funding LLC, Cavalry SPV I, Asset Acceptance, LVNV, Atlantic Credit & Finance): when evidence names a public parent (Encore Capital Group, Inc. / PRA Group / etc.) use **"owned_by"** with role **"parent"** (OpCo → parent). Day-to-day servicer affiliates (e.g. Midland Credit Management, Inc.) use **"affiliated_with"** with role **"servicer"** / **"SERVICER_AFFILIATE"** — not a second equity parent. Prefer CFPB / SEC / company-site evidence over county deed co-parties for ownership. Never promote Oklahoma County multi-grantor index banks/hospitals into the ownership tree.
 - FINRA Form BD Schedule A/B: if "${p.name}" is listed as a Direct/Indirect Owner / HOLDING COMPANY OF MEMBERSHIP INTERESTS of a broker-dealer peer, that peer is the **subsidiary/OpCo** (role **"subsidiary"**), NEVER the parent. The Schedule A organization is the parent HoldCo.
@@ -2696,14 +2769,14 @@ Return STRICT JSON ONLY with this exact shape:
   ],
   "identifiers": [
     {
-      "scheme": "wikidata|irs_ein|sec_cik|finra_crd|ticker|ror|orcid|tx_sos_file|tx_taxpayer|ok_sos_file|url|source_id|lei|fdic_cert|us_rssd|nrhp|nps_unit",
-      "value": "exact ID string from the evidence (e.g. Q2106610, 12-3456789, 0000320193, nrhp:66000052, nps-unit:EDIS)",
+      "scheme": "wikidata|irs_ein|sec_cik|finra_crd|ticker|cusip|ror|orcid|tx_sos_file|tx_taxpayer|ok_sos_file|url|source_id|lei|fdic_cert|us_rssd|nrhp|nps_unit",
+      "value": "exact ID string from the evidence (e.g. Q2106610, 12-3456789, 0000320193, US:NYSE:IT, 366651107, isin:US3666511072, sec-file:001-14443, sic:8741, nrhp:66000052, nps-unit:EDIS)",
       "source": "short provenance note or exact URL from evidence, or null"
     }
   ],
   "entities": [
     {
-      "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, or specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation) mentioned in the profile or crawled sources — NEVER calendar/timeline date labels or period chips as names (e.g. 'Sep 1976', 'Jul 2002', 'September 1976', bare years like '1976', 'Pre-2016', 'Mid-2016', 'H1 2016'), NEVER money/valuation amount chips as names (e.g. '$1.4B', '~$4.4B', '1.4 billion', 'USD 500M' — those belong on valuations/milestones, not firm profiles), NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'"
+      "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation), or named durable built work (bridge, dam, landmark building) — NEVER bare street addresses / residential parcels as structure names, mentioned in the profile or crawled sources — NEVER calendar/timeline date labels or period chips as names (e.g. 'Sep 1976', 'Jul 2002', 'September 1976', bare years like '1976', 'Pre-2016', 'Mid-2016', 'H1 2016'), NEVER money/valuation amount chips as names (e.g. '$1.4B', '~$4.4B', '1.4 billion', 'USD 500M' — those belong on valuations/milestones, not firm profiles), NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'"
       "profileType": "person|firm|government|nonprofit|education|medical_hospital|historic_event|region|structure",
       "role": "concise role/title/category or null (for ownership: parent|ultimate parent|HoldCo|subsidiary|OpCo|division|predecessor|successor)",
       "affiliation": "employer/parent org/agency or null",
@@ -2715,11 +2788,11 @@ Return STRICT JSON ONLY with this exact shape:
 }
 
 Rules:
-- Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". NEVER invent CRD, CIK, EIN, LEI, NMLS, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
+- Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker (prefer US:EXCHANGE:SYM), CUSIP, ISIN (source_id "isin:…"), SEC file (source_id "sec-file:…"), SIC (source_id "sic:…"), official company website URL, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". NEVER invent CRD, CIK, EIN, LEI, NMLS, CUSIP, ISIN, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
-- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named bridges/dams/buildings/locks (as "structure", e.g. Denison Dam, Red River Bridge) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). NEVER extract calendar/timeline date labels or period chips as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976", "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016", "Q3 2017", "2016–2017") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
+- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named durable built works (as "structure", e.g. Denison Dam, Red River Bridge, Empire State Building, Dallas City Hall) mentioned in the profile or crawled sources STRUCTURE RULE (CRITICAL): mint structure ONLY for a named bridge/dam/lock/tower/courthouse/stadium/hotel/museum/plant/landmark **building** or similar city capital asset that does not degrade into a bare house situs. NEVER mint structure (or any profile) from a bare street address / residential parcel / "123 Main St, City, ST ZIP" — keep those as profile_locations on the person/firm, not as structure cards. Thin or not-yet-known person/firm cards must NOT spawn address structure twins. (up to ${MAX_ENTITIES}; full names for people). NEVER extract calendar/timeline date labels or period chips as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976", "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016", "Q3 2017", "2016–2017") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
 - Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFinraInstructions}${ambiguousBareLender && !(p.profileType === 'firm' || p.profileType === 'nonprofit') ? ambiguousLenderInstructions : ''}
 
 === VERIFIED RESEARCH MATERIAL ===
@@ -2729,8 +2802,10 @@ ${evidenceBundle.slice(0, 16_000)}`;
 	const synthMessages = [
 		{
 			role: 'system' as const,
-			content:
+			content: [
 				'You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, registry identifiers (Wikidata, EIN, CIK, CRD, LEI, FDIC, NRHP, NPS unit), and historical timelines. Never hallucinate dates, addresses, registry IDs, or facts. Prefer emitting verified Wikidata Q-IDs, NRHP refs, NPS unit codes, and other strong IDs in identifiers[] when present in evidence. Never invent modern commercial filer IDs for historic craft firms or residences. Never turn Oklahoma Tax Commission + MidFirst multi-grantor index dumps into co-party entities. Keep bulk county instruments off Overview ## Timeline (Timeline tab land footer). Output valid JSON matching the schema.',
+				HYDRATION_GUARDRAILS_SYSTEM,
+			].join('\n'),
 		},
 		{ role: 'user' as const, content: prompt },
 	];
@@ -2843,6 +2918,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		if (!VALID_ENTITY_TYPES.has(pType)) continue;
 		if (normalizeText(name) === selfNorm) continue;
 		if (looksLikeCalendarDateName(name) || looksLikeTooShortOrNonEntityMentionName(name)) continue;
+		if (looksLikePhoneNumberName(name)) continue;
 		if (looksLikeMoneyOrMetricAmountName(name)) continue;
 		if (NEWS_OUTLET_SKIP_RE.test(name) || GEO_OR_CONCEPT_SKIP_RE.test(name)) continue;
 		if (isGeneralTermEntity(name, pType)) continue;
@@ -3440,6 +3516,67 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	) {
 		return { action: 'skipped_missing_dates', slug: null };
 	}
+
+	// Chart Studio two-stage create-gate (nimble/tev1 → ornith nuance on NEEDS_REVIEW).
+	// Encodes lexical-collision fences (place≠store, county≠town) before minting.
+	try {
+		const gateAnchors = [...candidateIds]
+			.slice(0, 6)
+			.map((id) => {
+				try {
+					const d = getProfileDetail(id);
+					if (!d?.profile) return null;
+					return {
+						slug: d.profile.slug,
+						name: d.profile.name,
+						profileType: d.profile.profileType,
+						summaryExcerpt: String(d.profile.summary || '').slice(0, 160),
+						locationHint: d.locations?.[0]?.raw || d.locations?.[0]?.city || undefined,
+					};
+				} catch {
+					return null;
+				}
+			})
+			.filter(Boolean) as Array<{
+			slug: string;
+			name: string;
+			profileType?: string;
+			summaryExcerpt?: string;
+			locationHint?: string;
+		}>;
+		if (ambiguousDetail?.profile) {
+			gateAnchors.unshift({
+				slug: ambiguousDetail.profile.slug,
+				name: ambiguousDetail.profile.name,
+				profileType: ambiguousDetail.profile.profileType,
+				summaryExcerpt: String(ambiguousDetail.profile.summary || '').slice(0, 160),
+			});
+		}
+		const gate = await runChartStudioCreateGate({
+			keyword: entity.name,
+			surroundingSnippet:
+				`${parentMentionSnippet}\n${entity.role || ''} ${entity.affiliation || ''} ${entity.milestone || ''} ${entity.location || ''}`.trim(),
+			pageTitle: parentDetail.profile.name,
+			profileTypeHint: entity.profileType,
+			existingAnchors: gateAnchors,
+			parentSlug: parentDetail.profile.slug,
+			parentName: parentDetail.profile.name,
+			parentType: parentDetail.profile.profileType,
+		});
+		if (gate) {
+			const mint = applyCreateGateToMintAction(gate);
+			// skip / hold / link-without-fresh-mint: do not create a twin card
+			if (mint === 'skip' || mint === 'hold' || mint === 'link') {
+				return {
+					action: 'skipped_ambiguous',
+					slug: gate.linkSlug || ambiguousDetail?.profile?.slug || null,
+				};
+			}
+			// mint === 'create' → fall through
+		}
+	} catch {
+		/* non-fatal — keep deterministic create path */
+	}
 	const verifiedStartDate = resolvedDates.startDate
 		? normalizeIsoDate(resolvedDates.startDate).date
 		: wikiHit?.inception
@@ -3659,7 +3796,23 @@ export async function runAutoProfileResearchPipeline(
 	const state = getGlobalState();
 	// Status-strip Stop latches until an explicit Research & Fill / enrich / fill-all start.
 	// Prevents mention-fanout peers from starting a new hydrate after the user stopped.
+	const initialDetail = getProfileDetail(profileId);
+	// Stable id so enrich-route provisional task + pipeline updates share one strip row.
+	const activityId = `auto_research:${profileId}`;
+	startOllamaActivity({
+		id: activityId,
+		kind: 'auto_research',
+		title: initialDetail?.profile?.name
+			? `Auto-Research: ${initialDetail.profile.name}`
+			: 'Profile Auto-Research',
+		step: 'Waiting for available research slot',
+		stepNumber: 0,
+		totalSteps: 8,
+		targetSlug: initialDetail?.profile?.slug || null,
+	});
+
 	if (isResearchStopLatched()) {
+		finishOllamaActivity(activityId);
 		const cancelled: AutoResearchStatus = {
 			status: 'cancelled',
 			trigger: opts.trigger || 'update',
@@ -3722,8 +3875,12 @@ export async function runAutoProfileResearchPipeline(
 		return cancelled;
 	}
 	const slot = await acquireAutoResearchSlot(profileId);
-	if (slot === 'busy') return null;
+	if (slot === 'busy') {
+		// Same profile already running — leave the other run's strip task alone.
+		return null;
+	}
 	if (slot === 'stopped') {
+		finishOllamaActivity(activityId);
 		const cancelled: AutoResearchStatus = {
 			status: 'cancelled',
 			trigger: opts.trigger || 'update',
@@ -3786,6 +3943,11 @@ export async function runAutoProfileResearchPipeline(
 		return cancelled;
 	}
 
+	updateOllamaActivity(activityId, {
+		step: 'Selecting Ollama model',
+		stepNumber: 1,
+	});
+
 	const status: AutoResearchStatus = {
 		status: 'running',
 		trigger: opts.trigger || 'update',
@@ -3839,16 +4001,6 @@ export async function runAutoProfileResearchPipeline(
 		},
 		error: null,
 	};
-
-	const initialDetail = getProfileDetail(profileId);
-	const activityId = startOllamaActivity({
-		kind: 'auto_research',
-		title: initialDetail?.profile?.name ? `Auto-Research: ${initialDetail.profile.name}` : 'Profile Auto-Research',
-		step: 'Selecting Ollama model',
-		stepNumber: 1,
-		totalSteps: 8,
-		targetSlug: initialDetail?.profile?.slug || null,
-	});
 	// Staging job: step spam stays off profiles.sqlite until promote/finish.
 	let stagingJobId: string | null = null;
 	let pipelineTrace: PipelineRunTrace | null = null;

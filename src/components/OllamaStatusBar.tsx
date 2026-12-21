@@ -205,16 +205,17 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
 		let inFlight: AbortController | null = null;
-		/** Monotonic id of the latest poll we care about; completions of older polls are ignored. */
-		let latestPollId = 0;
+		/** When a poll is already running, coalesce refresh requests instead of abort-storming. */
+		let pendingRefresh = false;
 
 		const cadenceMs = (data: OllamaActivitySnapshot | null): number => {
-			if (!data) return 2500;
+			if (!data) return 2000;
 			// During Research & Fill / Sync / auto-research, poll slower so the
 			// UI does not hammer /api/ollama/activity + SQLite while Ollama runs.
 			if (data.activeWork) return 4500;
+			// Idle: poll a bit faster so hydrate → Active flips within ~1–2s.
 			if (data.loadedModels.length > 0) return 2000;
-			return 2500;
+			return 2000;
 		};
 
 		const schedule = (ms: number) => {
@@ -234,42 +235,45 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 				return;
 			}
 
-			// A stuck mid-inference fetch used to block the loop via inFlight+reschedule,
-			// leaving the strip frozen on Idle while /api/ollama/activity already moved on.
-			// Abort the previous probe and start a fresh one instead of skipping.
+			// Do not abort an in-flight probe. Abort storms left the strip frozen on a
+			// stale Idle/Ready snap for 10–20s while /api/ollama/activity already had Active.
 			if (inFlight) {
-				inFlight.abort();
-				inFlight = null;
+				pendingRefresh = true;
+				return;
 			}
 
-			const pollId = ++latestPollId;
 			const ac = new AbortController();
 			inFlight = ac;
-			const timeout = window.setTimeout(() => ac.abort(), 8000);
-			let nextMs = 2500;
+			const timeout = window.setTimeout(() => ac.abort(), 12_000);
+			let nextMs = 2000;
 			try {
 				const res = await fetch(`/api/ollama/activity?t=${Date.now()}`, {
 					cache: 'no-store',
 					signal: ac.signal,
 					headers: { Accept: 'application/json' },
 				});
-				if (cancelled || pollId !== latestPollId) return;
+				if (cancelled) return;
 				if (res.ok) {
 					const data = (await res.json()) as OllamaActivitySnapshot;
-					if (cancelled || pollId !== latestPollId) return;
+					if (cancelled) return;
 					setSnap(data);
 					setAppliedAt(Date.now());
 					nextMs = cadenceMs(data);
 				} else {
-					nextMs = 6000;
+					nextMs = 5000;
 				}
 			} catch {
-				// Keep last good snap; only back off the cadence (ignore abort of superseded polls).
-				if (!cancelled && pollId === latestPollId) nextMs = 6000;
-				else return;
+				// Keep last good snap; back off slightly on timeout/network errors.
+				if (!cancelled) nextMs = 4000;
 			} finally {
 				window.clearTimeout(timeout);
 				if (inFlight === ac) inFlight = null;
+			}
+			if (cancelled) return;
+			if (pendingRefresh) {
+				pendingRefresh = false;
+				schedule(0);
+				return;
 			}
 			schedule(nextMs);
 		};
@@ -281,13 +285,20 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 			}
 		};
 
+		const onActivityRefresh = () => {
+			if (cancelled) return;
+			schedule(0);
+		};
+
 		document.addEventListener('visibilitychange', onVisibilityChange);
+		window.addEventListener('ai-research-activity-refresh', onActivityRefresh);
 		void poll();
 		return () => {
 			cancelled = true;
 			if (timer) clearTimeout(timer);
 			inFlight?.abort();
 			document.removeEventListener('visibilitychange', onVisibilityChange);
+			window.removeEventListener('ai-research-activity-refresh', onActivityRefresh);
 		};
 	}, []);
 

@@ -1293,6 +1293,7 @@ export function looksLikeTooShortOrNonEntityMentionName(raw: string | null | und
 		.replace(/\s+/g, ' ')
 		.trim();
 	if (!name) return true;
+	if (looksLikePhoneNumberName(name)) return true;
 	if (looksLikeCalendarDateName(name)) return true;
 	// 1–2 char tokens / punctuation-only
 	if (name.replace(/[^a-z0-9]/gi, '').length < 3) return true;
@@ -1440,6 +1441,46 @@ export function looksLikeRegistryIdOnlyName(raw: string | null | undefined): boo
 		/^(?:firm|person|structure):(?:nmls|nmlsr|crd|cik|ein|lei|rssd|fdic)(?:-id)?-[\d-]{3,24}$/i.test(
 			compact,
 		)
+	) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Phone numbers / tel URIs are contact identifiers, never profile names
+ * (e.g. Apply bold "(817) 460-8175" → firm:817-460-8175).
+ * Keep phones on the owning person/firm as soft metadata or source_id phone:+E164.
+ * Does not reject vanity brands like "1-800-NO-LOADS" that contain letters.
+ */
+export function looksLikePhoneNumberName(raw: string | null | undefined): boolean {
+	const name = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!name || name.length > 48) return false;
+
+	// Slug-shaped: firm:817-460-8175 / person:1-817-460-8175 / firm:8174608175
+	const slugBody = name.replace(/^(?:firm|person|structure|nonprofit|education|government|region):/i, '');
+	if (/^(?:1[-.]?)?\d{3}[-.]?\d{3}[-.]?\d{4}$/.test(slugBody)) return true;
+	if (/^\d{10,11}$/.test(slugBody.replace(/\D/g, '')) && !/[a-z]/i.test(slugBody)) {
+		const d = slugBody.replace(/\D/g, '');
+		if (d.length === 10 || (d.length === 11 && d.startsWith('1'))) return true;
+	}
+
+	// Display: (817) 460-8175 / 817-460-8175 / +1 817 460 8175 / tel:+18174608175
+	const stripped = name
+		.replace(/^(?:tel:|phone:|fax:|mobile:|cell:)\s*/i, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (/[a-z]/i.test(stripped.replace(/ext\.?|extension|x\d+/gi, ''))) return false;
+	const digits = stripped.replace(/\D/g, '');
+	if (!(digits.length === 10 || (digits.length === 11 && digits.startsWith('1')))) return false;
+	// Require phone-like punctuation or tel: prefix so bare "1234567890" IDs still need other guards
+	if (
+		/^\+?1?[\s.-]*\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}(?:\s*(?:ext\.?|extension|x)\s*\d+)?$/i.test(
+			stripped,
+		) ||
+		/^(?:tel|phone|fax|mobile|cell):/i.test(name)
 	) {
 		return true;
 	}

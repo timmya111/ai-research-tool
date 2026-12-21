@@ -243,10 +243,12 @@ export function ensureOverviewTimelineCompose(
 	const summary = String(profile.summary || '');
 	const meta = (profile.metadata || {}) as Record<string, unknown>;
 
-	if (meta.summaryLocked === true || meta.summaryLocked === '1') {
+	const force = Boolean(opts?.force || opts?.upgradeLandDetail);
+	// `force: true` allows CAD light-context (and similar) to compose Overview Timeline
+	// without clearing summaryLocked on the CAD lead.
+	if (!force && (meta.summaryLocked === true || meta.summaryLocked === '1')) {
 		return { ok: true, profileId, reason: 'summary-locked', upgraded: false, milestoneCount: 0 };
 	}
-	const force = Boolean(opts?.force || opts?.upgradeLandDetail);
 	if (hasTimelineHeading(summary) && !force) {
 		return { ok: true, profileId, reason: 'already-has-timeline', upgraded: false, milestoneCount: 0 };
 	}

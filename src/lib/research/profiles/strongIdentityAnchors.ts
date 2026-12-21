@@ -14,6 +14,8 @@ export type StrongAnchorKind =
 	| 'sec_cik'
 	| 'irs_ein'
 	| 'ticker'
+	| 'cusip'
+	| 'isin'
 	| 'bd_sec_file'
 	| 'ia_sec_file'
 	| 'street_address'
@@ -214,19 +216,39 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 				});
 			}
 		} else if (scheme === 'ticker') {
-			const t = value.toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
+			// Accept bare IT or qualified US:NYSE:IT / NYSE:IT — use listing symbol only.
+			const parts = value
+				.toUpperCase()
+				.split(':')
+				.map((p) => p.trim())
+				.filter(Boolean);
+			const t = (parts.length >= 2 ? parts[parts.length - 1]! : value.toUpperCase()).replace(
+				/[^A-Z0-9.\-]/g,
+				'',
+			);
 			if (t.length >= 1 && t.length <= 6) {
 				anchors.push({
 					kind: 'ticker',
 					value: t,
-					matchTokens: [t, `NYSE:${t}`, `NASDAQ:${t}`, `$${t}`],
+					matchTokens: [t, `NYSE:${t}`, `NASDAQ:${t}`, `$${t}`, value.toUpperCase()],
 					label: `Ticker ${t}`,
 					priority: 88,
 				});
 			}
+		} else if (scheme === 'cusip') {
+			const c = value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+			if (c.length >= 8 && c.length <= 9) {
+				anchors.push({
+					kind: 'cusip',
+					value: c,
+					matchTokens: [c, `CUSIP ${c}`],
+					label: `CUSIP ${c}`,
+					priority: 86,
+				});
+			}
 		} else if (scheme === 'source_id') {
 			const m = value.match(
-				/^(fdic_cert|fdic_uninum|us-rssd|lei|occ_charter|aba_routing|nrhp|nps-unit|nps_unit):(.+)$/i,
+				/^(fdic_cert|fdic_uninum|us-rssd|lei|occ_charter|aba_routing|nrhp|nps-unit|nps_unit|isin|sec-file|sic):(.+)$/i,
 			);
 			if (m) {
 				const kind = m[1]!.toLowerCase();
@@ -238,6 +260,27 @@ export function collectStrongAnchors(detail: ProfileDetail): StrongAnchor[] {
 				else if (kind === 'fdic_uninum') pushUninum(num);
 				else if (kind === 'nrhp') pushNrhp(num);
 				else if (kind === 'nps-unit' || kind === 'nps_unit') pushNpsUnit(num);
+				else if (kind === 'isin') {
+					const isin = num.toUpperCase().replace(/[^A-Z0-9]/g, '');
+					if (isin.length === 12) {
+						anchors.push({
+							kind: 'isin',
+							value: isin,
+							matchTokens: [isin, `ISIN ${isin}`],
+							label: `ISIN ${isin}`,
+							priority: 85,
+						});
+					}
+				} else if (kind === 'sec-file') {
+					const file = num.trim();
+					anchors.push({
+						kind: 'bd_sec_file',
+						value: file,
+						matchTokens: [file, `File ${file}`, `SEC File ${file}`, `1-${file.replace(/^0*1-?/, '')}`],
+						label: `SEC File ${file}`,
+						priority: 84,
+					});
+				}
 			}
 		} else if (scheme === 'wikidata') {
 			const q = value.toUpperCase().match(/\b(Q\d{1,12})\b/)?.[1];
@@ -489,6 +532,23 @@ export function buildStrongAnchorDeepenQueries(
 				preferKind: 'pdf',
 				anchorKind: a.kind,
 			});
+			// Single-ID existence / charter hunt (operating founding vs Delaware incorporation).
+			out.push({
+				q: `CIK ${a.value} (founded OR founding OR incorporated OR "date of incorporation" OR "certificate of incorporation" OR "restated certificate" OR "state of incorporation" OR Exhibit 3.1)`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `site:sec.gov CIK=${a.value} ("incorporated" OR "founded" OR "Certificate of Incorporation")`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
 		} else if (a.kind === 'ticker') {
 			out.push({
 				q: `${a.value} stock OR ticker OR NYSE OR NASDAQ ${quoted}`.replace(/\s+/g, ' ').trim(),
@@ -500,9 +560,43 @@ export function buildStrongAnchorDeepenQueries(
 				preferKind: 'pdf',
 				anchorKind: a.kind,
 			});
+			out.push({
+				q: `${quoted} ${a.value} (founded OR founding OR incorporated OR "about us" OR "company history")`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+		} else if (a.kind === 'cusip') {
+			out.push({
+				q: `CUSIP ${a.value} ${quoted} (SEC OR EDGAR OR "Form 10-K" OR founded OR incorporated)`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+		} else if (a.kind === 'isin') {
+			out.push({
+				q: `ISIN ${a.value} ${quoted} (founded OR incorporated OR "Form 20-F" OR "Form 10-K")`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
 		} else if (a.kind === 'irs_ein') {
 			out.push({
 				q: `"EIN ${a.value}" OR "${a.value}" ${quoted} nonprofit OR Form 990 OR ProPublica`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"EIN ${a.value}" OR EIN ${a.value} (founded OR incorporated OR "formed in" OR "established") ${quoted}`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
 				preferKind: 'website',
 				anchorKind: a.kind,
 			});

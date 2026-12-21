@@ -28,11 +28,13 @@ import {
 	detectFirmRecentActivity,
 } from '@/lib/research/profiles/liveListing';
 import {
+	formatCompactCityStateLocation,
 	formatPersonNameFirstLast,
 	formatProfileDisplayName,
 	isInternalProfileSlugAlias,
 	nearAddressCollapseKey,
 	normalizeIsoDate,
+	normalizeLocationRecord,
 	normalizeText,
 } from '@/lib/research/profiles/normalize';
 import {
@@ -411,6 +413,78 @@ function isFullStreetAddress(address: string | null | undefined): boolean {
 		.filter(Boolean);
 	// Prefer "123 Main St, City, ST"; allow a long single-line street when needed.
 	return parts.length >= 2 || raw.length >= 14;
+}
+
+/**
+ * Left sidebar second-line location: city + state (or city/country abroad), never a full street.
+ * Matches listProfiles compact formatting; also strips street when history/detail inject raw addresses.
+ */
+function formatSidebarLocationLabel(
+	input:
+		| string
+		| null
+		| undefined
+		| {
+				raw?: string | null;
+				city?: string | null;
+				county?: string | null;
+				state?: string | null;
+				country?: string | null;
+		  },
+): string | null {
+	if (input == null) return null;
+	const loc = typeof input === 'string' ? { raw: input } : input;
+	const raw = String(loc.raw || '').trim();
+	const norm = normalizeLocationRecord({
+		raw: loc.raw,
+		city: loc.city,
+		county: loc.county,
+		state: loc.state,
+		country: loc.country,
+	});
+	// Client-safe: do not import countries.ts (node:fs). Compact helper already
+	// uppercases 2-letter country codes; full names pass through as-is below.
+	const countryRawForAbbrev = String(norm.country || loc.country || '').trim();
+	const countryAbbrev =
+		/^[a-z]{2}$/i.test(countryRawForAbbrev) && !/^(?:us)$/i.test(countryRawForAbbrev) ?
+			countryRawForAbbrev.toUpperCase()
+		:	null;
+	const compact = formatCompactCityStateLocation(
+		{
+			raw: loc.raw,
+			city: loc.city ?? norm.city,
+			county: loc.county ?? norm.county,
+			state: loc.state ?? norm.state,
+			country: loc.country ?? norm.country,
+		},
+		{ countryAbbrev },
+	);
+	if (compact) return compact;
+
+	const city = String(norm.city || loc.city || '').trim();
+	const countryRaw = countryRawForAbbrev;
+	const iso = /^[A-Za-z]{2}$/.test(countryRaw) ? countryRaw.toUpperCase() : countryRaw;
+	const isUs = !iso || /^(?:u\.?s\.?a?\.?|united states(?: of america)?|us)$/i.test(iso);
+	if (city && iso && !isUs) return `${city}, ${iso}`;
+	if (iso && !city && !isUs) return iso;
+
+	if (!raw) return null;
+	if (!isFullStreetAddress(raw)) {
+		const stripped = raw.replace(/,?\s+\d{5}(?:-\d{4})?\s*$/, '').trim();
+		return stripped || raw;
+	}
+	// Drop leading house/street segment, then retry once.
+	const parts = raw
+		.split(',')
+		.map((p) => p.trim())
+		.filter(Boolean);
+	if (
+		parts.length >= 2 &&
+		/^(?:\d{1,6}[A-Za-z]?|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(parts[0]!)
+	) {
+		return formatSidebarLocationLabel(parts.slice(1).join(', '));
+	}
+	return null;
 }
 
 /**
@@ -9432,7 +9506,23 @@ export default function ProfilesClient({
 	const [stats, setStats] = useState<ProfileStats | null>(null);
 	const [profiles, setProfiles] = useState<Profile[]>([]);
 	const [totalProfiles, setTotalProfiles] = useState(0);
+	/** Server-list cursor: how many rows already loaded for the current filter scope (infinite scroll). */
+	const offsetRef = useRef(0);
+	/** True while a scroll-triggered append owns the in-flight list fetch — suppresses debounced reload. */
+	const pagerFetchRef = useRef(false);
+	const SIDEBAR_PAGE = 60;
 	const [loadingList, setLoadingList] = useState(false);
+	const [loadingMore, setLoadingMore] = useState(false);
+	const loadingMoreRef = useRef(false);
+	const listExhaustedRef = useRef(false);
+	/** Keep already-visible rows when quiet polls refresh the head. */
+	const profilesRef = useRef<Profile[]>([]);
+	const totalProfilesRef = useRef(0);
+	/** Per-filter cache of the scrolled window so tab switches restore without a blank flash. */
+	const sidebarCacheRef = useRef<
+		Map<string, { profiles: Profile[]; offset: number; total: number; exhausted: boolean }>
+	>(new Map());
+	const listScopeKeyRef = useRef('');
 	/** Start empty on server + first client paint; restore from localStorage after mount (avoids hydration mismatch). */
 	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>([]);
 	const viewHistoryRef = useRef<ViewHistoryEntry[]>([]);
@@ -9466,6 +9556,9 @@ export default function ProfilesClient({
 	const countryBoxRef = useRef<HTMLDivElement | null>(null);
 	const chromeMenuRef = useRef<HTMLDivElement | null>(null);
 	const [offset, setOffset] = useState(0);
+	offsetRef.current = offset;
+	profilesRef.current = profiles;
+	totalProfilesRef.current = totalProfiles;
 
 	// Workspace mode & URL/scroll sync
 	const [mainView, setMainView] = useState<'profile' | 'alignments' | 'tree'>(initialView || 'profile');
@@ -9500,6 +9593,9 @@ export default function ProfilesClient({
 	const [histNav, setHistNav] = useState({ back: false, forward: false });
 	const urlInitializedRef = useRef(false);
 	const selectedRowRef = useRef<HTMLButtonElement | null>(null);
+	/** Set when ArrowUp/ArrowDown changes selection so we focus+scroll the new row after paint. */
+	const sidebarArrowNavPendingRef = useRef(false);
+	const sidebarListRef = useRef<HTMLDivElement | null>(null);
 	const detailTopRef = useRef<HTMLDivElement | null>(null);
 	const detailScrollRef = useRef<HTMLElement | null>(null);
 	const [timelineFocusTitle, setTimelineFocusTitle] = useState<string | null>(null);
@@ -9603,11 +9699,10 @@ export default function ProfilesClient({
 			const idents = Array.isArray(data.identifiers) ? data.identifiers : [];
 			const locs = Array.isArray(data.locations) ? data.locations : [];
 			const finraCrd = resolveProfileFinraCrd(p.profileType, p.metadata, idents);
+			const bestLoc =
+				locs.find((l: { role?: string }) => l.role === 'hq' || l.role === 'residence') || locs[0] || null;
 			const primaryLocation =
-				p.primaryLocation ||
-				locs.find((l: { role?: string; raw?: string }) => l.role === 'hq' || l.role === 'residence')?.raw ||
-				locs[0]?.raw ||
-				null;
+				formatSidebarLocationLabel(bestLoc) || formatSidebarLocationLabel(p.primaryLocation);
 			const card: Profile = {
 				id: p.id,
 				slug: p.slug,
@@ -10024,15 +10119,49 @@ export default function ProfilesClient({
 		};
 	}, [refreshHistNav]);
 
+
+	const sidebarScopeKey = useCallback(
+		() => `${typeFilter}\0${query}\0${countryCode}\0${historicSort}`,
+		[typeFilter, query, countryCode, historicSort],
+	);
+
+	const mergeSidebarHead = useCallback((head: Profile[], prev: Profile[]) => {
+		if (!prev.length) return head;
+		const headIds = new Set(head.map((p) => p.id));
+		const rest = prev.filter((p) => !headIds.has(p.id));
+		return [...head, ...rest];
+	}, []);
+
+	const appendSidebarUnique = useCallback((prev: Profile[], more: Profile[]) => {
+		if (!more.length) return prev;
+		const seen = new Set(prev.map((p) => p.id));
+		const out = prev.slice();
+		for (const p of more) {
+			if (seen.has(p.id)) continue;
+			seen.add(p.id);
+			out.push(p);
+		}
+		return out;
+	}, []);
+
 	const loadList = useCallback(
-		async (opts?: { resetOffset?: boolean; quiet?: boolean }) => {
+		async (opts?: { resetOffset?: boolean; quiet?: boolean; offsetOverride?: number; append?: boolean }) => {
 			const quiet = Boolean(opts?.quiet);
+			const append = Boolean(opts?.append) && !quiet;
 			const controller = new AbortController();
 			if (quiet) {
 				// Skip while a user-facing list load is in flight.
 				if (listAbortRef.current) return;
 				quietListAbortRef.current?.abort();
 				quietListAbortRef.current = controller;
+			} else if (append) {
+				if (loadingMoreRef.current || listExhaustedRef.current) return;
+				loadingMoreRef.current = true;
+				setLoadingMore(true);
+				pagerFetchRef.current = true;
+				listAbortRef.current?.abort();
+				quietListAbortRef.current?.abort();
+				listAbortRef.current = controller;
 			} else {
 				listAbortRef.current?.abort();
 				quietListAbortRef.current?.abort();
@@ -10040,29 +10169,79 @@ export default function ProfilesClient({
 				setLoadingList(true);
 				setError(null);
 			}
+			/** True only while this call still owns the list — blocks aborted fetches from overwriting a newer page. */
+			const listStillCurrent = () =>
+				!controller.signal.aborted &&
+				(quiet ? quietListAbortRef.current === controller : listAbortRef.current === controller);
 			try {
-				const shouldResetOffset =
-					Boolean(opts?.resetOffset) &&
-					typeFilter !== HISTORY_FILTER &&
-					typeFilter !== BOOKMARKS_FILTER &&
-					typeFilter !== 'historic_event';
-				const effectiveOffset = shouldResetOffset ? 0 : offset;
-				if (shouldResetOffset && offset !== 0) setOffset(0);
+				const scopeKey = sidebarScopeKey();
+				const scopeChanged = !append && !quiet && listScopeKeyRef.current !== scopeKey;
+				const shouldResetOffset = Boolean(opts?.resetOffset) || scopeChanged;
+				// Persist the scrolled window for the previous scope before replacing.
+				if (!quiet && !append && listScopeKeyRef.current && listScopeKeyRef.current !== scopeKey) {
+					sidebarCacheRef.current.set(listScopeKeyRef.current, {
+						profiles: profilesRef.current,
+						offset: offsetRef.current,
+						total: totalProfilesRef.current,
+						exhausted: listExhaustedRef.current,
+					});
+				}
+				const effectiveOffset = append
+					? offsetRef.current
+					: shouldResetOffset
+						? 0
+						: typeof opts?.offsetOverride === 'number'
+							? Math.max(0, opts.offsetOverride)
+							: offsetRef.current;
+				let preferCacheMerge = false;
+				if (!quiet && !append) {
+					const cached = sidebarCacheRef.current.get(scopeKey);
+					if (cached && cached.profiles.length && listScopeKeyRef.current !== scopeKey) {
+						setProfiles(cached.profiles);
+						setTotalProfiles(cached.total);
+						offsetRef.current = cached.offset;
+						setOffset(cached.offset);
+						listExhaustedRef.current = cached.exhausted;
+						preferCacheMerge = true; // keep scrolled rows; only refresh the head from API
+					}
+					listScopeKeyRef.current = scopeKey;
+				}
+				if (shouldResetOffset && offsetRef.current !== 0 && !append) {
+					offsetRef.current = 0;
+					setOffset(0);
+					listExhaustedRef.current = false;
+				}
 				if (typeFilter === BOOKMARKS_FILTER) {
 					const params = new URLSearchParams();
 					if (query.trim()) params.set('q', query.trim());
-					params.set('limit', '60');
-					params.set('offset', String(effectiveOffset));
+					params.set('limit', String(SIDEBAR_PAGE));
+					params.set('offset', String(quiet ? 0 : effectiveOffset));
 					const res = await fetch(`/api/profiles/bookmarks?${params.toString()}`, {
 						cache: 'no-store',
 						signal: controller.signal,
 					});
 					const data = await res.json().catch(() => ({}));
 					if (!res.ok || !data?.ok) throw new Error(data?.error || `Bookmarks failed (${res.status})`);
-					setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
+					if (!listStillCurrent()) return;
+					const apiList: Profile[] = Array.isArray(data.profiles) ? data.profiles : [];
 					const total = Number(data.total || 0);
 					setTotalProfiles(total);
 					setBookmarkCount(total);
+					if (quiet) {
+						setProfiles((prev) => mergeSidebarHead(apiList, prev));
+					} else if (append) {
+						setProfiles((prev) => appendSidebarUnique(prev, apiList));
+						offsetRef.current = effectiveOffset + apiList.length;
+						setOffset(offsetRef.current);
+						listExhaustedRef.current = apiList.length < SIDEBAR_PAGE || offsetRef.current >= total;
+					} else if (preferCacheMerge) {
+						setProfiles((prev) => mergeSidebarHead(apiList, prev));
+					} else {
+						setProfiles(apiList);
+						offsetRef.current = apiList.length;
+						setOffset(apiList.length);
+						listExhaustedRef.current = apiList.length < SIDEBAR_PAGE || apiList.length >= total;
+					}
 					if (!statsLoadedRef.current) {
 						try {
 							const statsRes = await fetch('/api/profiles?statsOnly=1', {
@@ -10070,7 +10249,7 @@ export default function ProfilesClient({
 								signal: controller.signal,
 							});
 							const statsData = await statsRes.json();
-							if (statsRes.ok && statsData?.ok && statsData.stats) {
+							if (listStillCurrent() && statsRes.ok && statsData?.ok && statsData.stats) {
 								setStats(statsData.stats as ProfileStats);
 							}
 						} catch {
@@ -10079,19 +10258,64 @@ export default function ProfilesClient({
 					}
 					return;
 				}
-				// All Profiles + History: mix viewing history with recently updated rows.
-				// Order by max(viewedAt, updatedAt) so an update can float above a view and vice versa.
-				if (typeFilter === 'all' || typeFilter === HISTORY_FILTER) {
-					const PAGE = 60;
+				// History tab: page the browser viewing-history list (not the full corpus).
+				if (typeFilter === HISTORY_FILTER) {
+					const PAGE = SIDEBAR_PAGE;
 					const entries = filterViewHistoryEntries(viewHistoryRef.current, query, countryCode);
-					const need = effectiveOffset + PAGE;
-					const apiLimit = Math.min(1000, Math.max(200, need + entries.length + 40));
+					const page = entries
+						.slice(0, quiet ? Math.max(profilesRef.current.length || PAGE, PAGE) : PAGE)
+						.map((e) => historyEntryToProfile(e));
+					if (!listStillCurrent()) return;
+					if (append) {
+						const more = entries.slice(effectiveOffset, effectiveOffset + PAGE).map((e) => historyEntryToProfile(e));
+						setProfiles((prev) => appendSidebarUnique(prev, more));
+						offsetRef.current = Math.min(entries.length, effectiveOffset + more.length);
+						setOffset(offsetRef.current);
+						listExhaustedRef.current = offsetRef.current >= entries.length;
+					} else if (quiet) {
+						setProfiles(page);
+					} else {
+						setProfiles(page);
+						offsetRef.current = page.length;
+						setOffset(page.length);
+						listExhaustedRef.current = page.length >= entries.length;
+					}
+					setTotalProfiles(entries.length);
+					if (quiet) return;
+					const pathProfile =
+						typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
+					if (preferSelectTopRef.current && page.length > 0) {
+						preferSelectTopRef.current = false;
+						const top = page[0];
+						if (top && !pathProfile) {
+							const topId = String(top.slug || top.id);
+							if (selectedIdRef.current === topId) {
+								skipNextPushRef.current = true;
+								setSelectedId(null);
+								queueMicrotask(() => {
+									skipNextPushRef.current = false;
+									setSelectedId(topId);
+								});
+							} else {
+								skipNextPushRef.current = false;
+								setSelectedId(topId);
+							}
+						}
+					}
+					return;
+				}
+				// All Profiles: server-page by offset; scroll appends (lazy) instead of Prev/Next.
+				// On the first window only, mix viewing history with the newest API rows by recency.
+				if (typeFilter === 'all') {
+					const PAGE = SIDEBAR_PAGE;
+					const entries = filterViewHistoryEntries(viewHistoryRef.current, query, countryCode);
+					const fetchOffset = quiet ? 0 : effectiveOffset;
 
 					const params = new URLSearchParams();
 					if (query.trim()) params.set('q', query.trim());
 					if (countryCode) params.set('country', countryCode);
-					params.set('limit', String(apiLimit));
-					params.set('offset', '0');
+					params.set('limit', String(PAGE));
+					params.set('offset', String(fetchOffset));
 					params.set('stats', statsLoadedRef.current ? '0' : '1');
 
 					const res = await fetch(`/api/profiles?${params.toString()}`, {
@@ -10100,17 +10324,35 @@ export default function ProfilesClient({
 					});
 					const data = await res.json();
 					if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
+					if (!listStillCurrent()) return;
 					const apiList: Profile[] = Array.isArray(data.profiles) ? data.profiles : [];
 					const apiTotal = Number(data.total || 0);
 					if (data.stats) setStats(data.stats as ProfileStats);
 
-					const merged = mergeHistoryAndRecentByRecency(entries, apiList);
-					const page = merged.slice(effectiveOffset, effectiveOffset + PAGE);
-					setProfiles(page);
-					setTotalProfiles(Math.max(apiTotal, merged.length));
+					const page =
+						fetchOffset === 0 && entries.length > 0
+							? mergeHistoryAndRecentByRecency(entries, apiList).slice(0, PAGE)
+							: apiList;
+					if (quiet) {
+						setProfiles((prev) => mergeSidebarHead(page, prev));
+					} else if (append) {
+						setProfiles((prev) => appendSidebarUnique(prev, apiList));
+						offsetRef.current = fetchOffset + apiList.length;
+						setOffset(offsetRef.current);
+						listExhaustedRef.current = apiList.length < PAGE || offsetRef.current >= apiTotal;
+					} else if (preferCacheMerge) {
+						setProfiles((prev) => mergeSidebarHead(page, prev));
+					} else {
+						setProfiles(page);
+						// Cursor tracks API offset (not history-mixed length) so append stays aligned.
+						offsetRef.current = apiList.length;
+						setOffset(offsetRef.current);
+						listExhaustedRef.current = apiList.length < PAGE || offsetRef.current >= apiTotal;
+					}
+					setTotalProfiles(apiTotal);
 
 					// Quiet polls never steal selection / Home focus.
-					if (quiet) return;
+					if (quiet || append) return;
 
 					const pathProfile =
 						typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
@@ -10143,8 +10385,8 @@ export default function ProfilesClient({
 					params.set('sort', 'newest');
 				}
 				if (countryCode) params.set('country', countryCode);
-				params.set('limit', '60');
-				params.set('offset', String(effectiveOffset));
+				params.set('limit', String(SIDEBAR_PAGE));
+				params.set('offset', String(quiet ? 0 : effectiveOffset));
 				params.set('stats', statsLoadedRef.current ? '0' : '1');
 
 				const res = await fetch(`/api/profiles?${params.toString()}`, {
@@ -10153,12 +10395,31 @@ export default function ProfilesClient({
 				});
 				const data = await res.json();
 				if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
-				setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
-				setTotalProfiles(Number(data.total || 0));
+				if (!listStillCurrent()) return;
+				const list: Profile[] = Array.isArray(data.profiles) ? data.profiles : [];
+				const typedTotal = Number(data.total || 0);
+				setTotalProfiles(typedTotal);
 				if (data.stats) setStats(data.stats as ProfileStats);
-				if (quiet) return;
+				if (quiet) {
+					setProfiles((prev) => mergeSidebarHead(list, prev));
+					return;
+				}
+				if (append) {
+					setProfiles((prev) => appendSidebarUnique(prev, list));
+					offsetRef.current = effectiveOffset + list.length;
+					setOffset(offsetRef.current);
+					listExhaustedRef.current = list.length < SIDEBAR_PAGE || offsetRef.current >= typedTotal;
+					return;
+				}
+				if (preferCacheMerge) {
+					setProfiles((prev) => mergeSidebarHead(list, prev));
+				} else {
+					setProfiles(list);
+					offsetRef.current = list.length;
+					setOffset(list.length);
+					listExhaustedRef.current = list.length < SIDEBAR_PAGE || list.length >= typedTotal;
+				}
 				const pathProfile = typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).profileSlug : null;
-				const list = Array.isArray(data.profiles) ? data.profiles : [];
 				if (preferSelectTopRef.current && list.length > 0) {
 					preferSelectTopRef.current = false;
 					const topId = String(list[0].slug || list[0].id);
@@ -10188,11 +10449,26 @@ export default function ProfilesClient({
 					if (quietListAbortRef.current === controller) quietListAbortRef.current = null;
 				} else if (listAbortRef.current === controller) {
 					listAbortRef.current = null;
-					setLoadingList(false);
+					if (append) {
+						loadingMoreRef.current = false;
+						setLoadingMore(false);
+						pagerFetchRef.current = false;
+					} else {
+						setLoadingList(false);
+					}
 				}
 			}
 		},
-		[query, typeFilter, historicSort, countryCode, offset, homeNonce],
+		[
+			query,
+			typeFilter,
+			historicSort,
+			countryCode,
+			homeNonce,
+			sidebarScopeKey,
+			mergeSidebarHead,
+			appendSidebarUnique,
+		],
 	);
 
 	const goHome = useCallback(() => {
@@ -10639,6 +10915,17 @@ export default function ProfilesClient({
 		return ids.slice(lo, hi + 1);
 	}
 
+	function selectSidebarProfile(p: Profile) {
+		clearSidebarMultiSelect();
+		clearHydratedUnread([p.id, p.slug]);
+		startTransition(() => {
+			setSidebarRangeAnchorId(p.id);
+			setSelectedId(p.slug || p.id);
+			setLastEnrichReport(null);
+			setTimelineFocusTitle(null);
+		});
+	}
+
 	function handleSidebarRowClick(e: React.MouseEvent, p: Profile) {
 		if (e.shiftKey) {
 			e.preventDefault();
@@ -10657,14 +10944,32 @@ export default function ProfilesClient({
 			setSidebarListMenu(null);
 			return;
 		}
-		clearSidebarMultiSelect();
-		clearHydratedUnread([p.id, p.slug]);
-		startTransition(() => {
-			setSidebarRangeAnchorId(p.id);
-			setSelectedId(p.slug || p.id);
-			setLastEnrichReport(null);
-			setTimelineFocusTitle(null);
-		});
+		selectSidebarProfile(p);
+	}
+
+	/** ArrowUp/Down in the left rail moves selection to the previous/next visible profile. */
+	function handleSidebarKeyDown(e: React.KeyboardEvent) {
+		if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+		if (e.altKey || e.ctrlKey || e.metaKey) return;
+		const target = e.target as HTMLElement | null;
+		if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+		const list = visibleSidebarProfilesRef.current;
+		if (!list.length) return;
+		e.preventDefault();
+		e.stopPropagation();
+		const cur = selectedIdRef.current;
+		let idx = list.findIndex((p) => p.id === cur || p.slug === cur);
+		if (idx < 0 && detail?.profile) {
+			idx = list.findIndex((p) => p.id === detail.profile.id);
+		}
+		const delta = e.key === 'ArrowDown' ? 1 : -1;
+		const nextIdx =
+			idx < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, idx + delta));
+		if (nextIdx === idx) return;
+		const next = list[nextIdx];
+		if (!next) return;
+		sidebarArrowNavPendingRef.current = true;
+		selectSidebarProfile(next);
 	}
 
 	function handleSidebarRowContextMenu(e: React.MouseEvent, p: Profile) {
@@ -11036,11 +11341,11 @@ export default function ProfilesClient({
 		};
 	}, [selectionMenu]);
 
-	// Clear left-rail multi-select when the list scope changes
+	// Clear left-rail multi-select when the list scope changes (not on lazy scroll offset).
 	useEffect(() => {
 		clearSidebarMultiSelect();
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: reset on list identity change
-	}, [typeFilter, offset, query, countryCode]);
+	}, [typeFilter, query, countryCode, historicSort]);
 
 	// Dismiss left-rail multi-select context menu
 	useEffect(() => {
@@ -11317,11 +11622,36 @@ export default function ProfilesClient({
 	}, [typeFilter, typeFilterReady]);
 
 	useEffect(() => {
+		// Scroll-append owns in-flight fetches via pagerFetchRef; skip the debounced
+		// reload so aborts cannot drop the winning page.
+		if (pagerFetchRef.current) return;
 		const timer = setTimeout(() => {
+			if (pagerFetchRef.current) return;
 			void loadList();
 		}, 120);
 		return () => clearTimeout(timer);
 	}, [loadList]);
+
+	/** Lazy-load more sidebar rows near the bottom — keep already-visible rows cached in state. */
+	useEffect(() => {
+		const el = sidebarListRef.current;
+		if (!el) return;
+		let ticking = false;
+		const onScroll = () => {
+			if (ticking) return;
+			ticking = true;
+			requestAnimationFrame(() => {
+				ticking = false;
+				if (loadingMoreRef.current || listExhaustedRef.current || pagerFetchRef.current) return;
+				if (loadingList) return;
+				const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+				if (remaining > 240) return;
+				void loadList({ append: true });
+			});
+		};
+		el.addEventListener('scroll', onScroll, { passive: true });
+		return () => el.removeEventListener('scroll', onScroll);
+	}, [loadList, loadingList, typeFilter]);
 
 	/** Keep category-tab counts (People, Firms, …) live while backfills / imports run. */
 	useEffect(() => {
@@ -11492,7 +11822,9 @@ export default function ProfilesClient({
 	// When viewing history changes, refresh All Profiles / History (recency-merged list).
 	useEffect(() => {
 		if (typeFilter !== 'all' && typeFilter !== HISTORY_FILTER) return;
+		if (pagerFetchRef.current) return;
 		const timer = setTimeout(() => {
+			if (pagerFetchRef.current) return;
 			void loadList();
 		}, 60);
 		return () => clearTimeout(timer);
@@ -11558,14 +11890,17 @@ export default function ProfilesClient({
 	useEffect(() => {
 		if (!detail?.profile?.id || mainView !== 'profile') return;
 		const p = detail.profile;
-		const locFromDetail = detail.locations?.find((l) => l.role === 'hq' || l.role === 'residence')?.raw || detail.locations?.[0]?.raw || null;
+		const bestHistLoc =
+			detail.locations?.find((l) => l.role === 'hq' || l.role === 'residence') || detail.locations?.[0] || null;
+		const locFromDetail =
+			formatSidebarLocationLabel(bestHistLoc) || formatSidebarLocationLabel(p.primaryLocation);
 		const historyCrd = resolveProfileFinraCrd(p.profileType, p.metadata, detail.identifiers);
 		const entry: ViewHistoryEntry = {
 			id: p.id,
 			slug: p.slug,
 			name: p.name,
 			profileType: p.profileType,
-			primaryLocation: p.primaryLocation || locFromDetail,
+			primaryLocation: locFromDetail,
 			countryCodes: p.countryCodes || [],
 			alternateNames: p.alternateNames || [],
 			finraCrd: historyCrd,
@@ -11680,6 +12015,16 @@ export default function ProfilesClient({
 		}, 0);
 		return () => clearTimeout(timer);
 	}, [selectedId, mainView, loadDetail]);
+
+	// After ArrowUp/Down selection, move DOM focus to the newly active row and keep it in view.
+	useEffect(() => {
+		if (!sidebarArrowNavPendingRef.current) return;
+		sidebarArrowNavPendingRef.current = false;
+		const el = selectedRowRef.current;
+		if (!el) return;
+		el.focus({ preventScroll: true });
+		el.scrollIntoView({ block: 'nearest' });
+	}, [selectedId]);
 
 	const detailFinraCrd =
 		detail && (detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') ?
@@ -13255,6 +13600,11 @@ export default function ProfilesClient({
 				setAutoResearchWatchKey(rfKey);
 				setEnriching(true);
 				try {
+					window.dispatchEvent(new CustomEvent('ai-research-activity-refresh'));
+				} catch {
+					/* ignore */
+				}
+				try {
 					const rfRes = await fetch(`/api/profiles/${encodeURIComponent(rfKey)}/enrich`, {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json' },
@@ -14061,6 +14411,12 @@ export default function ProfilesClient({
 		setError(null);
 		setBanner(null);
 		setLastEnrichReport(null);
+		// Kick the Ollama strip immediately — in-app activity may lag until the enrich route stamps it.
+		try {
+			window.dispatchEvent(new CustomEvent('ai-research-activity-refresh'));
+		} catch {
+			/* ignore */
+		}
 		try {
 			const res = await fetch(`/api/profiles/${encodeURIComponent(enrichKey)}/enrich`, {
 				method: 'POST',
@@ -14650,26 +15006,6 @@ export default function ProfilesClient({
 											className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
 											+ New Profile
 										</button>
-										<button
-											type='button'
-											role='menuitem'
-											title='Profiles you bookmarked (stored on this server)'
-											onClick={() => {
-												setPendingCategorySync(false);
-												setTypeFilter(BOOKMARKS_FILTER);
-												setOffset(0);
-												setMainView('profile');
-												syncUrl({
-													view: 'profile',
-													profile: detail?.profile.slug || selectedId || null,
-												});
-												setShowChromeMenu(false);
-											}}
-											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${
-												typeFilter === BOOKMARKS_FILTER && mainView === 'profile' ? 'p-chrome-btn--active' : ''
-											}`.trim()}>
-											Bookmarks ({bookmarkCount.toLocaleString()})
-										</button>
 									<button
 										type='button'
 										role='menuitem'
@@ -14846,7 +15182,7 @@ export default function ProfilesClient({
 								setMainView('profile');
 							}}
 							className={`p-stat-card ${
-								(typeFilter === 'all' || typeFilter === HISTORY_FILTER) && mainView === 'profile' ? 'p-stat-card--active' : ''
+								typeFilter === 'all' && mainView === 'profile' ? 'p-stat-card--active' : ''
 							}`.trim()}>
 							<div className='p-stat-card__label'>All Profiles</div>
 							<div className='p-stat-card__val'>{stats.totalProfiles.toLocaleString()}</div>
@@ -14876,6 +15212,38 @@ export default function ProfilesClient({
 								</button>
 							);
 						})}
+						<div className='p-stat-card-stack' aria-label='History and Bookmarks'>
+							<button
+								type='button'
+								title='Browsing history for this browser (recently viewed profiles)'
+								onClick={() => {
+									setPendingCategorySync(false);
+									setTypeFilter(HISTORY_FILTER);
+									setOffset(0);
+									setMainView('profile');
+								}}
+								className={`p-stat-card p-stat-card--half ${
+									typeFilter === HISTORY_FILTER && mainView === 'profile' ? 'p-stat-card--active' : ''
+								}`.trim()}>
+								<div className='p-stat-card__label'>History</div>
+								<div className='p-stat-card__val'>{viewHistory.length.toLocaleString()}</div>
+							</button>
+							<button
+								type='button'
+								title='Profiles you bookmarked (stored on this server)'
+								onClick={() => {
+									setPendingCategorySync(false);
+									setTypeFilter(BOOKMARKS_FILTER);
+									setOffset(0);
+									setMainView('profile');
+								}}
+								className={`p-stat-card p-stat-card--half ${
+									typeFilter === BOOKMARKS_FILTER && mainView === 'profile' ? 'p-stat-card--active' : ''
+								}`.trim()}>
+								<div className='p-stat-card__label'>Bookmarks</div>
+								<div className='p-stat-card__val'>{bookmarkCount.toLocaleString()}</div>
+							</button>
+						</div>
 					</section>
 				:	null}
 
@@ -15404,31 +15772,27 @@ export default function ProfilesClient({
 											onChange={(e) => {
 												const next = e.target.value === 'newest' ? 'newest' : 'default';
 												setHistoricSort(next);
+												offsetRef.current = 0;
 												setOffset(0);
+												listExhaustedRef.current = false;
+												sidebarCacheRef.current.delete(sidebarScopeKey());
+												if (sidebarListRef.current) sidebarListRef.current.scrollTop = 0;
 											}}
 											className='p-sidebar__sort'>
 											<option value='default'>Sort: Default</option>
 											<option value='newest'>Sort: Newest first</option>
 										</select>
 									:	null}
-									<button
-										type='button'
-										disabled={offset === 0}
-										onClick={() => setOffset((o) => Math.max(0, o - 60))}
-										className='p-sidebar__pager-btn'>
-										Prev
-									</button>
-									<button
-										type='button'
-										disabled={offset + 60 >= totalProfiles}
-										onClick={() => setOffset((o) => o + 60)}
-										className='p-sidebar__pager-btn'>
-										Next
-									</button>
 								</div>
 							</div>
 
-							<div className='p-sidebar__list'>
+							<div
+								ref={sidebarListRef}
+								className='p-sidebar__list'
+								tabIndex={0}
+								role='listbox'
+								aria-label='Profiles list'
+								onKeyDown={handleSidebarKeyDown}>
 								{(() => {
 									// Ensure the currently selected entity is always visible & selectable in the left column
 									const detailMatchesFilter =
@@ -15484,8 +15848,16 @@ export default function ProfilesClient({
 													corpora: Array.isArray(detail.profile.metadata?.corpora) ? (detail.profile.metadata.corpora as unknown[]).map(String) : [],
 													finraCrd: pinnedCrd,
 													alternateNames: uniqueAlts.length ? uniqueAlts : detail.profile.alternateNames || [],
-													primaryLocation:
-														detail.profile.primaryLocation || detail.locations?.find((l) => l.role === 'hq' || l.role === 'residence')?.raw || detail.locations?.[0]?.raw || null,
+													primaryLocation: (() => {
+														const best =
+															detail.locations?.find((l) => l.role === 'hq' || l.role === 'residence') ||
+															detail.locations?.[0] ||
+															null;
+														return (
+															formatSidebarLocationLabel(best) ||
+															formatSidebarLocationLabel(detail.profile.primaryLocation)
+														);
+													})(),
 												};
 											})()
 										:	null;
@@ -15548,12 +15920,13 @@ export default function ProfilesClient({
 												key={p.id}
 												ref={active ? selectedRowRef : undefined}
 												type='button'
+												role='option'
 												aria-selected={multiSelected || active}
 												title={
 													fillProcessing ? 'Research & Fill processing…'
 													: hydratedUnread ? 'Hydration finished — click to open'
 													: multiSelected ? 'In multi-select (Shift+click range · right-click for actions)'
-													: 'Click to open · Shift+click to range-select · right-click for bookmarks / Research & Fill'
+													: 'Click to open · ↑/↓ to move · Shift+click to range-select · right-click for bookmarks / Research & Fill'
 												}
 												onClick={(e) => handleSidebarRowClick(e, p)}
 												onContextMenu={(e) => handleSidebarRowContextMenu(e, p)}
@@ -15597,7 +15970,7 @@ export default function ProfilesClient({
 															:	null)
 														:	null;
 													const hasCrd = Boolean(rowCrd);
-													const loc = p.primaryLocation ? p.primaryLocation : null;
+													const loc = formatSidebarLocationLabel(p.primaryLocation);
 													const hasEventDate = p.profileType === 'historic_event' && Boolean(p.startDate || p.endDate);
 													if (!hasCrd && !hasEventDate && !loc && !hasAlts) return null;
 													const bits: Array<{ key: string; node: ReactNode }> = [];
@@ -15646,6 +16019,11 @@ export default function ProfilesClient({
 										);
 									});
 								})()}
+								{loadingMore ?
+									<div className='p-sidebar__loading-more' aria-live='polite'>
+										Loading more…
+									</div>
+								:	null}
 							</div>
 						</aside>
 

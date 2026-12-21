@@ -12,6 +12,7 @@ import {
 	looksLikeBareFunctionWordName,
 	looksLikeCalendarDateName,
 	looksLikeMoneyOrMetricAmountName,
+	looksLikePhoneNumberName,
 	looksLikePrepositionStateFragmentName,
 	looksLikeRegistryIdOnlyName,
 	normalizeIsoDate,
@@ -177,6 +178,17 @@ export async function POST(request: Request) {
 					ok: false,
 					error:
 						'Function words and bare legal suffixes (e.g. not, the, and, Inc, LLC) cannot be profile names — need a validated entity.',
+				},
+				{ status: 400 },
+			);
+		}
+		// Phone numbers are contact identifiers, never profile names — even forceCreate.
+		if (looksLikePhoneNumberName(name)) {
+			return NextResponse.json(
+				{
+					ok: false,
+					error:
+						'Phone numbers (e.g. (817) 460-8175, 817-460-8175) cannot be profile names — keep them as soft phone metadata or source_id phone:+E164 on the owning person/firm.',
 				},
 				{ status: 400 },
 			);
