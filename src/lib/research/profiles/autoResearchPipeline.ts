@@ -161,6 +161,11 @@ const PIPELINE_CORPUS = 'auto-profile-pipeline';
 const COOLDOWN_MS = Math.max(15_000, Number(process.env.AUTO_RESEARCH_COOLDOWN_MS || 90_000));
 const MAX_CRAWL_URLS = Math.max(1, Math.min(6, Number(process.env.AUTO_RESEARCH_MAX_URLS || 4)));
 const MAX_ENTITIES = Math.max(4, Math.min(30, Number(process.env.AUTO_RESEARCH_MAX_ENTITIES || 20)));
+/** Cap parallel Research & Fill pipelines so Ollama+SQLite do not starve the Profiles UI. */
+const MAX_CONCURRENT_AUTO_RESEARCH = Math.max(
+	1,
+	Math.min(3, Number(process.env.AUTO_RESEARCH_MAX_CONCURRENT || 1)),
+);
 
 const VALID_ENTITY_TYPES = new Set<ProfileType>([
 	'person',
@@ -420,6 +425,24 @@ function getGlobalState(): GlobalPipelineState {
 		};
 	}
 	return g.__autoResearchPipelineState;
+}
+
+function releaseAutoResearchSlot(state: GlobalPipelineState, profileId: string): void {
+	state.running.delete(profileId);
+}
+
+/** One Research & Fill at a time by default — parallel pipelines + llama-server starve the UI. */
+async function acquireAutoResearchSlot(profileId: string): Promise<'busy' | 'stopped' | 'ok'> {
+	const state = getGlobalState();
+	if (state.running.has(profileId)) return 'busy';
+	while (state.running.size >= MAX_CONCURRENT_AUTO_RESEARCH) {
+		if (isResearchStopLatched()) return 'stopped';
+		await new Promise<void>((resolve) => setTimeout(resolve, 750));
+		if (state.running.has(profileId)) return 'busy';
+	}
+	if (isResearchStopLatched()) return 'stopped';
+	state.running.add(profileId);
+	return 'ok';
 }
 
 /** Check whether a pipeline run should be queued for this profile (dedupe + cooldown). */
@@ -3634,7 +3657,6 @@ export async function runAutoProfileResearchPipeline(
 	opts: { trigger?: 'create' | 'update' | 'manual'; force?: boolean; skipLocalEnrich?: boolean } = {},
 ): Promise<AutoResearchStatus | null> {
 	const state = getGlobalState();
-	if (state.running.has(profileId)) return null;
 	// Status-strip Stop latches until an explicit Research & Fill / enrich / fill-all start.
 	// Prevents mention-fanout peers from starting a new hydrate after the user stopped.
 	if (isResearchStopLatched()) {
@@ -3699,7 +3721,70 @@ export async function runAutoProfileResearchPipeline(
 		}
 		return cancelled;
 	}
-	state.running.add(profileId);
+	const slot = await acquireAutoResearchSlot(profileId);
+	if (slot === 'busy') return null;
+	if (slot === 'stopped') {
+		const cancelled: AutoResearchStatus = {
+			status: 'cancelled',
+			trigger: opts.trigger || 'update',
+			startedAt: new Date().toISOString(),
+			finishedAt: new Date().toISOString(),
+			model: null,
+			currentStep: null,
+			stepNumber: 0,
+			totalSteps: 8,
+			stages: {
+				localValidation: {
+					enrichValidatedSources: 0,
+					duplicateAlignments: 0,
+					rssEventsLinked: 0,
+					rssFeedHits: 0,
+				},
+				apiLookup: {
+					wikipedia: false,
+					wikidataQid: null,
+					propublica: false,
+					fdicBankFind: false,
+				},
+				internetCrawl: {
+					queriesRun: 0,
+					urlsCrawled: 0,
+					pdfsExtracted: 0,
+					dataLayersFound: 0,
+					milestonesAdded: 0,
+					agentFallbackUsed: false,
+				},
+				entitiesDiscovered: {
+					extracted: 0,
+					matchedUpdated: 0,
+					created: 0,
+					skippedAmbiguous: 0,
+					slugs: [],
+				},
+				identifiersFromModel: {
+					extracted: 0,
+					persisted: 0,
+					heldBack: 0,
+					schemes: [],
+				},
+				employmentTenures: {
+					considered: 0,
+					updated: 0,
+					skipped: 0,
+					failed: 0,
+					queriesRun: 0,
+				},
+				summaryUpgraded: false,
+			},
+			error: 'Stopped by user',
+		};
+		try {
+			saveStatusMetadata(profileId, cancelled);
+		} catch {
+			/* best-effort */
+		}
+		return cancelled;
+	}
 
 	const status: AutoResearchStatus = {
 		status: 'running',
@@ -5326,7 +5411,7 @@ export async function runAutoProfileResearchPipeline(
 		return status;
 	} finally {
 		finishOllamaActivity(activityId);
-		state.running.delete(profileId);
+		releaseAutoResearchSlot(state, profileId);
 		state.lastFinishedAt.set(profileId, Date.now());
 	}
 }

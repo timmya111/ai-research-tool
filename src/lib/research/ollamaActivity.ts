@@ -306,8 +306,77 @@ export function stopAllOllamaWork(): {
 	}
 
 	markMonitorStopped('research-fill-all-ollama.json');
+
+	// In-flight /api/chat generate keeps llama-server at 100% CPU after tasks clear.
+	// Kill ollama-serve children named llama-server so Stop actually frees the host.
+	for (const pid of listOllamaLlamaServerPids()) {
+		if (self.has(pid)) continue;
+		if (signalPid(pid, 'SIGTERM') && !signaledPids.includes(pid)) signaledPids.push(pid);
+	}
+	if (signaledPids.length > 0) {
+		try {
+			execFileSync('sleep', ['0.4'], { stdio: 'ignore' });
+		} catch {
+			/* ignore */
+		}
+		for (const pid of listOllamaLlamaServerPids()) {
+			if (self.has(pid)) continue;
+			if (isPidAlive(pid) && signalPid(pid, 'SIGKILL') && !killedPids.includes(pid)) {
+				killedPids.push(pid);
+			}
+		}
+	}
+
 	invalidateActivitySnapshotCache();
 	return { ok: true, clearedTasks, signaledPids, killedPids, stopGeneration };
+}
+
+/** PIDs of llama-server runners parented by `ollama serve` (or matching the binary). */
+function listOllamaLlamaServerPids(): number[] {
+	const out = new Set<number>();
+	try {
+		const serveRaw = execFileSync('pgrep', ['-f', '/usr/local/bin/ollama serve'], {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore'],
+		}).trim();
+		for (const line of serveRaw.split('\n')) {
+			const servePid = Number(line.trim());
+			if (!Number.isInteger(servePid) || servePid <= 1) continue;
+			try {
+				const kids = execFileSync('pgrep', ['-P', String(servePid)], {
+					encoding: 'utf8',
+					stdio: ['ignore', 'pipe', 'ignore'],
+				}).trim();
+				for (const k of kids.split('\n')) {
+					const pid = Number(k.trim());
+					if (!Number.isInteger(pid) || pid <= 1) continue;
+					try {
+						const cmd = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim();
+						if (cmd === 'llama-server') out.add(pid);
+					} catch {
+						/* ignore */
+					}
+				}
+			} catch {
+				/* no children */
+			}
+		}
+	} catch {
+		/* no ollama serve */
+	}
+	try {
+		const raw = execFileSync('pgrep', ['-x', 'llama-server'], {
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore'],
+		}).trim();
+		for (const line of raw.split('\n')) {
+			const pid = Number(line.trim());
+			if (Number.isInteger(pid) && pid > 1) out.add(pid);
+		}
+	} catch {
+		/* none */
+	}
+	return [...out];
 }
 
 const execFileAsync = promisify(execFile);

@@ -4628,6 +4628,17 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 
 			const roleStr = l.roleLabel || '';
 			const noteStr = l.evidenceNote || '';
+			// Litigation party / docket postures are Connected Profiles / Court Docs — never Employment.
+			// OCR often maps "Defendant in litigation (USCOURTS-…)" onto the named person↔firm pair;
+			// being a caption party (esp. MDL plaintiff noise) is not a job at the opposing company.
+			if (
+				(l.relationType === 'business_tie' || l.relationType === 'affiliated_with') &&
+				/\b(?:co-?)?defendants?\s+in\s+litigation\b|\bplaintiffs?\s+in\s+litigation\b|\bco-counsel\s+in\s+litigation\b|\bamicus\s+curiae\s+in\s+litigation\b|\blitigation\s+party\b|\bdocket\b|\buscourts-|\bmdl\b/i.test(
+					`${roleStr} ${noteStr}`,
+				)
+			) {
+				continue;
+			}
 			// Fraternal MEMBER_OF / MEMBER_LODGE stay on Connected Profiles — not Employment History.
 			if (
 				l.relationType === 'affiliated_with' &&

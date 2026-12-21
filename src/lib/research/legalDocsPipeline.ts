@@ -1606,6 +1606,14 @@ export async function ingestLegalDocsForProfile(
 	let sourceRecordsUpserted = 0;
 	let timelineEntriesUpserted = 0;
 	let linksUpserted = 0;
+	const ingestMeta = (profile.metadata || {}) as Record<string, unknown>;
+	const skipLitPartyOnPerson =
+		profile.profileType === 'person' &&
+		(ingestMeta.skipCourtDocAttach === true ||
+			ingestMeta.skipLegalApiOcr === true ||
+			ingestMeta.needsDisambiguation === true ||
+			ingestMeta.stagingStub === true ||
+			ingestMeta.evidenceStatus === 'needs_disambiguation');
 
 	if (syncToProfile) {
 		for (const doc of allDocs) {
@@ -1629,7 +1637,9 @@ export async function ingestLegalDocsForProfile(
 			});
 			sourceRecordsUpserted += 1;
 
-			if (doc.source !== 'cfpb' && doc.dateIssued) {
+			// Staging / needs_disambiguation people: cache OCR artifacts but do not pin unverified
+			// national MDL dockets onto Timeline until a locality/middle-initial anchor exists.
+			if (doc.source !== 'cfpb' && doc.dateIssued && !skipLitPartyOnPerson) {
 				upsertTimelineEntry({
 					profileId: profile.id,
 					eventDate: doc.dateIssued,
@@ -1651,6 +1661,14 @@ export async function ingestLegalDocsForProfile(
 		const linkedEdgeKeys = new Set<string>();
 		for (const edge of allEdges) {
 			if (edge.edgeType === 'CFPB_COMPLAINT_LINKED_STATE') continue;
+			if (
+				skipLitPartyOnPerson &&
+				(edge.edgeType === 'DEFENDANT_IN_LITIGATION' ||
+					edge.edgeType === 'CO_DEFENDANT_IN_LITIGATION' ||
+					edge.edgeType === 'PLAINTIFF_IN_LITIGATION')
+			) {
+				continue;
+			}
 			const dedupeEdge = `${edge.targetEntity.toLowerCase()}|${edge.edgeType}`;
 			if (linkedEdgeKeys.has(dedupeEdge)) continue;
 			linkedEdgeKeys.add(dedupeEdge);
@@ -2139,8 +2157,27 @@ export function syncOcrNameMatchesToProfileLinks(profileIdOrSlug?: string): {
 			jurisdiction: entry.doc.jurisdiction,
 		});
 
+		const ownerMeta = (owner.metadata || {}) as Record<string, unknown>;
+		const skipLitPartyAttach =
+			owner.profileType === 'person' &&
+			(ownerMeta.skipCourtDocAttach === true ||
+				ownerMeta.skipLegalApiOcr === true ||
+				ownerMeta.needsDisambiguation === true ||
+				ownerMeta.stagingStub === true ||
+				ownerMeta.evidenceStatus === 'needs_disambiguation');
+
 		for (const edge of freshEdges) {
 			if (edge.edgeType === 'CFPB_COMPLAINT_LINKED_STATE') continue;
+			// Person staging / needs_disambiguation: never auto-attach plaintiff/defendant firm
+			// counterparties from bare OCR name hits (MDL caption floods → false Bayer "employment").
+			if (
+				skipLitPartyAttach &&
+				(edge.edgeType === 'DEFENDANT_IN_LITIGATION' ||
+					edge.edgeType === 'CO_DEFENDANT_IN_LITIGATION' ||
+					edge.edgeType === 'PLAINTIFF_IN_LITIGATION')
+			) {
+				continue;
+			}
 			const targetHit = findExistingProfileDuplicate({
 				name: edge.targetEntity,
 				profileType: 'firm',

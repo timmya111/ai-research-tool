@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
 import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerView';
@@ -1831,6 +1831,9 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	ny_cpa: 'NY CPA',
 	nrhp: 'NRHP',
 	nps_unit: 'NPS unit',
+	hes_lb: 'HES LB',
+	canmore: 'Canmore',
+	os_grid: 'OS Grid',
 	sec_file: 'SEC File',
 	us_sam_uei: 'SAM UEI',
 	cage: 'CAGE',
@@ -1838,8 +1841,8 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 };
 
 /**
- * Promote historic-site `source_id` prefixes (nrhp:, nps-unit:) into Identifiers chips.
- * Underlying rows stay `source_id`; UI maps them to labeled NRHP / NPS unit chips.
+ * Promote historic-site `source_id` prefixes (nrhp:, nps-unit:, hes-lb:, canmore:, os-grid:)
+ * into Identifiers chips. Underlying rows stay `source_id`; UI maps them to labeled chips.
  */
 function historicSiteDisplayFromSourceId(
 	value: string,
@@ -1857,6 +1860,28 @@ function historicSiteDisplayFromSourceId(
 		const code = String(nps[1] || '').trim();
 		if (!code) return null;
 		return { scheme: 'nps_unit', value: code.toUpperCase(), label: 'NPS unit' };
+	}
+	const hes = v.match(/^hes-lb:(.+)$/i) || v.match(/^hes_lb:(.+)$/i);
+	if (hes) {
+		const code = String(hes[1] || '')
+			.trim()
+			.toUpperCase();
+		if (!code) return null;
+		return { scheme: 'hes_lb', value: code, label: 'HES LB' };
+	}
+	const canmore = v.match(/^canmore:(.+)$/i);
+	if (canmore) {
+		const num = String(canmore[1] || '').trim();
+		if (!num) return null;
+		return { scheme: 'canmore', value: num, label: 'Canmore' };
+	}
+	const osGrid = v.match(/^os-grid:(.+)$/i) || v.match(/^os_grid:(.+)$/i);
+	if (osGrid) {
+		const ref = String(osGrid[1] || '')
+			.trim()
+			.toUpperCase();
+		if (!ref) return null;
+		return { scheme: 'os_grid', value: ref, label: 'OS Grid' };
 	}
 	return null;
 }
@@ -7300,6 +7325,23 @@ function historicLinkIsLocationAffiliation(link: HistoricEventRegionLink): boole
 	if (/\[HQ\]|\[Banking pillar\]|\[Corporate aviation\]|\[Family\]|\[Region\]/i.test(hay)) return true;
 	if (/headquarters|regional presence|banking pillar|corporate aviation|North Texas regional presence/i.test(hay)) return true;
 	if (/(?:^|[\s\[\(])HQ(?:$|[\s\]\):])/i.test(hay)) return true;
+	// Vendor / staffing ecosystem soft scaffolding (places, role layers, client sites) — not chronology.
+	if (
+		/\b(?:SUBJECT_PLACE|MARKET_PLACE|ROLE_LAYER|STRUCTURAL_CLIENT(?:_SITE)?(?:_SOFT)?|SITE_CONTEXT)\b/i.test(
+			hay,
+		)
+	) {
+		return true;
+	}
+	// Lexical / distinct_from collision fences stay on Connected Profiles — do not inherit peerStartDate into Timeline
+	// (e.g. Caddo OK Craighead's 5&10 1905 must not appear on Monroe County TN Craighead Lake Dam NID TN12303).
+	if (
+		/\b(?:LEXICAL_COLLISION_ONLY|PLACE_NOISE|NEGATIVE_RESEARCH|DISTINCT_CORRIDOR|DISTINCT_FROM|distinct_from)\b/i.test(
+			hay,
+		)
+	) {
+		return true;
+	}
 	return false;
 }
 
@@ -10198,17 +10240,19 @@ export default function ProfilesClient({
 				if (quiet && (profileEditingRef.current || savingCoreRef.current)) {
 					return;
 				}
-				setDetail(loaded);
-				// Do not clobber an in-progress Edit/Apply — background reloads (disclosures,
-				// auto-research) used to flip editing off mid-session and strand the UI.
-				if (!profileEditingRef.current && !savingCoreRef.current) {
-					setProfileEditing(false);
-					setEditingLocationId(null);
-					setEditingAliasId(null);
-					setPendingDeleteIdentIds([]);
-					setConnLinkDrafts([]);
-					setPendingNewIdents([]);
-				}
+				startTransition(() => {
+					setDetail(loaded);
+					// Do not clobber an in-progress Edit/Apply — background reloads (disclosures,
+					// auto-research) used to flip editing off mid-session and strand the UI.
+					if (!profileEditingRef.current && !savingCoreRef.current) {
+						setProfileEditing(false);
+						setEditingLocationId(null);
+						setEditingAliasId(null);
+						setPendingDeleteIdentIds([]);
+						setConnLinkDrafts([]);
+						setPendingNewIdents([]);
+					}
+				});
 				if (quiet) return;
 				// Keep URL canonicalized to the readable slug (e.g. /profiles?profile=person:alex-karp)
 				const mode = skipNextPushRef.current ? 'replace' : 'push';
@@ -10614,11 +10658,13 @@ export default function ProfilesClient({
 			return;
 		}
 		clearSidebarMultiSelect();
-		setSidebarRangeAnchorId(p.id);
 		clearHydratedUnread([p.id, p.slug]);
-		setSelectedId(p.slug || p.id);
-		setLastEnrichReport(null);
-		setTimelineFocusTitle(null);
+		startTransition(() => {
+			setSidebarRangeAnchorId(p.id);
+			setSelectedId(p.slug || p.id);
+			setLastEnrichReport(null);
+			setTimelineFocusTitle(null);
+		});
 	}
 
 	function handleSidebarRowContextMenu(e: React.MouseEvent, p: Profile) {
@@ -12137,8 +12183,13 @@ export default function ProfilesClient({
 	const historicEventAndRegionLinks = useMemo(() => {
 		if (!detail?.profile?.id) return [] as HistoricEventRegionLink[];
 		const ptype = detail.profile.profileType;
+		const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const skipEcosystemFold =
+			meta.entityKind === 'vendor_ecosystem_hub' ||
+			meta.entityKind === 'role_layer' ||
+			meta.noAccountRosterInvented === true;
 		const foldPeersIntoTimeline =
-			ptype === 'historic_event' || ptype === 'region' || ptype === 'structure';
+			(ptype === 'historic_event' || ptype === 'region' || ptype === 'structure') && !skipEcosystemFold;
 		if (!foldPeersIntoTimeline) return [] as HistoricEventRegionLink[];
 		const empPeerIds = new Set(
 			ptype === 'person' ?
@@ -17217,10 +17268,12 @@ export default function ProfilesClient({
 																value: promoted.value,
 															});
 														}
-														// Promote NRHP / NPS unit source_id rows into Identifiers (historic structures).
+														// Promote NRHP / NPS / HES / Canmore / OS Grid source_id rows into Identifiers.
 														const seenHistoric = new Set(
 															out
-																.filter((idItem) => /^(nrhp|nps_unit)$/i.test(String(idItem.scheme || '')))
+																.filter((idItem) =>
+																	/^(nrhp|nps_unit|hes_lb|canmore|os_grid)$/i.test(String(idItem.scheme || '')),
+																)
 																.map(
 																	(idItem) =>
 																		`${String(idItem.scheme).toLowerCase()}:${String(idItem.value).trim().toLowerCase()}`,
