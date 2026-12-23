@@ -15,7 +15,16 @@ export function isLandDeedBusinessTie(input: {
 	angle?: string | null;
 }): boolean {
 	if (input.relationType !== 'business_tie') return false;
-	if (/^Land deed\b/i.test(String(input.roleLabel || ''))) return true;
+	const role = String(input.roleLabel || '');
+	if (/^Land deed\b/i.test(role)) return true;
+	// Mineral / lease / assignment counterparties are Connected Profiles — never Employment.
+	if (
+		/\bLEASE_OR_DEED_COUNTERPARTY\b|\bASSIGNMENT_COUNTERPARTY\b|\bMINERAL_OWNER\b|\bCO[_-]?HEIR\b|\bGRANTOR\b|\bGRANTEE\b/i.test(
+			role,
+		)
+	) {
+		return true;
+	}
 	if (String(input.angle || '') === 'land_records') return true;
 	const corpus = String(input.sourceCorpus || '');
 	return (

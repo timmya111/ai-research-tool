@@ -257,6 +257,51 @@ function plannedPointDedupeKey(profileId: string, eventDate: string, dedupeHint:
  * Skips the write transaction when planned points already match existing rows
  * (avoids multi-second SQLite locks on every Timeline tab open).
  */
+function shouldSkipEmploymentSpanSync(profileId: string): boolean {
+	const db = getProfilesDb();
+	const row = db
+		.prepare(`SELECT metadata_json FROM profiles WHERE id = ?`)
+		.get(profileId) as { metadata_json?: string } | undefined;
+	if (!row?.metadata_json) return false;
+	try {
+		const meta = JSON.parse(String(row.metadata_json || '{}')) as Record<string, unknown>;
+		if (meta.skipEmploymentSpanSync === true) return true;
+		const employment = (meta.employment || {}) as Record<string, unknown>;
+		const semantics = String(employment.startDateSemantics || '');
+		// Curated first_observed tenures already have a single employment timeline row;
+		// auto start+current milestones would duplicate and inflate Timeline counts.
+		if (semantics === 'first_observed_signature_block' || semantics === 'first_observed') {
+			return true;
+		}
+	} catch {
+		return false;
+	}
+	return false;
+}
+
+function clearEmploymentSpanRows(profileId: string): number {
+	const db = getProfilesDb();
+	const del = db
+		.prepare(
+			`DELETE FROM timeline_entries
+         WHERE profile_id = ?
+           AND entry_kind = 'employment'
+           AND (
+             source_corpus = ?
+             OR metadata_json LIKE '%"kind":"employment_span"%'
+             OR metadata_json LIKE '%"kind": "employment_span"%'
+             OR metadata_json LIKE '%"kind":"employment_start"%'
+             OR metadata_json LIKE '%"kind": "employment_start"%'
+             OR metadata_json LIKE '%"kind":"employment_end"%'
+             OR metadata_json LIKE '%"kind": "employment_end"%'
+             OR metadata_json LIKE '%"kind":"employment_current"%'
+             OR metadata_json LIKE '%"kind": "employment_current"%'
+           )`,
+		)
+		.run(profileId, SPAN_CORPUS);
+	return Number(del.changes || 0);
+}
+
 export function syncEmploymentSpansToTimeline(
 	profileId: string,
 	opts?: { force?: boolean },
@@ -268,6 +313,11 @@ export function syncEmploymentSpansToTimeline(
 } {
 	const id = String(profileId || '').trim();
 	if (!id) return { written: 0, skippedUndated: 0, cleared: 0 };
+
+	if (!opts?.force && shouldSkipEmploymentSpanSync(id)) {
+		const cleared = clearEmploymentSpanRows(id);
+		return { written: 0, skippedUndated: 0, cleared, skippedUnchanged: cleared === 0 };
+	}
 
 	const rows = loadEmploymentRows(id);
 	let skippedUndated = 0;

@@ -50,6 +50,7 @@ import {
 	hasStrongLocationAlignments,
 } from '@/lib/research/profiles/identity';
 import { verifyPersonIdentityWithOllama } from '@/lib/research/profiles/ollamaIdentityVerify';
+import { messageParsesAsJsonObject, ollamaChatCached } from '@/lib/research/profiles/ollamaCallCache';
 import {
 	classifyOrgType,
 	looksLikeCalendarDateName,
@@ -89,7 +90,12 @@ import {
 	sanitizeLeadText,
 	sanitizeMilestoneClaim,
 } from '@/lib/research/profiles/claimSanitize';
-import { HYDRATION_GUARDRAILS_SYSTEM } from '@/lib/research/profiles/hydrationGuardrails';
+import {
+	CHAIR_BOARD_LEADERSHIP_INSTRUCTIONS,
+	HYDRATION_GUARDRAILS_SYSTEM,
+	INVESTOR_DONOR_LEADERSHIP_INSTRUCTIONS,
+	LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS,
+} from '@/lib/research/profiles/hydrationGuardrails';
 import {
 	ingestMatchedMilestone,
 	loadNotableProfilesForMatching,
@@ -946,12 +952,15 @@ function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 	const streetRe =
 		/\b(\d{1,6}\s+(?:(?:FM|RM|CR|SH|RR|US\s+Hwy\.?|State\s+Hwy\.?|Hwy\.?|Highway|Loop|County\s+Rd\.?)\s+\d+[A-Za-z]?|(?:[NSEW]\.?\s+)?[A-Za-z0-9.\s'-]{2,42}?(?:St\.?|Street|Ave\.?|Avenue|Blvd\.?|Boulevard|Dr\.?|Drive|Rd\.?|Road|Ln\.?|Lane|Way|Pkwy\.?|Parkway|Hwy\.?|Highway|Pl\.?|Place|Ct\.?|Court))(?:,?\s+(?:Suite|Ste\.?|Unit|Bldg\.?|Floor|Fl\.?|#)\s*[A-Za-z0-9-]+)?,\s*[A-Za-z.\s'-]{2,30},\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\s+\d{5}(?:-\d{4})?)\b/g;
 	const existingLocNorms = new Set(detail.locations.map((l) => normalizeText(l.raw)));
+	const fencedAddressText = normalizeText(fencedMetadataText(detail.profile.metadata));
+	const isPerson = detail.profile.profileType === 'person';
 	let addedLocs = 0;
-	for (const m of sum.matchAll(streetRe)) {
+	for (const m of summaryWithoutFencedProse(sum).matchAll(streetRe)) {
 		const rawAddr = m[1]!.replace(/\s+/g, ' ').trim();
 		const normAddr = normalizeText(rawAddr);
 		if (!normAddr || existingLocNorms.has(normAddr)) continue;
 		existingLocNorms.add(normAddr);
+		if (fencedAddressText.includes(normAddr)) continue;
 		const partsM = rawAddr.match(/,\s*([A-Za-z.\s'-]{2,30}),\s*([A-Z]{2})\s+\d{5}/);
 		addLocation({
 			profileId: pid,
@@ -959,12 +968,39 @@ function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 			city: partsM?.[1]?.trim() || null,
 			state: partsM?.[2]?.trim() || null,
 			country: 'US',
-			role: detail.locations.length === 0 && addedLocs === 0 ? 'hq' : 'branch',
-			confirmed: true,
+			// Prose is never a deed / CAD roll: person addresses stay unconfirmed `associated`.
+			role: isPerson ? 'associated' : detail.locations.length === 0 && addedLocs === 0 ? 'hq' : 'branch',
+			confirmed: !isPerson,
 			sourceCorpus: PIPELINE_CORPUS,
 		});
 		if (++addedLocs >= 3) break;
 	}
+}
+
+const FENCED_PROSE_RE =
+	/\b(audit|bleed|homonym|distinct[_\s-]?from|collision|lookalike|look-alike|same-street|unplatted|interpolation|not the same|keep separate|identity hygiene|name hygiene|fence|rejected|do not (?:merge|attach))\b/i;
+
+/** Drops markdown sections whose heading, and single lines/bullets whose text, describe audits, bleed or fences. */
+export function summaryWithoutFencedProse(summary: string): string {
+	const out: string[] = [];
+	let fencedSection = false;
+	for (const line of summary.split('\n')) {
+		const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+		if (heading) {
+			fencedSection = FENCED_PROSE_RE.test(heading[1]!);
+			if (!fencedSection) out.push(line);
+			continue;
+		}
+		if (fencedSection || FENCED_PROSE_RE.test(line)) continue;
+		out.push(line);
+	}
+	return out.join('\n');
+}
+
+function fencedMetadataText(meta: Record<string, unknown> | null | undefined): string {
+	if (!meta) return '';
+	const keys = ['situsAudit', 'collisionsRejected', 'distinctFrom', 'distinctFromNotes', 'nameCollisionGuard', 'lexicalCollisions', 'lowConfidenceAliasCandidates'];
+	return keys.map((k) => (meta[k] == null ? '' : JSON.stringify(meta[k]))).join(' ');
 }
 
 /** Stage 1a: Check local profiles.sqlite for duplicate/alias alignments + matching RSS historic_events. */
@@ -1022,8 +1058,34 @@ function runLocalDbCrossChecks(detail: ProfileDetail): {
 			candidateStartDate: peer.profile.startDate,
 			candidateEndDate: peer.profile.endDate,
 			candidateText: `${peer.profile.name} ${peer.profile.summary.slice(0, 800)}`,
+			candidateProfileType: peer.profile.profileType,
 		});
-		if (evalRes.decision === 'reject') continue;
+		// Hard merge gates reject type-mismatch / geo-wiki / parent-CIK collapses — record as
+		// dismissed quarantine so Re-run Alignment Pass does not keep re-proposing 96–98% MERGEs.
+		if (evalRes.decision === 'reject') {
+			if (/Hard merge gate:|Parent\/platform CIK|family EIN/i.test(evalRes.rationale || '')) {
+				const [leftId, rightId] = [p.id, peer.profile.id].sort();
+				upsertAlignmentCandidate({
+					dedupeKey: sha256Key([PIPELINE_CORPUS, 'shared_identifier', leftId, rightId, 'gate-v1']),
+					leftProfileId: p.id,
+					rightProfileId: peer.profile.id,
+					alignmentKind: 'shared_identifier',
+					score: evalRes.score || 0.12,
+					cautionTier: 'observation',
+					status: 'dismissed',
+					rationale: `Auto-validation check: ${evalRes.rationale}`,
+					evidence: [
+						{
+							corpus: PIPELINE_CORPUS,
+							label: `Identity validation (${evalRes.decision}) — merge gate quarantine`,
+							snippet: evalRes.corroborations.map((c) => c.detail).join('; ') || evalRes.rationale,
+						},
+					],
+				});
+				duplicateAlignments += 1;
+			}
+			continue;
+		}
 		const hasSharedId = evalRes.corroborations.some(
 			(c) => c.kind === 'shared_identifier' && !c.value.startsWith('ticker:'),
 		);
@@ -1619,6 +1681,66 @@ function extractSubdivisionOrTownHint(legal: string): string {
 }
 
 /** Stage 3: Live internet crawl via SearXNG + existing `fetch_url` (websites, PDFs, data layers). */
+
+/**
+ * Obituary / funeral SearXNG priority for person (and firm-connected people) research.
+ * Default ON (2026-12-23). Set AUTO_RESEARCH_PRIORITIZE_OBITUARIES=0 or
+ * RESEARCH_FILL_PRIORITIZE_OBITUARIES=0 to disable. Explicit =1 still forces on.
+ */
+function envPrioritizeObituaries(): boolean {
+	const keys = ['AUTO_RESEARCH_PRIORITIZE_OBITUARIES', 'RESEARCH_FILL_PRIORITIZE_OBITUARIES'] as const;
+	for (const k of keys) {
+		const v = process.env[k];
+		if (v != null && /^(0|false|off|no)$/i.test(String(v).trim())) return false;
+	}
+	for (const k of keys) {
+		const v = process.env[k];
+		if (v != null && /^(1|true|on|yes)$/i.test(String(v).trim())) return true;
+	}
+	return true;
+}
+
+/** Connected person peers on a firm/nonprofit card (employment / governance / soft ties). */
+function collectConnectedPersonNamesForObitSearch(detail: ProfileDetail, limit = 5): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	const push = (raw: string | null | undefined) => {
+		const peerName = String(raw || '')
+			.replace(/\s*\([^)]*\)\s*/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (peerName.length < 5) return;
+		if (
+			/^(?:chief|ceo|cfo|coo|cto|president|director|officer|key executive|vice president|vp)\b/i.test(
+				peerName,
+			)
+		) {
+			return;
+		}
+		const key = peerName.toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push(peerName);
+	};
+	for (const lnk of detail.links || []) {
+		if (out.length >= limit) break;
+		const rel = String(lnk.relationType || '');
+		if (!/^(?:employed_by|affiliated_with|business_tie|registered_at|owned_by)$/.test(rel)) continue;
+		const isOut = lnk.fromProfileId === detail.profile.id;
+		const peerType = isOut ? lnk.toType : lnk.fromType;
+		if (peerType !== 'person') continue;
+		push(isOut ? lnk.toName : lnk.fromName);
+	}
+	for (const emp of detail.employmentHistory || []) {
+		if (out.length >= limit) break;
+		// employmentHistory is usually person→org; ignore unless a person name field appears
+		const maybe = (emp as { personName?: string; name?: string }).personName
+			|| (emp as { personName?: string; name?: string }).name;
+		if (maybe && personNameTokens(maybe).length >= 2) push(maybe);
+	}
+	return out.slice(0, limit);
+}
+
 /** Firm-marketing / employer-history noise that should not pad a person Timeline. */
 const FIRM_BOILERPLATE_MILESTONE_RE =
 	/\b(?:assets under management|\bAUM\b|manages?\s+\$[\d.,]+\s*(?:billion|million|trillion)|serves?\s+[\d,]+\s+(?:states?|clients?|advisors?|households?)|licensed advisors?|founded as|began in\s+(?:1[6-9]|20)\d{2}|investors syndicate|headquartered in|corporate parent|subsidiary of|nasdaq\s*:\s*[A-Z]{1,5}|nyse\s*:\s*[A-Z]{1,5}|client(?:s)?\s+across|wealth-management network|retail wealth-management)\b/i;
@@ -1825,6 +1947,62 @@ async function crawlInternetForProfile(
 		localDeeds.map((d) => extractSubdivisionOrTownHint(d.legal)).find(Boolean) || cityHint || '';
 
 	const queries: Array<{ q: string; preferKind: 'website' | 'pdf' | 'data_layer' }> = [];
+	const prioritizeObituaries = envPrioritizeObituaries();
+	const isPerson = detail.profile.profileType === 'person';
+	const isOrgWithPeople =
+		detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit';
+	// Obituary / funeral / memorial hunt first for people (default ON) and for firm-connected people.
+	if (isPerson && prioritizeObituaries) {
+		const naturalAlts = altNameVariants.filter((v) => !v.includes(',')).slice(0, 2);
+		const nameTerms = [quoted, ...naturalAlts.map((v) => `"${v.replace(/"/g, '')}"`)];
+		const nameGroup = nameTerms.length > 1 ? `(${nameTerms.join(' OR ')})` : nameTerms[0]!;
+		const geoSoft = [cityHint, countyHint, stateFull || stateAbbrev].filter(Boolean).slice(0, 2).join(' ');
+		queries.push(
+			{
+				q: `${nameGroup} (obituary OR "survived by" OR "preceded in death" OR funeral OR "passed away" OR "in loving memory") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (wife OR husband OR son OR daughter OR brother OR sister OR mother OR father OR spouse) (obituary OR funeral OR "survived by") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (Legacy.com OR Echovita OR Dignity OR "Find a Grave" OR "funeral home") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+		);
+	}
+	if (isOrgWithPeople && prioritizeObituaries) {
+		const connectedPeople = collectConnectedPersonNamesForObitSearch(detail, 5);
+		const geoSoft = [cityHint, countyHint, stateFull || stateAbbrev].filter(Boolean).slice(0, 2).join(' ');
+		for (const personName of connectedPeople.slice(0, 4)) {
+			const pq = `"${personName.replace(/"/g, '')}"`;
+			queries.push({
+				q: `${pq} (obituary OR "survived by" OR "preceded in death" OR funeral OR "passed away" OR memorial) ${quoted} ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			});
+		}
+		if (connectedPeople.length) {
+			const peopleOr = connectedPeople
+				.slice(0, 3)
+				.map((n) => `"${n.replace(/"/g, '')}"`)
+				.join(' OR ');
+			queries.push({
+				q: `${quoted} (${peopleOr}) (obituary OR funeral OR "survived by" OR memorial OR "funeral home") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			});
+		}
+	}
 	if (isPersonWithDeeds) {
 		const naturalAlts = altNameVariants.filter((v) => !v.includes(',')).slice(0, 2);
 		const nameTerms = [quoted, ...naturalAlts.map((v) => `"${v.replace(/"/g, '')}"`)];
@@ -1850,7 +2028,7 @@ async function crawlInternetForProfile(
 			'lake',
 			'pond',
 			'residence',
-			'obituary',
+			...(prioritizeObituaries ? [] : ['obituary']),
 		].filter(Boolean);
 		queries.push({
 			q: `${nameGroup} "${stateFull || 'Oklahoma'}" (${cueParts.join(' OR ')})`.replace(/\s+/g, ' ').trim(),
@@ -2300,6 +2478,78 @@ type DiscoveredEntity = {
 	relationType: ProfileRelationType;
 };
 
+/**
+ * Promote obituary / kinship language to family_or_associate with Tree Studio roleLabels.
+ * Soft leads (SOFT_SIBLING_LEAD / SOFT_SPOUSE_LEAD_PENDING) stay affiliated_with — never
+ * promote those into BROTHER_OF / SPOUSE without a marriage/birth index.
+ */
+function refineFamilyRelation(entity: DiscoveredEntity): DiscoveredEntity {
+	if (entity.profileType !== 'person') return entity;
+	const roleRaw = String(entity.role || '').trim();
+	const mile = String(entity.milestone || '');
+	const hay = `${roleRaw} ${mile}`;
+	if (
+		/\bSOFT_(?:SIBLING|SPOUSE)_LEAD\b/i.test(hay) ||
+		/\bno kinship asserted\b/i.test(hay) ||
+		/\bpending marriage index\b/i.test(hay) ||
+		/\bSOFT_SPOUSE_LEAD_PENDING\b/i.test(hay)
+	) {
+		return {
+			...entity,
+			relationType: 'affiliated_with',
+			role: roleRaw || 'SOFT_SIBLING_LEAD',
+		};
+	}
+	if (entity.relationType === 'family_or_associate') {
+		const canon = canonicalizeKinshipRoleLabel(roleRaw, mile);
+		return canon ? { ...entity, role: canon } : entity;
+	}
+	const kin =
+		/\b(survived by|preceded in death|beloved (?:wife|husband|son|daughter|mother|father|brother|sister)|obituary)\b/i.test(
+			hay,
+		) ||
+		/\b(wife|husband|spouse|widow|widower|son|daughter|mother|father|brother|sister|sibling|parent|child|grandson|granddaughter|niece|nephew|aunt|uncle|cousin)\b/i.test(
+			hay,
+		);
+	if (!kin) return entity;
+	const canon = canonicalizeKinshipRoleLabel(roleRaw, mile);
+	if (!canon) return entity;
+	return {
+		...entity,
+		relationType: 'family_or_associate',
+		role: canon,
+	};
+}
+
+function canonicalizeKinshipRoleLabel(role: string, milestone: string): string | null {
+	const hay = `${role} ${milestone}`.toLowerCase();
+	if (/\b(wife|husband|spouse|widow|widower)\b/.test(hay)) return 'SPOUSE';
+	if (/\b(mother|mom|mama)\b/.test(hay)) return 'MOTHER_OF';
+	if (/\b(father|dad|papa)\b/.test(hay)) return 'FATHER_OF';
+	if (/\b(daughter)\b/.test(hay)) return 'DAUGHTER_OF';
+	if (/\b(son)\b/.test(hay) && !/\bgrandson\b/.test(hay)) return 'SON_OF';
+	if (/\b(sister)\b/.test(hay)) return 'SISTER_OF';
+	if (/\b(brother)\b/.test(hay)) return 'BROTHER_OF';
+	if (/\b(grandchild|granddaughter|grandson)\b/.test(hay)) return 'GRANDCHILD_OF';
+	if (/\b(grandmother|grandfather|grandparent)\b/.test(hay)) return 'GRANDPARENT_OF';
+	if (/\b(niece|nephew)\b/.test(hay)) return 'NIECE_NEPHEW_OF';
+	if (/\b(aunt|uncle)\b/.test(hay)) return 'AUNT_UNCLE_OF';
+	if (/\b(cousin)\b/.test(hay)) return 'COUSIN_OF';
+	if (/\b(sibling)\b/.test(hay)) return 'SIBLING_OF';
+	const upper = String(role || '')
+		.trim()
+		.toUpperCase()
+		.replace(/\s+/g, '_');
+	if (
+		/^(?:SPOUSE|MOTHER_OF|FATHER_OF|SON_OF|DAUGHTER_OF|BROTHER_OF|SISTER_OF|SIBLING_OF|GRANDCHILD_OF|GRANDPARENT_OF|NIECE_NEPHEW_OF|AUNT_UNCLE_OF|COUSIN_OF)$/.test(
+			upper,
+		)
+	) {
+		return upper;
+	}
+	return null;
+}
+
 /** Promote acquisition / ownership language to owned_by so Ownership/Group trees populate. */
 function refineFirmOwnershipRelation(entity: DiscoveredEntity): DiscoveredEntity {
 	if (entity.profileType !== 'firm' && entity.profileType !== 'nonprofit') return entity;
@@ -2507,6 +2757,7 @@ const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
 							'employed_by',
 							'mentioned_in',
 							'owned_by',
+							'family_or_associate',
 						],
 					},
 				},
@@ -2646,13 +2897,15 @@ async function extractMilestonesAndEntitiesWithAutoModel(
 	detail: ProfileDetail,
 	evidenceBundle: string,
 	model: string,
-	opts: { hasLocalDeeds?: boolean; okOilProbe?: OkOilApiProbe | null } = {},
+	opts: { hasLocalDeeds?: boolean; okOilProbe?: OkOilApiProbe | null; bypassCache?: boolean } = {},
 ): Promise<{
 	lead: string;
 	milestones: SynthesizedMilestone[];
 	notes: Array<{ label: string; text: string }>;
 	identifiers: SynthesizedIdentifier[];
 	entities: DiscoveredEntity[];
+	/** Synthesis answer reused from the content-addressed cache (identical evidence + prompt). */
+	cached: boolean;
 }> {
 	const p = detail.profile;
 	const deedInstructions = opts.hasLocalDeeds
@@ -2739,13 +2992,43 @@ FIRM / CORPORATE STRUCTURE FORMAT (CRITICAL):
 - IDENTIFIERS SPREAD: when evidence shows the public issuer set, emit them all — official website URL, ticker as US:EXCHANGE:SYM, CUSIP, IRS EIN, SEC CIK, SEC file number as source_id "sec-file:…", ISIN as source_id "isin:…", SIC as source_id "sic:…". Never invent any of these.
 - "milestones": 4–12 NEWEST-first dated corporate events from the evidence (founding, charter incorporation, mergers, acquisitions, rebrands, charter conversions, IPOs, bankruptcies, major divestitures, CFPB/enforcement actions). Prefer month/day when stated. Each milestone title/summary is one plain claim — never paste Overview markdown headers or "Current Profile Summary". Do NOT pad corporate Timeline with dozens of county land_records / abstract-of-judgment instrument rows — those stay on the Timeline tab Land Records footer.
 - "entities": ALWAYS extract the corporate tree peers named in the evidence — bank holding companies / BHCs / one-bank HoldCos, parents, subsidiaries/OpCos, acquired banks that were merged in, former charter/legal names (including MBO shells), predecessors, and successors. Prefer firm profileType for companies (Inc/LLC/Corp/Holdings/Bancshares/Bank/N.A.).
-- LIVE EQUITY ONLY → relationType **"owned_by"**: set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** / **"bank holding company"** / **"one-bank holding company"** when the peer owns or parents "${p.name}", or **"subsidiary"** / **"OpCo"** / **"division"** when "${p.name}" owns the peer. U.S. community banks almost always sit under a BHC (e.g. Vision Bancshares, Inc. → Vision Bank) — extract that HoldCo when named.
+- LIVE EQUITY ONLY → relationType **"owned_by"**: ALWAYS encode **child → owned_by → parent** (the focus or OpCo is \`from\`, the equity parent is \`to\`). Set role to **"parent"** / **"ultimate parent"** / **"HoldCo"** / **"bank holding company"** / **"one-bank holding company"** / **"controlled MLP subsidiary"** on that child→parent edge. NEVER emit parent → owned_by → child with role "parent" (that inverts Ownership/Group). When "${p.name}" owns a peer, emit peer → owned_by → "${p.name}" (role **"subsidiary"** / **"OpCo"** / **"division"** on the peer→parent edge), not "${p.name}" → owned_by → peer. U.S. community banks almost always sit under a BHC (e.g. Vision Bancshares, Inc. → Vision Bank) — extract that HoldCo when named.
+- EXCHANGE / LISTING NODES (NYSE, Nasdaq, Texas Stock Exchange / TXSE, etc.): NEVER model an exchange as the \`owned_by\` parent of a public issuer or MLP. Sponsor / majority interest in an exchange vehicle → **"business_tie"** with role **"MAJORITY_OWNER"** / **"EXCHANGE_SPONSOR"** / **"LISTING_VENUE"** — not equity parent of Energy Transfer / Sunoco / other listed MLPs.
+- CROWN CORPORATIONS / SOEs: emit **SOE → owned_by → government** (role **"wholly owned Crown corporation"** / **"sole shareholder"**). NEVER government → owned_by → SOE. Partial provincial stakes (e.g. Hydro One ~47%) use the same child→parent direction with role **"PARTIAL_OWNED"** / **"LARGEST_SHAREHOLDER"**. Private operators that lease Crown assets (e.g. Bruce Power ↔ OPG) → **"affiliated_with"** **"LEASED_FROM"** / **"JV_OPERATOR"** — not provincial owned_by. Architecture/curation hubs → **"mentioned_in"** only.
+- TITLE-ONLY OFFICERS: NEVER emit person entities whose name is only a job title ("Chief Operating Officer", "Chief Financial Officer", "CEO", "CFO", "COO"). Skip until a real personal name is present; put the title on \`employed_by.role\`.
+- HERITAGE BRAND VS LIVE MLP/CHARTER: when evidence covers both a historic C-corp lineage and a later MLP/HoldCo with the same brand (e.g. Sunoco, Inc. 1886–2012 vs Sunoco LP NYSE:SUN), state the split in "lead"; put pre-acquisition founding/rename milestones in context as **heritage** — do not invent the MLP’s Delaware charter date from 1886. Correct rename facts (e.g. Sun Company, Inc. in **1976**, Sunoco, Inc. in **1998**) — never contradict adjacent year rows.
+- TIMELINE DEDUPE: do not emit both a full \`milestone\` and a truncated \`observation\` copy of the same Wikipedia sentence for the same year; keep one. Do not emit undated "Parent owns X" stub rows when the ownership entity edge already carries that fact. Completed divestitures (e.g. 7-Eleven 2018) get a dated end — never "→ Present".
 - CONSUMER DEBT BUYERS / ASSET RECOVERY (e.g. Midland Funding LLC, Cavalry SPV I, Asset Acceptance, LVNV, Atlantic Credit & Finance): when evidence names a public parent (Encore Capital Group, Inc. / PRA Group / etc.) use **"owned_by"** with role **"parent"** (OpCo → parent). Day-to-day servicer affiliates (e.g. Midland Credit Management, Inc.) use **"affiliated_with"** with role **"servicer"** / **"SERVICER_AFFILIATE"** — not a second equity parent. Prefer CFPB / SEC / company-site evidence over county deed co-parties for ownership. Never promote Oklahoma County multi-grantor index banks/hospitals into the ownership tree.
 - FINRA Form BD Schedule A/B: if "${p.name}" is listed as a Direct/Indirect Owner / HOLDING COMPANY OF MEMBERSHIP INTERESTS of a broker-dealer peer, that peer is the **subsidiary/OpCo** (role **"subsidiary"**), NEVER the parent. The Schedule A organization is the parent HoldCo.
 - MERGED PREDECESSORS (acquired banks absorbed into "${p.name}") → relationType **"business_tie"** with role **"MERGED_INTO"** (include the merger/effective date in milestone). NEVER use owned_by for a bank that was merged away — it is not a live subsidiary.
 - FORMER CHARTER / LEGAL NAMES (renames, national→state conversions, N.A. → state member) → relationType **"affiliated_with"** with role **"FORMER_LEGAL_NAME_OF"** and dated start/end in milestone. Keep the live card as the equity node; historic names are stubs, not parents.
-- Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, merger parties, or former legal names.${ambiguousLenderInstructions}`
+- Officers / directors / chairs named in evidence → person entities with relationType **"employed_by"** and role DIRECTOR / BOARD_CHAIR_AT / EXECUTIVE_CHAIR / LEAD_INDEPENDENT_DIRECTOR / CEO / etc. (never owned_by for a board seat).
+- Do not leave entities empty when the Current Profile Summary already names parents, subsidiaries, merger parties, or former legal names.
+${CHAIR_BOARD_LEADERSHIP_INSTRUCTIONS}
+${INVESTOR_DONOR_LEADERSHIP_INSTRUCTIONS}
+${LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS}${ambiguousLenderInstructions}`
 			: ambiguousLenderInstructions;
+
+	const prioritizeObituariesSynth = envPrioritizeObituaries();
+	const personFamilyInstructions =
+		p.profileType === 'person'
+			? `
+PERSON / FAMILY TREE CONNECTIONS${prioritizeObituariesSynth ? ' (OBITUARY-FIRST MODE)' : ''}:
+- When evidence is an obituary, funeral notice, or "survived by" / "preceded in death" list, extract EVERY named relative as a person entity.
+- Kinship → relationType **"family_or_associate"** with role one of: **SPOUSE**, **MOTHER_OF**, **FATHER_OF**, **SON_OF**, **DAUGHTER_OF**, **BROTHER_OF**, **SISTER_OF**, **SIBLING_OF**, **GRANDPARENT_OF**, **GRANDCHILD_OF**, **AUNT_UNCLE_OF**, **NIECE_NEPHEW_OF**, **COUSIN_OF**. Put the exact obituary phrase + place in milestone.
+- Soft / unverified leads (same surname in an obit cluster without a clear kinship verb, or "pending marriage index") → relationType **"affiliated_with"** with role **"SOFT_SIBLING_LEAD"** or **"SOFT_SPOUSE_LEAD_PENDING"** — NEVER invent BROTHER_OF / SISTER_OF / SPOUSE without the kinship verb or a vital-record index.
+- Employers / firms named for the person → **"employed_by"** (person→firm). Do not use family_or_associate for workplaces.
+- Prefer sparse accurate kin over inventing middle names, birth years, or maiden names not printed in the evidence.`
+			: p.profileType === 'firm' || p.profileType === 'nonprofit'
+				? prioritizeObituariesSynth
+					? `
+CONNECTED PEOPLE / OBITUARY CONTEXT (OBITUARY-FIRST MODE):
+- When research material includes obituaries, funeral notices, or memorials naming officers, employees, founders, or relatives tied to "${p.name}", extract those people and grounded kinship / employment facts.
+- Person → firm employment stays **"employed_by"**; kinship among people stays **"family_or_associate"** with explicit roles only when the obituary verb supports it.
+- Soft same-surname memorial mentions without a kinship verb → **"affiliated_with"** **"SOFT_SIBLING_LEAD"** (or note only) — never invent SPOUSE / BROTHER_OF from co-listing alone.
+- Funeral-home arrangement mentions → person→firm **"business_tie"** **"FUNERAL_HOME"** (service-only; never ownership/employment of the funeral home).`
+					: ''
+				: '';
 
 	const prompt = `Analyze the verified research material below for "${p.name}" (profile type: ${p.profileType}).
 
@@ -2776,24 +3059,25 @@ Return STRICT JSON ONLY with this exact shape:
   ],
   "entities": [
     {
-      "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation), or named durable built work (bridge, dam, landmark building) — NEVER bare street addresses / residential parcels as structure names, mentioned in the profile or crawled sources — NEVER calendar/timeline date labels or period chips as names (e.g. 'Sep 1976', 'Jul 2002', 'September 1976', bare years like '1976', 'Pre-2016', 'Mid-2016', 'H1 2016'), NEVER money/valuation amount chips as names (e.g. '$1.4B', '~$4.4B', '1.4 billion', 'USD 500M' — those belong on valuations/milestones, not firm profiles), NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'"
+      "name": "Specific concrete named person, firm, agency, court, water district, predecessor board, nonprofit, university, hospital, landmark statute/act/law, court case/litigation, major government plan/program, specific named physical/tribal feature (aquifer, lake, reservoir, river/basin, reservation), or named durable built work (bridge, dam, landmark building) — NEVER bare street addresses / residential parcels as structure names, NEVER calendar/timeline date labels or period chips as names (e.g. 'Sep 1976', 'Jul 2002', 'September 1976', bare years like '1976', 'Pre-2016', 'Mid-2016', 'H1 2016'), NEVER money/valuation amount chips as names (e.g. '$1.4B', '~$4.4B', '1.4 billion', 'USD 500M' — those belong on valuations/milestones, not firm profiles), NEVER general terms, umbrella concepts, broad historical territories/eras (e.g. 'Indian Territory', 'Five Civilized Tribes', 'Southeastern United States', 'Native Americans', 'Federal Government', bare 'National Advisory Council'), bare countries/states/cities, news outlets, the profile itself, or multi-entity clauses like 'Court opinion by Judge X'"
       "profileType": "person|firm|government|nonprofit|education|medical_hospital|historic_event|region|structure",
       "role": "concise role/title/category or null (for ownership: parent|ultimate parent|HoldCo|subsidiary|OpCo|division|predecessor|successor)",
       "affiliation": "employer/parent org/agency or null",
       "location": "city/county/state/country if stated or null",
       "milestone": "1-2 sentence factual connection/claim involving this entity (include exact date if known)",
-      "relationType": "participated_in|affiliated_with|business_tie|employed_by|mentioned_in|owned_by"
+      "relationType": "participated_in|affiliated_with|business_tie|employed_by|mentioned_in|owned_by|family_or_associate"
     }
   ]
 }
 
 Rules:
 - Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker (prefer US:EXCHANGE:SYM), CUSIP, ISIN (source_id "isin:…"), SEC file (source_id "sec-file:…"), SIC (source_id "sic:…"), official company website URL, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". NEVER invent CRD, CIK, EIN, LEI, NMLS, CUSIP, ISIN, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
+- LOCATION & ALIAS GUARD (CRITICAL): NEVER take an entity "location" or a person's name variant from text inside audit, same-street bleed, homonym, collision, "distinct_from", identity-hygiene or rejected-collision passages — those addresses and names belong to OTHER people/parcels. NEVER emit a "low-confidence alias candidate" string (e.g. a PDF roster name) as an entity or as the subject's name. An address is the subject's own only when the subject's exact name is the owner/grantee on a county deed or CAD roll for that parcel.
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
-- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named durable built works (as "structure", e.g. Denison Dam, Red River Bridge, Empire State Building, Dallas City Hall) mentioned in the profile or crawled sources STRUCTURE RULE (CRITICAL): mint structure ONLY for a named bridge/dam/lock/tower/courthouse/stadium/hotel/museum/plant/landmark **building** or similar city capital asset that does not degrade into a bare house situs. NEVER mint structure (or any profile) from a bare street address / residential parcel / "123 Main St, City, ST ZIP" — keep those as profile_locations on the person/firm, not as structure cards. Thin or not-yet-known person/firm cards must NOT spawn address structure twins. (up to ${MAX_ENTITIES}; full names for people). NEVER extract calendar/timeline date labels or period chips as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976", "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016", "Q3 2017", "2016–2017") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
-- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFinraInstructions}${ambiguousBareLender && !(p.profileType === 'firm' || p.profileType === 'nonprofit') ? ambiguousLenderInstructions : ''}
+- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named durable built works (as "structure", e.g. Denison Dam, Red River Bridge, Empire State Building, Dallas City Hall) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). STRUCTURE RULE (CRITICAL): mint structure ONLY for a named bridge/dam/lock/tower/courthouse/stadium/hotel/museum/plant/landmark **building** or similar city capital asset that does not degrade into a bare house situs. NEVER mint structure (or any profile) from a bare street address / residential parcel / "123 Main St, City, ST ZIP" — keep those as profile_locations on the person/firm, not as structure cards. Thin or not-yet-known person/firm cards must NOT spawn address structure twins. NEVER extract calendar/timeline date labels or period chips as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976", "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016", "Q3 2017", "2016–2017") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
+- Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFamilyInstructions}${personFinraInstructions}${ambiguousBareLender && !(p.profileType === 'firm' || p.profileType === 'nonprofit') ? ambiguousLenderInstructions : ''}
 
 === VERIFIED RESEARCH MATERIAL ===
 ${evidenceBundle.slice(0, 16_000)}`;
@@ -2819,25 +3103,37 @@ ${evidenceBundle.slice(0, 16_000)}`;
 			: undefined;
 
 	let message: Awaited<ReturnType<typeof ollamaChat>>['message'];
+	let cached = false;
+	const synthCache = {
+		purpose: 'profile-synthesis',
+		accept: messageParsesAsJsonObject,
+		bypass: opts.bypassCache === true,
+	};
 	try {
-		({ message } = await ollamaChat({
-			model,
-			numCtx: 16384,
-			format: PROFILE_SYNTHESIS_JSON_SCHEMA,
-			think: synthThink,
-			optionMode: synthOptionMode,
-			...(synthOllamaOptions ? { ollamaOptions: synthOllamaOptions } : {}),
-			messages: synthMessages,
-		}));
+		({ message, cached } = await ollamaChatCached(
+			{
+				model,
+				numCtx: 16384,
+				format: PROFILE_SYNTHESIS_JSON_SCHEMA,
+				think: synthThink,
+				optionMode: synthOptionMode,
+				...(synthOllamaOptions ? { ollamaOptions: synthOllamaOptions } : {}),
+				messages: synthMessages,
+			},
+			synthCache,
+		));
 	} catch {
 		// Graceful fallback if an older/custom model rejects JSON Schema `format` or `think`
-		({ message } = await ollamaChat({
-			model,
-			numCtx: 16384,
-			optionMode: synthOptionMode,
-			...(synthOllamaOptions ? { ollamaOptions: synthOllamaOptions } : {}),
-			messages: synthMessages,
-		}));
+		({ message, cached } = await ollamaChatCached(
+			{
+				model,
+				numCtx: 16384,
+				optionMode: synthOptionMode,
+				...(synthOllamaOptions ? { ollamaOptions: synthOllamaOptions } : {}),
+				messages: synthMessages,
+			},
+			synthCache,
+		));
 	}
 
 	let raw = assistantMessageText(message).trim();
@@ -2951,6 +3247,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 				'employed_by',
 				'mentioned_in',
 				'owned_by',
+				'family_or_associate',
 			].includes(relRaw)
 				? relRaw
 				: 'mentioned_in'
@@ -2996,6 +3293,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		notes: filteredNotes,
 		identifiers,
 		entities,
+		cached,
 	};
 }
 
@@ -3187,6 +3485,35 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	profileId?: string | null;
 }> {
 	const db = getProfilesDb();
+	const isFamilyEntity =
+		entity.relationType === 'family_or_associate' ||
+		(entity.profileType === 'person' &&
+			/\b(SPOUSE|MOTHER_OF|FATHER_OF|SON_OF|DAUGHTER_OF|BROTHER_OF|SISTER_OF|SIBLING|SOFT_(?:SIBLING|SPOUSE)_LEAD|wife|husband|son|daughter|mother|father|brother|sister|survived by|preceded in death)\b/i.test(
+				`${entity.role || ''} ${entity.milestone || ''}`,
+			));
+	const softFamilyLead = /\bSOFT_(?:SIBLING|SPOUSE)_LEAD\b/i.test(
+		`${entity.role || ''} ${entity.milestone || ''}`,
+	);
+	// Prefer peers already on the parent card (family tree / Connected Profiles) before web lookups.
+	const linkedPeerByName = (() => {
+		if (entity.profileType !== 'person' && entity.profileType !== 'firm') return null;
+		const want = normalizeText(entity.name);
+		const wantStrip = stripLegalSuffixes(entity.name);
+		for (const lnk of parentDetail.links || []) {
+			const peerId =
+				lnk.fromProfileId === parentDetail.profile.id ? lnk.toProfileId : lnk.fromProfileId;
+			const peerName =
+				lnk.fromProfileId === parentDetail.profile.id ? lnk.toName : lnk.fromName;
+			const peerType =
+				lnk.fromProfileId === parentDetail.profile.id ? lnk.toType : lnk.fromType;
+			if (!peerId || peerType !== entity.profileType) continue;
+			const pn = normalizeText(String(peerName || ''));
+			if (pn === want || stripLegalSuffixes(String(peerName || '')) === wantStrip) {
+				return peerId;
+			}
+		}
+		return null;
+	})();
 	// Collect verified start/end dates + Wikipedia/Wikidata/TX-SOS/ProPublica IDs BEFORE merging or creating
 	let wikiHit: WikiHit | null = null;
 	let txHit: Awaited<ReturnType<typeof lookupTexasComptrollerEntity>> = null;
@@ -3202,12 +3529,14 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	if (mentionIdx >= 0) {
 		parentMentionSnippet = parentSum.slice(Math.max(0, mentionIdx - 80), Math.min(parentSum.length, mentionIdx + 240));
 	}
+	// Family peers already linked on the subject: skip expensive web date / wiki lookups.
+	const skipWebDateLookup = Boolean(linkedPeerByName) && (isFamilyEntity || softFamilyLead);
 	try {
 		const dateRes = await resolveEntityStartEndDates({
 			name: entity.name,
 			profileType: entity.profileType,
 			contextText: `${entity.role || ''} ${entity.affiliation || ''} ${entity.milestone || ''} ${parentMentionSnippet}`,
-			allowWebLookup: true,
+			allowWebLookup: !skipWebDateLookup,
 		});
 		resolvedDates = { startDate: dateRes.startDate, endDate: dateRes.endDate };
 		if (dateRes.source === 'texas_comptroller') {
@@ -3245,6 +3574,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	entity.profileType = refineEntityType(entity, wikiHit);
 
 	const candidateIds = new Set<string>();
+	if (linkedPeerByName) candidateIds.add(linkedPeerByName);
 	if (wikiHit?.qid) {
 		const rows = db
 			.prepare(`SELECT profile_id FROM profile_identifiers WHERE scheme = 'wikidata' AND upper(value) = upper(?) LIMIT 5`)
@@ -3308,19 +3638,21 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		}
 	}
 
+	// Skip corpus-wide surname LIKE when we already have a linked peer or exact slug/alias hit —
+	// that LIKE is ~1s+ on large profiles.sqlite and stalls family-tree linking.
 	const tokens = norm.split(' ').filter((t) => t.length >= 3);
-	if (tokens.length > 0) {
+	if (tokens.length > 0 && candidateIds.size < 3 && !linkedPeerByName) {
 		const keyTok = entity.profileType === 'person' ? tokens[tokens.length - 1]! : tokens[0]!;
 		const fuzzyRows = (
 			entity.profileType === 'person'
 				? db
 						.prepare(
-							`SELECT id FROM profiles WHERE status IN ('active','pinned') AND id != ? AND profile_type = 'person' AND normalized_name LIKE ? LIMIT 20`,
+							`SELECT id FROM profiles WHERE status IN ('active','pinned') AND id != ? AND profile_type = 'person' AND normalized_name LIKE ? LIMIT 12`,
 						)
 						.all(parentDetail.profile.id, `%${keyTok}%`)
 				: db
 						.prepare(
-							`SELECT id FROM profiles WHERE status IN ('active','pinned') AND id != ? AND profile_type IN ('firm','government','nonprofit','education','medical_hospital','historic_event') AND normalized_name LIKE ? LIMIT 25`,
+							`SELECT id FROM profiles WHERE status IN ('active','pinned') AND id != ? AND profile_type IN ('firm','government','nonprofit','education','medical_hospital','historic_event') AND normalized_name LIKE ? LIMIT 16`,
 						)
 						.all(parentDetail.profile.id, `%${keyTok}%`)
 		) as Array<{ id?: string }>;
@@ -3378,15 +3710,34 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		}
 	}
 
-	// Ollama strict person identity verification gate (runs on contextual/borderline person matches without a shared strict ID)
-	if (entity.profileType === 'person') {
+	// Ollama strict person identity verification gate (runs on contextual/borderline person matches without a shared strict ID).
+	// Skip when: already linked on the parent tree, soft obituary lead, or family_or_associate with exact name match —
+	// those Ollama calls were stalling History hydrate (~minutes/entity) under sqlite + ornith contention.
+	const skipOllamaPersonVerify =
+		Boolean(linkedPeerByName) ||
+		softFamilyLead ||
+		(isFamilyEntity &&
+			bestMatch != null &&
+			(normalizeText(bestMatch.detail.profile.name) === norm ||
+				bestMatch.evalRes.nameMatch === 'exact_name'));
+	if (entity.profileType === 'person' && !skipOllamaPersonVerify) {
+		const verifyWithTimeout = async (
+			args: Parameters<typeof verifyPersonIdentityWithOllama>[0],
+		) => {
+			return await Promise.race([
+				verifyPersonIdentityWithOllama(args),
+				new Promise<null>((resolve) => setTimeout(() => resolve(null), 40_000)),
+			]);
+		};
 		if (bestMatch && !bestMatch.hasSharedId) {
-			const audit = await verifyPersonIdentityWithOllama({
+			const audit = await verifyWithTimeout({
 				profileDetail: bestMatch.detail,
 				candidate: candInput,
 				precomputedEval: bestMatch.evalRes,
 			});
-			if (audit.decision === 'reject') {
+			if (!audit) {
+				bestMatch.ollamaRationale = 'Ollama identity verify timed out (40s) — kept deterministic match';
+			} else if (audit.decision === 'reject') {
 				bestMatch = null;
 			} else if (audit.decision === 'name_only_note') {
 				ambiguousDetail = bestMatch.detail;
@@ -3396,12 +3747,14 @@ async function matchUpdateOrCreateDiscoveredEntity(
 				bestMatch.ollamaRationale = `Ollama verified (${Math.round(audit.confidence * 100)}%): ${audit.matchedSignals.slice(0, 3).join('; ')}`;
 			}
 		} else if (!bestMatch && ambiguousDetail && ambiguousEval && ambiguousEval.decision !== 'reject') {
-			const audit = await verifyPersonIdentityWithOllama({
+			const audit = await verifyWithTimeout({
 				profileDetail: ambiguousDetail,
 				candidate: candInput,
 				precomputedEval: ambiguousEval,
 			});
-			if (audit.decision === 'validated_merge') {
+			if (!audit) {
+				/* timed out — leave ambiguous */
+			} else if (audit.decision === 'validated_merge') {
 				bestMatch = {
 					detail: ambiguousDetail,
 					score: Math.max(ambiguousEval.score, audit.confidence),
@@ -3791,7 +4144,13 @@ function saveStatusMetadata(profileId: string, status: AutoResearchStatus): void
  */
 export async function runAutoProfileResearchPipeline(
 	profileId: string,
-	opts: { trigger?: 'create' | 'update' | 'manual'; force?: boolean; skipLocalEnrich?: boolean } = {},
+	opts: {
+		trigger?: 'create' | 'update' | 'manual';
+		force?: boolean;
+		skipLocalEnrich?: boolean;
+		/** Ignore the Ollama synthesis cache (re-ask the model even when evidence is unchanged). */
+		freshLlm?: boolean;
+	} = {},
 ): Promise<AutoResearchStatus | null> {
 	const state = getGlobalState();
 	// Status-strip Stop latches until an explicit Research & Fill / enrich / fill-all start.
@@ -4832,7 +5191,7 @@ export async function runAutoProfileResearchPipeline(
 			detail,
 			bundleParts.join('\n\n'),
 			autoModel,
-			{ hasLocalDeeds: localDeeds.length > 0, okOilProbe },
+			{ hasLocalDeeds: localDeeds.length > 0, okOilProbe, bypassCache: opts.freshLlm === true },
 		);
 		if (traceForks.synthLlmId) {
 			try {
@@ -4842,7 +5201,7 @@ export async function runAutoProfileResearchPipeline(
 						: null;
 				endPipelineSpan(traceForks.synthLlmId, {
 					status: 'ok',
-					summary: `${autoModel} synthesize · ${extracted.milestones.length} milestones · ${extracted.entities.length} entities · ${extracted.identifiers.length} ids`,
+					summary: `${autoModel} synthesize${extracted.cached ? ' (cache hit)' : ''} · ${extracted.milestones.length} milestones · ${extracted.entities.length} entities · ${extracted.identifiers.length} ids`,
 					model: autoModel,
 					decodeMs,
 					// Wall clock from fork open ≈ queue+prefill+decode; surface as decode until TTFT is instrumented in ollamaChat.
@@ -5333,9 +5692,19 @@ export async function runAutoProfileResearchPipeline(
 		detail = getProfileDetail(profileId) || detail;
 		status.stages.entitiesDiscovered.extracted = extracted.entities.length;
 		const resolvedPeerIds: string[] = [];
+		let entityIdx = 0;
 		for (const ent of extracted.entities) {
+			entityIdx += 1;
 			try {
-				const res = await matchUpdateOrCreateDiscoveredEntity(refineFirmOwnershipRelation(ent), detail);
+				setStep(
+					6,
+					`Linking entity ${entityIdx}/${extracted.entities.length}: ${String(ent.name || '').slice(0, 60)}`,
+					autoModel,
+				);
+				const res = await matchUpdateOrCreateDiscoveredEntity(
+					refineFamilyRelation(refineFirmOwnershipRelation(ent)),
+					detail,
+				);
 				if (res.action === 'updated') {
 					status.stages.entitiesDiscovered.matchedUpdated += 1;
 					if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);

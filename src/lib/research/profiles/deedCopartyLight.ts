@@ -834,8 +834,10 @@ const FIRM_ENTITY_END_RE =
 /**
  * Deed lines also concatenate firms without separators:
  * "LANDMARK BANK SIMMONS BANK" or
- * "JAN FUGETT WINTERS HOUSING NUMBER 2, LLC JAN FUGETT … NUMBER 3, LLC".
- * Split after each firm-entity terminator when another firm name follows.
+ * "JAN FUGETT WINTERS HOUSING NUMBER 2, LLC JAN FUGETT … NUMBER 3, LLC" or
+ * "METCALFE OIL LP GRASSLANDS ENERGY LP" → ["METCALFE OIL LP", "GRASSLANDS ENERGY LP"].
+ * Split after each firm-entity terminator (LP/LLC/INC/CORP/LTD/…) when another firm follows
+ * so multi-party grantor strings never mint a single synthetic firm slug.
  */
 function splitConcatenatedFirmNames(raw: string): string[] {
 	const s = String(raw || '').replace(/\s+/g, ' ').trim();
@@ -1089,6 +1091,7 @@ function ensureStub(
 export const deedCopartyParseForTest = {
 	parsePartiesFromText,
 	splitPartyNames,
+	splitConcatenatedFirmNames,
 	splitConcatenatedOkcrParties,
 	normalizeInvertedCorporateIndex,
 	isBareGenericBankName,

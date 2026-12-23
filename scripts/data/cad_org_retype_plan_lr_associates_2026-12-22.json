@@ -1,0 +1,73 @@
+{
+ "groups": [
+  {
+   "slug": "firm:l-r-associates-ennis",
+   "name": "L & R Associates",
+   "type": "firm",
+   "entityKind": "cad_owner_firm",
+   "cards": [
+    {
+     "id": "819605b9-3325-4a7c-a291-4ad1acc52ebb",
+     "slug": "person:r-associates-l-anthony-1113",
+     "oldName": "",
+     "raw": "L & R ASSOCIATES",
+     "addr": "1113 ANTHONY DR",
+     "city": "Ennis",
+     "state": "TX",
+     "zip": "75119",
+     "corpus": "ennis-75119"
+    },
+    {
+     "id": "794de8ce-2b58-4d96-900c-df1a36f4be2d",
+     "slug": "person:r-associates-l-baldridge-810",
+     "oldName": "",
+     "raw": "L & R ASSOCIATES",
+     "addr": "810 BALDRIDGE ST",
+     "city": "Ennis",
+     "state": "TX",
+     "zip": "75119",
+     "corpus": "ennis-75119"
+    },
+    {
+     "id": "d0457031-8a27-4b53-88a4-40361b0652d5",
+     "slug": "person:r-associates-l-bluebonnet-hills-1105",
+     "oldName": "",
+     "raw": "L & R ASSOCIATES",
+     "addr": "1105 BLUEBONNET HILLS DR",
+     "city": "Ennis",
+     "state": "TX",
+     "zip": "75119",
+     "corpus": "ennis-75119"
+    },
+    {
+     "id": "91e6993a-de13-46d6-bc21-1908c99e5f49",
+     "slug": "person:r-associates-l-old-bardwell-1202",
+     "oldName": "",
+     "raw": "L & R ASSOCIATES",
+     "addr": "1202 OLD BARDWELL RD",
+     "city": "Ennis",
+     "state": "TX",
+     "zip": "75119",
+     "corpus": "ennis-75119"
+    },
+    {
+     "id": "da356c8d-2bfb-4815-884f-1b2d4923e661",
+     "slug": "person:associates-l-r-phillips-709",
+     "oldName": "",
+     "raw": "L&R ASSOCIATES",
+     "addr": "709 PHILLIPS DR",
+     "city": "Ennis",
+     "state": "TX",
+     "zip": "75119",
+     "corpus": "ennis-75119"
+    }
+   ],
+   "raws": [
+    "L & R ASSOCIATES",
+    "L&R ASSOCIATES"
+   ]
+  }
+ ],
+ "personKeep": [],
+ "alsoMerge": []
+}

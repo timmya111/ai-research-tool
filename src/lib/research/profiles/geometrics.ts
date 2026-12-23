@@ -58,6 +58,8 @@ export type GeometricsMetrics = {
 	lidar_3dep?: boolean | null;
 	/** Cultural steel / PEMB noise risk (qualitative) */
 	cultural_mag_risk?: 'low' | 'moderate' | 'high' | null;
+	/** County + state/province label (e.g. "Caddo County, OK") — required for OCC wells so cross-border substring bleed is visible. */
+	county_state?: string | null;
 	notes?: string | null;
 };
 
@@ -118,36 +120,102 @@ export function isGeophysicalSectionTitle(text: string): boolean {
 	return /geophysical|hydrogeological/i.test(String(text || ''));
 }
 
-/** Build a compact markdown metrics table for one qualifying site. */
-export function formatGeometricsMarkdownTable(site: GeometricsSite): string {
+/** Round coords for table display (Maps popup still parses the pair). */
+function formatCoordPair(lat: number, lon: number): string {
+	const fmt = (n: number) => {
+		const t = Number(n);
+		if (!Number.isFinite(t)) return String(n);
+		const s = t.toFixed(8).replace(/\.?0+$/, '');
+		return s;
+	};
+	return `${fmt(lat)}, ${fmt(lon)}`;
+}
+
+/** County/state cell: label with optional stacked lat,lon for Maps popup. */
+export function formatGeometricsCountyStateCell(site: GeometricsSite): string {
 	const a = site.anchor;
 	const m = site.metrics;
-	const rows: [string, string][] = [];
-	if (a.lat != null && a.lon != null) rows.push(['coordinates', `${a.lat}, ${a.lon}`]);
-	if (a.address) rows.push(['address', a.address]);
-	if (a.lot) rows.push(['lot', a.lot]);
-	rows.push(['precision', a.precision]);
-	if (m.F_nT != null) rows.push(['F_nT', String(m.F_nT)]);
-	if (m.I_deg != null) rows.push(['I_deg', String(m.I_deg)]);
-	if (m.D_deg != null) rows.push(['D_deg', String(m.D_deg)]);
-	if (m.elevation_m != null) rows.push(['elevation_m', String(m.elevation_m)]);
-	if (m.elevation_ft != null) rows.push(['elevation_ft', String(m.elevation_ft)]);
-	if (m.formation) rows.push(['formation', m.formation]);
-	if (m.geologic_age) rows.push(['geologic_age', m.geologic_age]);
-	if (m.structure) rows.push(['structure', m.structure]);
-	if (m.aquifer) rows.push(['aquifer', m.aquifer]);
-	if (m.aquifer_zone) rows.push(['aquifer_zone', String(m.aquifer_zone)]);
-	if (m.minerals?.length) rows.push(['minerals', m.minerals.join(', ')]);
-	if (m.mineral_occurrence_nearby != null) rows.push(['mineral_occurrence_nearby', String(m.mineral_occurrence_nearby)]);
-	if (m.lidar_3dep != null) rows.push(['lidar_3dep', String(m.lidar_3dep)]);
-	if (m.cultural_mag_risk) rows.push(['cultural_mag_risk', m.cultural_mag_risk]);
+	let place = String(m.county_state || '').trim();
+	if (!place && a.address) {
+		const addr = String(a.address);
+		const mCounty = addr.match(/\b([A-Za-z .'-]+ County),\s*([A-Z]{2})\b/);
+		if (mCounty) place = `${mCounty[1]}, ${mCounty[2]}`;
+		else {
+			const mSt = addr.match(/,\s*([A-Za-z .'-]+),\s*([A-Z]{2})(?:\s+\d{5})?\s*$/);
+			if (mSt) place = `${mSt[1].trim()}, ${mSt[2]}`;
+		}
+	}
+	if (!place) {
+		const lat = a.lat;
+		const lon = a.lon;
+		if (
+			typeof lat === 'number' &&
+			typeof lon === 'number' &&
+			lat >= 33.6 &&
+			lat <= 37.0 &&
+			lon >= -103.0 &&
+			lon <= -94.4
+		) {
+			place = 'Oklahoma (county unknown)';
+		} else {
+			place = '—';
+		}
+	}
+	if (typeof a.lat === 'number' && typeof a.lon === 'number' && Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
+		return `${place}<br>${formatCoordPair(a.lat, a.lon)}`;
+	}
+	return place;
+}
 
+/** Notes cell: operator/status plus folded WMM / geology metrics (no Precision column). */
+export function formatGeometricsNotesCell(site: GeometricsSite): string {
+	const a = site.anchor;
+	const m = site.metrics;
+	const parts: string[] = [];
+	if (m.notes) parts.push(String(m.notes).trim());
+	if (a.address) parts.push(`address ${a.address}`);
+	if (a.lot) parts.push(`lot ${a.lot}`);
+	if (m.F_nT != null) parts.push(`F=${m.F_nT} nT`);
+	if (m.I_deg != null) parts.push(`I=${m.I_deg}°`);
+	if (m.D_deg != null) parts.push(`D=${m.D_deg}°`);
+	if (m.elevation_m != null) parts.push(`elev ${m.elevation_m} m`);
+	else if (m.elevation_ft != null) parts.push(`elev ${m.elevation_ft} ft`);
+	if (m.formation) parts.push(`formation ${m.formation}`);
+	if (m.geologic_age) parts.push(String(m.geologic_age));
+	if (m.structure) parts.push(`structure ${m.structure}`);
+	if (m.aquifer) parts.push(`aquifer ${m.aquifer}${m.aquifer_zone ? ` (${m.aquifer_zone})` : ''}`);
+	if (m.minerals?.length) parts.push(`minerals ${m.minerals.join(', ')}`);
+	if (m.mineral_occurrence_nearby != null) parts.push(`mineral nearby=${m.mineral_occurrence_nearby}`);
+	if (m.lidar_3dep != null) parts.push(`lidar_3dep=${m.lidar_3dep}`);
+	if (m.cultural_mag_risk) parts.push(`cultural_mag_risk ${m.cultural_mag_risk}`);
+	if (a.precision && a.precision !== 'coordinates' && a.precision !== 'unknown') {
+		parts.push(`precision ${a.precision}`);
+	}
+	return parts.filter(Boolean).join('; ') || '—';
+}
+
+/**
+ * Canonical oil/hydro chart style (user · 2026-12-23):
+ * one table — Well / Site Name | County, State (coords stacked) | Notes / Verification.
+ * No Metric|Value blocks, no standalone Coordinates/Precision columns.
+ */
+export function formatGeometricsUnifiedMarkdownTable(sites: GeometricsSite[]): string {
 	const lines = [
-		`### ${a.label}`,
-		'',
-		'| Metric | Value |',
-		'| --- | --- |',
-		...rows.map(([k, v]) => `| ${k} | ${v} |`),
+		'| Well / Site Name | County, State | Notes / Verification |',
+		'| --- | --- | --- |',
+		...sites.map((site) => {
+			const label = String(site.anchor.label || site.anchor.id || 'Site')
+				.replace(/\|/g, '/')
+				.trim();
+			const county = formatGeometricsCountyStateCell(site).replace(/\|/g, '/');
+			const notes = formatGeometricsNotesCell(site).replace(/\|/g, '/');
+			return `| ${label} | ${county} | ${notes} |`;
+		}),
 	];
 	return lines.join('\n');
+}
+
+/** @deprecated Prefer formatGeometricsUnifiedMarkdownTable for multi-site sections. */
+export function formatGeometricsMarkdownTable(site: GeometricsSite): string {
+	return formatGeometricsUnifiedMarkdownTable([site]);
 }

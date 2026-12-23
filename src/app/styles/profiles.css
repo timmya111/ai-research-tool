@@ -110,6 +110,7 @@
 	font-family: inherit;
 	font-size: inherit;
 	color: #f0f9ff;
+	display: inline-block;
 }
 
 .summary-md__pre {
@@ -3294,6 +3295,8 @@
 	min-height: 0;
 	flex: 1;
 	overflow-y: auto;
+	/* JS anchors the selected row; disable browser scroll-anchoring fights with React list mutations. */
+	overflow-anchor: none;
 }
 
 .p-sidebar__list:focus {
@@ -3317,6 +3320,7 @@
 	border-bottom: 1px solid rgba(59, 130, 246, 0.15);
 	padding: 0.625rem 0.75rem;
 	text-align: left;
+	overflow-anchor: none;
 }
 
 .p-sidebar__row:last-child {
@@ -6293,6 +6297,21 @@
 	opacity: 0.55;
 }
 
+.p-summary-tl-deed__instrument-maps {
+	text-decoration: none;
+	cursor: pointer;
+}
+.p-summary-tl-deed__instrument-maps:hover {
+	filter: brightness(1.08);
+}
+.p-summary-tl-deed__instrument-maps code {
+	text-decoration: underline;
+	text-decoration-color: rgba(125, 211, 252, 0.45);
+	text-underline-offset: 2px;
+}
+.p-tl-point__instrument-row {
+	margin: 0.15rem 0 0.2rem;
+}
 .p-summary-tl-deed__parcel {
 	color: var(--tone-sky-strong);
 	text-decoration: underline;

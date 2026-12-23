@@ -4,6 +4,12 @@ import {
 	stripLegalSuffixes,
 } from '@/lib/research/profiles/normalize';
 import { tickerListingKey, resolveTickerListing } from '@/lib/research/profiles/tickerListing';
+import {
+	areProfileTypesMergeCompatible,
+	gateAlignmentPair,
+	isScopeTagIdentifier,
+	looksLikeParentPlatformIdCollapse,
+} from '@/lib/research/profiles/alignmentMergeGates';
 import type {
 	CorroborationHit,
 	CorroborationKind,
@@ -104,6 +110,8 @@ export type CandidateIdentityInput = {
 	candidateText: string;
 	/** Listing venue when the candidate ticker value does not already include one. */
 	candidateExchange?: string | null;
+	/** When known, used for hard type-mismatch merge gates. */
+	candidateProfileType?: ProfileType | string | null;
 };
 
 function normalizeIdentityIdentifier(scheme: string, value: string): string {
@@ -579,12 +587,14 @@ export function compareSingleNamePair(
 		const pb = parsePersonNameParts(bRaw);
 		if (!pa.tokens.length || !pb.tokens.length) return { kind: 'none', similarity: 0 };
 
-		// Reject explicit generational suffix mismatches (e.g. Jr. vs Sr., III vs IV, V vs I/none)
+		// Reject explicit generational suffix mismatches (Sr / Jr / II–V / III).
+		// Bryan County Colwick probate/deed/OCC rows share "James Thomas Colwick" —
+		// suffix must stay on the matching key so generations do not collapse.
 		if (pa.genSuffix !== pb.genSuffix) {
-			const hasDistinctNumeral =
-				(pa.genSuffix && ['ii', 'iii', 'iv', 'v', 'jr'].includes(pa.genSuffix)) ||
-				(pb.genSuffix && ['ii', 'iii', 'iv', 'v', 'jr'].includes(pb.genSuffix));
-			if (hasDistinctNumeral) {
+			const DISTINCT_GEN = new Set(['sr', 'jr', 'ii', 'iii', 'iv', 'v']);
+			const aDistinct = Boolean(pa.genSuffix && DISTINCT_GEN.has(pa.genSuffix));
+			const bDistinct = Boolean(pb.genSuffix && DISTINCT_GEN.has(pb.genSuffix));
+			if (aDistinct || bDistinct) {
 				return { kind: 'none', similarity: 0 };
 			}
 		}
@@ -1155,10 +1165,14 @@ export function evaluateIdentityMatch(
 
 	// 1. Exact shared identifier check (CRD, CIK, EIN, Wikidata, ORCID, ROR, instrument).
 	// Tickers count only when symbol, listing country, and market match; they still need a name match.
+	// Scope tags (Wikipedia/geo Wikidata/parent CIK/url) never authorize MERGE.
 	const candidateIdents = candidate.candidateIdentifiers || [];
 	for (const pi of profile.identifiers) {
 		for (const ci of candidateIdents) {
 			if (pi.scheme !== ci.scheme) continue;
+			if (isScopeTagIdentifier(pi.scheme, pi.value) || isScopeTagIdentifier(ci.scheme, ci.value)) {
+				continue;
+			}
 			if (pi.scheme === 'ticker') {
 				const left = tickerListingKey(
 					resolveTickerListing(pi.value, profile.listingExchange),
@@ -1559,11 +1573,30 @@ export function evaluateIdentityMatch(
 
 	// A ticker is supporting evidence only; it cannot identify an issuer without a name match.
 	const nonTickerIdentCorrobs = strongIdentCorrobs.filter((c) => !c.value.startsWith('ticker:'));
+	const sharedIdBlob = nonTickerIdentCorrobs.map((c) => c.value).join(', ');
+	const typeGate =
+		candidate.candidateProfileType != null && String(candidate.candidateProfileType).trim()
+			? gateAlignmentPair({
+					leftType: profile.profileType,
+					rightType: String(candidate.candidateProfileType),
+					leftName: profile.name,
+					rightName: candidate.candidateName,
+					sharedIdBlob,
+					evidenceBlob: candidate.candidateText,
+				})
+			: null;
+	const parentCollapse =
+		nonTickerIdentCorrobs.length > 0 &&
+		looksLikeParentPlatformIdCollapse(profile.name, candidate.candidateName, sharedIdBlob);
 	const hasStrongIdent =
 		!einConflict &&
 		!secCikConflict &&
 		!personIdentConflictReason &&
-		nonTickerIdentCorrobs.length > 0;
+		nonTickerIdentCorrobs.length > 0 &&
+		!(typeGate && typeGate.action !== 'allow_merge_eval' && typeGate.action !== 'auto_merge') &&
+		!parentCollapse &&
+		(candidate.candidateProfileType == null ||
+			areProfileTypesMergeCompatible(profile.profileType, String(candidate.candidateProfileType)));
 	let decision: IdentityDecision = 'reject';
 	let score = 0;
 	let rationale = '';
@@ -1633,6 +1666,14 @@ export function evaluateIdentityMatch(
 		decision = 'reject';
 		score = 0.1;
 		rationale = `Rejected "${candidate.candidateName}" due to date conflict: ${dateConflictReason}.`;
+	} else if (typeGate && typeGate.action !== 'allow_merge_eval' && typeGate.action !== 'auto_merge') {
+		decision = 'reject';
+		score = 0.12;
+		rationale = `Hard merge gate: ${typeGate.reason}`;
+	} else if (parentCollapse) {
+		decision = 'reject';
+		score = 0.14;
+		rationale = `Parent/platform CIK or family EIN across differently named legal entities ("${profile.name}" vs "${candidate.candidateName}") — LINK_PARENT_CHILD, not MERGE. Shared: ${sharedIdBlob || '—'}.`;
 	} else if (hasStrongIdent) {
 		decision = 'validated_merge';
 		score = 0.98;

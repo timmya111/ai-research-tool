@@ -6,7 +6,24 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { ensureProfileAliasTemporalColumns } from '@/lib/research/profiles/schema';
 
-export type NameKind = 'legal_name' | 'dba' | 'brand' | 'former_name' | 'ticker' | string;
+export type NameKind =
+	| 'legal_current'
+	| 'legal_former'
+	| 'legal_name'
+	| 'dba'
+	| 'dba_current'
+	| 'dba_former'
+	| 'predecessor_merged'
+	| 'brand'
+	| 'brand_umbrella'
+	| 'former_name'
+	| 'ticker'
+	| 'acronym'
+	| 'typo_quarantined'
+	| string;
+
+/** Name kinds excluded from name-at-date ranking and ER / autocomplete blocking. */
+export const NAME_KIND_QUARANTINED = new Set(['typo_quarantined']);
 
 export type NameAtDate = {
 	profileId: string;
@@ -85,6 +102,7 @@ export function resolveNameAtDate(
     FROM profile_aliases
     WHERE profile_id = ?
       AND coalesce(alias_kind, '') NOT IN ('slug', 'crd', 'cik', 'ein', 'domain', 'handle')
+      AND lower(coalesce(name_kind, '')) NOT IN ('typo_quarantined')
     ORDER BY confidence DESC, alias ASC
   `,
 		)
@@ -99,6 +117,7 @@ export function resolveNameAtDate(
 	}>;
 
 	const inWindow = aliases.filter((a) => {
+		if (NAME_KIND_QUARANTINED.has(String(a.name_kind || '').toLowerCase())) return false;
 		const from = boundStart(a.valid_from);
 		const to = boundEnd(a.valid_to);
 		return asOf >= from && asOf <= to;
@@ -111,9 +130,11 @@ export function resolveNameAtDate(
 		if (aBounded !== bBounded) return aBounded - bBounded;
 		const kindScore = (k: string | null | undefined) => {
 			const t = String(k || '').toLowerCase();
-			if (t === 'legal_name' || t === 'former_name') return 0;
-			if (t === 'dba' || t === 'brand') return 1;
-			return 2;
+			if (t === 'legal_current' || t === 'legal_name') return 0;
+			if (t === 'legal_former' || t === 'former_name' || t === 'predecessor_merged') return 1;
+			if (t === 'dba_current' || t === 'dba' || t === 'dba_former' || t === 'brand' || t === 'brand_umbrella')
+				return 2;
+			return 3;
 		};
 		const ks = kindScore(a.name_kind || a.alias_kind) - kindScore(b.name_kind || b.alias_kind);
 		if (ks !== 0) return ks;

@@ -9,10 +9,12 @@
  */
 import {
 	anchorQualifiesForGeometrics,
-	formatGeometricsMarkdownTable,
+	formatGeometricsUnifiedMarkdownTable,
 	type GeometricsPayload,
 	type GeometricsSite,
 } from '@/lib/research/profiles/geometrics';
+import { randomUUID } from 'node:crypto';
+import { getProfilesDb } from '@/lib/research/profiles/db';
 import {
 	getProfileDetail,
 	updateProfileFields,
@@ -99,6 +101,95 @@ function operatorTokens(name: string): string[] {
 	return [...new Set(out)].slice(0, 4);
 }
 
+/** Jurisdiction / basin / country tokens that must never drive OCC well_name substring matches. */
+const WELL_NAME_TOKEN_BLOCKLIST = new Set([
+	'CANADA',
+	'CANADIAN',
+	'MEXICO',
+	'MEXICAN',
+	'UNITED',
+	'STATES',
+	'AMERICA',
+	'AMERICAN',
+	'MICHIGAN',
+	'ALBERTA',
+	'SASKATCHEWAN',
+	'WCSB',
+	'PIPELINE',
+	'PIPELINES',
+	'POWER',
+	'STRUCTURE',
+	'SANDS',
+	'OIL',
+	'GAS',
+	'ENERGY',
+	'MIDSTREAM',
+	'UPSTREAM',
+	'FEDERAL',
+	'CROWN',
+	'SOVEREIGN',
+	// Generic lease/well tokens — "Buckheister Lease" must not match statewide *LEASE*
+	'LEASE',
+	'LEASES',
+	'UNIT',
+	'UNITS',
+	'WELL',
+	'WELLS',
+	'FIELD',
+	'POOL',
+	'SECTION',
+	'COUNTY',
+	'PRODUCING',
+	'UNKNOWN',
+	'WSW',
+]);
+
+/** Oklahoma bounding box — reject attaching these coords to Canadian / foreign basin hubs. */
+export function isOklahomaBbox(lat: number, lon: number): boolean {
+	return lat >= 33.6 && lat <= 37.0 && lon >= -103.0 && lon <= -94.4;
+}
+
+/** Normalize OCC API to 10 digits (state+county+unique). */
+export function normalizeOccApiDigits(api: unknown): string {
+	const d = String(api ?? '').replace(/\D/g, '');
+	return d.length >= 10 ? d.slice(0, 10) : d;
+}
+
+/** OK API county prefix = first 5 digits (e.g. 35013 Bryan, 35019 Carter). */
+export function occApiCountyPrefix(api: unknown): string | null {
+	const d = normalizeOccApiDigits(api);
+	return d.length >= 5 ? d.slice(0, 5) : null;
+}
+
+/**
+ * Canonical API county prefix for a profile from ok_occ_api / compound source_id /
+ * metadata.api. When set, OCC attachments whose API prefix differs are rejected.
+ */
+export function canonicalOccApiCountyPrefix(detail: {
+	profile?: { metadata?: Record<string, unknown> | null } | null;
+	identifiers?: Array<{ scheme?: string | null; value?: string | null }> | null;
+}): string | null {
+	const meta = (detail.profile?.metadata || {}) as Record<string, unknown>;
+	const fromMeta = normalizeOccApiDigits(meta.api ?? meta.okOccApi ?? '');
+	if (fromMeta.length >= 5) return fromMeta.slice(0, 5);
+	for (const id of detail.identifiers || []) {
+		const scheme = String(id.scheme || '').toLowerCase();
+		const raw = String(id.value || '');
+		if (scheme === 'ok_occ_api') {
+			const d = normalizeOccApiDigits(raw);
+			if (d.length >= 5) return d.slice(0, 5);
+		}
+		if (scheme === 'source_id') {
+			const m = raw.match(/ok_occ_api[:#]?(\d{5,})/i) || raw.match(/\b(35\d{8,})\b/);
+			if (m) {
+				const d = normalizeOccApiDigits(m[1]);
+				if (d.length >= 5) return d.slice(0, 5);
+			}
+		}
+	}
+	return null;
+}
+
 function wellNameTokens(name: string): string[] {
 	const parts = String(name || '')
 		.toUpperCase()
@@ -107,8 +198,86 @@ function wellNameTokens(name: string): string[] {
 		.replace(/\s+/g, ' ')
 		.trim()
 		.split(' ')
-		.filter((t) => t.length >= 4);
+		.filter((t) => t.length >= 4 && !WELL_NAME_TOKEN_BLOCKLIST.has(t));
 	return [...new Set(parts)].slice(0, 3);
+}
+
+function persistCountyMismatchQuarantine(input: {
+	profileId: string;
+	profileSlug: string;
+	canonicalApiPrefix: string;
+	rows: Array<Record<string, unknown>>;
+}): void {
+	if (!input.rows.length) return;
+	const db = getProfilesDb();
+	db.exec(`CREATE TABLE IF NOT EXISTS county_mismatch_quarantine (
+		id TEXT PRIMARY KEY,
+		profile_id TEXT NOT NULL,
+		profile_slug TEXT,
+		canonical_api_prefix TEXT,
+		rejected_api TEXT,
+		well_name TEXT,
+		county TEXT,
+		operator TEXT,
+		reason TEXT,
+		source_corpus TEXT NOT NULL,
+		payload_json TEXT NOT NULL DEFAULT '{}',
+		created_at TEXT NOT NULL
+	)`);
+	const ins = db.prepare(
+		`INSERT INTO county_mismatch_quarantine
+		(id, profile_id, profile_slug, canonical_api_prefix, rejected_api, well_name, county, operator, reason, source_corpus, payload_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	);
+	const at = new Date().toISOString();
+	for (const q of input.rows) {
+		ins.run(
+			randomUUID(),
+			input.profileId,
+			input.profileSlug,
+			input.canonicalApiPrefix,
+			String(q.api || ''),
+			String(q.well_name || ''),
+			String(q.county || ''),
+			String(q.operator || ''),
+			String(q.reason || ''),
+			CORPUS,
+			JSON.stringify(q),
+			at,
+		);
+	}
+}
+
+/** Canadian / foreign basin hubs must not receive Oklahoma OCC well_name attachments. */
+export function looksForeignBasinOrCanadaHub(detail: {
+	profile: { name: string; summary?: string | null; slug: string; profileType?: string; metadata?: Record<string, unknown> | null };
+	locations?: Array<{ country?: string | null; state?: string | null; raw?: string | null }>;
+}): boolean {
+	const p = detail.profile;
+	const meta = (p.metadata || {}) as Record<string, unknown>;
+	if (meta.skipOkOilProbe === true || meta.okOilQuarantined === true) return true;
+	if (meta.canadaMapleCrownCapital === true || meta.foreignEnergyRole) return true;
+	const blob = [
+		p.name,
+		p.summary || '',
+		p.slug,
+		...(detail.locations || []).map((l) => `${l.raw || ''} ${l.state || ''} ${l.country || ''}`),
+	]
+		.join(' ')
+		.toLowerCase();
+	if (/\bwcsb\b|\bwestern canada sedimentary\b|\boil sands\b|\bathabasca\b|\balberta\b|\bsaskatchewan\b/.test(blob)) {
+		return true;
+	}
+	if (/\bcanada\b|\bcanadian\b|\/canada|canada-|canada_/.test(blob) && !/\bcanadian county\b|\bcanada ##|canada-busby\b/.test(blob)) {
+		// "Canada" as country/jurisdiction in hub titles — not Canadian County, OK well names
+		if (/historic_event:|government:|structure:/.test(p.slug) || /power structure|pipelines?|crown|cdev|trans mountain/.test(blob)) {
+			return true;
+		}
+	}
+	if ((detail.locations || []).some((l) => /^CA$/i.test(String(l.country || '')) || /canada/i.test(String(l.country || '')))) {
+		return true;
+	}
+	return false;
 }
 
 /**
@@ -447,10 +616,18 @@ export async function probeOkOilAndMineralsApi(
 		reason = 'no OCC operator or CLO OwnerName hits';
 	}
 
-	// Oilish firms may still attach well-name matches as secondary (handled in enrich).
-	if (!include && oilish && wellNameOnlyHits.length && !bankish) {
+	// Oilish OK firms may still attach well-name matches as secondary (handled in enrich).
+	// Never promote well_name-only hits for non-Oklahoma / foreign-basin profiles — that path
+	// caused CANADA→OCC and ENERGY→SW Oklahoma bleed onto Canadian / international hubs.
+	const foreignName =
+		/\b(canada|canadian|wcsb|alberta|saskatchewan|mexico|michigan|trans mountain|cdev)\b/i.test(
+			`${name} ${slug} ${summary}`,
+		) && !/\bcanadian county\b/i.test(`${name} ${summary}`);
+	if (!include && oilish && wellNameOnlyHits.length && !bankish && !foreignName) {
 		include = true;
 		reason = `oilish-well-name: ${wellNameOnlyHits.length} well_name hits for energy firm`;
+	} else if (!include && oilish && wellNameOnlyHits.length && foreignName) {
+		reason = `foreign-jurisdiction-well-name-block: ${wellNameOnlyHits.length} OCC well_name hit(s) ignored (Canada/WCSB/foreign hub ≠ Oklahoma)`;
 	}
 
 	return {
@@ -544,6 +721,57 @@ export async function enrichOkOilAndMinerals(
 
 	const oilish = isOilEnergyish(profile.name, profile.summary || '', profile.slug);
 	const bankish = isBankOrFinancialFirm(profile.name, profile.slug, profile.profileType);
+	const foreignBasin = looksForeignBasinOrCanadaHub(detail);
+	if (foreignBasin && !opts.force) {
+		try {
+			updateProfileFields(
+				profile.id,
+				{
+					metadata: {
+						...meta,
+						okOilLiveEnrichAt: new Date().toISOString(),
+						okOilLiveWells: 0,
+						okOilLiveLeases: 0,
+						okOilApiProbe: {
+							include: false,
+							reason:
+								'foreign-basin/canada-hub: skip Oklahoma OCC well_name attach (CANADA/WCSB/Alberta jurisdiction ≠ OCC bbox)',
+							operatorHits: 0,
+							cloOwnerHits: 0,
+							wellNameOnlyHits: 0,
+							probedAt: new Date().toISOString(),
+						},
+					},
+				},
+				undefined,
+				{ sourceCorpus: CORPUS, skipAutoResearch: true },
+			);
+		} catch {
+			/* ignore */
+		}
+		return {
+			ok: true,
+			skipped: 'foreign-basin-or-canada-hub',
+			wells: 0,
+			leases: 0,
+			timelineWrites: 0,
+			geometricsUpdated: false,
+			wmmFetched: false,
+			include: false,
+		};
+	}
+	if (meta.skipOkOilProbe === true && !opts.force) {
+		return {
+			ok: true,
+			skipped: 'skipOkOilProbe',
+			wells: 0,
+			leases: 0,
+			timelineWrites: 0,
+			geometricsUpdated: false,
+			wmmFetched: false,
+			include: false,
+		};
+	}
 	if (bankish && !oilish && !opts.force) {
 		const probe = await probeOkOilAndMineralsApi(profile.name, {
 			oilish,
@@ -715,11 +943,62 @@ export async function enrichOkOilAndMinerals(
 		/* non-fatal */
 	}
 
+	// Hard API county-prefix gate: if profile has canonical ok_occ_api 35013*, reject 35019* etc.
+	const requiredApiPrefix = canonicalOccApiCountyPrefix(detail);
+	const countyMismatchQuarantine: Array<Record<string, unknown>> = [];
+	if (requiredApiPrefix) {
+		const kept: Array<Record<string, unknown>> = [];
+		for (const w of wells) {
+			const api = normalizeOccApiDigits(w.api);
+			const prefix = occApiCountyPrefix(api);
+			if (prefix && prefix !== requiredApiPrefix) {
+				countyMismatchQuarantine.push({
+					api,
+					well_name: w.well_name,
+					well_num: w.well_num,
+					county: w.county,
+					operator: w.operator,
+					wellstatus: w.wellstatus,
+					canonical_api_prefix: requiredApiPrefix,
+					rejected_prefix: prefix,
+					reason: `county_prefix_mismatch: profile ${requiredApiPrefix}* rejected ${api}`,
+					at: new Date().toISOString(),
+				});
+				continue;
+			}
+			kept.push(w);
+		}
+		wells = kept;
+		if (countyMismatchQuarantine.length) {
+			try {
+				persistCountyMismatchQuarantine({
+					profileId: profile.id,
+					profileSlug: profile.slug,
+					canonicalApiPrefix: requiredApiPrefix,
+					rows: countyMismatchQuarantine,
+				});
+			} catch {
+				/* quarantine table optional — metadata stamp below is authoritative */
+			}
+		}
+	}
+
 	if (!wells.length && !leases.length) {
-		stampProbeMeta();
+		stampProbeMeta(
+			countyMismatchQuarantine.length
+				? {
+						county_mismatch_quarantine: [
+							...((Array.isArray(meta.county_mismatch_quarantine)
+								? meta.county_mismatch_quarantine
+								: []) as unknown[]),
+							...countyMismatchQuarantine,
+						].slice(-40),
+					}
+				: {},
+		);
 		return {
 			ok: true,
-			skipped: 'api-filtered-empty',
+			skipped: countyMismatchQuarantine.length ? 'county-prefix-gated-empty' : 'api-filtered-empty',
 			wells: 0,
 			leases: 0,
 			timelineWrites: 0,
@@ -778,6 +1057,7 @@ export async function enrichOkOilAndMinerals(
 			/* ignore */
 		}
 		if (Number.isFinite(lat) && Number.isFinite(lon)) {
+			const countyState = county ? `${county} County, OK` : 'Oklahoma';
 			geoSites.push({
 				anchor: {
 					id: `occ-${api || `${wellName}-${wellNum}`.toLowerCase().replace(/\W+/g, '-')}`,
@@ -788,6 +1068,7 @@ export async function enrichOkOilAndMinerals(
 					role: 'associated',
 				},
 				metrics: {
+					county_state: countyState,
 					notes: `OCC ${status || 'well'}; operator ${operator || '?'}`,
 				},
 				sources: [OCC_WELLS],
@@ -891,7 +1172,7 @@ export async function enrichOkOilAndMinerals(
 			sites: mergedSites,
 			updatedAt: new Date().toISOString(),
 		};
-		const tableMd = mergedSites.map((s) => formatGeometricsMarkdownTable(s)).join('\n\n');
+		const tableMd = formatGeometricsUnifiedMarkdownTable(mergedSites);
 		try {
 			updateProfileFields(
 				profile.id,
@@ -902,6 +1183,16 @@ export async function enrichOkOilAndMinerals(
 						okOilLiveEnrichAt: new Date().toISOString(),
 						okOilLiveWells: wells.length,
 						okOilLiveLeases: leases.length,
+						...(countyMismatchQuarantine.length
+							? {
+									county_mismatch_quarantine: [
+										...((Array.isArray(meta.county_mismatch_quarantine)
+											? meta.county_mismatch_quarantine
+											: []) as unknown[]),
+										...countyMismatchQuarantine,
+									].slice(-40),
+								}
+							: {}),
 						okOilApiProbe: {
 							include: true,
 							reason: probe.reason,
@@ -909,6 +1200,8 @@ export async function enrichOkOilAndMinerals(
 							cloOwnerHits: probe.cloOwnerHits.length,
 							wellNameOnlyHits: probe.wellNameOnlyHits.length,
 							probedAt: probe.probedAt,
+							countyPrefixGate: requiredApiPrefix || null,
+							countyMismatchRejected: countyMismatchQuarantine.length,
 						},
 					},
 				},

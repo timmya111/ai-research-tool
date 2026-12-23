@@ -1,0 +1,274 @@
+{
+  "corpus": "ennis-texas-past-mayors-2026-12-23",
+  "citySlug": "government:city-of-ennis",
+  "hubSlug": "structure:ennis-texas-past-mayors",
+  "regionSlug": "region:ellis-county-texas",
+  "placeSlug": "region:ennis-texas",
+  "sources": [
+    "City of Ennis Past Mayors roster",
+    "Texas State Historical Association — Ennis incorporation (Nov 1873; first mayor Apr 1874)"
+  ],
+  "gaps": [
+    {
+      "start": "1960",
+      "end": "1964",
+      "note": "Unfilled gap in official City of Ennis historical roster pending municipal archive verification."
+    },
+    {
+      "start": "1951",
+      "end": "1953",
+      "note": "Unfilled gap in official City of Ennis historical roster pending municipal archive verification."
+    }
+  ],
+  "mayors": [
+    {
+      "slug": "person:lynda-isbell-ennis-mayor",
+      "name": "Lynda Isbell",
+      "aliases": ["Lynda Isbell"],
+      "stints": [{ "start": "2026-01-31", "end": null, "startPrecision": "day", "endPrecision": "unknown", "label": "2026–Present", "note": "Won Jan 31, 2026 special general election; unexpired term ending May 2027. Previously Mayor Pro Tem." }],
+      "era": "modern",
+      "current": true,
+      "softIdentity": ["person:lynda-isbell-centennial-111"]
+    },
+    {
+      "slug": "person:kameron-kaine-raburn-ennis-mayor",
+      "name": "Kameron Kaine Raburn",
+      "stints": [{ "start": "2024", "end": "2026", "startPrecision": "year", "endPrecision": "year", "label": "2024–2026", "note": "Served between Angie Juenemann and Lynda Isbell." }],
+      "era": "modern"
+    },
+    {
+      "slug": "person:angie-juenemann-ennis-mayor",
+      "name": "Angie Juenemann",
+      "stints": [{ "start": "2016", "end": "2024", "startPrecision": "year", "endPrecision": "year", "label": "2016–2024", "note": "Eight years as Mayor; succeeded Russel Thomas." }],
+      "era": "modern"
+    },
+    {
+      "slug": "person:russel-thomas-ennis-mayor",
+      "name": "Russel Thomas",
+      "stints": [{ "start": "2000", "end": "2016", "startPrecision": "year", "endPrecision": "year", "label": "2000–2016", "note": "Sixteen years; one of the longest modern Ennis mayoral tenures." }],
+      "era": "modern"
+    },
+    {
+      "slug": "person:bill-lewis-ennis-mayor",
+      "name": "Bill Lewis",
+      "stints": [{ "start": "1992", "end": "2000", "startPrecision": "year", "endPrecision": "year", "label": "1992–2000", "note": "Two terms / eight years during the 1990s." }],
+      "era": "modern",
+      "lexicalFence": ["person:bill-lewis"]
+    },
+    {
+      "slug": "person:stan-lambert-ennis-mayor",
+      "name": "Stan Lambert",
+      "stints": [{ "start": "1990", "end": "1992", "startPrecision": "year", "endPrecision": "year", "label": "1990–1992", "note": "Two-year term." }],
+      "era": "modern",
+      "collisionNote": "Disambiguate from other Texas Stan Lambert officeholders before merge."
+    },
+    {
+      "slug": "person:charles-tom-abram-ennis-mayor",
+      "name": "Charles Tom Abram",
+      "stints": [{ "start": "1986", "end": "1990", "startPrecision": "year", "endPrecision": "year", "label": "1986–1990", "note": "Succeeded William Denton Murff." }],
+      "era": "modern"
+    },
+    {
+      "slug": "person:william-denton-murff-ennis-mayor",
+      "name": "William Denton Murff",
+      "stints": [
+        { "start": "1970", "end": "1980", "startPrecision": "year", "endPrecision": "year", "label": "1970–1980", "note": "First stint." },
+        { "start": "1982", "end": "1986", "startPrecision": "year", "endPrecision": "year", "label": "1982–1986", "note": "Second stint; two non-consecutive terms totaling ~14 years." }
+      ],
+      "era": "modern"
+    },
+    {
+      "slug": "person:james-robert-wilson-ennis-mayor",
+      "name": "James Robert Wilson",
+      "aliases": ["Jim Bob Wilson", "James Robert \"Jim Bob\" Wilson"],
+      "stints": [{ "start": "1980", "end": "1982", "startPrecision": "year", "endPrecision": "year", "label": "1980–1982", "note": "Two-year term between Murff stints." }],
+      "era": "modern"
+    },
+    {
+      "slug": "person:charles-raymond-fallen-ennis-mayor",
+      "name": "Charles Raymond Fallen",
+      "stints": [{ "start": "1966", "end": "1970", "startPrecision": "year", "endPrecision": "year", "label": "1966–1970", "note": "Late 1960s term." }],
+      "era": "modern"
+    },
+    {
+      "slug": "person:cyrus-w-mccaskill-ennis-mayor",
+      "name": "Cyrus W. McCaskill",
+      "stints": [{ "start": "1964", "end": "1966", "startPrecision": "year", "endPrecision": "year", "label": "1964–1966", "note": "Mid-1960s term." }],
+      "era": "modern"
+    },
+    {
+      "slug": "person:leonard-f-gehrig-ennis-mayor",
+      "name": "Leonard F. Gehrig",
+      "stints": [{ "start": "1957", "end": "1960", "startPrecision": "year", "endPrecision": "year", "label": "1957–1960", "note": "Late 1950s term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:c-w-brown-ennis-mayor",
+      "name": "C.W. Brown",
+      "stints": [{ "start": "1956", "end": "1957", "startPrecision": "year", "endPrecision": "year", "label": "1956–1957", "note": "One-year term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:jack-mccall-mckay-ennis-mayor",
+      "name": "Jack McCall McKay",
+      "stints": [{ "start": "1953", "end": "1956", "startPrecision": "year", "endPrecision": "year", "label": "1953–1956", "note": "Mid-1950s term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:william-leo-maroney-ennis-mayor",
+      "name": "William Leo Maroney",
+      "stints": [{ "start": "1949", "end": "1951", "startPrecision": "year", "endPrecision": "year", "label": "1949–1951", "note": "Succeeded James Pinkey Sims." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:james-pinkey-sims-ennis-mayor",
+      "name": "James Pinkey Sims",
+      "stints": [{ "start": "1947", "end": "1949", "startPrecision": "year", "endPrecision": "year", "label": "1947–1949", "note": "Post-WWII term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:robert-fulton-brumback-ennis-mayor",
+      "name": "Robert Fulton Brumback",
+      "stints": [{ "start": "1941", "end": "1947", "startPrecision": "year", "endPrecision": "year", "label": "1941–1947", "note": "WWII and immediate post-war period." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:john-pettit-clark-ennis-mayor",
+      "name": "John Pettit Clark",
+      "aliases": ["Dr. John Pettit Clark", "Dr. John Pettit Clark, D.D.S."],
+      "titleNote": "D.D.S.",
+      "stints": [{ "start": "1935", "end": "1941", "startPrecision": "year", "endPrecision": "year", "label": "1935–1941", "note": "Dentist; six years during the late Great Depression." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:zebbie-lee-howell-jr-ennis-mayor",
+      "name": "Zebbie Lee Howell Jr.",
+      "stints": [{ "start": "1933", "end": "1935", "startPrecision": "year", "endPrecision": "year", "label": "1933–1935", "note": "Early Great Depression term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:william-madison-tidwell-ennis-mayor",
+      "name": "William Madison Tidwell",
+      "stints": [
+        { "start": "1897", "end": "1901", "startPrecision": "year", "endPrecision": "year", "label": "1897/1899–1901", "note": "Turn-of-century term; roster lists start as 1897/1899 (ambiguous)." },
+        { "start": "1929", "end": "1933", "startPrecision": "year", "endPrecision": "year", "label": "1929/1931–1933", "note": "Second non-consecutive term; roster lists start as 1929/1931 (ambiguous)." }
+      ],
+      "era": "mid20",
+      "dateAmbiguity": true
+    },
+    {
+      "slug": "person:archie-d-gray-ennis-mayor",
+      "name": "Archie D. Gray",
+      "stints": [{ "start": "1927", "end": "1929", "startPrecision": "year", "endPrecision": "year", "label": "1927–1929/1931", "note": "Late 1920s; roster end listed as 1929/1931 (ambiguous)." }],
+      "era": "mid20",
+      "dateAmbiguity": true
+    },
+    {
+      "slug": "person:r-a-mccolloch-ennis-mayor",
+      "name": "R.A. McColloch",
+      "stints": [{ "start": "1923", "end": "1927", "startPrecision": "year", "endPrecision": "year", "label": "1923–1927", "note": "Mid-1920s term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:enoch-marvin-thomas-ennis-mayor",
+      "name": "Enoch Marvin Thomas",
+      "stints": [{ "start": "1921", "end": "1923", "startPrecision": "year", "endPrecision": "year", "label": "1921–1923", "note": "Two-year term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:harry-redmond-davis-ennis-mayor",
+      "name": "Harry Redmond Davis",
+      "stints": [{ "start": "1919", "end": "1921", "startPrecision": "year", "endPrecision": "year", "label": "1919–1921", "note": "Post-WWI term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:robert-brown-white-ennis-mayor",
+      "name": "Robert Brown White",
+      "stints": [{ "start": "1917", "end": "1919", "startPrecision": "year", "endPrecision": "year", "label": "1917–1919", "note": "World War I term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:william-decatur-farris-ennis-mayor",
+      "name": "William Decatur Farris",
+      "stints": [{ "start": "1915", "end": "1917", "startPrecision": "year", "endPrecision": "year", "label": "1915–1917", "note": "Two-year term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:thomas-henry-floyd-ennis-mayor",
+      "name": "Thomas Henry Floyd",
+      "stints": [{ "start": "1913", "end": "1915", "startPrecision": "year", "endPrecision": "year", "label": "1913–1915", "note": "Two-year term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:thaddeus-henry-collier-ennis-mayor",
+      "name": "Thaddeus Henry Collier",
+      "stints": [{ "start": "1909", "end": "1913", "startPrecision": "year", "endPrecision": "year", "label": "1909–1913", "note": "Four-year term." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:john-h-sharp-ennis-mayor",
+      "name": "John H. Sharp",
+      "aliases": ["Judge John H. Sharp"],
+      "titleNote": "Judge",
+      "stints": [{ "start": "1903", "end": "1909", "startPrecision": "year", "endPrecision": "year", "label": "1903–1909", "note": "Jurist; six years." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:charles-barrow-lewis-ennis-mayor",
+      "name": "Charles Barrow Lewis",
+      "aliases": ["Dr. Charles Barrow Lewis"],
+      "titleNote": "M.D.",
+      "stints": [{ "start": "1901", "end": "1903", "startPrecision": "year", "endPrecision": "year", "label": "1901–1903", "note": "Physician; first new mayor elected in the 20th century." }],
+      "era": "mid20"
+    },
+    {
+      "slug": "person:james-campbell-loggins-ennis-mayor",
+      "name": "James Campbell Loggins",
+      "aliases": ["Dr. James Campbell Loggins", "Dr. James Campbell Loggins, M.D."],
+      "titleNote": "M.D.",
+      "stints": [{ "start": "1894", "end": "1897", "startPrecision": "year", "endPrecision": "year", "label": "1894–1897/1899", "note": "Physician; roster end listed as 1897/1899 (ambiguous)." }],
+      "era": "19c",
+      "dateAmbiguity": true
+    },
+    {
+      "slug": "person:george-green-higginbotham-jr-ennis-mayor",
+      "name": "George Green Higginbotham Jr.",
+      "aliases": ["Capt. George Green Higginbotham Jr."],
+      "titleNote": "Capt.",
+      "stints": [
+        { "start": "1880", "end": "1888", "startPrecision": "year", "endPrecision": "year", "label": "1880–1888", "note": "First stint." },
+        { "start": "1892", "end": "1894", "startPrecision": "year", "endPrecision": "year", "label": "1892–1894", "note": "Second stint; two non-consecutive terms totaling ~10 years." }
+      ],
+      "era": "19c"
+    },
+    {
+      "slug": "person:j-b-jones-ennis-mayor",
+      "name": "J.B. Jones",
+      "stints": [{ "start": "1888", "end": "1892", "startPrecision": "year", "endPrecision": "year", "label": "1888–1892", "note": "Between Higginbotham stints." }],
+      "era": "19c",
+      "collisionNote": "High-frequency name — require middle/vital before merge."
+    },
+    {
+      "slug": "person:m-w-early-ennis-mayor",
+      "name": "M.W. Early",
+      "aliases": ["Capt. M. W. Early", "Capt. M.W. Early"],
+      "titleNote": "Capt.",
+      "stints": [{ "start": "1878", "end": "1880", "startPrecision": "year", "endPrecision": "year", "label": "1878–1880", "note": "Third Mayor of Ennis." }],
+      "era": "19c"
+    },
+    {
+      "slug": "person:john-fletcher-mulkey-ennis-mayor",
+      "name": "John Fletcher Mulkey",
+      "stints": [{ "start": "1876", "end": "1878", "startPrecision": "year", "endPrecision": "year", "label": "1876–1878", "note": "Second Mayor of Ennis." }],
+      "era": "19c"
+    },
+    {
+      "slug": "person:charles-panill-ennis-mayor",
+      "name": "Charles Panill",
+      "aliases": ["Capt. Charles Panill", "Charles Pannil", "Capt. Charles Pannil"],
+      "titleNote": "Capt.",
+      "stints": [{ "start": "1874-04", "end": "1876", "startPrecision": "month", "endPrecision": "year", "label": "1874–1876", "note": "First elected Mayor of Ennis (TSHA spells Pannil); took office April 1874 after Nov 1873 incorporation." }],
+      "era": "19c"
+    }
+  ]
+}

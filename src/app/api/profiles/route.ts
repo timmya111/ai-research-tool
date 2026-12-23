@@ -66,6 +66,7 @@ export async function GET(request: Request) {
 	const sort: 'default' | 'newest' = sortRaw === 'newest' ? 'newest' : 'default';
 	const limit = Number(url.searchParams.get('limit') || 50);
 	const offset = Number(url.searchParams.get('offset') || 0);
+	const cursor = url.searchParams.get('cursor') || null;
 	const includeStats = url.searchParams.get('stats') !== '0';
 	const isLegacyStatsPoll =
 		url.searchParams.get('stats') === '1' &&
@@ -109,7 +110,7 @@ export async function GET(request: Request) {
 			: undefined;
 
 	try {
-		const { profiles, total } = listProfiles({
+		const { profiles, total, nextCursor } = listProfiles({
 			query: q,
 			profileType,
 			tag,
@@ -120,10 +121,11 @@ export async function GET(request: Request) {
 			sort,
 			limit,
 			offset,
+			cursor,
 		});
 		const stats = includeStats ? getProfileStats() : undefined;
 		return NextResponse.json(
-			{ ok: true, profiles, total, stats },
+			{ ok: true, profiles, total, nextCursor, stats },
 			{ headers: { 'Cache-Control': 'no-store' } },
 		);
 	} catch (error: unknown) {

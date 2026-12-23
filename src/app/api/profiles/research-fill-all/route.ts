@@ -342,6 +342,20 @@ export async function POST(request: Request) {
 			}
 			if (body.noLegal === true) extra.push('--no-legal');
 			if (body.legacyPriority === true) extra.push('--legacy-priority');
+			const isHistoryScope = typeArg === 'history' || typeArg === 'hist';
+			const allowCrawlConnect =
+				body.allowCrawlConnect === true ||
+				body.crawlConnect === true ||
+				isHistoryScope;
+			const prioritizeObituaries =
+				body.prioritizeObituaries === true ||
+				body.obituaryFamily === true ||
+				isHistoryScope;
+			if (allowCrawlConnect) extra.push('--allow-crawl-connect');
+			if (prioritizeObituaries) extra.push('--prioritize-obituaries');
+			if (body.crawlConnectMax != null) {
+				extra.push(`--crawl-connect-max=${Number(body.crawlConnectMax)}`);
+			}
 			// Purple completed left-rail cards (client localStorage) — skip this run.
 			const excludeRaw = Array.isArray(body.excludeSlugs) ? body.excludeSlugs : [];
 			const excludeSlugs = [
@@ -351,23 +365,41 @@ export async function POST(request: Request) {
 						.filter((s: string) => Boolean(s) && s.length < 240),
 				),
 			].slice(0, 500);
-			// Left-rail Shift-range multi-select — process only these, then stop.
-			const onlyRaw = Array.isArray(body.onlySlugs) ? body.onlySlugs : [];
+			// Left-rail multi-select OR History viewHistory seed (id/slug keys).
+			const onlyRaw = [
+				...(Array.isArray(body.onlySlugs) ? body.onlySlugs : []),
+				...(Array.isArray(body.seedSlugs) ? body.seedSlugs : []),
+			];
+			const onlyCap = isHistoryScope ? 2000 : 500;
 			const onlySlugs = [
 				...new Set(
 					onlyRaw
 						.map((s: unknown) => String(s || '').trim())
 						.filter((s: string) => Boolean(s) && s.length < 240),
 				),
-			].slice(0, 500);
+			].slice(0, onlyCap);
 			try {
 				fs.mkdirSync(p.lrbt, { recursive: true });
 				if (onlySlugs.length) {
 					fs.writeFileSync(
 						p.onlySlugs,
-						JSON.stringify({ slugs: onlySlugs, at: new Date().toISOString() }),
+						JSON.stringify({
+							slugs: onlySlugs,
+							at: new Date().toISOString(),
+							mode: isHistoryScope ? 'history' : 'selection',
+							allowCrawlConnect,
+							prioritizeObituaries,
+						}),
 					);
 					extra.push(`--only-slugs-file=${p.onlySlugs}`);
+					// History seeds still honor purple excludes; selection-only does not.
+					if (isHistoryScope && excludeSlugs.length) {
+						fs.writeFileSync(
+							p.excludeSlugs,
+							JSON.stringify({ slugs: excludeSlugs, at: new Date().toISOString() }),
+						);
+						extra.push(`--exclude-slugs-file=${p.excludeSlugs}`);
+					}
 				} else {
 					try {
 						if (fs.existsSync(p.onlySlugs)) fs.unlinkSync(p.onlySlugs);
@@ -404,9 +436,20 @@ export async function POST(request: Request) {
 					started: true,
 					alreadyRunning: started.error === 'already running',
 					pid: started.pid,
-					type: onlySlugs.length ? 'selection' : typeArg || 'all',
-					excludedCount: onlySlugs.length ? 0 : excludeSlugs.length,
+					type: isHistoryScope
+						? 'history'
+						: onlySlugs.length
+							? 'selection'
+							: typeArg || 'all',
+					excludedCount: onlySlugs.length && !isHistoryScope ? 0 : excludeSlugs.length,
 					onlyCount: onlySlugs.length,
+					allowCrawlConnect,
+					prioritizeObituaries,
+					scopeLabel: isHistoryScope
+						? `History (${onlySlugs.length})`
+						: onlySlugs.length
+							? `Selected (${onlySlugs.length})`
+							: undefined,
 					...statusPayload(),
 					running: true,
 				},

@@ -5,13 +5,28 @@ import {
 	loadDisclosureEventsForTimeline,
 	loadProfileFinraDisclosures,
 } from '@/lib/research/finraDisclosures';
-import { getProfileDetail } from '@/lib/research/profiles/store';
+import { getProfilesDb } from '@/lib/research/profiles/db';
+import { sha256Key } from '@/lib/research/profiles/normalize';
+import { getProfile } from '@/lib/research/profiles/store';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 type Ctx = { params: Promise<{ id: string }> };
+
+// Per-process memo: profile+CRD -> fingerprint of the last overview ingested, so repeat views skip the PDF load and timeline upserts.
+const ingestedFingerprints: Map<string, string> = ((globalThis as { __finraDisclosureIngested?: Map<string, string> })
+	.__finraDisclosureIngested ??= new Map());
+
+function overviewFingerprint(d: Awaited<ReturnType<typeof loadProfileFinraDisclosures>>): string {
+	return sha256Key([
+		JSON.stringify(d.events),
+		d.eventsTotal ?? '',
+		JSON.stringify(d.typeCounts),
+		String(d.finraDisclosureFlag ?? ''),
+	]);
+}
 
 function resolveCrd(
 	profileType: string,
@@ -45,18 +60,21 @@ export async function GET(request: Request, context: Ctx) {
 		url.searchParams.get('timeline') === '0' || url.searchParams.get('skipTimeline') === '1';
 
 	try {
-		const detail = getProfileDetail(key);
-		if (!detail?.profile) {
+		const profile = getProfile(key);
+		if (!profile) {
 			return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
 		}
-		const profileType = detail.profile.profileType;
+		const profileType = profile.profileType;
 		if (profileType !== 'person' && profileType !== 'firm') {
 			return NextResponse.json(
 				{ ok: true, found: false, skip: true, reason: 'not_person_or_firm', events: [], typeCounts: [] },
 				{ headers: { 'Cache-Control': 'no-store' } },
 			);
 		}
-		const crd = resolveCrd(profileType, detail.profile.metadata, detail.identifiers);
+		const identifiers = getProfilesDb()
+			.prepare(`SELECT scheme, value FROM profile_identifiers WHERE profile_id = ? AND scheme = 'finra_crd'`)
+			.all(profile.id) as Array<{ scheme: string; value: string }>;
+		const crd = resolveCrd(profileType, profile.metadata, identifiers);
 		if (!crd) {
 			return NextResponse.json(
 				{ ok: true, found: false, skip: true, reason: 'no_crd', events: [], typeCounts: [] },
@@ -85,7 +103,11 @@ export async function GET(request: Request, context: Ctx) {
 			(disclosures.events.length > 0 ||
 				disclosures.finraDisclosureFlag === true ||
 				disclosures.typeCounts.some((t) => t.count > 0));
-		if (shouldWriteTimeline) {
+		const memoKey = `${profile.id}|${crd}`;
+		const fingerprint = shouldWriteTimeline ? overviewFingerprint(disclosures) : '';
+		if (shouldWriteTimeline && !forceRefresh && ingestedFingerprints.get(memoKey) === fingerprint) {
+			timeline = { added: 0, updated: 0, skippedUndated: 0, clearedStubs: 0, written: 0 };
+		} else if (shouldWriteTimeline) {
 			const timelineEvents = await loadDisclosureEventsForTimeline({
 				crd,
 				crdKind,
@@ -93,13 +115,14 @@ export async function GET(request: Request, context: Ctx) {
 			});
 			if (timelineEvents.length) {
 				timeline = ingestFinraDisclosureEventsToTimeline({
-					profileId: detail.profile.id,
+					profileId: profile.id,
 					crd,
 					crdKind,
-					profileName: detail.profile.name,
+					profileName: profile.name,
 					events: timelineEvents,
 				});
 			}
+			ingestedFingerprints.set(memoKey, fingerprint);
 		}
 
 		return NextResponse.json(

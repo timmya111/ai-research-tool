@@ -1986,12 +1986,41 @@ function buildCrossMatchNeedles(profileId: string, name: string, profileType: Pr
  * Load a profile's own cached legal documents PLUS any other cached court filings / CFPB / OCR
  * documents across .data/legal-docs/ocr/ whose extracted edges or OCR text mention this profile.
  */
+const CROSS_MATCH_TTL_MS = 10 * 60 * 1000;
+const CROSS_MATCH_MAX_ENTRIES = 200;
+const crossMatchMemo = new Map<string, { at: number; report: LegalDocsIngestionReport | null }>();
+
+function manifestMtime(slug: string): number {
+	try {
+		return fs.statSync(path.join(MANIFEST_DIR, `${safeFileSlug(slug)}.json`)).mtimeMs;
+	} catch {
+		return 0;
+	}
+}
+
 export function loadLegalDocsForProfileWithCrossMatches(
 	profileSlugOrId: string,
 ): LegalDocsIngestionReport | null {
 	const profile = getProfile(profileSlugOrId);
 	if (!profile) return loadCachedLegalDocsManifest(profileSlugOrId);
 
+	getAllCachedOcrEntries();
+	// Cross-matching regex-scans every OCR doc's full text, so memo on profile version + OCR dir + own manifest.
+	const memoKey = `${profile.id}|${profile.updatedAt}|${ocrCacheDirSig}|${manifestMtime(profile.slug || profile.id)}`;
+	const hit = crossMatchMemo.get(memoKey);
+	if (hit && Date.now() - hit.at < CROSS_MATCH_TTL_MS) return hit.report;
+	const report = computeLegalDocsWithCrossMatches(profile);
+	crossMatchMemo.delete(memoKey);
+	crossMatchMemo.set(memoKey, { at: Date.now(), report });
+	while (crossMatchMemo.size > CROSS_MATCH_MAX_ENTRIES) {
+		const oldest = crossMatchMemo.keys().next().value;
+		if (oldest === undefined) break;
+		crossMatchMemo.delete(oldest);
+	}
+	return report;
+}
+
+function computeLegalDocsWithCrossMatches(profile: NonNullable<ReturnType<typeof getProfile>>): LegalDocsIngestionReport | null {
 	const own = loadCachedLegalDocsManifest(profile.slug || profile.id);
 	const docById = new Map<string, IngestedLegalDoc>();
 	for (const d of own?.documents || []) {

@@ -15,6 +15,7 @@ import {
 	upsertAlignmentCandidate,
 	upsertTimelineEntry,
 } from '@/lib/research/profiles/store';
+import { cadOwnerIsOrg } from '@/lib/research/profiles/cadOwnerClassify';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import type { Profile } from '@/lib/research/profiles/types';
 
@@ -58,12 +59,26 @@ function parseMeta(p: Profile | null | undefined): Record<string, unknown> {
 	return (p?.metadata || {}) as Record<string, unknown>;
 }
 
-function streetStemFromRaw(raw: string): { house: string; stem: string } | null {
-	const s = String(raw || '')
+/** Collapse repeated street suffixes and duplicated surname tokens on ingest/keys. */
+export function collapseCadIngestTypos(text: string): string {
+	return String(text || '')
 		.replace(/\bDrive\s+Drive\b/gi, 'Drive')
 		.replace(/\bDr\s+Dr\b/gi, 'Dr')
+		.replace(/\bLane\s+Lane\b/gi, 'Lane')
+		.replace(/\bLn\s+Ln\b/gi, 'Ln')
+		.replace(/\bRoad\s+Road\b/gi, 'Road')
+		.replace(/\bRd\s+Rd\b/gi, 'Rd')
+		.replace(/\bStreet\s+Street\b/gi, 'Street')
+		.replace(/\bCourt\s+Court\b/gi, 'Court')
+		.replace(/\bCircle\s+Circle\b/gi, 'Circle')
+		// "Kathy Weed Weed" / "Kelly & Kathy Weed Weed"
+		.replace(/\b([A-Za-z][A-Za-z'-]+)\s+\1\b/g, '$1')
 		.replace(/\s+/g, ' ')
 		.trim();
+}
+
+function streetStemFromRaw(raw: string): { house: string; stem: string } | null {
+	const s = collapseCadIngestTypos(raw);
 	const m = s.match(/^(\d+)\s+(.+?)(?:,|$)/);
 	if (!m) return null;
 	const house = m[1];
@@ -74,6 +89,173 @@ function streetStemFromRaw(raw: string): { house: string; stem: string } | null 
 	const stem = normalizeText(street).replace(/\s+/g, ' ');
 	if (!house || !stem) return null;
 	return { house, stem };
+}
+
+function cityZipFromRaw(raw: string): { city: string; zip: string; state: string } {
+	const s = collapseCadIngestTypos(raw);
+	const zipM = s.match(/\b(\d{5})(?:-\d{4})?\b/);
+	const zip = zipM ? zipM[1] : '';
+	const stateM = s.match(/,\s*([A-Z]{2})\s+\d{5}/i) || s.match(/\b([A-Z]{2})\s+\d{5}/i);
+	const state = stateM ? stateM[1].toUpperCase() : '';
+	const cityM = s.match(/,\s*([^,]+?),\s*[A-Z]{2}\s+\d{5}/i);
+	const city = cityM ? normalizeText(cityM[1]) : '';
+	return { city, zip, state };
+}
+
+/** Parse trailing-& CAD owner strings into given-name tokens + surname. */
+export function parseCadOwnerPair(ownerRaw: string): {
+	surname: string;
+	givens: string[];
+	pairKey: string;
+} | null {
+	const raw = collapseCadIngestTypos(String(ownerRaw || ''))
+		.replace(/\(\s*&\s*\)/g, ' & ')
+		.replace(/\s*&\s*$/g, '')
+		.trim();
+	if (!raw || !/&/.test(raw) || cadOwnerIsOrg(raw)) return null;
+	// Preserve & through normalizeText (which strips non-alnum) via sentinel.
+	const marked = raw.replace(/\s*&\s*/g, ' __AND__ ');
+	const norm = normalizeText(marked).replace(/\s+/g, ' ').trim();
+	const parts = norm
+		.split(/\s+/)
+		.filter(Boolean)
+		.map((t) => (t === 'and' || t === '__and__' ? '&' : t));
+	// normalizeText lowercases __AND__ → may become empty tokens; recover from marked split
+	const parts2 = marked
+		.toLowerCase()
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.replace(/[''`]/g, '')
+		.replace(/[^a-z0-9_]+/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean)
+		.map((t) => (t === '__and__' ? '&' : t));
+	const use = parts2.includes('&') ? parts2 : parts;
+	if (use.length < 3) return null;
+	const ampIdx = use.indexOf('&');
+	if (ampIdx <= 0) return null;
+	let surname = '';
+	const givens: string[] = [];
+	if (ampIdx === 2 && use.length >= 4) {
+		// SURNAME GIVEN1 & GIVEN2 [SURNAME?]  e.g. WEED KATHY & KELLY
+		surname = use[0];
+		givens.push(use[1]);
+		for (let i = 3; i < use.length; i++) {
+			if (use[i] === '&' || use[i] === surname) continue;
+			givens.push(use[i]);
+		}
+	} else if (ampIdx === 1 && use.length >= 3) {
+		// GIVEN1 & GIVEN2 SURNAME  e.g. KATHY & KELLY WEED
+		surname = use[use.length - 1];
+		for (let i = 0; i < use.length - 1; i++) {
+			if (use[i] === '&' || use[i] === surname) continue;
+			givens.push(use[i]);
+		}
+	} else {
+		return null;
+	}
+	const uniq = [...new Set(givens.filter((g) => g && g !== surname))];
+	if (!surname || uniq.length < 2) return null;
+	const pairKey = `${surname}|${[...uniq].sort().join('+')}`;
+	return { surname, givens: uniq, pairKey };
+}
+
+function middleTokens(name: string): string[] {
+	const n = normalizeText(collapseCadIngestTypos(name))
+		.replace(/\b(jr|sr|ii|iii|iv)\b/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	const t = n.split(' ').filter(Boolean);
+	if (t.length < 3) return [];
+	return t.slice(1, -1);
+}
+
+/** True when both sides carry middle tokens that conflict (Christina vs M vs L). */
+export function middleInitialsConflict(a: string, b: string): boolean {
+	const ma = middleTokens(a);
+	const mb = middleTokens(b);
+	if (!ma.length || !mb.length) return false;
+	const head = (toks: string[]) => {
+		const t = toks[0];
+		return t.length === 1 ? t : t[0];
+	};
+	// Full middle names that disagree, or initial vs name with different first letter
+	if (ma.join(' ') === mb.join(' ')) return false;
+	if (ma.length === 1 && mb.length === 1) {
+		const a0 = ma[0];
+		const b0 = mb[0];
+		if (a0.length === 1 && b0.length === 1) return a0 !== b0;
+		if (a0.length === 1) return a0 !== b0[0];
+		if (b0.length === 1) return b0 !== a0[0];
+		return a0 !== b0;
+	}
+	return head(ma) !== head(mb) || ma.join(' ') !== mb.join(' ');
+}
+
+function collectCoOwnerSurnames(profileId: string, db: DatabaseSync, ownerRaw?: string): Set<string> {
+	const out = new Set<string>();
+	const pair = parseCadOwnerPair(ownerRaw || '');
+	if (pair) {
+		// Pair givens share surname — not a conflict signal by itself
+	}
+	const links = db
+		.prepare(
+			`SELECT role_label, CASE WHEN from_profile_id = ? THEN to_profile_id ELSE from_profile_id END AS oid
+       FROM profile_links
+       WHERE (from_profile_id = ? OR to_profile_id = ?)
+         AND relation_type = 'affiliated_with'
+         AND role_label LIKE 'CO_OWNER%'`,
+		)
+		.all(profileId, profileId, profileId) as Array<{ role_label?: string; oid?: string }>;
+	for (const link of links) {
+		const other = getProfile(String(link.oid || ''), db);
+		if (!other) continue;
+		const toks = normalizeText(other.name || '')
+			.replace(/\b(jr|sr|ii|iii|iv)\b/g, '')
+			.split(/\s+/)
+			.filter(Boolean);
+		if (toks.length) out.add(toks[toks.length - 1]);
+	}
+	// Also scrape co-owner names embedded in role labels / ownerRaw after &
+	const raw = String(ownerRaw || '');
+	const afterAmp = raw.split('&').slice(1).join('&');
+	if (afterAmp) {
+		const toks = normalizeText(afterAmp)
+			.replace(/\b(jr|sr|ii|iii|iv)\b/g, '')
+			.split(/\s+/)
+			.filter((t) => t && t !== 'and');
+		if (toks.length >= 2) out.add(toks[toks.length - 1]);
+	}
+	return out;
+}
+
+export function coOwnerSurnamesConflict(
+	leftId: string,
+	rightId: string,
+	leftOwnerRaw: string,
+	rightOwnerRaw: string,
+	db: DatabaseSync,
+): boolean {
+	const a = collectCoOwnerSurnames(leftId, db, leftOwnerRaw);
+	const b = collectCoOwnerSurnames(rightId, db, rightOwnerRaw);
+	if (!a.size || !b.size) return false;
+	for (const s of a) if (b.has(s)) return false;
+	return true;
+}
+
+function hasFinraCrd(profileId: string, db: DatabaseSync): boolean {
+	const row = db
+		.prepare(
+			`SELECT 1 AS ok FROM profile_identifiers
+       WHERE profile_id = ? AND lower(scheme) = 'finra_crd' LIMIT 1`,
+		)
+		.get(profileId) as { ok?: number } | undefined;
+	return Boolean(row?.ok);
+}
+
+function hasDcadAcct(profileId: string, db: DatabaseSync): boolean {
+	return collectDcadAccts(profileId, db).size > 0;
 }
 
 function densityScore(p: Profile, db: DatabaseSync): number {
@@ -101,19 +283,35 @@ function densityScore(p: Profile, db: DatabaseSync): number {
 }
 
 function namesNearEqual(a: string, b: string): boolean {
-	const na = normalizeText(a).replace(/\b(jr|sr|ii|iii|iv)\b/g, '').replace(/\s+/g, ' ').trim();
-	const nb = normalizeText(b).replace(/\b(jr|sr|ii|iii|iv)\b/g, '').replace(/\s+/g, ' ').trim();
+	const na = normalizeText(collapseCadIngestTypos(a))
+		.replace(/\b(jr|sr|ii|iii|iv)\b/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	const nb = normalizeText(collapseCadIngestTypos(b))
+		.replace(/\b(jr|sr|ii|iii|iv)\b/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
 	if (!na || !nb) return false;
 	if (na === nb) return true;
-	// Allow middle-initial variance: "ernest r goode" vs "ernest goode"
+	// Conflicting middle initials / middle names → never near-equal
+	if (middleInitialsConflict(a, b)) return false;
+	// Allow missing-middle variance: "ernest r goode" vs "ernest goode"
+	// — not "ana christina" vs "ana m" (caught above)
 	const ta = na.split(' ').filter(Boolean);
 	const tb = nb.split(' ').filter(Boolean);
 	if (ta.length < 2 || tb.length < 2) return false;
 	if (ta[0] !== tb[0] || ta[ta.length - 1] !== tb[tb.length - 1]) return false;
-	const midA = ta.slice(1, -1).filter((t) => t.length > 1);
-	const midB = tb.slice(1, -1).filter((t) => t.length > 1);
+	const midA = ta.slice(1, -1);
+	const midB = tb.slice(1, -1);
 	if (!midA.length || !midB.length) return true;
-	return midA.join(' ') === midB.join(' ');
+	if (midA.join(' ') === midB.join(' ')) return true;
+	if (midA.length === 1 && midB.length === 1) {
+		const a0 = midA[0];
+		const b0 = midB[0];
+		if (a0.length === 1 && b0.length > 1) return a0 === b0[0];
+		if (b0.length === 1 && a0.length > 1) return b0 === a0[0];
+	}
+	return false;
 }
 
 function collectSitus(profileId: string, db: DatabaseSync): Array<{ house: string; stem: string; raw: string; zip: string }> {
@@ -242,7 +440,7 @@ export function seedCadMetadataArtifacts(
 	return { identifiers, timeline };
 }
 
-/** Fix duplicated street suffixes on location rows. */
+/** Fix duplicated street suffixes on location rows + repeated surname display names. */
 export function fixDriveDrive(profileId: string, dbOverride?: DatabaseSync): number {
 	const db = dbOverride ?? getProfilesDb();
 	const rows = db
@@ -251,14 +449,27 @@ export function fixDriveDrive(profileId: string, dbOverride?: DatabaseSync): num
 	let n = 0;
 	for (const row of rows) {
 		const raw = String(row.raw || '');
-		const cleaned = raw
-			.replace(/\bDrive\s+Drive\b/gi, 'Drive')
-			.replace(/\bDr\s+Dr\b/gi, 'Dr')
-			.replace(/\bLane\s+Lane\b/gi, 'Lane')
-			.replace(/\bRoad\s+Road\b/gi, 'Road');
+		const cleaned = collapseCadIngestTypos(raw);
 		if (cleaned !== raw) {
 			db.prepare(`UPDATE profile_locations SET raw = ? WHERE id = ?`).run(cleaned, row.id);
 			n += 1;
+		}
+	}
+	const p = getProfile(profileId, db);
+	if (p?.name) {
+		const cleanedName = collapseCadIngestTypos(p.name);
+		if (cleanedName && cleanedName !== p.name) {
+			try {
+				updateProfileFields(
+					profileId,
+					{ name: cleanedName },
+					db,
+					{ sourceCorpus: CAD_LIGHT_CONTEXT_CORPUS },
+				);
+				n += 1;
+			} catch {
+				/* ignore */
+			}
 		}
 	}
 	return n;
@@ -271,6 +482,8 @@ export function findMergePeers(
 	const db = dbOverride ?? getProfilesDb();
 	const seed = getProfile(profileIdOrSlug, db);
 	if (!seed || seed.profileType !== 'person') return null;
+	const seedCadRaw = seed.metadata?.cadOwnerRaw;
+	if (typeof seedCadRaw === 'string' && cadOwnerIsOrg(seedCadRaw)) return null;
 
 	const seedNorm = normalizeText(seed.name || seed.normalizedName || '');
 	const tokens = seedNorm.split(/\s+/).filter((t) => t.length > 1 && !/^(jr|sr|ii|iii|iv)$/.test(t));
@@ -308,6 +521,17 @@ export function findMergePeers(
 		metadata_json?: string;
 	}>;
 
+	const seedMeta = parseMeta(seed);
+	const seedOwnerRaw = String(seedMeta.ownerRaw || seedMeta.cadOwnerRaw || '');
+	const seedPair = parseCadOwnerPair(seedOwnerRaw);
+	const seedCities = new Set(
+		situs
+			.map((s) => cityZipFromRaw(s.raw))
+			.flatMap((c) => [c.city, c.zip].filter(Boolean)),
+	);
+	const seedHasFinra = hasFinraCrd(seed.id, db);
+	const seedHasDcad = accts.size > 0 || Boolean(seedMeta.cadAccountId || seedMeta.entityKind);
+
 	const peers: CadLightPeer[] = [];
 	for (const row of candidates) {
 		if (!namesNearEqual(seed.name, row.name)) continue;
@@ -319,8 +543,59 @@ export function findMergePeers(
 		}
 		if (meta.entityKind === 'cad_joint_owner_stub') continue;
 
+		const peerOwnerRaw = String(meta.ownerRaw || meta.cadOwnerRaw || '');
+		// Middle-initial conflict veto (Christina vs M vs L)
+		if (middleInitialsConflict(seed.name, row.name)) continue;
+		// Co-owner surname conflict veto (Chamu vs Cardenas vs Martinez)
+		if (coOwnerSurnamesConflict(seed.id, row.id, seedOwnerRaw, peerOwnerRaw, db)) continue;
+		const peerIsCad = Boolean(
+			meta.entityKind === 'cad_owner_person' ||
+				meta.entityKind === 'cad_co_owner_soft' ||
+				meta.entityKind === 'cad_owner' ||
+				String(meta.entityKind || '').startsWith('cad_'),
+		);
+		const seedIsCad = Boolean(
+			seedMeta.entityKind === 'cad_owner_person' ||
+				seedMeta.entityKind === 'cad_co_owner_soft' ||
+				seedMeta.entityKind === 'cad_owner' ||
+				String(seedMeta.entityKind || '').startsWith('cad_'),
+		);
+		// CAD↔CAD: substantial middle on one side + bare given/surname on the other → skip
+		// (Ana Christina ↔ Ana Gutierrez) unless shared acct/situs/portfolio pair later.
+		const midSeed = middleTokens(seed.name).filter((t) => t.length > 1);
+		const midPeer = middleTokens(row.name).filter((t) => t.length > 1);
+		const cadMidAsym =
+			seedIsCad &&
+			peerIsCad &&
+			((midSeed.length > 0 && midPeer.length === 0) || (midPeer.length > 0 && midSeed.length === 0));
+
 		const peerSitus = collectSitus(row.id, db);
 		const peerAccts = collectDcadAccts(row.id, db);
+		const peerCities = new Set(
+			peerSitus
+				.map((s) => cityZipFromRaw(s.raw))
+				.flatMap((c) => [c.city, c.zip].filter(Boolean)),
+		);
+		const peerHasFinra = hasFinraCrd(row.id, db);
+		const peerHasDcad =
+			peerAccts.size > 0 ||
+			Boolean(meta.cadAccountId || String(meta.entityKind || '').startsWith('cad_'));
+
+		// CAD residential ↔ FINRA registrant fence unless city/ZIP or middle name also matches
+		const cadFinraCross =
+			(seedHasDcad && peerHasFinra && !seedHasFinra) ||
+			(peerHasDcad && seedHasFinra && !peerHasFinra);
+		if (cadFinraCross) {
+			let cityOverlap = false;
+			for (const c of seedCities) if (peerCities.has(c)) cityOverlap = true;
+			const midOk =
+				middleTokens(seed.name).length > 0 &&
+				middleTokens(row.name).length > 0 &&
+				!middleInitialsConflict(seed.name, row.name) &&
+				middleTokens(seed.name).join(' ') === middleTokens(row.name).join(' ');
+			if (!cityOverlap && !midOk) continue;
+		}
+
 		let sharedAcct = false;
 		for (const a of accts) if (peerAccts.has(a)) sharedAcct = true;
 
@@ -329,6 +604,22 @@ export function findMergePeers(
 			for (const p of peerSitus) {
 				if (s.house === p.house && s.stem === p.stem) sharedSitus = true;
 			}
+		}
+
+		// PERSON_PAIR_MATCH → PORTFOLIO_OWNER_CANDIDATE when both names share a
+		// trailing-& owner pair inside the same city (Kathy + Kelly Weed / Mesquite)
+		const peerPair = parseCadOwnerPair(peerOwnerRaw);
+		let portfolioPair = false;
+		if (seedPair && peerPair && seedPair.pairKey === peerPair.pairKey) {
+			let cityOverlap = false;
+			for (const c of seedCities) if (peerCities.has(c)) cityOverlap = true;
+			// Also treat same metro ZIP family (75150/75182 Mesquite) via city token
+			if (!cityOverlap) {
+				const seedCityToks = [...seedCities].filter((c) => /[a-z]/.test(c));
+				const peerCityToks = [...peerCities].filter((c) => /[a-z]/.test(c));
+				cityOverlap = seedCityToks.some((c) => peerCityToks.includes(c));
+			}
+			if (cityOverlap) portfolioPair = true;
 		}
 
 		const linkCount = Number(
@@ -349,6 +640,20 @@ export function findMergePeers(
 				summaryLen,
 				linkCount,
 			});
+		} else if (portfolioPair) {
+			peers.push({
+				id: row.id,
+				slug: row.slug,
+				name: row.name,
+				strength: 'strong',
+				reason: 'PORTFOLIO_OWNER_CANDIDATE',
+				entityKind: String(meta.entityKind || ''),
+				summaryLen,
+				linkCount,
+			});
+		} else if (cadMidAsym) {
+			// Asymmetric middle name on CAD↔CAD without shared parcel → reject
+			continue;
 		} else {
 			peers.push({
 				id: row.id,

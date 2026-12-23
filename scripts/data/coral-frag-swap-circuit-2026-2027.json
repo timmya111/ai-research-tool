@@ -1,0 +1,161 @@
+{
+  "hub": {
+    "slug": "structure:coral-frag-swap-circuit",
+    "name": "Coral Frag-Swap Circuit (Global / Regional)",
+    "summary": "Overview hub for major coral frag swaps, marine expos, touring circuits, and public club/directory endpoints (2026–2027 schedule curated). Private club member rosters are generally gated—public exhibitor/vendor lists, officer directories, and sponsor rosters are the high-signal nodes."
+  },
+  "circuits": [
+    {
+      "slug": "structure:reef-a-palooza",
+      "name": "Reef-A-Palooza",
+      "kind": "touring_expo",
+      "note": "Large touring indoor marine marketplace (FL, NY, CA, TX stops)."
+    },
+    {
+      "slug": "structure:aquashella",
+      "name": "AquaShella",
+      "kind": "touring_expo",
+      "note": "National multi-city aquarium and coral festival."
+    },
+    {
+      "slug": "structure:reefstock-global-aquarium-show",
+      "name": "ReefStock — The Global Aquarium Show",
+      "kind": "annual_expo",
+      "city": "Denver",
+      "state": "CO",
+      "note": "Annual since 2004."
+    },
+    {
+      "slug": "structure:reefing-usa",
+      "name": "Reefing USA",
+      "kind": "touring_circuit",
+      "note": "Frequent regional one-day coral swaps."
+    },
+    {
+      "slug": "structure:florida-frag-swap",
+      "name": "Florida Frag Swap",
+      "kind": "regional_swap",
+      "note": "Hobbyist-focused Lakeland & Miami shows."
+    },
+    {
+      "slug": "structure:new-england-frag-farmers-market",
+      "name": "New England Frag Farmer's Market",
+      "kind": "regional_swap",
+      "city": "Storrs",
+      "state": "CT",
+      "venue": "E.O. Smith High School",
+      "note": "Cited as largest single-day U.S. coral show (100+ vendors)."
+    },
+    {
+      "slug": "structure:love2reef",
+      "name": "Love2Reef",
+      "kind": "international_expo",
+      "city": "Harlow",
+      "region": "Essex",
+      "country": "GB",
+      "note": "UK marine trade show and hobbyist frag swap."
+    }
+  ],
+  "events": [
+    { "slug": "historic_event:reef-a-palooza-orlando-2026-04", "name": "Reef-A-Palooza Orlando 2026", "circuit": "structure:reef-a-palooza", "startDate": "2026-04-25", "endDate": "2026-04-26", "city": "Orlando", "state": "FL" },
+    { "slug": "historic_event:reef-a-palooza-orlando-2027-03", "name": "Reef-A-Palooza Orlando 2027", "circuit": "structure:reef-a-palooza", "startDate": "2027-03-13", "endDate": "2027-03-14", "city": "Orlando", "state": "FL" },
+    { "slug": "historic_event:reef-a-palooza-frisco-2026-03", "name": "Reef-A-Palooza Frisco 2026", "circuit": "structure:reef-a-palooza", "startDate": "2026-03-15", "endDate": "2026-03-16", "city": "Frisco", "state": "TX" },
+    { "slug": "historic_event:reef-a-palooza-secaucus-2026-06", "name": "Reef-A-Palooza Secaucus / NY 2026", "circuit": "structure:reef-a-palooza", "startDate": "2026-06-06", "endDate": "2026-06-07", "city": "Secaucus", "state": "NJ" },
+    { "slug": "historic_event:reef-a-palooza-anaheim-2026-08", "name": "Reef-A-Palooza Los Angeles / Anaheim 2026", "circuit": "structure:reef-a-palooza", "startDate": "2026-08-29", "endDate": "2026-08-30", "city": "Anaheim", "state": "CA" },
+
+    { "slug": "historic_event:aquashella-dallas-2026-05", "name": "AquaShella Dallas 2026", "circuit": "structure:aquashella", "startDate": "2026-05-16", "endDate": "2026-05-17", "city": "Dallas", "state": "TX" },
+    { "slug": "historic_event:aquashella-secaucus-2026-09", "name": "AquaShella Secaucus 2026", "circuit": "structure:aquashella", "startDate": "2026-09-12", "endDate": "2026-09-13", "city": "Secaucus", "state": "NJ" },
+    { "slug": "historic_event:aquashella-chicago-2026-09", "name": "AquaShella Chicago 2026", "circuit": "structure:aquashella", "startDate": "2026-09-26", "endDate": "2026-09-27", "city": "Chicago", "state": "IL" },
+
+    { "slug": "historic_event:reefstock-denver-2026", "name": "ReefStock Denver 2026", "circuit": "structure:reefstock-global-aquarium-show", "startDate": "2026-02-28", "endDate": "2026-03-01", "city": "Denver", "state": "CO" },
+    { "slug": "historic_event:reefstock-denver-2027", "name": "ReefStock Denver 2027", "circuit": "structure:reefstock-global-aquarium-show", "startDate": "2027-02-27", "endDate": "2027-02-28", "city": "Denver", "state": "CO" },
+
+    { "slug": "historic_event:reefing-usa-louisville-2026-01", "name": "Reefing USA Louisville 2026", "circuit": "structure:reefing-usa", "startDate": "2026-01-31", "endDate": "2026-01-31", "city": "Louisville", "state": "KY" },
+    { "slug": "historic_event:reefing-usa-birmingham-2026-02", "name": "Reefing USA Birmingham 2026", "circuit": "structure:reefing-usa", "startDate": "2026-02-14", "endDate": "2026-02-14", "city": "Birmingham", "state": "AL" },
+    { "slug": "historic_event:reefing-usa-nashville-2026-02", "name": "Reefing USA Nashville 2026", "circuit": "structure:reefing-usa", "startDate": "2026-02-15", "endDate": "2026-02-15", "city": "Nashville", "state": "TN" },
+    { "slug": "historic_event:reefing-usa-chicago-2026-02", "name": "Reefing USA Chicago 2026", "circuit": "structure:reefing-usa", "startDate": "2026-02-22", "endDate": "2026-02-22", "city": "Chicago", "state": "IL" },
+    { "slug": "historic_event:reefing-usa-st-louis-2026-03", "name": "Reefing USA St. Louis 2026", "circuit": "structure:reefing-usa", "startDate": "2026-03-14", "endDate": "2026-03-14", "city": "St. Louis", "state": "MO" },
+    { "slug": "historic_event:reefing-usa-des-moines-2026-03", "name": "Reefing USA Des Moines 2026", "circuit": "structure:reefing-usa", "startDate": "2026-03-22", "endDate": "2026-03-22", "city": "Des Moines", "state": "IA" },
+    { "slug": "historic_event:reefing-usa-washington-dc-2026-04", "name": "Reefing USA Washington D.C. 2026", "circuit": "structure:reefing-usa", "startDate": "2026-04-19", "endDate": "2026-04-19", "city": "Washington", "state": "DC" },
+
+    { "slug": "historic_event:florida-frag-swap-lakeland-2026-02", "name": "Florida Frag Swap Lakeland 2026", "circuit": "structure:florida-frag-swap", "startDate": "2026-02-07", "endDate": "2026-02-07", "city": "Lakeland", "state": "FL" },
+    { "slug": "historic_event:florida-frag-swap-miami-2026-05", "name": "Florida Frag Swap Miami 2026", "circuit": "structure:florida-frag-swap", "startDate": "2026-05-30", "endDate": "2026-05-30", "city": "Miami", "state": "FL" },
+    { "slug": "historic_event:florida-frag-swap-lakeland-2027-02", "name": "Florida Frag Swap Lakeland 2027", "circuit": "structure:florida-frag-swap", "startDate": "2027-02-06", "endDate": "2027-02-06", "city": "Lakeland", "state": "FL" },
+
+    { "slug": "historic_event:new-england-frag-farmers-market-2027-03", "name": "New England Frag Farmer's Market 2027", "circuit": "structure:new-england-frag-farmers-market", "startDate": "2027-03-06", "endDate": "2027-03-06", "city": "Storrs", "state": "CT", "venue": "E.O. Smith High School" },
+
+    { "slug": "historic_event:thunder-coral-expo-oklahoma-city-2026-02", "name": "Thunder Coral Expo Oklahoma City 2026", "startDate": "2026-02-21", "endDate": "2026-02-21", "city": "Oklahoma City", "state": "OK", "region": "south_central" },
+    { "slug": "historic_event:t-town-coral-show-tulsa-2026-08", "name": "T-Town Coral Show Tulsa 2026", "startDate": "2026-08-01", "endDate": "2026-08-01", "city": "Tulsa", "state": "OK", "region": "south_central" },
+    { "slug": "historic_event:texas-coral-fest-2026-01", "name": "Texas Coral Fest 2026", "startDate": "2026-01-31", "endDate": "2026-02-01", "city": "Dallas / Mansfield & Austin", "state": "TX", "region": "south_central" },
+    { "slug": "historic_event:coral-farmers-market-dallas-2026-07", "name": "Coral Farmers Market Dallas 2026", "startDate": "2026-07-18", "endDate": "2026-07-18", "city": "Dallas", "state": "TX", "region": "south_central" },
+    { "slug": "historic_event:san-antonio-reef-fest-2026-05", "name": "San Antonio Reef Fest 2026", "startDate": "2026-05-30", "endDate": "2026-05-30", "city": "San Antonio", "state": "TX", "region": "south_central" },
+    { "slug": "historic_event:aqua-fest-slidell-2026-03", "name": "Aqua-Fest Slidell / New Orleans 2026", "startDate": "2026-03-28", "endDate": "2026-03-29", "city": "Slidell", "state": "LA", "region": "south_central" },
+    { "slug": "historic_event:bayou-coral-bash-2026-11", "name": "Bayou Coral Bash 2026", "startDate": "2026-11-03", "endDate": "2026-11-03", "city": "New Orleans area", "state": "LA", "region": "south_central" },
+    { "slug": "historic_event:coral-con-denver-2026-11", "name": "Coral Con Denver 2026", "startDate": "2026-11-13", "endDate": "2026-11-14", "city": "Denver", "state": "CO", "region": "south_central" },
+
+    { "slug": "historic_event:badgerland-swap-janesville-2026-01", "name": "Badgerland Swap Janesville 2026", "startDate": "2026-01-25", "endDate": "2026-01-25", "city": "Janesville", "state": "WI", "region": "midwest" },
+    { "slug": "historic_event:reeforama-lansing-2026-02", "name": "Reeforama Michigan Coral Expo / Lansing Frag Swap 2026", "startDate": "2026-02-01", "endDate": "2026-02-01", "city": "Lansing", "state": "MI", "region": "midwest" },
+    { "slug": "historic_event:tcmas-frag-swap-2026-03", "name": "TCMAS Frag Swap Twin Cities 2026", "startDate": "2026-03-21", "endDate": "2026-03-21", "city": "Twin Cities", "state": "MN", "region": "midwest", "club": "structure:twin-cities-marine-aquarium-society" },
+    { "slug": "historic_event:michigan-frag-swap-ann-arbor-2026-03", "name": "Michigan Frag Swap Ann Arbor 2026", "startDate": "2026-03-28", "endDate": "2026-03-29", "city": "Ann Arbor", "state": "MI", "region": "midwest" },
+    { "slug": "historic_event:electric-city-coral-farmers-market-2026-04", "name": "Electric City Coral Farmers Market Scranton 2026", "startDate": "2026-04-04", "endDate": "2026-04-04", "city": "Scranton", "state": "PA", "region": "northeast" },
+    { "slug": "historic_event:aquaporium-charlotte-2026-05", "name": "Aquaporium Charlotte 2026", "startDate": "2026-05-02", "endDate": "2026-05-02", "city": "Charlotte", "state": "NC", "region": "southeast" },
+    { "slug": "historic_event:tfp-reef-conservation-frag-swap-2026-10", "name": "TFP Reef Conservation Frag Swap Lancaster 2026", "startDate": "2026-10-03", "endDate": "2026-10-03", "city": "Lancaster", "state": "PA", "region": "northeast" },
+    { "slug": "historic_event:southern-aquatic-expo-columbia-2026-10", "name": "Southern Aquatic Expo Columbia 2026", "startDate": "2026-10-24", "endDate": "2026-10-24", "city": "Columbia", "state": "SC", "region": "southeast" },
+
+    { "slug": "historic_event:love2reef-harlow-2026-05", "name": "Love2Reef Harlow 2026", "circuit": "structure:love2reef", "startDate": "2026-05-17", "endDate": "2026-05-17", "city": "Harlow", "region": "Essex", "country": "GB" }
+  ],
+  "clubs": [
+    { "slug": "structure:southern-california-marine-aquarium-society", "name": "Southern California Marine Aquarium Society (SCMAS)", "aliases": ["SCMAS"], "region": "CA" },
+    { "slug": "structure:bay-area-reefers", "name": "Bay Area Reefers (BAR)", "aliases": ["BAR"], "region": "CA" },
+    { "slug": "structure:washington-dc-area-marine-aquarist-society", "name": "Washington DC Area Marine Aquarist Society (WAMAS)", "aliases": ["WAMAS"], "region": "DC" },
+    { "slug": "structure:boston-reefers-society", "name": "Boston Reefers Society", "region": "MA" },
+    { "slug": "structure:tampa-bay-reef-club", "name": "Tampa Bay Reef Club", "region": "FL" },
+    { "slug": "structure:florida-marine-aquarium-society", "name": "Florida Marine Aquarium Society (FMAS)", "aliases": ["FMAS"], "region": "FL" },
+    { "slug": "structure:atlanta-reef-club", "name": "Atlanta Reef Club", "region": "GA" },
+    { "slug": "structure:twin-cities-marine-aquarium-society", "name": "Twin Cities Marine Aquarium Society (TCMAS)", "aliases": ["TCMAS"], "region": "MN" },
+    { "slug": "structure:marine-aquarium-society-of-nova-scotia", "name": "Marine Aquarium Society of Nova Scotia", "region": "NS", "country": "CA" },
+    { "slug": "structure:montreal-aquarium-society", "name": "Montreal Aquarium Society", "region": "QC", "country": "CA" }
+  ],
+  "federations": [
+    { "slug": "structure:northeast-council-of-aquarium-societies", "name": "Northeast Council of Aquarium Societies", "kind": "umbrella" },
+    { "slug": "structure:federation-of-texas-aquarium-societies", "name": "Federation of Texas Aquarium Societies", "kind": "umbrella" },
+    { "slug": "structure:canadian-association-of-aquarium-clubs", "name": "Canadian Association of Aquarium Clubs", "kind": "umbrella", "country": "CA" }
+  ],
+  "directories": [
+    {
+      "slug": "structure:reef2reef-shows-and-swaps",
+      "name": "Reef2Reef — Shows and Swaps Forum",
+      "kind": "directory",
+      "note": "Primary crowdsourced calendar for North American and international frag swaps.",
+      "url": "https://www.reef2reef.com/"
+    },
+    {
+      "slug": "firm:bulk-reef-supply",
+      "name": "Bulk Reef Supply (BRS)",
+      "kind": "directory_vendor",
+      "note": "Maintains Aquarium Club Directory (state-by-state U.S. marine/reef clubs).",
+      "url": "https://www.bulkreefsupply.com/"
+    },
+    {
+      "slug": "structure:aquarist-atlas-club-directory",
+      "name": "Aquarist Atlas Club & Society Directory",
+      "kind": "directory",
+      "note": "Tracks national, regional, and international societies and umbrella federations."
+    },
+    {
+      "slug": "structure:reef-nutrition-trade-show-calendar",
+      "name": "Reef Nutrition Trade-Show Calendar",
+      "kind": "directory",
+      "note": "Trade-show calendar endpoint for schedule refresh (alongside Reef2Reef)."
+    }
+  ],
+  "lexicalFences": [
+    { "slug": "firm:coral-sa", "note": "Energy/fuels Coral S.A. — not reef hobby" },
+    { "slug": "firm:coral-reef-securities-inc", "note": "Securities firm — not reef hobby" }
+  ],
+  "ingestNotes": [
+    "Club membership lists on local forums/Facebook are typically gated — do not scrape private rosters.",
+    "Prefer public exhibitor/vendor lists, club officer/board directories, and sponsor rosters as graph nodes.",
+    "Refresh 2027 dates from Reef2Reef Shows & Swaps, Reef Nutrition calendar, BRS and Aquarist Atlas indexes."
+  ]
+}

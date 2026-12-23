@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { rejectUnlessLocalKnowledge } from '@/lib/research/knowledge/guard';
-import { countProfileBookmarks, listProfileBookmarks } from '@/lib/research/profiles/bookmarks';
+import { countProfileBookmarks, listBookmarkedProfileIds, listProfileBookmarks } from '@/lib/research/profiles/bookmarks';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -16,6 +16,9 @@ export async function GET(request: Request) {
 	const countOnly = url.searchParams.get('countOnly') === '1' || url.searchParams.get('countOnly') === 'true';
 
 	try {
+		if (url.searchParams.get('idsOnly') === '1') {
+			return NextResponse.json({ ok: true, ids: listBookmarkedProfileIds() }, { headers: { 'Cache-Control': 'no-store' } });
+		}
 		if (countOnly) {
 			return NextResponse.json(
 				{ ok: true, total: countProfileBookmarks() },

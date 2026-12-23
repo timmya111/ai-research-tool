@@ -144,9 +144,10 @@ export function peerKinshipLabelFromSubjectRole(
 	if (/\bgrandmother\b/.test(r)) return g === 'male' ? 'grandfather' : 'grandmother';
 	if (/\buncle\b/.test(r)) return g === 'female' ? 'aunt' : 'uncle';
 	if (/\baunt\b/.test(r)) return g === 'male' ? 'uncle' : 'aunt';
-	if (/\bsons?\b/.test(r)) return child;
-	if (/\bdaughters?\b/.test(r)) return child;
-	if (/\bgrandsons?\b|\bgranddaughters?\b/.test(r)) return grandchild;
+	if (/\bsons?\b/.test(r)) return g === 'female' ? 'daughter' : 'son';
+	if (/\bdaughters?\b/.test(r)) return g === 'male' ? 'son' : 'daughter';
+	if (/\bgrandsons?\b/.test(r)) return g === 'female' ? 'granddaughter' : 'grandson';
+	if (/\bgranddaughters?\b/.test(r)) return g === 'male' ? 'grandson' : 'granddaughter';
 	if (/\bnephew\b/.test(r)) return g === 'female' ? 'niece' : 'nephew';
 	if (/\bniece\b/.test(r)) return g === 'male' ? 'nephew' : 'niece';
 
@@ -190,6 +191,11 @@ export function invertFamilyRoleForOutbound(
 		return null; // caller keeps original; peerKinshipLabelFromSubjectRole inverts
 	}
 
+	// Spouse edges win over incidental kin words in evidence prose after the dash
+	// (e.g. "SPOUSE — This makes Faucher Wolowski's brother-in-law" must stay a spouse, not a brother).
+	const roleHead = raw.split(/\s[\u2014\u2013]\s/)[0].trim();
+	if (/^(?:spouse|wife|husband)(?:_of)?\b/i.test(roleHead)) return spouse;
+
 	if (/^(?:adoptive\s+|step\s+)?great[- ]?grand(?:father|mother|parent)s?\s+of\b/i.test(raw) || /great[- ]?grand(?:father|mother|parent)/i.test(r)) {
 		return greatGrandchild;
 	}
@@ -207,6 +213,82 @@ export function invertFamilyRoleForOutbound(
 	if (/\b(?:son|daughter|child)\b/i.test(r)) return parent;
 	if (/\b(?:wife|husband|spouse)\b/i.test(r)) return spouse;
 	return null;
+}
+
+const CURATED_KIN_INVERSE: Record<string, 'parent' | 'child' | 'grandparent' | 'grandchild' | 'sibling' | 'uncleAunt' | 'nephewNiece' | 'spouse'> = {
+	MOTHER: 'child',
+	FATHER: 'child',
+	PARENT: 'child',
+	DAUGHTER: 'parent',
+	SON: 'parent',
+	CHILD: 'parent',
+	GRANDMOTHER: 'grandchild',
+	GRANDFATHER: 'grandchild',
+	GRANDPARENT: 'grandchild',
+	GRANDDAUGHTER: 'grandparent',
+	GRANDSON: 'grandparent',
+	GRANDCHILD: 'grandparent',
+	SISTER: 'sibling',
+	BROTHER: 'sibling',
+	SIBLING: 'sibling',
+	AUNT: 'nephewNiece',
+	UNCLE: 'nephewNiece',
+	NIECE: 'uncleAunt',
+	NEPHEW: 'uncleAunt',
+	SPOUSE: 'spouse',
+	WIFE: 'spouse',
+	HUSBAND: 'spouse',
+};
+
+/**
+ * Curated `KIN_OF — …` labels (e.g. `MOTHER_OF — Claire`, `DAUGHTER_OF — Rosalind`) always mean FROM is KIN of TO.
+ * `_` is a word character, so the prose regexes above never match them; resolve them here with the link direction.
+ * Inbound (peer is FROM): the peer is KIN of the subject. Outbound (subject is FROM): the peer is the inverse kin.
+ * `STEP…_OF` keeps a `step-` prefix so step-kin never reads as blood kin; in-law and unknown kin return null.
+ */
+export function peerRoleFromCuratedKinLabel(
+	role: string | null | undefined,
+	outbound: boolean,
+	peerGender: PersonGender | null,
+): string | null {
+	const head = String(role || '')
+		.trim()
+		.split(/\s[\u2014\u2013-]\s/)[0]
+		.trim();
+	const m = head.match(/^([A-Z]+)_OF$/);
+	if (!m) return null;
+	const step = /^STEP(?=[A-Z])/.test(m[1]) && m[1] !== 'STEP';
+	const kin = step ? m[1].slice(4) : m[1];
+	const inverse = CURATED_KIN_INVERSE[kin];
+	if (!inverse || (step && inverse === 'spouse')) return null;
+	const pre = step ? 'step-' : '';
+	// Inbound labels name the peer's own kin word, so it doubles as a gender hint.
+	const kinGender: PersonGender | null =
+		/MOTHER|DAUGHTER|SISTER|AUNT|NIECE|WIFE/.test(kin) ? 'female'
+		: /FATHER|SON|BROTHER|UNCLE|NEPHEW|HUSBAND/.test(kin) ? 'male'
+		: null;
+	const g = peerGender || (outbound ? null : kinGender);
+	const words = {
+		parent: g === 'female' ? 'mother' : g === 'male' ? 'father' : 'parent',
+		child: g === 'female' ? 'daughter' : g === 'male' ? 'son' : 'child',
+		grandparent: g === 'female' ? 'grandmother' : g === 'male' ? 'grandfather' : 'grandparent',
+		grandchild: g === 'female' ? 'granddaughter' : g === 'male' ? 'grandson' : 'grandchild',
+		sibling: g === 'female' ? 'sister' : g === 'male' ? 'brother' : 'sibling',
+		uncleAunt: g === 'female' ? 'aunt' : g === 'male' ? 'uncle' : 'uncle/aunt',
+		nephewNiece: g === 'female' ? 'niece' : g === 'male' ? 'nephew' : 'nephew/niece',
+		spouse: g === 'female' ? 'wife' : g === 'male' ? 'husband' : 'spouse',
+	};
+	if (outbound) return pre + words[inverse];
+	const self: Record<string, keyof typeof words> = {
+		MOTHER: 'parent', FATHER: 'parent', PARENT: 'parent',
+		DAUGHTER: 'child', SON: 'child', CHILD: 'child',
+		GRANDMOTHER: 'grandparent', GRANDFATHER: 'grandparent', GRANDPARENT: 'grandparent',
+		GRANDDAUGHTER: 'grandchild', GRANDSON: 'grandchild', GRANDCHILD: 'grandchild',
+		SISTER: 'sibling', BROTHER: 'sibling', SIBLING: 'sibling',
+		AUNT: 'uncleAunt', UNCLE: 'uncleAunt', NIECE: 'nephewNiece', NEPHEW: 'nephewNiece',
+		SPOUSE: 'spouse', WIFE: 'spouse', HUSBAND: 'spouse',
+	};
+	return pre + words[self[kin]];
 }
 
 /** Display role for Family / Relatives: peer-centric kinship label, else original. */

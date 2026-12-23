@@ -80,11 +80,11 @@ import {
 	nearAddressCollapseKey,
 	normalizeCorporateLegalName,
 	normalizeIsoDate,
+	sanitizeActiveOrgEndDate,
 	normalizeLocationRecord,
 	normalizeText,
 	pickBestFullAddress,
 	pickBestLocation,
-	sanitizeActiveOrgEndDate,
 	sha256Key,
 	splitTrailingShortAliasParenthetical,
 	stripLegalSuffixes,
@@ -375,6 +375,12 @@ const UNIQUE_DEDUPE_ID_SCHEMES = new Set([
 	'orcid',
 	'usgs_event',
 	'spc_om',
+	// Military structured codes (hard match when present). APO/FPO are temporal
+	// aliases in metadata — never UNIQUE_DEDUPE (codes retire / reassign).
+	'dod_site_id',
+	'dodaac',
+	'uic',
+	'dmis_id',
 ]);
 
 /**
@@ -746,23 +752,18 @@ export function findExistingProfileDuplicate(
 		const candidateRows: Array<Record<string, unknown>> = [];
 
 		if (exactKeys.size > 0) {
-			const keyList = [...exactKeys];
-			const ph = keyList.map(() => '?').join(',');
+			const match = nameOrAliasRowidSubquery([...exactKeys]);
 			const rows = db
 				.prepare(
-					`SELECT DISTINCT p.*
+					`SELECT p.*
            FROM profiles p
-           LEFT JOIN profile_aliases pa ON pa.profile_id = p.id
-           WHERE p.status IN ('active', 'pinned')
+           WHERE p.rowid IN (${match.sql})
+             AND p.status IN ('active', 'pinned')
              AND p.id != ?
              AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region','structure')
-             AND (
-               p.normalized_name IN (${ph})
-               OR pa.normalized_alias IN (${ph})
-             )
            LIMIT 20`,
 				)
-				.all(excludeId, ...keyList, ...keyList) as Array<Record<string, unknown>>;
+				.all(...match.params, excludeId) as Array<Record<string, unknown>>;
 			candidateRows.push(...rows);
 		}
 
@@ -784,18 +785,18 @@ export function findExistingProfileDuplicate(
 			if (shortUs && shortUs.length >= 4) {
 				likeParams.push(`u s ${shortUs}%`, `us ${shortUs}%`, `united states ${shortUs}%`);
 			}
-			const clauses = likeParams.map(() => 'p.normalized_name LIKE ?').join(' OR ');
+			const like = normalizedNameLikeRowidSubquery(likeParams);
 			const likeRows = db
 				.prepare(
-					`SELECT DISTINCT p.*
+					`SELECT p.*
            FROM profiles p
-           WHERE p.status IN ('active', 'pinned')
+           WHERE p.rowid IN (${like.sql})
+             AND p.status IN ('active', 'pinned')
              AND p.id != ?
              AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region','structure')
-             AND (${clauses})
            LIMIT 20`,
 				)
-				.all(excludeId, ...likeParams) as Array<Record<string, unknown>>;
+				.all(...like.params, excludeId) as Array<Record<string, unknown>>;
 			for (const r of likeRows) {
 				const candRoot = canonicalOrgRoot(String(r.name || ''));
 				if (candRoot && roots.has(candRoot)) {
@@ -861,23 +862,18 @@ export function findExistingProfileDuplicate(
 			if (an.length >= 4) keys.add(an);
 		}
 		if (!keys.size) return null;
-		const keyList = [...keys];
-		const ph = keyList.map(() => '?').join(',');
+		const match = nameOrAliasRowidSubquery([...keys]);
 		const rows = db
 			.prepare(
-				`SELECT DISTINCT p.*
+				`SELECT p.*
          FROM profiles p
-         LEFT JOIN profile_aliases pa ON pa.profile_id = p.id
-         WHERE p.status IN ('active', 'pinned')
+         WHERE p.rowid IN (${match.sql})
+           AND p.status IN ('active', 'pinned')
            AND p.id != ?
            AND p.profile_type = 'person'
-           AND (
-             p.normalized_name IN (${ph})
-             OR pa.normalized_alias IN (${ph})
-           )
          LIMIT 15`,
 			)
-			.all(excludeId, ...keyList, ...keyList) as Array<Record<string, unknown>>;
+			.all(...match.params, excludeId) as Array<Record<string, unknown>>;
 
 		const inStartYr = extractYear4(input.startDate);
 		const inEndYr = extractYear4(input.endDate);
@@ -977,20 +973,18 @@ export function recordDuplicateAlignmentCandidates(
 	if (ORG_DEDUPE_TYPES.has(p.profileType)) {
 		const { exactKeys, roots } = buildCanonicalOrgKeys([p.name, ...aliases]);
 		if (exactKeys.size > 0) {
-			const keyList = [...exactKeys];
-			const ph = keyList.map(() => '?').join(',');
+			const match = nameOrAliasRowidSubquery([...exactKeys]);
 			const peers = db
 				.prepare(
-					`SELECT DISTINCT p.*
+					`SELECT p.*
            FROM profiles p
-           LEFT JOIN profile_aliases pa ON pa.profile_id = p.id
-           WHERE p.status IN ('active', 'pinned')
+           WHERE p.rowid IN (${match.sql})
+             AND p.status IN ('active', 'pinned')
              AND p.id != ?
              AND p.profile_type IN ('firm','education','nonprofit','medical_hospital','government','region','structure')
-             AND (p.normalized_name IN (${ph}) OR pa.normalized_alias IN (${ph}))
            LIMIT 8`,
 				)
-				.all(p.id, ...keyList, ...keyList) as Array<Record<string, unknown>>;
+				.all(...match.params, p.id) as Array<Record<string, unknown>>;
 			for (const pr of peers) {
 				const peer = rowToProfile(pr);
 				if (extraPeerIds.has(peer.id)) continue;
@@ -1121,6 +1115,17 @@ function indexParenthesizedAcronymAliases(
 		},
 		db,
 	);
+}
+
+/** Names held in `metadata.lowConfidenceAliasCandidates` must not be re-promoted to confident `name` aliases. */
+function isQuarantinedAliasCandidate(meta: Record<string, unknown>, name: string): boolean {
+	const list = meta.lowConfidenceAliasCandidates;
+	if (!Array.isArray(list)) return false;
+	const norm = normalizeText(name);
+	return list.some((q) => {
+		const alias = typeof q === 'string' ? q : (q as { alias?: unknown } | null)?.alias;
+		return typeof alias === 'string' && normalizeText(alias) === norm;
+	});
 }
 
 export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSync): Profile {
@@ -1306,7 +1311,7 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 			String(existing.id),
 		);
 
-		if (normalizeText(cleanName) !== displayNormalized) {
+		if (normalizeText(cleanName) !== displayNormalized && !isQuarantinedAliasCandidate(prevMeta, cleanName)) {
 			const isShortAcronym = /^[A-Z][A-Z0-9&./-]{1,10}$/.test(cleanName);
 			addAlias(
 				{
@@ -2208,19 +2213,27 @@ export function addAlias(
 
 	// Brand + Finance/Indonesia/Securities… is a distinct OpCo, not a parent alias
 	// (classic collapse: "Maybank Finance" onto "Maybank" / Malayan Banking Berhad).
+	// Explicit nameKind brand_umbrella / curated marketing_name may bypass.
+	const nameKindGate = String(input.nameKind || '')
+		.trim()
+		.toLowerCase();
+	const allowBrandUmbrella =
+		nameKindGate === 'brand_umbrella' || nameKindGate === 'typo_quarantined';
 	if (
 		row?.profile_type === 'firm' &&
 		row.name &&
 		kind !== 'slug' &&
 		kind !== 'crd' &&
 		kind !== 'ticker' &&
-		kind !== 'dba'
+		kind !== 'dba' &&
+		!allowBrandUmbrella
 	) {
 		const brandBases = new Set<string>([row.name]);
 		const trading = db
 			.prepare(
 				`SELECT alias FROM profile_aliases
-         WHERE profile_id = ? AND alias_kind IN ('name', 'other_name', 'former_name', 'dba', 'acronym')`,
+         WHERE profile_id = ? AND alias_kind IN ('name', 'other_name', 'former_name', 'dba', 'acronym')
+           AND lower(coalesce(name_kind, '')) NOT IN ('typo_quarantined')`,
 			)
 			.all(input.profileId) as Array<{ alias?: string }>;
 		for (const t of trading) {
@@ -2228,6 +2241,29 @@ export function addAlias(
 		}
 		for (const base of brandBases) {
 			if (looksLikeBrandSubsidiaryAlias(base, clean)) return false;
+		}
+		// Fence: do not inherit a live parent's / child's legal name as an alias
+		// unless explicitly tagged brand_umbrella (parent↔sub bleed).
+		const parentChildNames = db
+			.prepare(
+				`
+        SELECT p.name AS peer_name
+        FROM profile_links pl
+        JOIN profiles p ON p.id = CASE
+          WHEN pl.from_profile_id = ? THEN pl.to_profile_id
+          ELSE pl.from_profile_id
+        END
+        WHERE pl.relation_type = 'owned_by'
+          AND COALESCE(pl.status, '') != 'archived'
+          AND (pl.end_date IS NULL OR trim(pl.end_date) = '')
+          AND (pl.from_profile_id = ? OR pl.to_profile_id = ?)
+          AND p.profile_type = 'firm'
+      `,
+			)
+			.all(input.profileId, input.profileId, input.profileId) as Array<{ peer_name?: string }>;
+		for (const peer of parentChildNames) {
+			const peerNorm = normalizeText(String(peer.peer_name || ''));
+			if (peerNorm && peerNorm === norm) return false;
 		}
 	}
 
@@ -3690,11 +3726,74 @@ export type ListProfilesFilter = {
 	sort?: 'default' | 'newest';
 	limit?: number;
 	offset?: number;
+	/** Keyset cursor from a previous page's `nextCursor` (default recency order only); replaces offset. */
+	cursor?: string | null;
 };
+
+type ListProfilesCursor = { updatedAt: string; name: string; rowid: number };
+
+function encodeListProfilesCursor(c: ListProfilesCursor): string {
+	return Buffer.from(JSON.stringify([c.updatedAt, c.name, c.rowid]), 'utf8').toString('base64url');
+}
+
+function decodeListProfilesCursor(raw: string | null | undefined): ListProfilesCursor | null {
+	if (!raw) return null;
+	try {
+		const v = JSON.parse(Buffer.from(String(raw), 'base64url').toString('utf8')) as unknown;
+		if (!Array.isArray(v) || v.length !== 3) return null;
+		const [updatedAt, name, rowid] = v;
+		if (typeof updatedAt !== 'string' || typeof name !== 'string' || !Number.isInteger(rowid)) return null;
+		return { updatedAt, name, rowid: rowid as number };
+	} catch {
+		return null;
+	}
+}
+
+const PEER_SUMMARY_TYPES = new Set(["historic_event", "region", "structure"]);
 
 function prefixUpperBound(prefix: string): string {
 	if (!prefix) return '\uffff';
 	return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+}
+
+/**
+ * Rowids whose normalized_name or any normalized_alias is in `keys`. A LEFT JOIN with
+ * `normalized_name IN (…) OR normalized_alias IN (…)` cannot use either index and walks
+ * every active profile (~1–4s); the UNION is two index probes (~1ms).
+ */
+function nameOrAliasRowidSubquery(keys: string[]): { sql: string; params: string[] } {
+	const ph = keys.map(() => '?').join(',');
+	return {
+		sql: `SELECT rowid FROM profiles WHERE normalized_name IN (${ph})
+           UNION
+           SELECT p2.rowid FROM profile_aliases pa JOIN profiles p2 ON p2.id = pa.profile_id
+           WHERE pa.normalized_alias IN (${ph})`,
+		params: [...keys, ...keys],
+	};
+}
+
+/**
+ * `normalized_name LIKE` patterns as idx_profiles_norm_name equality / prefix-range probes.
+ * LIKE cannot use that index; normalized names are lowercase, so the range is equivalent.
+ */
+function normalizedNameLikeRowidSubquery(patterns: string[]): { sql: string; params: string[] } {
+	const parts: string[] = [];
+	const params: string[] = [];
+	for (const pat of patterns) {
+		const isPrefix = pat.endsWith('%');
+		const body = isPrefix ? pat.slice(0, -1) : pat;
+		if (/[%_A-Z]/.test(body)) {
+			parts.push('SELECT rowid FROM profiles WHERE normalized_name LIKE ?');
+			params.push(pat);
+		} else if (isPrefix) {
+			parts.push('SELECT rowid FROM profiles WHERE normalized_name >= ? AND normalized_name < ?');
+			params.push(body, prefixUpperBound(body));
+		} else {
+			parts.push('SELECT rowid FROM profiles WHERE normalized_name = ?');
+			params.push(body);
+		}
+	}
+	return { sql: parts.join(' UNION '), params };
 }
 
 const gStats = globalThis as typeof globalThis & {
@@ -3722,6 +3821,7 @@ function getSoftJournalismExcludedCount(db: DatabaseSync): number {
 export function listProfiles(filter: ListProfilesFilter = {}): {
 	profiles: Profile[];
 	total: number;
+	nextCursor: string | null;
 } {
 	const db = getProfilesDb();
 	const limit = Math.max(1, Math.min(200, Math.floor(Number(filter.limit ?? 50))));
@@ -3749,18 +3849,22 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	} else {
 		// Default search / browse omits archived deed-parser stubs and soft-deleted cards.
 		// Pass status=archived (or any explicit status) to include them.
-		where.push(`p.status IN ('active', 'pinned', 'candidate')`);
+		// Unary + keeps SQLite off idx_profiles_status so ORDER BY updated_at can walk
+		// idx_profiles_updated_name and stop at LIMIT (~13ms) instead of sorting ~1.1M rows (~1.5s).
+		where.push(`+p.status IN ('active', 'pinned', 'candidate')`);
 	}
 
 	// Soft interview/opinion journalism is archived out of historic timelines — never list it.
-	// Uses idx_profiles_status on the small set of archived rows instead of a 990K-row JSON scan.
-	where.push(
-		`p.id NOT IN (
-       SELECT id FROM profiles
-       WHERE status = 'archived'
-         AND json_extract(metadata_json, '$.newsSkipReason') = 'soft_journalism'
-     )`,
-	);
+	// Only needed when querying archived rows; active/pinned/candidate queries already exclude archived.
+	if (filter.status === 'archived') {
+		where.push(
+			`p.id NOT IN (
+         SELECT id FROM profiles
+         WHERE status = 'archived'
+           AND json_extract(metadata_json, '$.newsSkipReason') = 'soft_journalism'
+       )`,
+		);
+	}
 
 	if (filter.tag && PROFILE_TYPES.includes(filter.tag)) {
 		where.push(
@@ -3938,7 +4042,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	// Text search: rank name/alias matches above FTS summary hits, then the same recency keys.
 	const orderParams: Array<string | number> = [];
 	let orderSql: string;
-	const updatedThenName = `p.updated_at DESC, p.name ASC`;
+	const updatedThenName = `p.updated_at DESC, p.name ASC, p.rowid ASC`;
 	if (q) {
 		// Closest name matches first (exact → prefix → contains). Prefer primary name over
 		// alias; among prefix/contains hits, shorter names rank closer. Recency is secondary.
@@ -4010,13 +4114,26 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		orderSql = updatedThenName;
 	}
 
+	// Keyset only for the recency walk on idx_profiles_updated_name; deep OFFSET re-walks every skipped row.
+	const keyset = orderSql === updatedThenName;
+	const cursor = keyset ? decodeListProfilesCursor(filter.cursor) : null;
+	let rowsWhereSql = whereSql;
+	const rowsParams: Array<string | number> = [...params];
+	if (cursor) {
+		const ks = `p.updated_at <= ? AND (p.updated_at < ? OR p.name > ? OR (p.name = ? AND p.rowid > ?))`;
+		rowsWhereSql = whereSql ? `${whereSql} AND ${ks}` : `WHERE ${ks}`;
+		rowsParams.push(cursor.updatedAt, cursor.updatedAt, cursor.name, cursor.name, cursor.rowid);
+	}
+
 	const rows = db
 		.prepare(
-			`SELECT p.*,
+			`SELECT p.*, p.rowid AS _rowid,
               (SELECT COUNT(*) FROM profile_aliases pa WHERE pa.profile_id = p.id) AS alias_count,
-              (SELECT COUNT(*) FROM profile_links pl WHERE pl.from_profile_id = p.id OR pl.to_profile_id = p.id) AS link_count,
+              ((SELECT COUNT(*) FROM profile_links pl WHERE pl.from_profile_id = p.id) +
+               (SELECT COUNT(*) FROM profile_links pl WHERE pl.to_profile_id = p.id)) AS link_count,
               (SELECT COUNT(*) FROM timeline_entries te WHERE te.profile_id = p.id) AS timeline_count,
-              (SELECT COUNT(*) FROM alignment_candidates ac WHERE ac.left_profile_id = p.id OR ac.right_profile_id = p.id) AS alignment_count,
+              ((SELECT COUNT(*) FROM alignment_candidates ac WHERE ac.left_profile_id = p.id) +
+               (SELECT COUNT(*) FROM alignment_candidates ac WHERE ac.right_profile_id = p.id)) AS alignment_count,
               (SELECT ploc.raw FROM profile_locations ploc WHERE ploc.profile_id = p.id
                ORDER BY CASE WHEN COALESCE(ploc.confirmed, 0) = 1 THEN 0 ELSE 1 END,
                         CASE WHEN ploc.role = 'residence' AND COALESCE(ploc.confirmed, 0) = 0 THEN 9
@@ -4033,12 +4150,21 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
                WHERE (pl.from_profile_id = p.id OR pl.to_profile_id = p.id)
                  AND peer.profile_type != 'person') AS linked_categories
        FROM profiles p
-       ${whereSql}
+       ${rowsWhereSql}
        ORDER BY
          ${orderSql}
        LIMIT ? OFFSET ?`,
 		)
-		.all(...params, ...orderParams, limit, offset) as Array<Record<string, unknown>>;
+		.all(...rowsParams, ...orderParams, limit, cursor ? 0 : offset) as Array<Record<string, unknown>>;
+	const lastRow = rows.length === limit ? rows[rows.length - 1] : undefined;
+	const nextCursor =
+		keyset && lastRow
+			? encodeListProfilesCursor({
+					updatedAt: String(lastRow.updated_at ?? ''),
+					name: String(lastRow.name ?? ''),
+					rowid: Number(lastRow._rowid),
+				})
+			: null;
 
 	const profiles = rows.map((r) => {
 		const prof = rowToProfile(r);
@@ -4215,7 +4341,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		}
 	}
 
-	return { profiles, total };
+	return { profiles, total, nextCursor };
 }
 
 export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
@@ -4249,6 +4375,9 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			aliasKind: String(r.alias_kind || 'name') as AliasKind,
 			confidence: Number(r.confidence ?? 1),
 			sourceCorpus: r.source_corpus != null ? String(r.source_corpus) : null,
+			nameKind: r.name_kind != null ? String(r.name_kind) : null,
+			validFrom: r.valid_from != null ? String(r.valid_from) : null,
+			validTo: r.valid_to != null ? String(r.valid_to) : null,
 		}));
 
 	const identRows = db
@@ -4778,9 +4907,12 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 
 		// Family bidirectional pairs carry inverse roleLabels ("Mother" vs "Son").
 		// Prefer the outbound row (role describes subject→peer) and never concatenate inverses.
+		// A label describes its own row's FROM→TO; the reverse row's label names the subject, not the peer.
+		const oppositeDirection = existOut !== candOut;
+		const inverseFamilyPair = bothFamily && oppositeDirection;
 		let winner: ProfileLink;
 		let loser: ProfileLink;
-		if (bothFamily && existOut !== candOut) {
+		if (inverseFamilyPair) {
 			winner = { ...(candOut ? l : existing) };
 			loser = candOut ? existing : l;
 		} else {
@@ -4806,7 +4938,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			const skipRoleMerge =
 				winner.relationType === 'employed_by' ||
 				(winner.relationType === 'owned_by' && eitherOpenEnd);
-			if (!bothFamily && sameRelation && !skipRoleMerge) {
+			if (!bothFamily && sameRelation && !skipRoleMerge && !oppositeDirection) {
 				winner.roleLabel = mergeRoleLabels(winner.roleLabel, loser.roleLabel);
 			} else if (!winner.roleLabel && loser.roleLabel && (bothFamily || sameRelation)) {
 				winner.roleLabel = loser.roleLabel;
@@ -4868,7 +5000,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 				const open = openEnd(loser.endDate) ? loser : winner;
 				winner.endDate = null;
 				winner.startDate = open.startDate || winner.startDate || loser.startDate;
-				if (open.roleLabel) winner.roleLabel = open.roleLabel;
+				if (open.roleLabel && !oppositeDirection) winner.roleLabel = open.roleLabel;
 			} else {
 				winner.startDate =
 					winner.startDate && loser.startDate
@@ -5059,7 +5191,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			if (peerInfo) {
 				l.peerStartDate = peerInfo.startDate;
 				l.peerEndDate = peerInfo.endDate;
-				l.peerSummary = peerInfo.summary || null;
+				// Client reads peerSummary only for Timeline fold-in peers; person/firm summaries were ~85% of a 5MB payload.
+				l.peerSummary = PEER_SUMMARY_TYPES.has(peerInfo.profileType) ? peerInfo.summary || null : null;
 				const fromMeta = normalizePersonGender(peerInfo.metadata?.gender ?? peerInfo.metadata?.sex);
 				l.peerGender = fromMeta || inferGenderFromPersonName(peerInfo.name);
 				l.peerFinraCrd = peerCrdIdent?.value || (peerInfo.metadata?.finraCrd ? String(peerInfo.metadata.finraCrd) : null);
@@ -5087,7 +5220,15 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 	const canonNormDetail = normalizeText(profile.name);
 	const seenDetailAlt = new Set<string>([canonNormDetail]);
 	profile.alternateNames = aliases
-		.filter((a) => a.aliasKind === 'name' || a.aliasKind === 'former_name' || a.aliasKind === 'other_name')
+		.filter((a) => {
+			if (String(a.nameKind || '').toLowerCase() === 'typo_quarantined') return false;
+			return (
+				a.aliasKind === 'name' ||
+				a.aliasKind === 'former_name' ||
+				a.aliasKind === 'other_name' ||
+				a.aliasKind === 'dba'
+			);
+		})
 		.map((a) => {
 			const base = a.alias.replace(/[\[\]]+/g, '').replace(/\s+/g, ' ').trim();
 			return profile.profileType === 'person' ? formatPersonNameFirstLast(base) : base;

@@ -369,6 +369,30 @@ export function extractMentionCandidatesFromContent(
 	return out.slice(0, max);
 }
 
+/**
+ * Subject name, its aliases and quarantined `lowConfidenceAliasCandidates`. A mention matching any of these
+ * must not go through create-dedupe, which would merge it back onto the subject as a confident `name` alias.
+ */
+function subjectSelfNames(subjectId: string): Set<string> {
+	const detail = getProfileDetail(subjectId);
+	const names = new Set<string>();
+	if (!detail) return names;
+	names.add(normalizeText(detail.profile.name));
+	for (const a of detail.aliases || []) {
+		if (a.aliasKind !== 'slug') names.add(normalizeText(a.alias));
+	}
+	const quarantined = (detail.profile.metadata as { lowConfidenceAliasCandidates?: unknown } | null)
+		?.lowConfidenceAliasCandidates;
+	if (Array.isArray(quarantined)) {
+		for (const q of quarantined) {
+			const alias = typeof q === 'string' ? q : (q as { alias?: unknown })?.alias;
+			if (typeof alias === 'string' && alias.trim()) names.add(normalizeText(alias));
+		}
+	}
+	names.delete('');
+	return names;
+}
+
 async function resolveOrCreateMention(
 	candidate: MentionCandidate,
 	subjectId: string,
@@ -385,7 +409,7 @@ async function resolveOrCreateMention(
 		return { ...base, action: 'skipped_definition' };
 	}
 	if (!isValidMentionName(candidate.name)) return base;
-	if (normalizeText(candidate.name) === normalizeText(getProfile(subjectId)?.name || '')) {
+	if (subjectSelfNames(subjectId).has(normalizeText(candidate.name))) {
 		return { ...base, action: 'skipped_self' };
 	}
 

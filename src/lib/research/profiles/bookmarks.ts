@@ -72,6 +72,11 @@ export function toggleProfileBookmark(
 	return { ok: true, bookmarked: true, profileId: add.profileId };
 }
 
+export function listBookmarkedProfileIds(dbOverride?: DatabaseSync): string[] {
+	const db = dbOverride ?? getProfilesDb();
+	return (db.prepare(`SELECT profile_id FROM profile_bookmarks`).all() as Array<{ profile_id: string }>).map((r) => r.profile_id);
+}
+
 export function countProfileBookmarks(dbOverride?: DatabaseSync): number {
 	const db = dbOverride ?? getProfilesDb();
 	const row = db.prepare(`SELECT COUNT(*) AS c FROM profile_bookmarks`).get() as { c?: number } | undefined;

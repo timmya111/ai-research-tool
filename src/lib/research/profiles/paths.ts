@@ -30,6 +30,13 @@ export function getProfilesEventsDbPath(): string {
 	return path.join(getProfilesDir(), 'profiles_events.sqlite');
 }
 
+/** Content-addressed Ollama response cache (idempotent synthesis / identity verdicts). */
+export function getOllamaCallCacheDbPath(): string {
+	const env = String(process.env.RESEARCH_OLLAMA_CACHE_DB || '').trim();
+	if (env) return path.resolve(env);
+	return path.join(getProfilesDir(), 'ollama_cache.sqlite');
+}
+
 /** Deed / land_records timeline sidecar (Phase 3 — path reserved). */
 export function getProfilesDeedsDbPath(): string {
 	const env = String(process.env.RESEARCH_PROFILES_DEEDS_DB || '').trim();

@@ -303,6 +303,31 @@ function lookupHistoricEventByTitle(
 	const like = `${stripped.slice(0, 72)}%`;
 	const eo = stripped.match(/\bEO\s*(\d{4,5})\b/i);
 	const op = stripped.match(/\bOperation\s+([A-Za-z0-9][A-Za-z0-9 -]{2,40})/i);
+	if (!/[%_]/.test(stripped)) {
+		const exact = stripped.slice(0, 160);
+		const norm = normTimelineTitle(stripped).slice(0, 160);
+		const prefix = asciiLower(stripped.slice(0, 72));
+		const contains = asciiLower(stripped.slice(0, 48));
+		const eoNeedle = eo ? asciiLower(`EO ${eo[1]}`) : null;
+		const opNeedle = op ? asciiLower(`Operation ${op[1].trim().slice(0, 40)}`) : null;
+		let candidates = 0;
+		for (const h of historicEventIndex(db).hits) {
+			if (excludeProfileId && h.id === excludeProfileId) continue;
+			const matches =
+				h.name === exact ||
+				h.normalizedName === norm ||
+				h.nameLower.startsWith(prefix) ||
+				h.nameLower.includes(contains) ||
+				(eoNeedle !== null && h.nameLower.includes(eoNeedle)) ||
+				(opNeedle !== null && h.nameLower.includes(opNeedle));
+			if (!matches) continue;
+			if (historicEventTitlesMatch(stripped, h.name) || historicEventTitlesMatch(title, h.name)) {
+				return { id: h.id, slug: h.slug, name: h.name };
+			}
+			if (++candidates >= 12) return null;
+		}
+		return null;
+	}
 	const rows = db
 		.prepare(
 			`SELECT id, slug, name FROM profiles
@@ -342,6 +367,125 @@ function lookupHistoricEventByTitle(
 	return null;
 }
 
+type HistoricEventIndexHit = LinkedHistoricEventHit & { nameLower: string; normalizedName: string };
+
+type HistoricEventIndex = {
+	sig: string;
+	checkedAt: number;
+	/** Lowercased metadata_json of every active historic_event, NUL-joined in rowid order. */
+	text: string;
+	starts: number[];
+	hits: HistoricEventIndexHit[];
+	metaNeedleMemo: Map<string, number>;
+};
+
+const gHistoricIndex = globalThis as typeof globalThis & {
+	__historicEventIndex?: HistoricEventIndex;
+};
+
+/** SQLite LIKE folds ASCII case only. */
+function asciiLower(s: string): string {
+	return s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+}
+
+const HISTORIC_INDEX_RECHECK_MS = 1000;
+
+/**
+ * Timeline decoration matches every entry against all active historic_events by title and by
+ * source URL in metadata (~2ms + ~6ms of LIKE scans per entry; ICE: ~500 entries -> 8s). One cached
+ * rowid-ordered copy of names + metadata answers both in JS with the same first-match order.
+ */
+function historicEventIndex(db: DatabaseSync): HistoricEventIndex {
+	const cached = gHistoricIndex.__historicEventIndex;
+	if (cached && Date.now() - cached.checkedAt < HISTORIC_INDEX_RECHECK_MS) return cached;
+	const sigRow = db
+		.prepare(
+			`SELECT COUNT(*) AS n, MAX(updated_at) AS u FROM profiles
+       WHERE profile_type = 'historic_event' AND status IN ('active', 'pinned')`,
+		)
+		.get() as { n?: number; u?: string | null } | undefined;
+	const sig = `${Number(sigRow?.n || 0)}|${String(sigRow?.u || '')}`;
+	if (cached && cached.sig === sig) {
+		cached.checkedAt = Date.now();
+		return cached;
+	}
+	const rows = db
+		.prepare(
+			`SELECT id, slug, name, normalized_name, metadata_json FROM profiles
+       WHERE profile_type = 'historic_event' AND status IN ('active', 'pinned')
+       ORDER BY rowid`,
+		)
+		.all() as Array<{
+		id: string;
+		slug: string;
+		name: string;
+		normalized_name: string | null;
+		metadata_json: string | null;
+	}>;
+	const parts: string[] = [];
+	const starts: number[] = [];
+	const hits: HistoricEventIndexHit[] = [];
+	let pos = 0;
+	for (const r of rows) {
+		const meta = asciiLower(String(r.metadata_json || ''));
+		starts.push(pos);
+		parts.push(meta);
+		const name = String(r.name);
+		hits.push({
+			id: String(r.id),
+			slug: String(r.slug),
+			name,
+			nameLower: asciiLower(name),
+			normalizedName: String(r.normalized_name || ''),
+		});
+		pos += meta.length + 1;
+	}
+	const next: HistoricEventIndex = {
+		sig,
+		checkedAt: Date.now(),
+		text: parts.join('\u0000'),
+		starts,
+		hits,
+		metaNeedleMemo: new Map(),
+	};
+	gHistoricIndex.__historicEventIndex = next;
+	return next;
+}
+
+function historicEventByMetadataSubstring(
+	db: DatabaseSync,
+	needleRaw: string,
+	excludeProfileId?: string | null,
+): LinkedHistoricEventHit | null {
+	const needle = asciiLower(needleRaw);
+	if (!needle) return null;
+	const hay = historicEventIndex(db);
+	const memoKey = `${excludeProfileId || ''}|${needle}`;
+	const memo = hay.metaNeedleMemo.get(memoKey);
+	if (memo !== undefined) return memo < 0 ? null : hay.hits[memo]!;
+	const found = metaHaystackFirstRow(hay, needle, excludeProfileId);
+	if (hay.metaNeedleMemo.size > 50_000) hay.metaNeedleMemo.clear();
+	hay.metaNeedleMemo.set(memoKey, found);
+	return found < 0 ? null : hay.hits[found]!;
+}
+
+function metaHaystackFirstRow(hay: HistoricEventIndex, needle: string, excludeProfileId?: string | null): number {
+	let from = 0;
+	for (;;) {
+		const at = hay.text.indexOf(needle, from);
+		if (at < 0) return -1;
+		let lo = 0;
+		let hi = hay.starts.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (hay.starts[mid]! <= at) lo = mid;
+			else hi = mid - 1;
+		}
+		if (!excludeProfileId || hay.hits[lo]!.id !== excludeProfileId) return lo;
+		from = (hay.starts[lo + 1] ?? hay.text.length) as number;
+	}
+}
+
 function lookupHistoricEventByUrl(
 	db: DatabaseSync,
 	rawUrl: string,
@@ -349,6 +493,7 @@ function lookupHistoricEventByUrl(
 ): LinkedHistoricEventHit | null {
 	const url = normalizeSourceUrl(rawUrl);
 	if (!url) return null;
+	// IN (url, url/) stays on idx_ident_scheme_val_profile; rtrim(i.value, '/') scanned every url identifier (~12ms/call).
 	const viaId = db
 		.prepare(
 			`SELECT p.id, p.slug, p.name
@@ -358,32 +503,16 @@ function lookupHistoricEventByUrl(
          AND p.status IN ('active', 'pinned')
          AND (? IS NULL OR p.id != ?)
          AND i.scheme = 'url'
-         AND (i.value = ? OR rtrim(i.value, '/') = ?)
+         AND i.value IN (?, ?)
        LIMIT 1`,
 		)
-		.get(excludeProfileId || null, excludeProfileId || null, url, url) as
+		.get(excludeProfileId || null, excludeProfileId || null, url, `${url}/`) as
 		| Record<string, unknown>
 		| undefined;
 	if (viaId?.id) {
 		return { id: String(viaId.id), slug: String(viaId.slug), name: String(viaId.name) };
 	}
-	const needle = url.replace(/^https?:\/\//, '');
-	const viaMeta = db
-		.prepare(
-			`SELECT id, slug, name FROM profiles
-       WHERE profile_type = 'historic_event'
-         AND status IN ('active', 'pinned')
-         AND (? IS NULL OR id != ?)
-         AND metadata_json LIKE ?
-       LIMIT 1`,
-		)
-		.get(excludeProfileId || null, excludeProfileId || null, `%${needle}%`) as
-		| Record<string, unknown>
-		| undefined;
-	if (viaMeta?.id) {
-		return { id: String(viaMeta.id), slug: String(viaMeta.slug), name: String(viaMeta.name) };
-	}
-	return null;
+	return historicEventByMetadataSubstring(db, url.replace(/^https?:\/\//, ''), excludeProfileId);
 }
 
 type SourceProfileCorroborationCtx = {

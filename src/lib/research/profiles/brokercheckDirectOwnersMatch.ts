@@ -28,9 +28,14 @@ export function looksLikeBrokercheckPersonOwnerName(name: string): boolean {
 	const last = m[1].trim();
 	const rest = m[2].trim();
 	if (!last || !rest) return false;
-	// Corporate comma forms: "ACME, INC." / "ACME HOLDINGS, LLC"
-	if (/^(INC|LLC|LLP|CORP|LTD|LP|PLC|CO|COMPANY)\.?$/i.test(rest)) return false;
-	if (/\b(INC|LLC|LLP|CORP|LTD|LP|PLC|TRUST|HOLDINGS|FUND|COMPANY)\b/i.test(raw)) return false;
+	// Corporate comma forms: "ACME, INC." / "ACME HOLDINGS, LLC" / "CITIZENS BANK, N.A."
+	if (/^(INC|LLC|LLP|CORP|LTD|LP|PLC|CO|COMPANY|N\.?A\.?)\.?$/i.test(rest)) return false;
+	if (
+		/\b(INC|LLC|LLP|CORP|LTD|LP|PLC|TRUST|HOLDINGS|FUND|COMPANY|BANK|N\.A\.|NATIONAL ASSOCIATION)\b/i.test(
+			raw,
+		)
+	)
+		return false;
 	// Given-name side: one to a few alphabetic tokens (FIRST [MIDDLE…])
 	return /^[A-Za-z][A-Za-z.'\-]*(?:\s+[A-Za-z][A-Za-z.'\-]*){0,4}$/.test(rest);
 }

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDbPath } from '@/lib/research/profiles/paths';
 import { migrateProfilesDb } from '@/lib/research/profiles/schema';
+import { instrumentSlowQueries } from '@/lib/research/profiles/slowQueryLog';
 import { PROFILES_SCHEMA_VERSION } from '@/lib/research/profiles/types';
 
 const g = globalThis as typeof globalThis & {
@@ -30,6 +31,7 @@ export function getProfilesDb(): DatabaseSync {
 			migrateProfilesDb(g.__researchProfilesDb);
 			g.__researchProfilesMigratedVersion = PROFILES_SCHEMA_VERSION;
 		}
+		instrumentSlowQueries(g.__researchProfilesDb, dbPath);
 		return g.__researchProfilesDb;
 	}
 	if (g.__researchProfilesDb) {
@@ -40,6 +42,7 @@ export function getProfilesDb(): DatabaseSync {
 		}
 	}
 	const db = new DatabaseSync(dbPath);
+	instrumentSlowQueries(db, dbPath);
 	applyProfilesDbPragmas(db);
 	migrateProfilesDb(db);
 	g.__researchProfilesDb = db;

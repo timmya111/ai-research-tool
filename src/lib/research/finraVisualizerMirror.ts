@@ -16,6 +16,7 @@ import {
 	hasStrongLocationAlignments,
 } from '@/lib/research/profiles/identity';
 import { normalizeIsoDate, parseAddressParts } from '@/lib/research/profiles/normalize';
+import { upsertFirmNameHistory } from '@/lib/research/profiles/firmNameHistory';
 import {
 	addAlias,
 	addIdentifier,
@@ -1374,20 +1375,24 @@ updateProfileFields(
 			tx,
 		);
 
-		// Aliases
-		const otherNames = [
-			...(Array.isArray(bi.otherNames) ? bi.otherNames.map(String) : []),
-			typeof bi.iaFirmName === 'string' ? bi.iaFirmName : '',
-		];
-		for (const alt of otherNames) {
-			const c = alt.replace(/\s+/g, ' ').trim();
-			if (c && c.toLowerCase() !== firmName.toLowerCase()) {
-				const added = addAlias(
-					{ profileId, alias: c, aliasKind: 'former_name', confidence: 0.95, sourceCorpus: CORPUS },
-					tx,
-				);
-				if (added) aliasesAdded += 1;
-			}
+		// Typed firm-name history (diff-on-ingest; never clobber legal_current)
+		{
+			const otherNames = [
+				...(Array.isArray(bi.otherNames) ? bi.otherNames.map(String) : []),
+				typeof bi.iaFirmName === 'string' ? bi.iaFirmName : '',
+			];
+			const nameHist = upsertFirmNameHistory(
+				{
+					profileId,
+					legalName: firmName,
+					otherNames,
+					snapshotDate: fetchedAt || approvedDate || formedDate || null,
+					sourceCorpus: CORPUS,
+					skipCanonicalRename: true,
+				},
+				tx,
+			);
+			aliasesAdded += nameHist.otherAdded + nameHist.legalOpened + nameHist.quarantined;
 		}
 
 		// Locations (HQ + Mailing + IA office) — gated by pre-mutation ≥2 strong alignments check

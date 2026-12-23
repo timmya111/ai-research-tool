@@ -26,6 +26,8 @@ body {
 	color: var(--app-fg);
 	font-family: var(--font-app);
 	font-variant-numeric: tabular-nums;
+	outline: 1px solid #266726c2;
+    outline-offset: -1px;
 }
 
 h1,

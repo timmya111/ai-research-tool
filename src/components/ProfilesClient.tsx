@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import AlignmentEvidenceList from '@/components/AlignmentEvidenceList';
 import { FinraDisclosuresPanel } from '@/components/FinraDisclosuresPanel';
 import { ProfileTimelineCareerView } from '@/components/ProfileTimelineCareerView';
@@ -55,7 +55,7 @@ import {
 	parseTimelineEntryBounds,
 	type RangeSpanChapter,
 } from '@/lib/research/profiles/timelineRangeNest';
-import { formatFamilyPeerRoleLabel, invertFamilyRoleForOutbound, type PersonGender } from '@/lib/research/profiles/personGender';
+import { formatFamilyPeerRoleLabel, invertFamilyRoleForOutbound, peerRoleFromCuratedKinLabel, type PersonGender } from '@/lib/research/profiles/personGender';
 import { pickCanonicalMergeTarget as pickCanonicalMergeTargetShared } from '@/lib/research/profiles/alignmentMergeTarget';
 import { editableIdentifierSchemesForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import type {
@@ -1461,12 +1461,21 @@ const TYPE_FILTER_STORAGE_KEY = 'profiles.typeFilter.v1';
 const HISTORY_LIMIT = 10_000;
 const TYPE_FILTER_ALLOWED = new Set<string>(['all', HISTORY_FILTER, BOOKMARKS_FILTER, 'actors', 'narratives', ...ALL_TYPES]);
 
-/** Research & Fill scope from the selected top tab (History → all). */
+/** Whether the open card belongs under the active type tab (All / History / Bookmarks always accept). */
+function typeFilterAcceptsProfile(typeFilter: string, profileType: ProfileType): boolean {
+	if (typeFilter === 'all' || typeFilter === HISTORY_FILTER || typeFilter === BOOKMARKS_FILTER) return true;
+	if (typeFilter === 'actors') return profileType !== 'historic_event';
+	if (typeFilter === 'narratives') return profileType === 'historic_event';
+	return typeFilter === profileType;
+}
+
+/** Research & Fill scope from the selected top tab (History → viewHistory seeds). */
 function researchFillScopeFromTypeFilter(typeFilter: string): { type: string; label: string } {
 	if (typeFilter === BOOKMARKS_FILTER) return { type: 'bookmarks', label: 'Bookmarks' };
 	if (typeFilter === 'actors') return { type: 'actors', label: 'Actors' };
 	if (typeFilter === 'narratives') return { type: 'narratives', label: 'Narratives' };
-	if (typeFilter === HISTORY_FILTER || typeFilter === 'all' || !typeFilter) {
+	if (typeFilter === HISTORY_FILTER) return { type: 'history', label: 'History' };
+	if (typeFilter === 'all' || !typeFilter) {
 		return { type: 'all', label: 'All Profiles' };
 	}
 	const meta = TYPE_META[typeFilter as ProfileType];
@@ -1604,43 +1613,6 @@ function filterViewHistoryEntries(
 	}
 	return next;
 }
-
-/** Mix viewing history + API rows; sort by max(viewedAt, updatedAt) descending. */
-function mergeHistoryAndRecentByRecency(history: ViewHistoryEntry[], apiList: Profile[]): Profile[] {
-	const byId = new Map<string, { profile: Profile; sortAt: number }>();
-
-	for (const e of history) {
-		const viewedMs = Date.parse(e.viewedAt) || 0;
-		byId.set(e.id, { profile: historyEntryToProfile(e), sortAt: viewedMs });
-	}
-
-	for (const p of apiList) {
-		const updatedMs = Date.parse(p.updatedAt || '') || 0;
-		const existing = byId.get(p.id);
-		if (!existing) {
-			byId.set(p.id, { profile: p, sortAt: updatedMs });
-			continue;
-		}
-		byId.set(p.id, {
-			profile: {
-				...p,
-				finraCrd: p.finraCrd || existing.profile.finraCrd,
-				alternateNames:
-					p.alternateNames && p.alternateNames.length > 0 ? p.alternateNames : existing.profile.alternateNames || [],
-				primaryLocation: p.primaryLocation || existing.profile.primaryLocation,
-				countryCodes:
-					p.countryCodes && p.countryCodes.length > 0 ? p.countryCodes : existing.profile.countryCodes || [],
-			},
-			sortAt: Math.max(existing.sortAt, updatedMs),
-		});
-	}
-
-	return [...byId.values()]
-		.sort((a, b) => b.sortAt - a.sortAt || a.profile.name.localeCompare(b.profile.name))
-		.map((x) => x.profile);
-}
-
-
 
 const EMPLOYER_CATEGORY_TYPES: ProfileType[] = ['firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
@@ -1841,6 +1813,10 @@ const PUBLIC_IDENTIFIER_SCHEMES = new Set([
 	'spc_om',
 	'us_passport',
 	'driver_license',
+	'dod_site_id',
+	'dodaac',
+	'uic',
+	'dmis_id',
 ]);
 
 const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
@@ -1862,6 +1838,10 @@ const IDENTIFIER_SCHEME_LABELS: Record<string, string> = {
 	de_sos_file: 'DE SOS File',
 	ny_dos_file: 'NY DOS',
 	cusip: 'CUSIP',
+	dod_site_id: 'DoD Site / RPAD',
+	dodaac: 'DoDAAC',
+	uic: 'UIC',
+	dmis_id: 'DMIS',
 	ror: 'ROR',
 	orcid: 'ORCID',
 	wikidata: 'Wikidata',
@@ -2430,7 +2410,6 @@ function collectHistoricEventSourceTags(opts: {
 	return tags;
 }
 
-const HISTORIC_SOURCE_TAG_LOCAL = 'p-source-tag--local';
 const HISTORIC_SOURCE_TAG_EXTERNAL = 'p-source-tag--external';
 
 function scrubEpsteinSourceLabels(text: string | null | undefined): string {
@@ -3332,7 +3311,7 @@ function classifyFamilyKinship(role: string | null | undefined, peerName?: strin
 		return 'generation';
 	}
 
-	if (/\bspouses?\b|\bwife\b|\bhusband\b|\bmarried\b/.test(r)) return 'spouse';
+	if (/\bspouses?\b|\bwife\b|\bhusband\b|\bmarried\b|\b(?:spouse|husband|wife)_of\b/.test(r)) return 'spouse';
 
 	// Peer-is-X-of-subject.
 	if (/^(?:adoptive\s+|step\s+)?great[- ]?grand(?:father|mother|parent)s?\s+of\b/i.test(raw)) {
@@ -4430,8 +4409,11 @@ function buildProfileDossierCopyText(
 			if (!peerId || !peerName) return null;
 			const peerGender: PersonGender | null =
 				l.peerGender === 'female' || l.peerGender === 'male' ? l.peerGender : null;
+			if (String(l.status) === 'rejected' || String(l.status) === 'archived') return null;
 			const rawRole = l.roleLabel || null;
-			const role = outbound && rawRole ? invertFamilyRoleForOutbound(rawRole, peerGender) || rawRole : rawRole;
+			const role =
+				(rawRole && peerRoleFromCuratedKinLabel(rawRole, outbound, peerGender)) ||
+				(outbound && rawRole ? invertFamilyRoleForOutbound(rawRole, peerGender) || rawRole : rawRole);
 			const peer: FamilyRelativePeer = {
 				id: peerId,
 				name: peerName,
@@ -7047,6 +7029,45 @@ function openDeedParcelGoogleMapsPopup(query: string): void {
 	);
 }
 
+/** Instrument id pill — clickable Google Maps when a parcel query is known. */
+function DeedInstrumentMapsPill({
+	instrument,
+	mapQuery,
+}: {
+	instrument: string;
+	mapQuery?: string | null;
+}) {
+	const id = String(instrument || '').trim();
+	if (!id) return null;
+	const q = String(mapQuery || '').trim();
+	if (!q) {
+		return (
+			<span className='p-tl-point__pill p-tl-point__pill--summary-pin'>
+				<code>{id}</code>
+			</span>
+		);
+	}
+	const href = `https://www.google.com/maps?q=${encodeURIComponent(q)}&z=${GOOGLE_MAPS_DEFAULT_ZOOM}`;
+	return (
+		<a
+			href={href}
+			target='_blank'
+			rel='noopener noreferrer'
+			title={`Google Maps parcel: ${q}`}
+			className='p-tl-point__pill p-tl-point__pill--summary-pin p-summary-tl-deed__instrument-maps'
+			onClick={(event) => {
+				if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+					return;
+				}
+				event.preventDefault();
+				event.stopPropagation();
+				openDeedParcelGoogleMapsPopup(q);
+			}}>
+			<code>{id}</code>
+		</a>
+	);
+}
+
 /** Parse Overview ## Timeline deed bullets into Timeline-tab-like title + body. */
 function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresentation | null {
 	const raw = String(text || '')
@@ -7224,9 +7245,22 @@ function TimelineEntryMarkdown({ text, className }: { text: string; className?: 
 					</div>
 					<span className='p-tl-point__tag p-tl-point__tag--filing'>Land deed</span>
 					{deed.instrument ?
-						<span className='p-tl-point__pill p-tl-point__pill--summary-pin'>
-							<code>{deed.instrument}</code>
-						</span>
+						(() => {
+							const firstParcel = legalParcels[0] || null;
+							const mapState =
+								deed.state ||
+								inferDeedStateFromCountyInstrument({
+									county: deed.county,
+									blob: `${deed.title} ${firstParcel || ''}`,
+								}) ||
+								'';
+							const mapQuery =
+								firstParcel ?
+									landLegalMapsQueryClient(firstParcel, deed.county, mapState || null) ||
+									`${firstParcel}${deed.county ? `, ${deed.county}` : ''}${mapState ? `, ${mapState}` : ''}`
+								:	null;
+							return <DeedInstrumentMapsPill instrument={deed.instrument} mapQuery={mapQuery} />;
+						})()
 					:	null}
 				</div>
 				{deed.summary ?
@@ -9260,7 +9294,8 @@ function ProfileSummaryText({
 				(block.headers.length === 2 && /^(?:value|values|details?|description|data|info|information|reading|measurement)$/i.test(h1));
 			const isGeometricsTable =
 				Boolean(opts?.geometricsSection) ||
-				/^(?:metric|theme|geology|magnetic|aquifer|minerals?|lidar|wmm)$/i.test(h0);
+				/^(?:metric|theme|geology|magnetic|aquifer|minerals?|lidar|wmm)$/i.test(h0) ||
+				/well\s*\/\s*site\s*name/i.test(h0);
 			const headerBlob = block.headers.map((h) => String(h || '').replace(/\*\*|__|\*|`/g, '')).join(' ');
 			const isLandDeedBatchTable =
 				Boolean(opts?.landDeedsSection) ||
@@ -9299,11 +9334,84 @@ function ProfileSummaryText({
 									{cells.map((cell, ci) => {
 										const isValueCell = ci >= 1;
 										const labelCell = String(cells[0] || '');
-										const showMap =
+										const headerForCol = String(block.headers[ci] || '')
+											.replace(/\*\*|__|\*|`/g, '')
+											.trim();
+										const headerIsCoords =
+											/^(?:coordinates?|coords?|lat(?:itude)?\s*[,/&]\s*lon(?:gitude)?|lat(?:itude)?)$/i.test(
+												headerForCol,
+											);
+										const headerIsCountyState = /^(?:county(?:\s*,?\s*state)?|county\s*\/\s*state|state)$/i.test(
+											headerForCol,
+										);
+										// County/notes cells often stack "place<br>lat, lon" — open coords in maps popup.
+										const brParts = String(cell || '')
+											.split(/<br\s*\/?>/i)
+											.map((p) => p.trim())
+											.filter(Boolean);
+										const trailingCoords =
+											brParts.length >= 2 ? parseCoordinatePairText(brParts[brParts.length - 1]!) : null;
+										if (isValueCell && trailingCoords && !textAlreadyHasInlineMapLink(cell)) {
+											const above = brParts.slice(0, -1).join('<br>');
+											const coordText = brParts[brParts.length - 1]!;
+											return (
+												<td key={ci} className='overview-summary-panel__td-val'>
+													<span className='overview-summary-panel__loc-stack'>
+														{above ?
+															<span className='overview-summary-panel__loc-text'>
+																<SummaryMarkdown text={above} inline />
+															</span>
+														:	null}
+														<span className='overview-summary-panel__loc-with-map'>
+															{renderOneMapsAddressLink({
+																addressText: coordText,
+																className:
+																	'overview-summary-panel__maps-link overview-summary-panel__maps-link--address',
+															})}
+														</span>
+													</span>
+												</td>
+											);
+										}
+										const labelIsParcelLegal =
+												/^(?:legal|plss|parcel|land\s*legal|section(?:\s*\/\s*township\s*\/\s*range)?)$/i.test(
+													stripMarkdownInline(labelCell),
+												);
+											const parcelLegalText = normalizeDeedLegalDescription(String(cell || ''));
+											const parcelLooksPlss =
+												Boolean(parcelLegalText) &&
+												/\b(?:Sec(?:tion)?\s*\d{1,2}|S\d{1,2})\b/i.test(parcelLegalText) &&
+												/\bT\d{1,3}[NS]\b/i.test(parcelLegalText) &&
+												/\bR\d{1,3}[EW]\b/i.test(parcelLegalText);
+											if (isValueCell && labelIsParcelLegal && parcelLooksPlss && !textAlreadyHasInlineMapLink(cell)) {
+												const mapQuery =
+													landLegalMapsQueryClient(parcelLegalText, null, 'Oklahoma') ||
+													`${parcelLegalText}, Oklahoma`;
+												const href = `https://www.google.com/maps?q=${encodeURIComponent(mapQuery)}&z=${GOOGLE_MAPS_DEFAULT_ZOOM}`;
+												return (
+													<td key={ci} className='overview-summary-panel__td-val'>
+														<a
+															href={href}
+															target='_blank'
+															rel='noopener noreferrer'
+															title={`Google Maps parcel: ${mapQuery}`}
+															className='p-summary-tl-deed__parcel'
+															onClick={(event) => {
+																if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+																event.preventDefault();
+																event.stopPropagation();
+																openDeedParcelGoogleMapsPopup(mapQuery);
+															}}>
+															{parcelLegalText}
+														</a>
+													</td>
+												);
+											}
+											const showMap =
 											isValueCell &&
-											isLocationMapLabel(labelCell) &&
 											!textAlreadyHasInlineMapLink(cell) &&
-											Boolean(mapsTargetFromRichLocationText(cell));
+											Boolean(mapsTargetFromRichLocationText(cell)) &&
+											(isLocationMapLabel(labelCell) || headerIsCoords || headerIsCountyState);
 										return (
 											<td key={ci} className={ci === 0 ? 'overview-summary-panel__td-key' : 'overview-summary-panel__td-val'}>
 												{showMap ?
@@ -9508,6 +9616,8 @@ export default function ProfilesClient({
 	const [totalProfiles, setTotalProfiles] = useState(0);
 	/** Server-list cursor: how many rows already loaded for the current filter scope (infinite scroll). */
 	const offsetRef = useRef(0);
+	/** Server keyset cursor for the next sidebar page; null falls back to offset paging. */
+	const listCursorRef = useRef<string | null>(null);
 	/** True while a scroll-triggered append owns the in-flight list fetch — suppresses debounced reload. */
 	const pagerFetchRef = useRef(false);
 	const SIDEBAR_PAGE = 60;
@@ -9579,6 +9689,8 @@ export default function ProfilesClient({
 	const [detail, setDetail] = useState<ProfileDetail | null>(null);
 	const [loadingDetail, setLoadingDetail] = useState(false);
 	const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'alignments'>('overview');
+	const profileTabRef = useRef(profileTab);
+	profileTabRef.current = profileTab;
 	// Do not force the profile-type tab on cold load / refresh — keep the stored filter (e.g. All Profiles).
 	// In-app jumpToProfile still sets pendingCategorySync when navigating between cards.
 	const [pendingCategorySync, setPendingCategorySync] = useState(false);
@@ -9596,6 +9708,11 @@ export default function ProfilesClient({
 	/** Set when ArrowUp/ArrowDown changes selection so we focus+scroll the new row after paint. */
 	const sidebarArrowNavPendingRef = useRef(false);
 	const sidebarListRef = useRef<HTMLDivElement | null>(null);
+	/**
+	 * Keep the selected row's viewport Y stable when the sidebar list mutates above it
+	 * (quiet merges, purple hydration pins, pinned detail). Manual scroll re-records the anchor.
+	 */
+	const sidebarSelectedAnchorRef = useRef<{ id: string; offsetWithinList: number } | null>(null);
 	const detailTopRef = useRef<HTMLDivElement | null>(null);
 	const detailScrollRef = useRef<HTMLElement | null>(null);
 	const [timelineFocusTitle, setTimelineFocusTitle] = useState<string | null>(null);
@@ -9722,8 +9839,13 @@ export default function ProfilesClient({
 				finraCrd: finraCrd || null,
 			};
 			setHydrationFinishedProfiles((prev) => {
-				const without = prev.filter((x) => x.id !== card.id && x.slug !== card.slug);
-				const next = [card, ...without];
+				// Existing pins: update in place (no reorder on refresh/select).
+				// Brand-new completion: prepend so purple completed stack sits at top (newest first).
+				const idx = prev.findIndex((x) => x.id === card.id || x.slug === card.slug);
+				const next =
+					idx >= 0
+						? prev.map((x, i) => (i === idx ? card : x))
+						: [card, ...prev];
 				writeHydratedUnreadStore(hydratedUnreadKeysRef.current, next);
 				return next;
 			});
@@ -9768,6 +9890,23 @@ export default function ProfilesClient({
 		if (keysChanged) setHydratedUnreadKeys(nextKeys);
 		if (cardsChanged) setHydrationFinishedProfiles(nextCards);
 		writeHydratedUnreadStore(nextKeys, nextCards);
+	}, []);
+
+	/** Clear purple unread styling only — never reorder / remove hydration-finished pin cards on select. */
+	const clearPurpleUnreadStyleOnly = useCallback((profile: Profile) => {
+		const drop = [profile.id, profile.slug].map((k) => String(k || '').trim()).filter(Boolean);
+		if (!drop.length) return;
+		const prevKeys = hydratedUnreadKeysRef.current;
+		const nextKeys = new Set(prevKeys);
+		let keysChanged = false;
+		for (const k of drop) {
+			if (nextKeys.delete(k)) keysChanged = true;
+		}
+		if (!keysChanged) return;
+		hydratedUnreadKeysRef.current = nextKeys;
+		setHydratedUnreadKeys(nextKeys);
+		// Keep hydrationFinishedProfiles order untouched; LS still stores current pin cards.
+		writeHydratedUnreadStore(nextKeys, hydrationFinishedProfilesRef.current);
 	}, []);
 	const prevFillAllSlugRef = useRef<string | null>(null);
 	const wasInHydrationFlowRef = useRef(false);
@@ -10305,10 +10444,9 @@ export default function ProfilesClient({
 					return;
 				}
 				// All Profiles: server-page by offset; scroll appends (lazy) instead of Prev/Next.
-				// On the first window only, mix viewing history with the newest API rows by recency.
+				// Viewing history stays on the dedicated History tab — do not remix into this rail.
 				if (typeFilter === 'all') {
 					const PAGE = SIDEBAR_PAGE;
-					const entries = filterViewHistoryEntries(viewHistoryRef.current, query, countryCode);
 					const fetchOffset = quiet ? 0 : effectiveOffset;
 
 					const params = new URLSearchParams();
@@ -10316,6 +10454,7 @@ export default function ProfilesClient({
 					if (countryCode) params.set('country', countryCode);
 					params.set('limit', String(PAGE));
 					params.set('offset', String(fetchOffset));
+					if (append && listCursorRef.current) params.set('cursor', listCursorRef.current);
 					params.set('stats', statsLoadedRef.current ? '0' : '1');
 
 					const res = await fetch(`/api/profiles?${params.toString()}`, {
@@ -10329,22 +10468,21 @@ export default function ProfilesClient({
 					const apiTotal = Number(data.total || 0);
 					if (data.stats) setStats(data.stats as ProfileStats);
 
-					const page =
-						fetchOffset === 0 && entries.length > 0
-							? mergeHistoryAndRecentByRecency(entries, apiList).slice(0, PAGE)
-							: apiList;
+					const page = apiList;
 					if (quiet) {
 						setProfiles((prev) => mergeSidebarHead(page, prev));
 					} else if (append) {
 						setProfiles((prev) => appendSidebarUnique(prev, apiList));
 						offsetRef.current = fetchOffset + apiList.length;
+						listCursorRef.current = typeof data.nextCursor === 'string' ? data.nextCursor : null;
 						setOffset(offsetRef.current);
 						listExhaustedRef.current = apiList.length < PAGE || offsetRef.current >= apiTotal;
 					} else if (preferCacheMerge) {
+						listCursorRef.current = null;
 						setProfiles((prev) => mergeSidebarHead(page, prev));
 					} else {
 						setProfiles(page);
-						// Cursor tracks API offset (not history-mixed length) so append stays aligned.
+						listCursorRef.current = typeof data.nextCursor === 'string' ? data.nextCursor : null;
 						offsetRef.current = apiList.length;
 						setOffset(offsetRef.current);
 						listExhaustedRef.current = apiList.length < PAGE || offsetRef.current >= apiTotal;
@@ -10387,6 +10525,7 @@ export default function ProfilesClient({
 				if (countryCode) params.set('country', countryCode);
 				params.set('limit', String(SIDEBAR_PAGE));
 				params.set('offset', String(quiet ? 0 : effectiveOffset));
+				if (append && listCursorRef.current) params.set('cursor', listCursorRef.current);
 				params.set('stats', statsLoadedRef.current ? '0' : '1');
 
 				const res = await fetch(`/api/profiles?${params.toString()}`, {
@@ -10407,13 +10546,16 @@ export default function ProfilesClient({
 				if (append) {
 					setProfiles((prev) => appendSidebarUnique(prev, list));
 					offsetRef.current = effectiveOffset + list.length;
+					listCursorRef.current = typeof data.nextCursor === 'string' ? data.nextCursor : null;
 					setOffset(offsetRef.current);
 					listExhaustedRef.current = list.length < SIDEBAR_PAGE || offsetRef.current >= typedTotal;
 					return;
 				}
 				if (preferCacheMerge) {
+					listCursorRef.current = null;
 					setProfiles((prev) => mergeSidebarHead(list, prev));
 				} else {
+					listCursorRef.current = typeof data.nextCursor === 'string' ? data.nextCursor : null;
 					setProfiles(list);
 					offsetRef.current = list.length;
 					setOffset(list.length);
@@ -10917,10 +11059,25 @@ export default function ProfilesClient({
 
 	function selectSidebarProfile(p: Profile) {
 		clearSidebarMultiSelect();
-		clearHydratedUnread([p.id, p.slug]);
+		// Anchor the clicked row so list mutations elsewhere (not select) keep its viewport Y.
+		const list = sidebarListRef.current;
+		const selKey = String(p.slug || p.id);
+		if (list) {
+			const row =
+				list.querySelector(`[data-sidebar-profile-id="${CSS.escape(p.id)}"]`) ||
+				list.querySelector(`[data-sidebar-profile-slug="${CSS.escape(p.slug)}"]`);
+			if (row instanceof HTMLElement) {
+				sidebarSelectedAnchorRef.current = {
+					id: selKey,
+					offsetWithinList: row.offsetTop - list.scrollTop,
+				};
+			}
+		}
+		// Selection must not reorder the left rail — only clear purple unread styling.
+		clearPurpleUnreadStyleOnly(p);
 		startTransition(() => {
 			setSidebarRangeAnchorId(p.id);
-			setSelectedId(p.slug || p.id);
+			setSelectedId(selKey);
 			setLastEnrichReport(null);
 			setTimelineFocusTitle(null);
 		});
@@ -10947,12 +11104,21 @@ export default function ProfilesClient({
 		selectSidebarProfile(p);
 	}
 
-	/** ArrowUp/Down in the left rail moves selection to the previous/next visible profile. */
-	function handleSidebarKeyDown(e: React.KeyboardEvent) {
+	/**
+	 * ArrowUp/Down moves the left-rail selection to the previous/next visible profile. Bound on `window`
+	 * (see effect below) so it works wherever focus is on the page, except form controls / dialogs / menus.
+	 */
+	function handleSidebarKeyDown(e: React.KeyboardEvent | KeyboardEvent) {
 		if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-		if (e.altKey || e.ctrlKey || e.metaKey) return;
+		if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+		if ((e as KeyboardEvent).isComposing) return;
 		const target = e.target as HTMLElement | null;
-		if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+		if (
+			target?.closest?.(
+				'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="combobox"], [role="slider"], [role="spinbutton"], [role="menu"], [role="dialog"], [aria-modal="true"]',
+			)
+		)
+			return;
 		const list = visibleSidebarProfilesRef.current;
 		if (!list.length) return;
 		e.preventDefault();
@@ -11819,16 +11985,47 @@ export default function ProfilesClient({
 		setRemoteUpdateAvailable(false);
 	}, [selectedId]);
 
-	// When viewing history changes, refresh All Profiles / History (recency-merged list).
+	// Do not reload History (or any tab) when viewHistory updates — selecting a card
+	// must not reshuffle the left rail. History list refreshes on tab/filter/query load only.
+
+	// Record selected-row viewport offset on user scroll / selection (manual scroll stays normal).
 	useEffect(() => {
-		if (typeFilter !== 'all' && typeFilter !== HISTORY_FILTER) return;
-		if (pagerFetchRef.current) return;
-		const timer = setTimeout(() => {
-			if (pagerFetchRef.current) return;
-			void loadList();
-		}, 60);
-		return () => clearTimeout(timer);
-	}, [viewHistory, typeFilter, loadList]);
+		const list = sidebarListRef.current;
+		if (!list) return;
+		const record = () => {
+			const selected = selectedRowRef.current;
+			const id = String(selectedIdRef.current || '').trim();
+			if (!selected || !id) {
+				sidebarSelectedAnchorRef.current = null;
+				return;
+			}
+			sidebarSelectedAnchorRef.current = {
+				id,
+				offsetWithinList: selected.offsetTop - list.scrollTop,
+			};
+		};
+		record();
+		list.addEventListener('scroll', record, { passive: true });
+		return () => list.removeEventListener('scroll', record);
+	}, [selectedId]);
+
+	// After list mutations, restore the selected row to the same viewport Y (do not chase off-screen rows).
+	useLayoutEffect(() => {
+		if (sidebarArrowNavPendingRef.current) return;
+		const list = sidebarListRef.current;
+		const selected = selectedRowRef.current;
+		const anchor = sidebarSelectedAnchorRef.current;
+		const id = String(selectedIdRef.current || '').trim();
+		if (!list || !selected || !anchor || !id || anchor.id !== id) return;
+		const listHeight = list.clientHeight;
+		if (listHeight <= 0) return;
+		// Only stabilize when the selected card is (or was meant to be) in the visible band.
+		if (anchor.offsetWithinList < -8 || anchor.offsetWithinList > listHeight + 8) return;
+		const nextScroll = selected.offsetTop - anchor.offsetWithinList;
+		if (Math.abs(list.scrollTop - nextScroll) > 1) {
+			list.scrollTop = nextScroll;
+		}
+	}, [profiles, hydrationFinishedProfiles, selectedId, loadingMore, typeFilter, query]);
 
 	// research-fill-all status poll (gear label + hydration lock for open profile)
 	useEffect(() => {
@@ -12016,14 +12213,34 @@ export default function ProfilesClient({
 		return () => clearTimeout(timer);
 	}, [selectedId, mainView, loadDetail]);
 
+	// Global ArrowUp/Down for the left rail (any focus except form controls); always calls the latest handler.
+	const sidebarKeyDownRef = useRef(handleSidebarKeyDown);
+	sidebarKeyDownRef.current = handleSidebarKeyDown;
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => sidebarKeyDownRef.current(e);
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	}, []);
+
 	// After ArrowUp/Down selection, move DOM focus to the newly active row and keep it in view.
 	useEffect(() => {
 		if (!sidebarArrowNavPendingRef.current) return;
 		sidebarArrowNavPendingRef.current = false;
 		const el = selectedRowRef.current;
+		const list = sidebarListRef.current;
 		if (!el) return;
 		el.focus({ preventScroll: true });
 		el.scrollIntoView({ block: 'nearest' });
+		// Re-anchor after keyboard nav so later list mutations keep this new viewport Y.
+		if (list) {
+			const id = String(selectedIdRef.current || '').trim();
+			if (id) {
+				sidebarSelectedAnchorRef.current = {
+					id,
+					offsetWithinList: el.offsetTop - list.scrollTop,
+				};
+			}
+		}
 	}, [selectedId]);
 
 	const detailFinraCrd =
@@ -12072,7 +12289,7 @@ export default function ProfilesClient({
 					if (!profileEditingRef.current && !savingCoreRef.current) {
 						void loadDetail(profileKey);
 					}
-					if (profileTab === 'timeline') void loadTimeline(profileKey);
+					if (profileTabRef.current === 'timeline') void loadTimeline(profileKey);
 				}
 			} catch (err) {
 				if (cancelled) return;
@@ -12085,7 +12302,7 @@ export default function ProfilesClient({
 		return () => {
 			cancelled = true;
 		};
-	}, [detail?.profile?.id, detail?.profile?.slug, detailFinraCrd, mainView, loadDetail, loadTimeline, profileTab]);
+	}, [detail?.profile?.id, detail?.profile?.slug, detailFinraCrd, mainView, loadDetail, loadTimeline]);
 
 	// Hydrate FINRA/SEC header scopes + District/Type/State/Size for CRD firms/people.
 	// Target chrome (U.S. Bancorp Advisors): CRD + FINRA: ACTIVE + SEC: ACTIVE + facts.
@@ -12797,16 +13014,29 @@ export default function ProfilesClient({
 		setResearchFillAllStarting(true);
 		setError(null);
 		const scope = researchFillScopeFromTypeFilter(typeFilter);
-		const onlySlugs = [
+		const explicitOnly = [
 			...new Set(
 				(opts?.onlySlugs || [])
 					.map((k) => String(k || '').trim())
 					.filter((k) => Boolean(k) && k.length < 240),
 			),
 		].slice(0, 500);
-		// Purple completed cards (persisted until click) — skip on this run (category fill only).
+		const historySeed =
+			!explicitOnly.length && scope.type === 'history'
+				? [
+						...new Set(
+							viewHistoryRef.current
+								.flatMap((e) => [e.slug, e.id].filter(Boolean) as string[])
+								.map((k) => String(k || '').trim())
+								.filter((k) => Boolean(k) && k.length < 240),
+						),
+					].slice(0, 2000)
+				: [];
+		const onlySlugs = explicitOnly.length ? explicitOnly : historySeed;
+		const isHistoryFill = scope.type === 'history' && !explicitOnly.length;
+		// Purple completed cards (persisted until click) — skip on category/history fills.
 		const excludeSlugs =
-			onlySlugs.length > 0
+			explicitOnly.length > 0
 				? []
 				: [
 						...new Set(
@@ -12819,14 +13049,21 @@ export default function ProfilesClient({
 						),
 					];
 		try {
+			if (isHistoryFill && !onlySlugs.length) {
+				setError('History is empty — open profiles first, then Research & Fill History.');
+				return;
+			}
 			const res = await fetch('/api/profiles/research-fill-all', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					action: 'start',
-					type: onlySlugs.length ? 'selection' : scope.type,
+					type: explicitOnly.length ? 'selection' : scope.type,
 					excludeSlugs,
-					...(onlySlugs.length ? { onlySlugs } : {}),
+					...(onlySlugs.length ? { onlySlugs, seedSlugs: onlySlugs } : {}),
+					...(isHistoryFill
+						? { allowCrawlConnect: true, prioritizeObituaries: true }
+						: {}),
 				}),
 			});
 			const data = await res.json().catch(() => null);
@@ -12840,11 +13077,13 @@ export default function ProfilesClient({
 			setBanner(
 				data.alreadyRunning
 					? `Research & Fill is already running (${data.scopeLabel || scope.label}). Stop from the Ollama strip.`
-					: onlyN > 0
-						? `Research & Fill started for ${onlyN} selected profile${onlyN === 1 ? '' : 's'} — then stops. Stop early from the Ollama strip.`
-						: excludedN > 0
-							? `Research & Fill started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
-							: `Research & Fill started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
+					: isHistoryFill
+						? `Research & Fill started for History (${onlyN} viewed)· crawl-connect peers · obituary family search first${excludedN > 0 ? `; skipping ${excludedN} purple completed` : ''}. Stop anytime from the Ollama strip.`
+						: onlyN > 0
+							? `Research & Fill started for ${onlyN} selected profile${onlyN === 1 ? '' : 's'} — then stops. Stop early from the Ollama strip.`
+							: excludedN > 0
+								? `Research & Fill started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
+								: `Research & Fill started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
 			);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -13242,6 +13481,8 @@ export default function ProfilesClient({
 				profileKey: nextSlug,
 				profileType: latest.profile.profileType,
 				keepTab: true,
+				preserveSearch: true,
+				skipDetail: true,
 			});
 			setBanner(`Moved “${latest.profile.name}” from ${prevLabel} to ${nextLabel}${nextSlug !== prevSlug ? ` — URL is now /profiles/${nextSlug.replace(':', '/')}` : ''}.`);
 		} catch (e: unknown) {
@@ -13631,12 +13872,32 @@ export default function ProfilesClient({
 						const matched = Array.isArray(rfData?.mentionFanOut?.resolved)
 							? rfData.mentionFanOut.resolved.filter((r: { action?: string }) => r.action === 'matched').length
 							: 0;
-						if (rfData.detail?.profile) {
+						const detailOut = rfData.detail as ProfileDetail | undefined;
+						const watchSlug = detailOut?.profile?.slug || rfKey;
+						const watchId = detailOut?.profile?.id || rfKey;
+						if (detailOut?.profile) {
 							const still =
 								selectedId === rfKey ||
-								selectedId === rfData.detail.profile.slug ||
-								selectedId === rfData.detail.profile.id;
-							if (still) setDetail(rfData.detail as ProfileDetail);
+								selectedId === detailOut.profile.slug ||
+								selectedId === detailOut.profile.id;
+							if (still) setDetail(detailOut);
+						}
+						const autoQueued = Boolean(
+							rfData?.autoResearch?.scheduled ||
+								['queued', 'running'].includes(
+									String(
+										(detailOut?.profile?.metadata as { autoResearch?: { status?: string } } | undefined)
+											?.autoResearch?.status || '',
+									).toLowerCase(),
+								),
+						);
+						// Same left-rail colors as Research & Fill: blue while updating,
+						// purple when this pass is done (or when auto-research poller finishes).
+						if (!autoQueued) {
+							markHydratedUnread([rfKey, watchSlug, watchId]);
+							setAutoResearchWatchKey(null);
+						} else {
+							setAutoResearchWatchKey(watchSlug || watchId);
 						}
 						setBanner(
 							`Applied profile edits. Research & Fill started for this page${
@@ -13645,9 +13906,12 @@ export default function ProfilesClient({
 									: ''
 							}.`,
 						);
+					} else {
+						setAutoResearchWatchKey(null);
 					}
 				} catch {
 					/* non-fatal — Apply already succeeded */
+					setAutoResearchWatchKey(null);
 				} finally {
 					setEnriching(false);
 				}
@@ -13669,6 +13933,8 @@ export default function ProfilesClient({
 							profileKey: refreshKey,
 							profileType: refreshType,
 							keepTab: true,
+				preserveSearch: true,
+				skipDetail: true,
 						});
 						return;
 					}
@@ -14111,41 +14377,60 @@ export default function ProfilesClient({
 		}
 	}
 
-	async function refreshLeftListForProfile(opts: { profileKey: string; profileType?: string | null; keepTab?: boolean }) {
+	async function refreshLeftListForProfile(opts: {
+		profileKey: string;
+		profileType?: string | null;
+		keepTab?: boolean;
+		/** Keep the sidebar search box / committed query (category changes). */
+		preserveSearch?: boolean;
+		/** Skip reload when caller already applied a fresh detail payload. */
+		skipDetail?: boolean;
+	}) {
 		const keepType = String(opts.profileType || '');
 		const nextTypeFilter = keepType && ALL_TYPES.includes(keepType as ProfileType) ? keepType : 'all';
+		const preserveSearch = Boolean(opts.preserveSearch);
+		const qKeep = preserveSearch ? String(query.trim() || queryDraft.trim() || '') : '';
+		const countryKeep = preserveSearch ? String(countryCode || '').trim() : '';
 		setPendingCategorySync(true);
-		setQuery('');
-		setQueryDraft('');
-		setCountryCode('');
-		setCountryQuery('');
-		setCountryMenuOpen(false);
+		if (!preserveSearch) {
+			setQuery('');
+			setQueryDraft('');
+			setCountryCode('');
+			setCountryQuery('');
+			setCountryMenuOpen(false);
+		}
 		setOffset(0);
 		setTypeFilter(nextTypeFilter);
 		setSelectedId(opts.profileKey);
 		setMainView('profile');
 		if (!opts.keepTab) setProfileTab('overview');
-		// All Profiles merges viewing history client-side — use loadList there.
-		if (nextTypeFilter === 'all') {
+		// Category change with search kept: let the loadList effect refresh the rail (query still set).
+		// Avoid a second full list fetch + detail round-trip — that was the lag + cleared search.
+		if (preserveSearch && opts.skipDetail) {
+			return;
+		}
+		// All Profiles + History use loadList (History pages local viewing history).
+		if (nextTypeFilter === 'all' || nextTypeFilter === HISTORY_FILTER) {
 			await loadList({ resetOffset: true });
-			await loadDetail(opts.profileKey);
+			if (!opts.skipDetail) await loadDetail(opts.profileKey);
 			return;
 		}
 		const listParams = new URLSearchParams();
 		if (nextTypeFilter && nextTypeFilter !== 'all') listParams.set('type', nextTypeFilter);
+		if (qKeep) listParams.set('q', qKeep);
+		if (countryKeep) listParams.set('country', countryKeep);
 		listParams.set('limit', '60');
 		listParams.set('offset', '0');
 		listParams.set('stats', '1');
-		const listRes = await fetch(`/api/profiles?${listParams.toString()}`, { cache: 'no-store' });
+		const listRes = await fetch('/api/profiles?' + listParams.toString(), { cache: 'no-store' });
 		const listData = await listRes.json();
 		if (listRes.ok && listData?.ok) {
 			setProfiles(Array.isArray(listData.profiles) ? listData.profiles : []);
 			setTotalProfiles(Number(listData.total || 0));
 			if (listData.stats) setStats(listData.stats as ProfileStats);
 		}
-		await loadDetail(opts.profileKey);
+		if (!opts.skipDetail) await loadDetail(opts.profileKey);
 	}
-
 	async function handleTriageAlignment(id: string, status: AlignmentStatus, opts?: { skipAutoMerge?: boolean; quiet?: boolean }) {
 		setSavingAlignmentId(id);
 		setError(null);
@@ -14172,7 +14457,28 @@ export default function ProfilesClient({
 			// Accept auto-Merges only on shared major IDs (CRD/CIK/…).
 			// same_entity_alias (name overlap) confirms only — Merge must be explicit so
 			// similarly named banks/firms with different IDs stay separate.
-			const shouldAutoMerge = !opts?.skipAutoMerge && status === 'confirmed' && al?.rightProfileId && al.alignmentKind === 'shared_identifier';
+			// Accept auto-Merges only on shared major IDs — never across incompatible types
+			// (firm↔government, historic_event↔firm, region↔government) or geo/Wikipedia scope tags.
+			const leftType = String((al as { leftProfileType?: string } | null)?.leftProfileType || (al as { leftType?: string } | null)?.leftType || '').trim();
+			const rightType = String((al as { rightProfileType?: string } | null)?.rightProfileType || (al as { rightType?: string } | null)?.rightType || '').trim();
+			const orgFamily = new Set(['firm', 'nonprofit', 'education', 'medical_hospital']);
+			const typesMergeOk =
+				!leftType ||
+				!rightType ||
+				leftType === rightType ||
+				(orgFamily.has(leftType) && orgFamily.has(rightType));
+			const rationaleBlob = String(al?.rationale || '');
+			const scopeTagId =
+				/\b(wikipedia\.org|geo[_\s-]?wikidata|parent_sec_cik|Hard block:|Hard merge gate:|Parent\/platform CIK|scope tag)\b/i.test(
+					rationaleBlob,
+				);
+			const shouldAutoMerge =
+				!opts?.skipAutoMerge &&
+				status === 'confirmed' &&
+				Boolean(al?.rightProfileId) &&
+				al?.alignmentKind === 'shared_identifier' &&
+				typesMergeOk &&
+				!scopeTagId;
 			if (shouldAutoMerge && al) {
 				const mergeTarget = pickCanonicalMergeTarget(al);
 				if (mergeTarget) {
@@ -14563,15 +14869,29 @@ export default function ProfilesClient({
 	}, [enriching, selectedId]);
 
 	useEffect(() => {
-		if (!pendingCategorySync || !detail?.profile) return;
+		if (!detail?.profile || !typeFilterReady) return;
 		if (detail.profile.id !== selectedId && detail.profile.slug !== selectedId) return;
-		const timer = setTimeout(() => {
-			setTypeFilter(detail.profile.profileType);
-			setOffset(0);
-			setPendingCategorySync(false);
-		}, 0);
-		return () => clearTimeout(timer);
-	}, [pendingCategorySync, detail, selectedId]);
+		const pt = detail.profile.profileType;
+		if (!ALL_TYPES.includes(pt)) return;
+		// In-app jumps always sync the type tab to the destination card.
+		if (pendingCategorySync) {
+			const timer = setTimeout(() => {
+				setTypeFilter(pt);
+				setOffset(0);
+				setPendingCategorySync(false);
+			}, 0);
+			return () => clearTimeout(timer);
+		}
+		// Sticky localStorage / refresh / deep-link can leave Education (etc.) active while a
+		// historic_event card is open — snap the tab to the open card's real type.
+		if (!typeFilterAcceptsProfile(typeFilter, pt)) {
+			const timer = setTimeout(() => {
+				setTypeFilter(pt);
+				setOffset(0);
+			}, 0);
+			return () => clearTimeout(timer);
+		}
+	}, [pendingCategorySync, detail, selectedId, typeFilterReady, typeFilter]);
 
 	// Drop Timeline / Alignments tabs when their counts are zero.
 	useEffect(() => {
@@ -14996,6 +15316,46 @@ export default function ProfilesClient({
 											className={`${TOP_CHROME_BTN} p-chrome-menu__item ${mainView === 'tree' ? 'p-chrome-btn--active' : ''}`.trim()}>
 											{mainView === 'tree' ? 'Back to Profiles' : 'Tree Studio'}
 										</button>
+										{(() => {
+											const slug = String(detail?.profile?.slug || selectedId || '');
+											const colon = slug.indexOf(':');
+											const typePart = colon > 0 ? slug.slice(0, colon) : detail?.profile?.profileType || '';
+											const namePart = colon > 0 ? slug.slice(colon + 1) : slug;
+											const canOpenStudio = Boolean(typePart && namePart);
+											const studioBase = canOpenStudio
+												? '/profiles/' + encodeURIComponent(typePart) + '/' + encodeURIComponent(namePart)
+												: '';
+											return (
+												<>
+													<button
+														type='button'
+														role='menuitem'
+														disabled={!canOpenStudio}
+														title={canOpenStudio ? 'Chart & Flow Studio (ECharts)' : 'Open a profile first'}
+														onClick={() => {
+															if (!studioBase) return;
+															setShowChromeMenu(false);
+															window.location.assign(studioBase + '/graph');
+														}}
+														className={TOP_CHROME_BTN + ' p-chrome-menu__item'}>
+														Chart Studio
+													</button>
+													<button
+														type='button'
+														role='menuitem'
+														disabled={!canOpenStudio}
+														title={canOpenStudio ? 'Logistics flow' : 'Open a profile first'}
+														onClick={() => {
+															if (!studioBase) return;
+															setShowChromeMenu(false);
+															window.location.assign(studioBase + '/logistics');
+														}}
+														className={TOP_CHROME_BTN + ' p-chrome-menu__item'}>
+														Logistics
+													</button>
+												</>
+											);
+										})()}
 										<button
 											type='button'
 											role='menuitem'
@@ -15010,7 +15370,11 @@ export default function ProfilesClient({
 										type='button'
 										role='menuitem'
 										disabled={researchFillAllStarting || researchFillAllRunning}
-										title={`Research & Fill the current category (${researchFillScopeFromTypeFilter(typeFilter).label}) newest → oldest, staying in this tab only. Non-blocking; stop from the Ollama strip.`}
+										title={
+											typeFilter === HISTORY_FILTER
+												? 'Research & Fill the browser History list (newest views first), crawl-connect related profiles, prioritize obituary family searches. Non-blocking; stop from the Ollama strip.'
+												: `Research & Fill the current category (${researchFillScopeFromTypeFilter(typeFilter).label}) newest → oldest, staying in this tab only. Non-blocking; stop from the Ollama strip.`
+										}
 										onClick={() => {
 											setShowChromeMenu(false);
 											void handleResearchFillAll();
@@ -15170,12 +15534,12 @@ export default function ProfilesClient({
 					</div>
 				:	null}
 
-				{/* Stats Bar / Quick Type Filters (All Profiles = viewing history first, then recent/new) */}
+				{/* Stats Bar / Quick Type Filters (All Profiles = corpus order; History tab is dedicated) */}
 				{stats ?
 					<section className='p-stats-grid'>
 						<button
 							type='button'
-							title='Recently viewed first; then recently updated or new profiles'
+							title='All profiles (newest / recently updated). Viewing history is the History tab.'
 							onClick={() => {
 								setTypeFilter('all');
 								setOffset(0);
@@ -15198,6 +15562,18 @@ export default function ProfilesClient({
 									key={t}
 									type='button'
 									onClick={() => {
+										const openType = detail?.profile?.profileType;
+										// Switching away from the open card's type: land on that tab's newest row
+										// so Education (etc.) never stays highlighted over a Historic Event dossier.
+										if (openType && openType !== t) {
+											preferSelectTopRef.current = true;
+											// Drop the mismatched dossier before the soft-sync effect runs,
+											// otherwise it would snap the tab back to the open card's type.
+											skipNextPushRef.current = true;
+											setSelectedId(null);
+											setDetail(null);
+										}
+										setPendingCategorySync(false);
 										setTypeFilter(t);
 										setOffset(0);
 										setMainView('profile');
@@ -15791,8 +16167,7 @@ export default function ProfilesClient({
 								className='p-sidebar__list'
 								tabIndex={0}
 								role='listbox'
-								aria-label='Profiles list'
-								onKeyDown={handleSidebarKeyDown}>
+								aria-label='Profiles list'>
 								{(() => {
 									// Ensure the currently selected entity is always visible & selectable in the left column
 									const detailMatchesFilter =
@@ -15812,7 +16187,11 @@ export default function ProfilesClient({
 												const altNames = detail.aliases
 													.filter(
 														(a) =>
-															(a.aliasKind === 'other_name' || a.aliasKind === 'former_name' || a.aliasKind === 'name') &&
+															(a.aliasKind === 'other_name' ||
+																a.aliasKind === 'former_name' ||
+																a.aliasKind === 'name' ||
+																a.aliasKind === 'dba') &&
+															String(a.nameKind || '').toLowerCase() !== 'typo_quarantined' &&
 															!isInternalProfileSlugAlias(a.alias),
 													)
 													.map((a) =>
@@ -15861,27 +16240,83 @@ export default function ProfilesClient({
 												};
 											})()
 										:	null;
-									// Purple completed-hydration cards stay pinned at the top; rest of the list as usual.
-									const baseList = pinnedDetailItem ? [pinnedDetailItem, ...profiles] : profiles;
-									const purpleTop = hydrationFinishedProfiles;
+									// Purple completed-hydration cards pin at the very top; blue "working"
+									// (Research & Fill / enrich) pins directly under them. Search hides queue
+									// pins that do not match. Selecting a card clears purple unread styling
+									// only — it must not unpin, prune, prepend, or reshuffle the rail.
+									const baseList = pinnedDetailItem ? [...profiles, pinnedDetailItem] : profiles;
+									const qNorm = query.trim().toLowerCase();
+									const purpleMatchesQuery = (p: Profile) => {
+										if (!qNorm) return true;
+										const hay = [
+											p.name,
+											p.slug,
+											p.normalizedName,
+											...(Array.isArray(p.alternateNames) ? p.alternateNames : []),
+											p.finraCrd ? `crd ${p.finraCrd}` : "",
+										]
+											.filter(Boolean)
+											.join(" ")
+											.toLowerCase();
+										return hay.includes(qNorm) || qNorm.split(/\s+/).every((tok) => tok && hay.includes(tok));
+									};
+									// Blue "working" keys (fill-all current / autoResearch watch / enrich-in-flight).
+									const processingKeySet = new Set<string>();
+									if (researchFillAllRunning && researchFillAllCurrentSlug) {
+										processingKeySet.add(String(researchFillAllCurrentSlug));
+									}
+									if (autoResearchWatchKey) processingKeySet.add(String(autoResearchWatchKey));
+									if (enriching) {
+										if (selectedId) processingKeySet.add(String(selectedId));
+										if (detail?.profile?.id) processingKeySet.add(String(detail.profile.id));
+										if (detail?.profile?.slug) processingKeySet.add(String(detail.profile.slug));
+									}
+									const isProcessingPin = (p: Profile) =>
+										processingKeySet.has(p.id) || processingKeySet.has(p.slug);
+									// Purple completed pins sit under blue working — exclude anything currently blue/working.
+									const purpleTop = (qNorm
+										? hydrationFinishedProfiles.filter(purpleMatchesQuery)
+										: hydrationFinishedProfiles
+									).filter((p) => !isProcessingPin(p));
 									const purpleKeys = new Set(
 										purpleTop.flatMap((p) => [p.id, p.slug].filter(Boolean) as string[]),
 									);
-									const restList = baseList.filter(
-										(p) => !purpleKeys.has(p.id) && !purpleKeys.has(p.slug),
+									// Blue working pins sit at the very top (above purple completed and the normal directory).
+									const bluePool: Profile[] = [];
+									const pushBlue = (p: Profile | null | undefined) => {
+										if (!p || !isProcessingPin(p)) return;
+										if (qNorm && !purpleMatchesQuery(p)) return;
+										if (bluePool.some((x) => x.id === p.id || x.slug === p.slug)) return;
+										bluePool.push(p);
+									};
+									for (const p of hydrationFinishedProfiles) pushBlue(p);
+									for (const p of baseList) pushBlue(p);
+									if (pinnedDetailItem) pushBlue(pinnedDetailItem);
+									const blueTop = bluePool;
+									const blueKeys = new Set(
+										blueTop.flatMap((p) => [p.id, p.slug].filter(Boolean) as string[]),
 									);
-									const visibleProfiles = [...purpleTop, ...restList];
+									const restList = baseList.filter(
+										(p) =>
+											!purpleKeys.has(p.id) &&
+											!purpleKeys.has(p.slug) &&
+											!blueKeys.has(p.id) &&
+											!blueKeys.has(p.slug),
+									);
+									// Click/select must not reshape this order — blue working on top, then purple completed; only hydration finish prepends purple.
+									const visibleProfiles = [...blueTop, ...purpleTop, ...restList];
 									visibleSidebarProfilesRef.current = visibleProfiles;
 
 									if (visibleProfiles.length === 0 && !loadingList) {
 										return (
 											<div className='p-sidebar__empty'>
 												{/* Until typeFilterReady, always use the SSR-stable 'all' copy so localStorage restore cannot mismatch hydrate. */}
-												{!typeFilterReady || typeFilter === 'all' || typeFilter === HISTORY_FILTER ?
+												{!typeFilterReady || typeFilter === 'all' ?
 													<>
-														No profiles yet. Open any profile to start viewing history (kept in this browser), or click{' '}
-														<strong>Sync &amp; Align All Data</strong> to populate from local corpora.
+														No profiles yet. Click <strong>Sync &amp; Align All Data</strong> to populate from local corpora.
 													</>
+												: typeFilter === HISTORY_FILTER ?
+													<>No viewing history yet. Open any profile — recent views are kept in this browser under History.</>
 												: typeFilter === BOOKMARKS_FILTER ?
 													<>No bookmarks yet. Use the bookmark icon on a profile header to save it here.</>
 												:	<>
@@ -15904,11 +16339,21 @@ export default function ProfilesClient({
 											: 'p-row--inactive';
 										const hydratedUnread =
 											hydratedUnreadKeys.has(p.id) || hydratedUnreadKeys.has(p.slug);
-										const fillProcessing =
+										const fillAllProcessing =
 											Boolean(researchFillAllRunning) &&
 											Boolean(researchFillAllCurrentSlug) &&
 											(researchFillAllCurrentSlug === p.slug ||
 												researchFillAllCurrentSlug === p.id);
+										// Apply / Research & Fill: same blue "updating" as fill-all.
+										const enrichOrWatchProcessing =
+											(Boolean(autoResearchWatchKey) &&
+												(autoResearchWatchKey === p.slug || autoResearchWatchKey === p.id)) ||
+											(enriching &&
+												(selectedId === p.slug ||
+													selectedId === p.id ||
+													detail?.profile?.id === p.id ||
+													detail?.profile?.slug === p.slug));
+										const fillProcessing = fillAllProcessing || enrichOrWatchProcessing;
 										const badgeTone =
 											p.profileType === 'firm' ? firmTypeBadgeClass(p)
 											: current ? CURRENT_ACTOR_BADGE
@@ -15921,6 +16366,8 @@ export default function ProfilesClient({
 												ref={active ? selectedRowRef : undefined}
 												type='button'
 												role='option'
+												data-sidebar-profile-id={p.id}
+												data-sidebar-profile-slug={p.slug}
 												aria-selected={multiSelected || active}
 												title={
 													fillProcessing ? 'Research & Fill processing…'
@@ -16427,35 +16874,7 @@ export default function ProfilesClient({
 														);
 													})()}
 													<code className='p-detail-head__slug'>{detail.profile.slug}</code>
-													{(() => {
-														const slug = String(detail.profile.slug || '');
-														const colon = slug.indexOf(':');
-														const typePart = colon > 0 ? slug.slice(0, colon) : detail.profile.profileType;
-														const namePart = colon > 0 ? slug.slice(colon + 1) : slug;
-														if (!typePart || !namePart) return null;
-														const base = `/profiles/${encodeURIComponent(typePart)}/${encodeURIComponent(namePart)}`;
-														return (
-															<span className='p-detail-head__studio-links'>
-																<a href={`${base}/graph`} className='p-detail-head__studio-link' title='Chart & Flow Studio (ECharts)'>
-																	Chart Studio
-																</a>
-																<button
-																	type='button'
-																	className='p-detail-head__studio-link'
-																	title='Tree Studio — family / business graph builder'
-																	onClick={() => {
-																		setMainView('tree');
-																		syncUrl({ view: 'tree' });
-																	}}>
-																	Tree Studio
-																</button>
-																<a href={`${base}/logistics`} className='p-detail-head__studio-link' title='Logistics flow (stub)'>
-																	Logistics
-																</a>
-															</span>
-														);
-													})()}
-													{profileEditing ?
+																										{profileEditing ?
 														<span className='p-detail-head__dates-edit'>
 															<input
 																value={lifeStartDraft}
@@ -16591,13 +17010,16 @@ export default function ProfilesClient({
 														into.push(cleaned);
 													};
 													const altNames: string[] = [];
-													// Prefer other_name, then former_name / name — list ALL (CRD firms can have 100+).
+													// Prefer other_name / dba, then former_name / name — list ALL (CRD firms can have 100+).
+													// Hide typo_quarantined (OCR forensics) from under-title display.
 													for (const a of detail.aliases) {
 														if (isInternalProfileSlugAlias(a.alias) || a.aliasKind === 'slug') continue;
-														if (a.aliasKind === 'other_name') pushUnique(a.alias, altNames);
+														if (String(a.nameKind || '').toLowerCase() === 'typo_quarantined') continue;
+														if (a.aliasKind === 'other_name' || a.aliasKind === 'dba') pushUnique(a.alias, altNames);
 													}
 													for (const a of detail.aliases) {
 														if (isInternalProfileSlugAlias(a.alias) || a.aliasKind === 'slug') continue;
+														if (String(a.nameKind || '').toLowerCase() === 'typo_quarantined') continue;
 														if (a.aliasKind !== 'former_name' && a.aliasKind !== 'name') continue;
 														pushUnique(a.alias, altNames);
 													}
@@ -16761,7 +17183,7 @@ export default function ProfilesClient({
 																	{historicSourceTags.map((tag) => (
 																		<span
 																			key={tag.label}
-																			className={tag.origin === 'external' ? HISTORIC_SOURCE_TAG_EXTERNAL : HISTORIC_SOURCE_TAG_LOCAL}
+																			className={HISTORIC_SOURCE_TAG_EXTERNAL}
 																			title={tag.origin === 'external' ? `External source: ${tag.label}` : `Local source: ${tag.label}`}>
 																			{tag.label}
 																		</span>
@@ -17243,10 +17665,13 @@ export default function ProfilesClient({
 															if (peerType && peerType !== 'person') return null;
 															if (!peerId || !peerName) return null;
 															const peerGender: PersonGender | null = l.peerGender === 'female' || l.peerGender === 'male' ? l.peerGender : null;
+															if (String(l.status) === 'rejected' || String(l.status) === 'archived') return null;
 															const rawRole = l.roleLabel || null;
 															// Outbound links name the subject's kinship to the peer ("father of …");
 															// invert so the peer is labeled from the open profile's point of view.
-															const role = outbound && rawRole ? invertFamilyRoleForOutbound(rawRole, peerGender) || rawRole : rawRole;
+															const role =
+																(rawRole && peerRoleFromCuratedKinLabel(rawRole, outbound, peerGender)) ||
+																(outbound && rawRole ? invertFamilyRoleForOutbound(rawRole, peerGender) || rawRole : rawRole);
 															const peer: FamilyRelativePeer = {
 																id: peerId,
 																name: peerName,
@@ -20341,7 +20766,18 @@ export default function ProfilesClient({
 																			entry.entryKind === 'filing' ||
 																			entry.entryKind === 'observation' ||
 																			entry.entryKind === 'event');
-																	const isLandDeedCard = String(entry.angle || '').toLowerCase() === 'land_records';
+																	const isLandDeedCard =
+																		String(entry.angle || '').toLowerCase() === 'land_records' ||
+																		isStructuredRecordText(`${displayTitle} ${displaySummary}`);
+																	const landDeedInstrument =
+																		String((entry.metadata as { instrument?: string } | null)?.instrument || '')
+																			.trim()
+																			.toUpperCase() ||
+																		`${displayTitle} ${displaySummary}`.match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
+																		`${displayTitle} ${displaySummary}`.match(
+																			/\b(?:DEED OF TRUST|RELEASE(?: OF LIEN)?|ASSIGNMENT(?: OF LIEN)?|WARRANTY DEED|SPECIAL WARRANTY DEED|QUITCLAIM|TRUSTEE DEED|ABSTRACT OF JUDGMENT|FINANCING STATEMENT|MTG|QCD|WD|ASSGMENT|ASSIGNMENT)\s+(\d{8,14})\b/i,
+																		)?.[1] ||
+																		null;
 																	return (
 																		<div
 																			key={entry.id}
@@ -20383,7 +20819,7 @@ export default function ProfilesClient({
 																				}
 																				{entry.entryKind === 'employment' ?
 																					<span className='p-tl-point__tag p-tl-point__tag--emp'>Employment</span>
-																				: isLandDeedCard || entry.angle === 'land_records' ?
+																				: isLandDeedCard ?
 																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Land deed</span>
 																				: entry.entryKind === 'filing' ?
 																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Disclosure</span>
@@ -20428,8 +20864,7 @@ export default function ProfilesClient({
 																				:	null}
 																			</div>
 																			{(() => {
-																				const isLandDeed = String(entry.angle || '').toLowerCase() === 'land_records';
-																				if (!isLandDeed) {
+																				if (!isLandDeedCard) {
 																					return displaySummary && displaySummary !== displayTitle ?
 																							<p className='p-tl-point__summary'>
 																								{highlightEntry ?
@@ -20447,18 +20882,31 @@ export default function ProfilesClient({
 																						:	null;
 																				}
 																				// Match Overview deed cards: parties summary + clickable Legal parcels.
-																				// Prefer metadata.legal when present; else parse Legal: from summary.
+																				// Prefer metadata.legal when present; else parse Legal: / Location: Sec… from summary.
 																				const metaLegal = normalizeDeedLegalDescription(
 																					String((entry.metadata as { legal?: string } | null)?.legal || ''),
 																				);
-																				const legalRaw =
-																					metaLegal ||
-																					String(displaySummary || '')
+																				const summaryBlob = String(displaySummary || '');
+																				const legalFromLabel =
+																					summaryBlob
 																						.match(/\bLegal:\s*(.+?)(?:\s*(?:[-–—·•]\s*)?(?:Filing fees:|Book:|Pages?:|Mortgage|Consideration|Images:)|$)/i)?.[1]
+																						?.replace(/\s+/g, ' ')
+																						.trim() || '';
+																				// OCC / school-land well pins often store PLSS as "Location: Sec 16 T23N R12W".
+																				const legalFromLocation =
+																					summaryBlob
+																						.match(
+																							/\bLocation:\s*((?:N[ECW]?\/?4|S[ECW]?\/?4|E\/?2|W\/?2|NE|NW|SE|SW)?\s*Sec(?:tion)?\s+\d{1,2}\s+T\d{1,3}[NS]\s+R\d{1,3}[EW](?:\s*,?\s*IM)?)/i,
+																						)?.[1]
+																						?.replace(/\s+/g, ' ')
+																						.trim() ||
+																					summaryBlob
+																						.match(/\b(S(?:ection)?\s*\d{1,2}\s+T\d{1,3}[NS]\s+R\d{1,3}[EW](?:\s+IM)?)\b/i)?.[1]
 																						?.replace(/\s+/g, ' ')
 																						.trim() ||
 																					'';
-																				const extracted = extractDeedPartiesFromSummary(displaySummary || '');
+																				const legalRaw = metaLegal || legalFromLabel || legalFromLocation || '';
+const extracted = extractDeedPartiesFromSummary(displaySummary || '');
 																				// Never leave "Legal: S30…" inside the parties line — that text is
 																				// highlight-only and looks clickable but does not open Maps.
 																				const partySummary = extracted.parties
@@ -20475,15 +20923,42 @@ export default function ProfilesClient({
 																						geoLabel: entry.geoLabel,
 																						sourceCorpus: entry.sourceCorpus,
 																						metadata: entry.metadata as Record<string, unknown> | null,
-																					}) || null;
+																					}) ||
+																					(landDeedInstrument && /\bI-\d{4}-\d+\b/i.test(landDeedInstrument) ?
+																						'Oklahoma'
+																					:	null) ||
+																					null;
 																				const deedCounty =
 																					String((entry.metadata as { county?: string } | null)?.county || '')
 																						.replace(/,\s*[A-Za-z]{2}$/i, '')
 																						.trim() ||
 																					(displayTitle.match(/([^·:]+\sCounty)\b/i)?.[1] || '').trim() ||
 																					null;
+																				const firstParcel = parcels[0] || null;
+																				const instrumentMapQuery =
+																					firstParcel ?
+																						landLegalMapsQueryClient(
+																							firstParcel,
+																							deedCounty,
+																							deedState ||
+																								inferDeedStateFromCountyInstrument({
+																									county: deedCounty,
+																									blob: `${displayTitle} ${firstParcel}`,
+																								}) ||
+																								null,
+																						) ||
+																						`${firstParcel}${deedCounty ? `, ${deedCounty}` : ''}${deedState ? `, ${deedState}` : ''}`
+																					:	null;
 																				return (
 																					<>
+																						{landDeedInstrument ?
+																							<div className='p-tl-point__instrument-row'>
+																								<DeedInstrumentMapsPill
+																									instrument={landDeedInstrument}
+																									mapQuery={instrumentMapQuery}
+																								/>
+																							</div>
+																						:	null}
 																						{partySummary && partySummary !== displayTitle ?
 																							<p className='p-tl-point__summary'>
 																								{highlightEntry ?
@@ -20497,6 +20972,20 @@ export default function ProfilesClient({
 																								: partySummary.length > 500 ?
 																									`${partySummary.slice(0, 500).trim()}…`
 																								:	partySummary}
+																							</p>
+																						: !partySummary && displaySummary && displaySummary !== displayTitle && !parcels.length ?
+																							<p className='p-tl-point__summary'>
+																								{highlightEntry ?
+																									<HighlightProfileText
+																										text={
+																											displaySummary.length > 500 ?
+																												`${displaySummary.slice(0, 500).trim()}…`
+																											:	displaySummary
+																										}
+																									/>
+																								: displaySummary.length > 500 ?
+																									`${displaySummary.slice(0, 500).trim()}…`
+																								:	displaySummary}
 																							</p>
 																						:	null}
 																						{parcels.length ?

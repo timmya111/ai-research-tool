@@ -11,6 +11,14 @@ export const runtime = 'nodejs';
 
 type Ctx = { params: Promise<{ id: string }> };
 
+// Candidate search full-scans profile_locations (leading-wildcard ZIP/house LIKE, ~350ms on 1.1M rows), so memo per profile version.
+const NEARBY_TTL_MS = 10 * 60 * 1000;
+const NEARBY_MAX_ENTRIES = 200;
+type NearbyResult = ReturnType<typeof findNearbyProfilesForProfile>;
+const nearbyMemo: Map<string, { at: number; result: NearbyResult }> = ((
+	globalThis as { __profilesNearbyMemo?: Map<string, { at: number; result: NearbyResult }> }
+).__profilesNearbyMemo ??= new Map());
+
 export async function GET(request: Request, context: Ctx) {
 	const blocked = rejectUnlessLocalKnowledge(request);
 	if (blocked) return blocked;
@@ -28,7 +36,22 @@ export async function GET(request: Request, context: Ctx) {
 	const limit = Number(url.searchParams.get('limit') || 40);
 
 	try {
-		const result = findNearbyProfilesForProfile(profile.id, { mode, limit });
+		const memoKey = `${profile.id}|${profile.updatedAt}|${mode}|${limit}`;
+		const refresh = url.searchParams.get('refresh') === '1';
+		const hit = refresh ? undefined : nearbyMemo.get(memoKey);
+		let result: NearbyResult;
+		if (hit && Date.now() - hit.at < NEARBY_TTL_MS) {
+			result = hit.result;
+		} else {
+			result = findNearbyProfilesForProfile(profile.id, { mode, limit });
+			nearbyMemo.delete(memoKey);
+			nearbyMemo.set(memoKey, { at: Date.now(), result });
+			while (nearbyMemo.size > NEARBY_MAX_ENTRIES) {
+				const oldest = nearbyMemo.keys().next().value;
+				if (oldest === undefined) break;
+				nearbyMemo.delete(oldest);
+			}
+		}
 		return NextResponse.json(
 			{ ok: true, ...result },
 			{ headers: { 'Cache-Control': 'no-store' } },

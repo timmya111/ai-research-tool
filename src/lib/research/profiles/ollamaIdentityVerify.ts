@@ -2,7 +2,6 @@ import {
 	assistantMessageText,
 	DEFAULT_RESEARCH_MODEL,
 	findInstalledDecisionModel,
-	ollamaChat,
 	ollamaDecide,
 } from '@/lib/research/ollama';
 import {
@@ -11,6 +10,7 @@ import {
 	type CandidateIdentityInput,
 	type ProfileIdentityContext,
 } from '@/lib/research/profiles/identity';
+import { messageParsesAsJsonObject, ollamaChatCached } from '@/lib/research/profiles/ollamaCallCache';
 import { getProfileDetail } from '@/lib/research/profiles/store';
 import type { IdentityDecision, IdentityEvaluation, ProfileDetail } from '@/lib/research/profiles/types';
 
@@ -241,21 +241,24 @@ Deterministic pre-check: decision=${deterministicEval.decision}; nameMatch=${det
 Return strict JSON matching the schema.`;
 
 	try {
-		const { message } = await ollamaChat({
-			model,
-			numCtx: 8192,
-			format: FIRM_IDENTITY_VERDICT_SCHEMA,
-			think: false,
-			ollamaOptions: { temperature: 0.1 },
-			messages: [
-				{
-					role: 'system',
-					content:
-						'You are a conservative corporate identity auditor. Tickers are discovery clues only; corroborate with legal names and registry identifiers.',
-				},
-				{ role: 'user', content: prompt },
-			],
-		});
+		const { message } = await ollamaChatCached(
+			{
+				model,
+				numCtx: 8192,
+				format: FIRM_IDENTITY_VERDICT_SCHEMA,
+				think: false,
+				ollamaOptions: { temperature: 0.1 },
+				messages: [
+					{
+						role: 'system',
+						content:
+							'You are a conservative corporate identity auditor. Tickers are discovery clues only; corroborate with legal names and registry identifiers.',
+					},
+					{ role: 'user', content: prompt },
+				],
+			},
+			{ purpose: 'firm-identity-verdict', accept: messageParsesAsJsonObject },
+		);
 		const raw = assistantMessageText(message)
 			.trim()
 			.replace(/^```(?:json)?\s*/i, '')
@@ -436,21 +439,24 @@ Return STRICT JSON matching the schema.`;
 	}
 
 	try {
-		const { message } = await ollamaChat({
-			model,
-			numCtx: 8192,
-			format: PERSON_IDENTITY_VERDICT_SCHEMA,
-			think: false,
-			ollamaOptions: { temperature: 0.1 },
-			messages: [
-				{
-					role: 'system',
-					content:
-						'You are a strict forensic identity verification engine. Never merge common names without strict identifiers or >=2 independent contextual anchors. Output valid JSON matching the schema.',
-				},
-				{ role: 'user', content: prompt },
-			],
-		});
+		const { message } = await ollamaChatCached(
+			{
+				model,
+				numCtx: 8192,
+				format: PERSON_IDENTITY_VERDICT_SCHEMA,
+				think: false,
+				ollamaOptions: { temperature: 0.1 },
+				messages: [
+					{
+						role: 'system',
+						content:
+							'You are a strict forensic identity verification engine. Never merge common names without strict identifiers or >=2 independent contextual anchors. Output valid JSON matching the schema.',
+					},
+					{ role: 'user', content: prompt },
+				],
+			},
+			{ purpose: 'person-identity-verdict', accept: messageParsesAsJsonObject },
+		);
 
 		const raw = assistantMessageText(message).trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
 		const parsed = JSON.parse(raw) as Record<string, unknown>;

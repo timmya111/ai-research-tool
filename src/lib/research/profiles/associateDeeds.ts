@@ -48,6 +48,9 @@ const DEED_MATCH_ALIAS_KINDS = new Set([
 /** Alias kinds that must never drive deed association (too short / not a party name). */
 const DEED_MATCH_ALIAS_EXCLUDE = new Set(['slug', 'acronym', 'ticker', 'crd']);
 
+/** name_kind values excluded from deed ER blocking keys (OCR quarantine). */
+const DEED_MATCH_NAME_KIND_EXCLUDE = new Set(['typo_quarantined']);
+
 /**
  * Generic single-word / boilerplate party strings that appear in county deed indexes
  * (e.g., Grantee: "PUBLIC", Grantor: "USA", "INTEGRITY") and must never match corporate aliases.
@@ -418,12 +421,14 @@ function buildNameIndex(
 	// Include `dba` so N.A. "Chase Bank" / "Chase" aliases match county index strings.
 	for (const row of db
 		.prepare(
-			`SELECT profile_id AS id, alias, normalized_alias AS n, alias_kind AS kind
+			`SELECT profile_id AS id, alias, normalized_alias AS n, alias_kind AS kind, name_kind AS nk
        FROM profile_aliases`,
 		)
-		.all() as Array<{ id: string; alias: string; n: string; kind: string | null }>) {
+		.all() as Array<{ id: string; alias: string; n: string; kind: string | null; nk: string | null }>) {
 		const kind = String(row.kind || 'name').trim().toLowerCase() || 'name';
+		const nk = String(row.nk || '').trim().toLowerCase();
 		if (DEED_MATCH_ALIAS_EXCLUDE.has(kind)) continue;
+		if (DEED_MATCH_NAME_KIND_EXCLUDE.has(nk)) continue;
 		const allow =
 			DEED_MATCH_ALIAS_KINDS.has(kind) ||
 			kind === 'dba' ||

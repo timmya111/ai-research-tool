@@ -117,17 +117,53 @@ def ollama_ocr(image_path: Path, prompt: str) -> str:
     return str(data.get("response") or "").strip()
 
 
+def _which(cmd: str) -> str | None:
+    from shutil import which
+
+    return which(cmd)
+
+
 def resize_image(src: Path) -> Path:
+    """Downscale for OCR. Prefer ImageMagick `magick`; fall back to `ffmpeg`."""
     out = TMP / f"{hashlib.sha1(str(src).encode()).hexdigest()[:16]}.jpg"
+    magick = _which("magick") or _which("convert")
+    if magick:
+        subprocess.check_call(
+            [
+                magick,
+                str(src),
+                "-auto-orient",
+                "-resize",
+                f"{MAX_EDGE}x{MAX_EDGE}>",
+                "-quality",
+                str(JPEG_QUALITY),
+                str(out),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return out
+
+    ffmpeg = _which("ffmpeg")
+    if not ffmpeg:
+        raise FileNotFoundError("neither magick/convert nor ffmpeg found for image resize")
+    # force_original_aspect_ratio=decrease keeps within MAX_EDGE box
+    vf = (
+        f"scale='min({MAX_EDGE},iw)':'min({MAX_EDGE},ih)'"
+        f":force_original_aspect_ratio=decrease"
+    )
+    # qscale ~2–5 maps roughly to high JPEG quality; map RD_OCR_JPEG_QUALITY loosely
+    q = max(2, min(8, int(round((100 - JPEG_QUALITY) / 10)) or 2))
     subprocess.check_call(
         [
-            "magick",
+            ffmpeg,
+            "-y",
+            "-i",
             str(src),
-            "-auto-orient",
-            "-resize",
-            f"{MAX_EDGE}x{MAX_EDGE}>",
-            "-quality",
-            str(JPEG_QUALITY),
+            "-vf",
+            vf,
+            "-q:v",
+            str(q),
             str(out),
         ],
         stdout=subprocess.DEVNULL,

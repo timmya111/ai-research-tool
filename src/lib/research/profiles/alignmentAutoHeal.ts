@@ -11,15 +11,17 @@
 export const ALIGNMENT_AUTO_HEAL_RULES = `
 ## Auto-Heal / Alignment Cure (apply in order)
 
-1. **Exact shared strong identifier → Merge or Alias**
-   - Exact shared \`wikidata\`, \`irs_ein\`, \`sec_cik\`, \`finra_crd\`, \`tx_sos_file\`, \`nmls\`, or a stable official URL that uniquely IDs one entity → same entity.
+1. **Exact shared strong identifier → Merge or Alias** (1:1 registrant keys only)
+   - Exact shared \`lei\`, \`finra_crd\` (same kind), \`orcid\`, \`nmls\`, \`tx_sos_file\`, or an uncontaminated singleton \`sec_cik\` / \`irs_ein\` for **one** registrant → same entity.
+   - **Never** treat \`url\` / Wikipedia articles, geo \`wikidata\` (states/countries), \`parent_sec_cik\`, or platform CIKs as MERGE keys.
    - Survivor = richer timeline + more verified edges + cleaner identifiers.
-   - Light merge: move missing IDs/aliases/high-quality timeline onto survivor; absorb the other.
-   - Examples that SHOULD auto-resolve: CBRE ↔ CBRE Group (wiki+ticker+wikidata); Friends of United Hatzalah ↔ United Hatzalah (EIN+ProPublica); Shanghai Municipal Investment Group ↔ SMI Holding (wiki+wikidata).
+   - Examples that SHOULD auto-resolve: CBRE ↔ CBRE Group (ticker+registrant IDs); Friends of United Hatzalah ↔ United Hatzalah (EIN); same LEI twins.
+   - Examples that must **NOT** merge: BlackRock, Inc. ↔ BlackRock Fund Advisors / Aladdin (shared parent CIK/EIN) → \`LINK_PARENT_CHILD\`; Choctaw Oktoberfest ↔ Oklahoma (wiki Q1649) → \`LINK_LOCATED_IN\` / dismiss.
 
-2. **Name + type collision with conflicting identifiers → Dismiss / Do Not Merge**
+2. **Hard type mismatch → Dismiss / typed edge (never MERGE)**
+   - Block \`firm\`↔\`government\`, \`historic_event\`↔\`firm|government\`, \`region\`↔\`government|firm\`, \`person\`↔\`firm|government\`.
    - Similar name but different types or conflicting strong IDs → keep separate.
-   - Examples: Cherokee Nation firm/geo ↔ Cherokee Nation government (different geo/Wikidata); Wikipedia/Wikidata that clearly names a different entity (e.g. grasshopper genus *Oxya* on a company).
+   - Examples: Oklahoma firm ↔ Oklahoma government; Croatia region ↔ Croatian firm; Magyar Nemzeti Bank government ↔ Hungarian National Bank firm; Cherokee Nation firm/geo ↔ government; Wikipedia/Wikidata that clearly names a different entity (e.g. grasshopper genus *Oxya*).
 
 3. **Event / milestone stubs sharing a parent firm’s Wikipedia → Do Not Merge into the firm**
    - Names like “Devon Energy founded”, “Devon Energy Center completed…”, “Devon Energy CEO” that only share the parent firm’s Wikipedia/Wikidata must NOT merge into the firm.
@@ -168,9 +170,8 @@ export function looksLikeNationalJudgmentPlaintiffFirm(name: string): boolean {
 	);
 }
 
-/** Strong identity schemes safe for auto-merge when exact-shared. */
+/** Strong identity schemes safe for auto-merge when exact-shared (not geo/wiki/parent tags). */
 export const AUTO_HEAL_STRONG_ID_SCHEMES = [
-	'wikidata',
 	'irs_ein',
 	'sec_cik',
 	'finra_crd',
@@ -178,4 +179,5 @@ export const AUTO_HEAL_STRONG_ID_SCHEMES = [
 	'nmls',
 	'lei',
 	'orcid',
+	// wikidata intentionally omitted — often a geo/article scope tag (see alignmentMergeGates)
 ] as const;

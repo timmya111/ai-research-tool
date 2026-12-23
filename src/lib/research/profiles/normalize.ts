@@ -999,8 +999,12 @@ const PERSON_LEGAL_ROLE_TOKEN_RE =
 const PERSON_LEADING_ROLE_PREFIX_RE =
 	/^(?:ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)\s*[:\-–—,]?\s+/i;
 
+/** Full C-suite / officer title phrases (Wikipedia key-people often emits these alone). */
+const PERSON_CHIEF_OFFICER_TITLE_RE =
+	/^chief\s+(?:executive|operating|financial|commercial|investment|technology|information|marketing|creative|design|legal|people|human\s+resources|compliance|risk|data|product|revenue|strategy|growth|sustainability|administrative|medical|scientific)\s+officer$/i;
+
 const PERSON_EMPLOYMENT_TITLE_RE =
-	/^(?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|board\s+chair(?:man|woman|person)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ceo\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|vice\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|executive\s+vice\s+president(?:,\s*[\w\-]+(?:\s+[\w\-]+){0,6})?|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)$/i;
+	/^(?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|board\s+chair(?:man|woman|person)?|chair(?:woman|person)?|chief\s+executive\s+officer|chief\s+operating\s+officer|chief\s+financial\s+officer|chief\s+commercial\s+officer|chief\s+investment\s+officer|chief\s+technology\s+officer|chief\s+information\s+officer|chief\s+marketing\s+officer|chief\s+creative\s+officer|chief\s+design\s+officer|chief\s+legal\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|cio|cmo|clo|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ceo\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|vice\s+president(?:\s+[\w\-]+(?:\s+[\w\-]+){0,6})?|executive\s+vice\s+president(?:,\s*[\w\-]+(?:\s+[\w\-]+){0,6})?|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)$/i;
 
 const PERSON_NAME_TITLE_SPLIT_RE =
 	/^(.+?)(?:\s*[,:]\s*|\s+[—–\-]\s+|\s+)((?:(?:executive\s+)?chairman(?:\s+of\s+the\s+board)?|board\s+chair(?:man|woman|person)?|chair(?:woman|person)?|chief\s+executive\s+officer|ceo|president|vice\s+president|senior\s+vice\s+president|executive\s+vice\s+president|evp|svp|cfo|coo|cto|founder|co-founder|director|managing\s+director|interim\s+ceo|group\s+ceo|deputy\s+ceo(?:\s+and\s+cfo)?|chairman\s+and\s+chief\s+executive\s+officer|chief\s+executive\s+officer,?\s*chairman|evp\s+and\s+coo|ubo|beneficial\s+owner|ultimate\s+beneficial\s+owner|trustee|grantor|grantee)(?:\s+[\w\-./]+(?:\s+[\w\-./]+){0,6})?)\s*$/i;
@@ -1046,7 +1050,11 @@ export function splitPersonNameAndTitle(raw: string): { name: string; title: str
 		if (!cleaned) return { name: '', title: leadingTitle };
 	}
 
-	if (PERSON_EMPLOYMENT_TITLE_RE.test(cleaned) || PERSON_LEGAL_ROLE_TOKEN_RE.test(cleaned)) {
+	if (
+		PERSON_EMPLOYMENT_TITLE_RE.test(cleaned) ||
+		PERSON_CHIEF_OFFICER_TITLE_RE.test(cleaned) ||
+		PERSON_LEGAL_ROLE_TOKEN_RE.test(cleaned)
+	) {
 		return { name: '', title: titleCaseEmploymentTitle(cleaned) };
 	}
 

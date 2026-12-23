@@ -32,6 +32,8 @@ export type AliasKind =
 	| 'former_name'
 	/** Shorter / alternate display form kept when merge prefers a longer or ID-tied name. */
 	| 'other_name'
+	/** Form BD / ADV business / marketing name (DBA). */
+	| 'dba'
 	| 'crd'
 	| 'cik'
 	| 'ticker'
@@ -39,6 +41,22 @@ export type AliasKind =
 	| 'domain'
 	| 'handle'
 	| 'slug';
+
+/**
+ * Typed firm-name class stored on `profile_aliases.name_kind` (temporal / chart axis).
+ * Distinct from `alias_kind` (search/blocking bucket).
+ */
+export type FirmNameKind =
+	| 'legal_current'
+	| 'legal_former'
+	| 'dba_current'
+	| 'dba_former'
+	| 'predecessor_merged'
+	| 'acronym'
+	| 'typo_quarantined'
+	| 'brand_umbrella'
+	| 'brand'
+	| 'ticker';
 
 export type IdentifierScheme =
 	| 'finra_crd'
@@ -86,6 +104,17 @@ export type IdentifierScheme =
 	| 'us_passport'
 	/** State driver license / ID number (store digits/letters only; note state in summary). */
 	| 'driver_license'
+	/**
+	 * DoD Real Property / RPAD site ID for a physical installation (place).
+	 * Prefer on structure|region|government installation cards — not unit-only nodes.
+	 */
+	| 'dod_site_id'
+	/** DoD Activity Address Code (6-char logistics / supply routing). Unit/depot government nodes. */
+	| 'dodaac'
+	/** Unit Identification Code (6-char). Unit-level government nodes; may reflag independently of the base. */
+	| 'uic'
+	/** Defense Medical Information System facility ID (hospitals / clinics). */
+	| 'dmis_id'
 
 export type LocationRole =
 	| 'hq'
@@ -371,6 +400,10 @@ export type ProfileAlias = {
 	aliasKind: AliasKind;
 	confidence: number;
 	sourceCorpus: string | null;
+	/** Typed firm-name class (legal_current / legal_former / dba_* / typo_quarantined / …). */
+	nameKind?: FirmNameKind | string | null;
+	validFrom?: string | null;
+	validTo?: string | null;
 };
 
 export type ProfileIdentifier = {

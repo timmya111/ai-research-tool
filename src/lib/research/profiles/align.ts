@@ -38,6 +38,11 @@ import {
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
 import {
+	GENERIC_ALIAS_BLOCKLIST,
+	isProseSectionHeaderName,
+} from '@/lib/research/profiles/alignmentMergeGates';
+import { sectorRequiresRegistryIdForMerge } from '@/lib/research/profiles/sectorClass';
+import {
 	getProfileDetail,
 	mergeProfiles,
 	profilesHaveConflictingMajorIds,
@@ -214,6 +219,19 @@ const STOP_ALIAS_WORDS = new Set([
 
 /** Generic 2+ token alias keys that collide unrelated FINRA/WEF firms / places / dynasties. */
 const GENERIC_FIRM_ALIAS_KEYS = new Set([
+	'asset management',
+	'first american',
+	'first capital',
+	'quantum capital',
+	'beacon hill',
+	'security national',
+	'citadel securities',
+	'metlife securities',
+	'oppenheimer',
+	'oppenheimer co inc',
+	'bear stearns',
+	'equity services',
+	...GENERIC_ALIAS_BLOCKLIST,
 	'wall street',
 	'the times',
 	'j p morgan',
@@ -232,18 +250,27 @@ const GENERIC_FIRM_ALIAS_KEYS = new Set([
 	'endeavor',
 	'national geographic',
 	'lee seung hee',
+	'north american',
+	'21st century services',
+	'21st century',
+	'oaktree capital',
+	'the rand',
+	'the foundry',
+	'new world',
+	'venture capital',
+	'industries',
 ]);
 
-/** Skip same_entity_alias across these type pairs (person≠firm, district≠BD, etc.). */
+/** Skip same_entity_alias / shared_identifier MERGE across incompatible entity types. */
 function isCrossTypeAliasNoise(t1: string, t2: string): boolean {
+	// Deferred import-safe: keep local heuristic aligned with alignmentMergeGates.
 	const a = String(t1 || '');
 	const b = String(t2 || '');
-	const pair = new Set([a, b]);
-	if (pair.has('person') && (pair.has('firm') || pair.has('government') || pair.has('historic_event'))) {
-		return true;
-	}
-	if (pair.has('historic_event') && pair.has('firm')) return true;
-	return false;
+	if (!a || !b) return true;
+	if (a === b) return false;
+	const orgFamily = new Set(['firm', 'nonprofit', 'education', 'medical_hospital']);
+	if (orgFamily.has(a) && orgFamily.has(b)) return false;
+	return true;
 }
 
 /** Inbound link count above which a hub is treated as a high-degree employer/BD. */
@@ -485,6 +512,8 @@ async function runNamesInDbTextMatch(input: {
 			const seedType = String(seed.profile_type || '');
 			const norm = String(seed.normalized_name || normalizeText(seedName));
 			if (!seedId || !seedName || STOP_ALIAS_WORDS.has(norm)) continue;
+			// Form ADV / AUM / Schedule 13 section headers are never firm seeds.
+			if (isProseSectionHeaderName(seedName) || isProseSectionHeaderName(norm)) continue;
 			const tokens = aliasRawTokens(norm);
 			if (tokens.length < 2) continue;
 
@@ -583,8 +612,11 @@ async function runNamesInDbTextMatch(input: {
 				}
 
 				pairSeen.add(pairKey);
+				// Non-exact summary/timeline hits: emit as observation so gates can
+				// route to LINK_MENTIONED_IN / CORPORATE_REF (never Merge-all bait).
 				const kind: AlignmentKind = exactName ? 'same_entity_alias' : 'possible_match_name_only';
 				const score = exactName ? (sharedId ? 0.92 : 0.88) : sharedId ? 0.7 : 0.55;
+				const mentionOnly = !exactName && (hit.via === 'summary' || hit.via === 'timeline');
 				upsertAlignmentCandidate(
 					{
 						dedupeKey: sha256Key(['names_db_text', left, right]),
@@ -599,12 +631,12 @@ async function runNamesInDbTextMatch(input: {
 							: 'observation',
 						rationale: exactName
 							? `Sync Names${namesStrict ? ' (strict)' : ''}: identical display/normalized name between "${seedName}" and "${hit.pname}"${sharedId ? ' · shared major ID' : ''}${sameType ? '' : ' · cross-type with ID corroboration'} (DB text index).`
-							: `Sync Names${namesStrict ? ' (strict)' : ''}: "${seedName}" appears in ${hit.via} text on "${hit.pname}"${sharedId ? ' · shared major ID' : ''}${hit.snip ? ` — ${hit.snip.slice(0, 120)}` : ''}.`,
+							: `Sync Names${namesStrict ? ' (strict)' : ''}: "${seedName}" appears in ${hit.via} text on "${hit.pname}"${sharedId ? ' · shared major ID' : ''}${mentionOnly ? ' · edge_only=MENTIONED_IN_DOSSIER' : ''}${hit.snip ? ` — ${hit.snip.slice(0, 120)}` : ''}.`,
 						evidence: [
 							{ corpus: 'profiles', label: `${seedName} [${seedType}]` },
 							{
 								corpus: 'profiles',
-								label: `${hit.pname} [${hit.ptype}] · ${hit.via}`,
+								label: `${hit.pname} [${hit.ptype}] · ${hit.via}${mentionOnly ? ' · edge_only' : ''}`,
 							},
 						],
 					},
@@ -706,7 +738,7 @@ export async function runAlignmentPass(
          ON a.scheme = b.scheme AND a.normalized_value = b.normalized_value AND a.profile_id < b.profile_id
        JOIN profiles p1 ON p1.id = a.profile_id
        JOIN profiles p2 ON p2.id = b.profile_id
-       WHERE a.scheme NOT IN ('parent_sec_cik', 'url', 'source_id', 'dossier_slug', 'okcr_instrument')
+       WHERE a.scheme NOT IN ('parent_sec_cik', 'url', 'source_id', 'dossier_slug', 'okcr_instrument', 'geo_wikidata', 'wikipedia_article', 'corpus_tag', 'platform_sec_cik')
          AND NOT (
            a.scheme = 'finra_crd'
            AND (
@@ -1143,8 +1175,54 @@ export async function runAlignmentPass(
 			const sameName =
 				canonicalIdentityName(n1) !== '' &&
 				canonicalIdentityName(n1) === canonicalIdentityName(n2);
+			const t1 = String(r.t1 || '');
+			const t2 = String(r.t2 || '');
+			const crossTypeBlocked = isCrossTypeAliasNoise(t1, t2);
+			// Geo Wikidata QIDs (states/countries) are scope tags — never AUTO_MERGE keys.
+			const geoWikiBlocked =
+				scheme === 'wikidata' &&
+				/^Q\d+$/i.test(String(value || '')) &&
+				[
+					'Q1649',
+					'Q224',
+					'Q215',
+					'Q28',
+					'Q30',
+					'Q99',
+					'Q1439',
+					'Q1509',
+					'Q812',
+					'Q1384',
+					'Q142',
+					'Q183',
+					'Q145',
+					'Q38',
+				].includes(String(value || '').toUpperCase());
+			if (crossTypeBlocked || geoWikiBlocked) {
+				upsertAlignmentCandidate(
+					{
+						dedupeKey: sha256Key(['shared_identifier', p1, p2, scheme, value]),
+						alignmentKind: 'shared_identifier',
+						leftProfileId: p1,
+						rightProfileId: p2,
+						score: 0.12,
+						cautionTier: 'observation',
+						status: 'dismissed',
+						rationale: crossTypeBlocked
+							? `Hard block: incompatible entity types (${t1} ↔ ${t2}). Shared ${scheme}=${value} is not a MERGE key.`
+							: `Hard block: geo/scope Wikidata ${value} is not a 1:1 merge key between "${n1}" and "${n2}".`,
+						evidence,
+					},
+					tx,
+				);
+				counts.sharedIdentifier += 1;
+				counts.sharedIdentifierContaminated += 1;
+				continue;
+			}
 			// Firm/person CRD merges even when the cards use different names.
-			// CIK, EIN, and Wikidata merge only when the names are the same entity.
+			// CIK, EIN merge only when the names are the same entity AND types compatible.
+			// Wikidata alone never auto-merges (scope-tag risk); needs sameName + non-geo + types OK
+			// only as proposed review — not AUTO_MERGE.
 			// A ticker merges only when the listing (country + market + symbol) matches
 			// and the canonical names are the same company.
 			const autoScheme =
@@ -1160,7 +1238,7 @@ export async function runAlignmentPass(
 						scheme === 'viaf' ||
 						scheme === 'npi' ||
 						scheme === 'orcid' ||
-						scheme === 'wikidata' ||
+						scheme === 'lei' ||
 						scheme === 'ticker'));
 			if (
 				autoScheme &&
@@ -1178,21 +1256,22 @@ export async function runAlignmentPass(
 
 			// A copied major ID on two different names is not a merge.
 			// Dismiss it instead of leaving a 0.96 review card.
+			// Wikidata alone is never a reviewable MERGE lead (geo/article scope tags).
 			if (
-				!sameName &&
-				(scheme === 'irs_ein' ||
-					scheme === 'us_ssn' ||
-					scheme === 'us_itin' ||
-					scheme === 'national_tin' ||
-					scheme === 'national_id' ||
-					scheme === 'isni' ||
-					scheme === 'viaf' ||
-					scheme === 'npi' ||
-					scheme === 'orcid' ||
-					scheme === 'sec_cik' ||
-					scheme === 'ticker' ||
-					scheme === 'wikidata' ||
-					scheme === 'cusip')
+				scheme === 'wikidata' ||
+				(!sameName &&
+					(scheme === 'irs_ein' ||
+						scheme === 'us_ssn' ||
+						scheme === 'us_itin' ||
+						scheme === 'national_tin' ||
+						scheme === 'national_id' ||
+						scheme === 'isni' ||
+						scheme === 'viaf' ||
+						scheme === 'npi' ||
+						scheme === 'orcid' ||
+						scheme === 'sec_cik' ||
+						scheme === 'ticker' ||
+						scheme === 'cusip'))
 			) {
 				upsertAlignmentCandidate(
 					{
@@ -1203,7 +1282,10 @@ export async function runAlignmentPass(
 						score: 0.15,
 						cautionTier: 'observation',
 						status: 'dismissed',
-						rationale: `Shared ${scheme}=${value} does not make "${n1}" and "${n2}" the same entity. Dismissed.`,
+						rationale:
+							scheme === 'wikidata'
+								? `Shared wikidata=${value} is a scope/article tag, not a 1:1 registrant key between "${n1}" and "${n2}". Dismissed.`
+								: `Shared ${scheme}=${value} does not make "${n1}" and "${n2}" the same entity. Dismissed.`,
 						evidence,
 					},
 					tx,
@@ -1468,7 +1550,9 @@ export async function runAlignmentPass(
 								// Surface as proposed alias instead of silent merge.
 							} else if (
 								!leftHas &&
-								!rightHas
+								!rightHas &&
+								!sectorRequiresRegistryIdForMerge({ profileType: left.profileType, name: left.name }) &&
+								!sectorRequiresRegistryIdForMerge({ profileType: right.profileType, name: right.name })
 							) {
 								recordMerge(left.profileId, right.profileId);
 								counts.sameEntityAlias += 1;

@@ -115,7 +115,7 @@ export function classifyFamilyKinship(
 		return 'generation';
 	}
 
-	if (/\bspouses?\b|\bwife\b|\bhusband\b|\bmarried\b|\bspouse_of\b/i.test(r)) return 'spouse';
+	if (/\bspouses?\b|\bwife\b|\bhusband\b|\bmarried\b|\bspouse_of\b|\b(?:husband|wife)_of\b/i.test(r)) return 'spouse';
 
 	if (/^(?:adoptive\s+|step\s+)?great[- ]?grand(?:father|mother|parent)s?\s+of\b/i.test(raw)) {
 		return 'great_grandparent';

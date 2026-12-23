@@ -89,6 +89,28 @@ export const IDENTIFIER_SCHEME_ALLOWED_TYPES: Record<IdentifierScheme, readonly 
 
 	// Land / filing instrument refs (parties on deeds)
 	okcr_instrument: [PERSON, FIRM, NONPROFIT, REGION, GOVERNMENT],
+
+	// Military installation / unit registries (typed — do not overload source_id)
+	/** Physical installation / real-property site (RPAD / DoD site). */
+	dod_site_id: [STRUCTURE, REGION, GOVERNMENT],
+	/** Logistics / supply routing activity address (DoDAAD). */
+	dodaac: [GOVERNMENT],
+	/** Unit Identification Code — unit nodes; may rotate independently of the base. */
+	uic: [GOVERNMENT],
+	/** Defense Medical Information System facility ID. */
+	dmis_id: [MEDICAL, GOVERNMENT],
+
+	// Labor / government registries
+	/** DOL OLMS file number — union locals (nonprofit; firm when mistyped). */
+	dol_olms_file: [NONPROFIT, FIRM],
+	/** Census FIPS / GEOID of the governing body (not its sub-agencies). */
+	gov_fips: [GOVERNMENT],
+
+	// Aviation registries
+	/** FAA Releasable Airmen Unique ID — the airman, never the employer. */
+	faa_airman_id: [PERSON],
+	/** NTSB investigation number — the accident / incident event. */
+	ntsb_number: [HISTORIC],
 };
 
 /** Alias / legacy scheme names → canonical IdentifierScheme. */
@@ -106,6 +128,34 @@ export const IDENTIFIER_SCHEME_ALIASES: Record<string, IdentifierScheme> = {
 	texas_sos_file: 'tx_sos_file',
 	texas_taxpayer: 'tx_taxpayer',
 	tx_sos: 'tx_sos_file',
+	// Military / DoD registries
+	rpad: 'dod_site_id',
+	rpad_id: 'dod_site_id',
+	dod_rpad: 'dod_site_id',
+	real_property_site_id: 'dod_site_id',
+	dod_activity_address_code: 'dodaac',
+	unit_identification_code: 'uic',
+	dmis: 'dmis_id',
+	dmis_facility_id: 'dmis_id',
+	// Labor / government registries
+	olms: 'dol_olms_file',
+	olms_file: 'dol_olms_file',
+	olms_file_no: 'dol_olms_file',
+	dol_olms: 'dol_olms_file',
+	dol_olms_file_no: 'dol_olms_file',
+	fips: 'gov_fips',
+	gov_fips_code: 'gov_fips',
+	census_fips: 'gov_fips',
+	// Aviation registries
+	faa_unique_id: 'faa_airman_id',
+	faa_airman: 'faa_airman_id',
+	airman_id: 'faa_airman_id',
+	faa_airman_unique_id: 'faa_airman_id',
+	ntsb: 'ntsb_number',
+	ntsb_id: 'ntsb_number',
+	ntsb_case: 'ntsb_number',
+	ntsb_case_number: 'ntsb_number',
+	ntsb_docket: 'ntsb_number',
 };
 
 export type ResolveIdentifierSchemeResult =
@@ -223,6 +273,14 @@ export function editableIdentifierSchemesForProfileType(
 		'url',
 		'usgs_event',
 		'spc_om',
+		'dod_site_id',
+		'dodaac',
+		'uic',
+		'dmis_id',
+		'dol_olms_file',
+		'gov_fips',
+		'faa_airman_id',
+		'ntsb_number',
 		'okcr_instrument',
 		'dossier_slug',
 		'source_id',

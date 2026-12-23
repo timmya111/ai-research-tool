@@ -1349,15 +1349,21 @@ function applyValidatedWikipediaEnrichment(
 				for (const pRaw of people) {
 					const { name: personName, title: personTitle } = splitPersonNameAndTitle(pRaw);
 					const clean = personName.trim();
-					// Skip title-only / legal-role-only rows ("CEO", "UBO") — not people.
-					if (!clean || clean.length < 4 || clean.length > 60 || !clean.includes(' ')) continue;
+					// Skip title-only / legal-role-only rows ("CEO", "Chief Operating Officer", "UBO") — not people.
+					// Note: multi-word titles HAVE spaces — do not treat "includes space" as proof of a person.
+					if (!clean || clean.length < 4 || clean.length > 60) continue;
 					if (
-						/^(board\s+chair(?:man|woman|person)?|chairman|ceo|president|director|executive|founder|ubo|trustee|grantor|grantee)/i.test(
+						/^(board\s+chair(?:man|woman|person)?|chairman|ceo|cfo|coo|cto|cio|cmo|president|director|executive|founder|ubo|trustee|grantor|grantee)$/i.test(
+							clean,
+						) ||
+						/^chief\s+(?:executive|operating|financial|commercial|investment|technology|information|marketing|creative|design|legal)\s+officer$/i.test(
 							clean,
 						)
 					) {
 						continue;
 					}
+					// Prefer real people with ≥2 name tokens (first + last).
+					if (!clean.includes(' ')) continue;
 					// Never mint person stubs whose cleaned name still embeds role tokens
 					// (scraper/NER false positives like "Nikita Prudnikov UBO").
 					if (/\b(ubo|beneficial\s+owner|trustee|grantor|grantee)\b/i.test(clean)) continue;

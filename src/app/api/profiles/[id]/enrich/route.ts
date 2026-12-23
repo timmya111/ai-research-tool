@@ -289,6 +289,7 @@ export async function POST(request: Request, context: Ctx) {
 						trigger: 'manual',
 						force: true,
 						skipLocalEnrich: true,
+						freshLlm: body.freshLlm === true || body.freshLlm === 1 || body.freshLlm === '1' || body.freshLlm === 'true',
 					});
 					console.info(
 						'[enrich] background auto-research',
