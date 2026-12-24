@@ -343,19 +343,7 @@ export async function POST(request: Request) {
 			if (body.noLegal === true) extra.push('--no-legal');
 			if (body.legacyPriority === true) extra.push('--legacy-priority');
 			const isHistoryScope = typeArg === 'history' || typeArg === 'hist';
-			const allowCrawlConnect =
-				body.allowCrawlConnect === true ||
-				body.crawlConnect === true ||
-				isHistoryScope;
-			const prioritizeObituaries =
-				body.prioritizeObituaries === true ||
-				body.obituaryFamily === true ||
-				isHistoryScope;
-			if (allowCrawlConnect) extra.push('--allow-crawl-connect');
-			if (prioritizeObituaries) extra.push('--prioritize-obituaries');
-			if (body.crawlConnectMax != null) {
-				extra.push(`--crawl-connect-max=${Number(body.crawlConnectMax)}`);
-			}
+			const isPersonScope = typeArg === 'person' || typeArg === 'people';
 			// Purple completed left-rail cards (client localStorage) — skip this run.
 			const excludeRaw = Array.isArray(body.excludeSlugs) ? body.excludeSlugs : [];
 			const excludeSlugs = [
@@ -378,6 +366,40 @@ export async function POST(request: Request) {
 						.filter((s: string) => Boolean(s) && s.length < 240),
 				),
 			].slice(0, onlyCap);
+			const isSelectionScope = onlySlugs.length > 0 && !isHistoryScope;
+			const singleSelectionOnly = isSelectionScope && onlySlugs.length === 1;
+			// Explicit false wins: a single selected card must not crawl-connect peers.
+			const crawlConnectExplicitOff =
+				body.allowCrawlConnect === false || body.crawlConnect === false;
+			const crawlConnectExplicitOn =
+				body.allowCrawlConnect === true || body.crawlConnect === true;
+			// History / multi-select / People tab: soft family crawl-connect by default.
+			// Single-profile selection: only that slug (no peer wave).
+			const allowCrawlConnect =
+				!crawlConnectExplicitOff &&
+				(crawlConnectExplicitOn ||
+					isHistoryScope ||
+					(isSelectionScope && !singleSelectionOnly) ||
+					isPersonScope);
+			const prioritizeObituaries =
+				body.prioritizeObituaries === true ||
+				body.obituaryFamily === true ||
+				isHistoryScope ||
+				isSelectionScope ||
+				isPersonScope;
+			if (allowCrawlConnect) extra.push('--allow-crawl-connect');
+			if (prioritizeObituaries) extra.push('--prioritize-obituaries');
+			const crawlMaxRaw =
+				body.crawlConnectMax != null
+					? Number(body.crawlConnectMax)
+					: allowCrawlConnect && isSelectionScope && !singleSelectionOnly
+						? 80
+						: allowCrawlConnect && isPersonScope && !isHistoryScope
+							? 120
+							: null;
+			if (crawlMaxRaw != null && Number.isFinite(crawlMaxRaw)) {
+				extra.push(`--crawl-connect-max=${crawlMaxRaw}`);
+			}
 			try {
 				fs.mkdirSync(p.lrbt, { recursive: true });
 				if (onlySlugs.length) {

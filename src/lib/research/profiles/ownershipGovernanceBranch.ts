@@ -13,7 +13,9 @@ export const GOVERNANCE_BOARD_BUCKET = 'Governance & Board (non-ownership)' as c
 const CHAIR_ROLE_RE =
 	/^(?:BOARD_CHAIR_AT|EXECUTIVE_CHAIR|NON_EXECUTIVE_CHAIR|SUPERVISORY_BOARD_CHAIR)\b/i;
 const LID_ROLE_RE = /^(?:LEAD_INDEPENDENT_DIRECTOR)\b|\blead independent director\b/i;
-const ROSTER_ROLE_RE = /^(?:DIRECTOR|DIRECTOR_AT|BOARD_MEMBER)\b/i;
+const ROSTER_ROLE_RE =
+	/^(?:DIRECTOR|DIRECTOR_AT|DIRECTOR_LEGACY|BOARD_MEMBER|OFFICER_DIRECTOR_OF|CHAPTER_PRESIDENT|REGIONAL_LEAD)\b/i;
+const TECH_ROLE_RE = /^(?:TECH_COMMITTEE|TECHNICAL_COMMITTEE)\b/i;
 
 function isChairRole(role: string): boolean {
 	if (CHAIR_ROLE_RE.test(role)) return true;
@@ -26,16 +28,22 @@ function isLidRole(role: string): boolean {
 	return LID_ROLE_RE.test(role);
 }
 
+function isTechCommitteeRole(role: string): boolean {
+	return TECH_ROLE_RE.test(role);
+}
+
 function isRosterRole(role: string): boolean {
-	if (isChairRole(role) || isLidRole(role)) return false;
+	if (isChairRole(role) || isLidRole(role) || isTechCommitteeRole(role)) return false;
 	// Exclude employee job titles that contain "Director"
 	if (/\bMANAGING_DIRECTOR\b|Managing Director/i.test(role)) return false;
 	if (/^Director\s*[,:]/i.test(role)) return false;
 	if (/^Director and\b/i.test(role) && !/\bDIRECTOR\b/.test(role)) return false;
 	if (ROSTER_ROLE_RE.test(role)) return true;
 	// Taxonomy token mid-label, e.g. "Former Vice Chairman, DIRECTOR"
-	if (/(?:^|[,/]|\s)DIRECTOR(?:_AT)?(?:\b|$)/.test(role)) return true;
+	if (/(?:^|[,/]|\s)DIRECTOR(?:_AT|_LEGACY)?(?:\b|$)/.test(role)) return true;
 	if (/\bBOARD_MEMBER\b/i.test(role)) return true;
+	if (/\bOFFICER_DIRECTOR_OF\b/i.test(role)) return true;
+	if (/\b(?:CHAPTER_PRESIDENT|REGIONAL_LEAD)\b/i.test(role)) return true;
 	return false;
 }
 
@@ -127,6 +135,7 @@ export function attachGovernanceBoardBranch(
 	const chairs: ReturnType<typeof peerOfLink>[] = [];
 	const lids: ReturnType<typeof peerOfLink>[] = [];
 	const roster: ReturnType<typeof peerOfLink>[] = [];
+	const tech: ReturnType<typeof peerOfLink>[] = [];
 	const seen = new Set<string>();
 
 	for (const link of links) {
@@ -137,6 +146,7 @@ export function attachGovernanceBoardBranch(
 		seen.add(key);
 		if (isChairRole(peer.role)) chairs.push(peer);
 		else if (isLidRole(peer.role)) lids.push(peer);
+		else if (isTechCommitteeRole(peer.role)) tech.push(peer);
 		else if (isRosterRole(peer.role)) roster.push(peer);
 	}
 
@@ -157,11 +167,15 @@ export function attachGovernanceBoardBranch(
 
 	const chairPeople = dedupePeople(chairs.filter(Boolean) as NonNullable<(typeof chairs)[number]>[]);
 	const lidPeople = dedupePeople(lids.filter(Boolean) as NonNullable<(typeof lids)[number]>[]);
+	const techPeople = dedupePeople(tech.filter(Boolean) as NonNullable<(typeof tech)[number]>[]);
 	const rosterPeople = dedupePeople(roster.filter(Boolean) as NonNullable<(typeof roster)[number]>[]).filter(
-		(p) => !chairPeople.some((c) => c.id === p.id) && !lidPeople.some((c) => c.id === p.id),
+		(p) =>
+			!chairPeople.some((c) => c.id === p.id) &&
+			!lidPeople.some((c) => c.id === p.id) &&
+			!techPeople.some((c) => c.id === p.id),
 	);
 
-	if (!chairPeople.length && !lidPeople.length && !rosterPeople.length) {
+	if (!chairPeople.length && !lidPeople.length && !rosterPeople.length && !techPeople.length) {
 		return {
 			...group,
 			subsidiaries: (group.subsidiaries || []).filter((n) => !String(n.id).startsWith('virtual:governance-')),
@@ -199,6 +213,17 @@ export function attachGovernanceBoardBranch(
 				1,
 				2,
 				rosterPeople.map((p) => governanceLeaf(p, 2, interlockMap.get(p.id) || null)),
+			),
+		);
+	}
+	if (techPeople.length) {
+		hubs.push(
+			governanceHub(
+				'tech',
+				'Technical Committee',
+				1,
+				3,
+				techPeople.map((p) => governanceLeaf(p, 2, interlockMap.get(p.id) || null)),
 			),
 		);
 	}

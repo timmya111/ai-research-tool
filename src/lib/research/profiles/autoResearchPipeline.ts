@@ -38,10 +38,6 @@ import {
 	resolveEntityStartEndDates,
 	type ProPublicaOrgHit,
 } from '@/lib/research/profiles/dateResolver';
-import {
-	firmSuggestsTexasJurisdiction,
-	resolveForeignSubsidiaryIds,
-} from '@/lib/research/profiles/foreignSubsidiaryIds';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import {
 	formatOkOilProbeForOllama,
@@ -93,6 +89,8 @@ import {
 	isJunkMilestoneClaim,
 	sanitizeLeadText,
 	sanitizeMilestoneClaim,
+	stripEmptyTimelineHeadingFromSummary,
+	stripThinStubPlaceholderFromSummary,
 } from '@/lib/research/profiles/claimSanitize';
 import {
 	CHAIR_BOARD_LEADERSHIP_INSTRUCTIONS,
@@ -103,6 +101,10 @@ import {
 	PERSON_IDENTITY_KINSHIP_PIPELINE_INSTRUCTIONS,
 } from '@/lib/research/profiles/hydrationGuardrails';
 import { evaluateEventActorGate } from '@/lib/research/profiles/eventActorGate';
+import {
+	cadOwnerIsTaxRollMultiOwner,
+	needsNameRepair,
+} from '@/lib/research/profiles/cadOwnerClassify';
 import {
 	ingestMatchedMilestone,
 	loadNotableProfilesForMatching,
@@ -180,7 +182,7 @@ const PIPELINE_CORPUS = 'auto-profile-pipeline';
 const COOLDOWN_MS = Math.max(15_000, Number(process.env.AUTO_RESEARCH_COOLDOWN_MS || 90_000));
 const MAX_CRAWL_URLS = Math.max(1, Math.min(6, Number(process.env.AUTO_RESEARCH_MAX_URLS || 4)));
 const MAX_ENTITIES = Math.max(4, Math.min(30, Number(process.env.AUTO_RESEARCH_MAX_ENTITIES || 20)));
-/** Cap parallel Hydrate pipelines so Ollama+SQLite do not starve the Profiles UI. */
+/** Cap parallel Research & Fill pipelines so Ollama+SQLite do not starve the Profiles UI. */
 const MAX_CONCURRENT_AUTO_RESEARCH = Math.max(
 	1,
 	Math.min(3, Number(process.env.AUTO_RESEARCH_MAX_CONCURRENT || 1)),
@@ -445,6 +447,16 @@ export type AutoResearchStatus = {
 			persisted: number;
 			heldBack: number;
 			schemes: string[];
+			/** Deterministic IDs locked before synthesis (additive-only persist). */
+			lockedCount?: number;
+			lockedHeldBack?: number;
+		};
+		/** Step-2 CAD / tax-roll name completeness gate. */
+		cadNameGate?: {
+			checked: boolean;
+			incompleteReview: boolean;
+			meetsMinNameRule: boolean | null;
+			rawProbe: string | null;
 		};
 		/** Stage 7: newsroom/bio tenure starts for undated employed_by links. */
 		employmentTenures?: {
@@ -485,7 +497,7 @@ function releaseAutoResearchSlot(state: GlobalPipelineState, profileId: string):
 	state.running.delete(profileId);
 }
 
-/** One Hydrate at a time by default — parallel pipelines + llama-server starve the UI. */
+/** One Research & Fill at a time by default — parallel pipelines + llama-server starve the UI. */
 async function acquireAutoResearchSlot(profileId: string): Promise<'busy' | 'stopped' | 'ok'> {
 	const state = getGlobalState();
 	if (state.running.has(profileId)) return 'busy';
@@ -633,9 +645,21 @@ async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise
 			if (hit && wikipediaCompatibleWithFinraCrd(hit, finraCrd)) return hit;
 		}
 	}
-	const existingWikiUrl = detail.identifiers.find(
-		(i) => i.scheme === 'url' && /en\.wikipedia\.org\/wiki\//i.test(i.value) && !/\/wiki\/List_of_/i.test(i.value),
-	)?.value;
+	const metaWiki =
+		detail.profile.metadata && typeof detail.profile.metadata === 'object'
+			? (detail.profile.metadata as Record<string, unknown>)
+			: {};
+	const existingWikiUrl =
+		detail.identifiers.find(
+			(i) =>
+				i.scheme === 'url' &&
+				/en\.wikipedia\.org\/wiki\//i.test(i.value) &&
+				!/\/wiki\/List_of_/i.test(i.value),
+		)?.value ||
+		[metaWiki.wikipediaUrl, metaWiki.website, metaWiki.companyUrl]
+			.map((v) => String(v || '').trim())
+			.find((u) => /en\.wikipedia\.org\/wiki\//i.test(u) && !/\/wiki\/List_of_/i.test(u)) ||
+		null;
 	if (existingWikiUrl) {
 		const m = existingWikiUrl.match(/\/wiki\/([^#?]+)/i);
 		if (m) {
@@ -1958,7 +1982,8 @@ async function crawlInternetForProfile(
 	const isPerson = detail.profile.profileType === 'person';
 	const isOrgWithPeople =
 		detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit';
-	// Obituary / funeral / memorial hunt first for people (default ON) and for firm-connected people.
+	// Obituary / funeral / memorial / family-event hunt first for people (default ON)
+	// and for firm-connected people. Also prefer PDFs (obit programs, genealogy scans).
 	if (isPerson && prioritizeObituaries) {
 		const naturalAlts = altNameVariants.filter((v) => !v.includes(',')).slice(0, 2);
 		const nameTerms = [quoted, ...naturalAlts.map((v) => `"${v.replace(/"/g, '')}"`)];
@@ -1982,6 +2007,18 @@ async function crawlInternetForProfile(
 					.replace(/\s+/g, ' ')
 					.trim(),
 				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (wedding OR marriage OR anniversary OR reunion OR "family reunion" OR engagement OR "birth announcement" OR "golden anniversary") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (obituary OR funeral OR genealogy OR "survived by" OR probate) filetype:pdf ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'pdf',
 			},
 		);
 	}
@@ -2055,6 +2092,13 @@ async function crawlInternetForProfile(
 				preferKind: 'website',
 			});
 		}
+		// Deed / probate PDF deep crawl when we already have county context.
+		queries.push({
+			q: `${nameGroup} ${geoRequired || stateFull || ''} (deed OR probate OR "warranty deed" OR "quitclaim" OR "land record" OR "abstract of judgment") filetype:pdf`
+				.replace(/\s+/g, ' ')
+				.trim(),
+			preferKind: 'pdf',
+		});
 	} else {
 		const finraCrd = profileFinraCrd(detail);
 		if (finraCrd && detail.profile.profileType === 'person') {
@@ -2076,6 +2120,28 @@ async function crawlInternetForProfile(
 				{
 					q: `${quoted} CRD ${finraCrd} filetype:pdf OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
 					preferKind: 'pdf',
+				},
+			);
+		} else if (isPerson) {
+			// Thin person without local deeds yet: still hunt property/public-record + PDF bios.
+			const geoSoft = [cityHint, countyHint, stateFull || stateAbbrev].filter(Boolean).slice(0, 2).join(' ');
+			queries.push(
+				{ q: `${quoted} ${geoSoft || locHint} history biography OR "life story" OR profile`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
+				{
+					q: `${quoted} ${geoSoft || locHint} (deed OR property OR "land record" OR "county clerk" OR probate OR "public records")`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${quoted} ${geoSoft || locHint} filetype:pdf OR biography OR obituary OR genealogy OR "annual report"`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'pdf',
+				},
+				{
+					q: `${quoted} ${locHint} ("geojson" OR "arcgis" OR "mapserver" OR "featureserver" OR "dataset" OR "data.gov" OR "registry")`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'data_layer',
 				},
 			);
 		} else {
@@ -2277,7 +2343,11 @@ async function crawlInternetForProfile(
 
 	await ingestSearchHits(queries);
 
-	// Pick a balanced mix: up to 1 PDF, 1 data layer, and 2 primary websites (total <= MAX_CRAWL_URLS)
+	// Pick a balanced mix: PDFs first for person/obituary deep crawl, then data layer + websites.
+	const personDeepPdfBudget =
+		isPerson && prioritizeObituaries ? Math.min(2, MAX_CRAWL_URLS) : 1;
+	const crawlUrlBudget =
+		isPerson && prioritizeObituaries ? Math.min(6, Math.max(MAX_CRAWL_URLS, 5)) : MAX_CRAWL_URLS;
 	const picked: Array<{ hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' }> = [];
 	const takeFirst = (kind: 'website' | 'pdf' | 'data_layer', count: number) => {
 		let taken = 0;
@@ -2285,14 +2355,14 @@ async function crawlInternetForProfile(
 			if (c.kind !== kind || picked.includes(c)) continue;
 			picked.push(c);
 			taken += 1;
-			if (taken >= count || picked.length >= MAX_CRAWL_URLS) break;
+			if (taken >= count || picked.length >= crawlUrlBudget) break;
 		}
 	};
-	takeFirst('pdf', 1);
+	takeFirst('pdf', personDeepPdfBudget);
 	takeFirst('data_layer', 1);
-	takeFirst('website', MAX_CRAWL_URLS);
+	takeFirst('website', crawlUrlBudget);
 	for (const c of candidateUrls) {
-		if (picked.length >= MAX_CRAWL_URLS) break;
+		if (picked.length >= crawlUrlBudget) break;
 		if (!picked.includes(c)) picked.push(c);
 	}
 
@@ -2896,6 +2966,184 @@ function normalizeSynthesizedIdentifier(
 	}
 
 	return { scheme, value, source };
+}
+
+/** Parcel / CAD / deed / regulatory IDs that Steps 2–3 own — Ollama must not replace or drop them. */
+const LOCKED_SOURCE_ID_PREFIX_RE =
+	/^(?:tn-impact-gislink|dcad-acct|tad-acct|ccad-acct|ellis-acct|okcr|deed|book-page|gislink|parcel|cama|tn-impact|fdic_cert|us-rssd|lei|occ-charter|nmls):/i;
+
+function isLockedDeterministicIdentifier(scheme: string, value: string): boolean {
+	const s = String(scheme || '').toLowerCase();
+	const v = String(value || '').trim();
+	if (!v) return false;
+	if (
+		s === 'finra_crd' ||
+		s === 'sec_cik' ||
+		s === 'parent_sec_cik' ||
+		s === 'irs_ein' ||
+		s === 'wikidata' ||
+		s === 'tx_sos_file' ||
+		s === 'tx_taxpayer'
+	) {
+		return true;
+	}
+	if (s === 'source_id' && LOCKED_SOURCE_ID_PREFIX_RE.test(v)) return true;
+	return false;
+}
+
+function collectLockedIdentifiers(
+	detail: ProfileDetail,
+): Array<{ scheme: string; value: string }> {
+	const out: Array<{ scheme: string; value: string }> = [];
+	const seen = new Set<string>();
+	for (const id of detail.identifiers || []) {
+		const scheme = String(id.scheme || '');
+		const value = String(id.value || '').trim();
+		if (!isLockedDeterministicIdentifier(scheme, value)) continue;
+		const key = `${scheme}:${value.toLowerCase()}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push({ scheme, value });
+	}
+	return out;
+}
+
+/**
+ * Step-2 gate: tax-roll / CAD display names that fail First+Last or 2-initials+Last
+ * get incomplete_review + RequireBeforeEdge before Ollama synthesis / entity mint.
+ */
+function applyCadOwnerIncompleteReviewGate(
+	profileId: string,
+	detail: ProfileDetail,
+): {
+	checked: boolean;
+	incompleteReview: boolean;
+	meetsMinNameRule: boolean | null;
+	rawProbe: string | null;
+} {
+	if (detail.profile.profileType !== 'person') {
+		return { checked: false, incompleteReview: false, meetsMinNameRule: null, rawProbe: null };
+	}
+	const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
+	const probe =
+		String(meta.source_roll_header || meta.cadOwnerRaw || meta.cadCombinedRaw || '').trim() ||
+		String(detail.profile.name || '').trim();
+	if (!probe) {
+		return { checked: false, incompleteReview: false, meetsMinNameRule: null, rawProbe: null };
+	}
+	const alreadyIncomplete =
+		meta.incomplete_review === true ||
+		meta.incompleteNameReview === true ||
+		meta.entity_status === 'incomplete_review' ||
+		meta.evidenceStatus === 'incomplete_review' ||
+		meta.meetsMinNameRule === false;
+	const rollish =
+		cadOwnerIsTaxRollMultiOwner(probe) ||
+		/\b(?:ETUX|ET\s*UX|ETAL|ET\s*AL|HRS|HEIRS|&)\b/i.test(probe) ||
+		meta.tnImpactOwner === true ||
+		meta.cadOwner === true ||
+		String(meta.entityKind || '').includes('cad_owner');
+	if (!rollish && !alreadyIncomplete) {
+		const nameCheck = needsNameRepair(detail.profile.name);
+		if (nameCheck.isFirm || nameCheck.complete) {
+			return {
+				checked: true,
+				incompleteReview: false,
+				meetsMinNameRule: true,
+				rawProbe: probe,
+			};
+		}
+	}
+	const check = needsNameRepair(probe);
+	const incomplete = alreadyIncomplete || (!check.isFirm && !check.complete);
+	if (!incomplete && !rollish) {
+		return {
+			checked: true,
+			incompleteReview: false,
+			meetsMinNameRule: check.complete,
+			rawProbe: probe,
+		};
+	}
+	if (incomplete) {
+		try {
+			updateProfileFields(
+				profileId,
+				{
+					metadata: {
+						...meta,
+						incomplete_review: true,
+						incompleteNameReview: true,
+						entity_status: 'incomplete_review',
+						evidenceStatus: 'incomplete_review',
+						meetsMinNameRule: false,
+						RequireBeforeEdge: true,
+						entityKind:
+							String(meta.entityKind || '').trim() ||
+							(rollish ? 'cad_owner_incomplete_review' : 'person_incomplete_review'),
+						nameRule:
+							'First+Last or 2 initials+Last required — stamp incomplete_review before entity mint',
+						nameRuleProbe: probe.slice(0, 180),
+					},
+				},
+				undefined,
+				{ sourceCorpus: PIPELINE_CORPUS, skipAutoResearch: true },
+			);
+		} catch {
+			/* non-fatal */
+		}
+	}
+	return {
+		checked: true,
+		incompleteReview: incomplete,
+		meetsMinNameRule: incomplete ? false : check.complete,
+		rawProbe: probe,
+	};
+}
+
+function parentBlocksHardEntityMint(detail: ProfileDetail): boolean {
+	const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
+	return (
+		meta.incomplete_review === true ||
+		meta.incompleteNameReview === true ||
+		meta.entity_status === 'incomplete_review' ||
+		meta.evidenceStatus === 'incomplete_review' ||
+		meta.meetsMinNameRule === false ||
+		meta.RequireBeforeEdge === true
+	);
+}
+
+/** Additive-only: never replace a locked deterministic ID with a conflicting Ollama proposal. */
+function shouldPersistProposedIdentifier(
+	proposed: SynthesizedIdentifier,
+	locked: Array<{ scheme: string; value: string }>,
+	existingKeys: Set<string>,
+): { ok: boolean; reason?: string } {
+	const key = `${proposed.scheme}:${proposed.value.toLowerCase()}`;
+	if (existingKeys.has(key)) return { ok: false, reason: 'already_present' };
+	const lockedSameScheme = locked.filter((l) => l.scheme === proposed.scheme);
+	if (isLockedDeterministicIdentifier(proposed.scheme, proposed.value)) {
+		// Same locked scheme, different value (e.g. second tn-impact-gislink) — hold back.
+		if (
+			lockedSameScheme.length > 0 &&
+			!lockedSameScheme.some((l) => l.value.toLowerCase() === proposed.value.toLowerCase())
+		) {
+			return { ok: false, reason: 'conflicts_locked' };
+		}
+	}
+	// Don't let model invent a second parcel/CAD source_id family when one is locked.
+	if (proposed.scheme === 'source_id' && LOCKED_SOURCE_ID_PREFIX_RE.test(proposed.value)) {
+		const pref = proposed.value.split(':')[0]!.toLowerCase();
+		const lockedParcel = locked.filter(
+			(l) => l.scheme === 'source_id' && l.value.toLowerCase().startsWith(`${pref}:`),
+		);
+		if (
+			lockedParcel.length > 0 &&
+			!lockedParcel.some((l) => l.value.toLowerCase() === proposed.value.toLowerCase())
+		) {
+			return { ok: false, reason: 'conflicts_locked_parcel' };
+		}
+	}
+	return { ok: true };
 }
 
 
@@ -3514,6 +3762,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	profileId?: string | null;
 }> {
 	const db = getProfilesDb();
+	const parentMintBlocked = parentBlocksHardEntityMint(parentDetail);
 	const isFamilyEntity =
 		entity.relationType === 'family_or_associate' ||
 		(entity.profileType === 'person' &&
@@ -3523,6 +3772,44 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	const softFamilyLead = /\bSOFT_(?:SIBLING|SPOUSE)_LEAD\b/i.test(
 		`${entity.role || ''} ${entity.milestone || ''}`,
 	);
+	const isHardKinshipRole =
+		/\b(?:SPOUSE|MOTHER_OF|FATHER_OF|SON_OF|DAUGHTER_OF|BROTHER_OF|SISTER_OF|SIBLING_OF|PARENT|CHILD|WIDOW|WIDOWER)\b/i.test(
+			String(entity.role || ''),
+		) && !softFamilyLead;
+	// incomplete_review / RequireBeforeEdge parents: no new peer mint; no hard kinship promotion.
+	// Soft CO_OWNER_WITH / aggregator leads against already-linked peers may still update.
+	if (parentMintBlocked && entity.profileType === 'person' && (isHardKinshipRole || isFamilyEntity)) {
+		const alreadyLinked = (() => {
+			const want = normalizeText(entity.name);
+			for (const lnk of parentDetail.links || []) {
+				const peerName =
+					lnk.fromProfileId === parentDetail.profile.id ? lnk.toName : lnk.fromName;
+				if (normalizeText(String(peerName || '')) === want) return true;
+			}
+			return false;
+		})();
+		if (!alreadyLinked) {
+			return { action: 'skipped_ambiguous', slug: null };
+		}
+		if (isHardKinshipRole) {
+			entity = {
+				...entity,
+				relationType: 'business_tie',
+				role: 'CO_OWNER_WITH — LEAD_ONLY (RequireBeforeEdge)',
+			};
+		}
+	}
+	if (parentMintBlocked && entity.profileType === 'person' && !isFamilyEntity && !softFamilyLead) {
+		const want = normalizeText(entity.name);
+		const alreadyLinked = (parentDetail.links || []).some((lnk) => {
+			const peerName =
+				lnk.fromProfileId === parentDetail.profile.id ? lnk.toName : lnk.fromName;
+			return normalizeText(String(peerName || '')) === want;
+		});
+		if (!alreadyLinked && !/\bCO_OWNER_WITH|ETAL|ETUX|AGGREGATOR|LEAD_ONLY\b/i.test(String(entity.role || ''))) {
+			return { action: 'skipped_ambiguous', slug: null };
+		}
+	}
 	// Prefer peers already on the parent card (family tree / Connected Profiles) before web lookups.
 	const linkedPeerByName = (() => {
 		if (entity.profileType !== 'person' && entity.profileType !== 'firm') return null;
@@ -4082,6 +4369,12 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	}
 	const newSummary = `${summaryLines.join('\n').trim()}\n`;
 
+	// Absolute create-path gate: incomplete_review / RequireBeforeEdge parents never mint new person peers.
+	// Soft CO_OWNER_WITH / ETAL updates against already-linked peers are handled above; fall-through must not upsert.
+	if (parentMintBlocked && entity.profileType === 'person') {
+		return { action: 'skipped_ambiguous', slug: null };
+	}
+
 	const created = upsertProfile({
 		profileType: entity.profileType,
 		name: entity.name,
@@ -4195,7 +4488,7 @@ export async function runAutoProfileResearchPipeline(
 	} = {},
 ): Promise<AutoResearchStatus | null> {
 	const state = getGlobalState();
-	// Status-strip Stop latches until an explicit Hydrate / enrich / fill-all start.
+	// Status-strip Stop latches until an explicit Research & Fill / enrich / fill-all start.
 	// Prevents mention-fanout peers from starting a new hydrate after the user stopped.
 	const initialDetail = getProfileDetail(profileId);
 	// Stable id so enrich-route provisional task + pipeline updates share one strip row.
@@ -4256,6 +4549,14 @@ export async function runAutoProfileResearchPipeline(
 					persisted: 0,
 					heldBack: 0,
 					schemes: [],
+					lockedCount: 0,
+					lockedHeldBack: 0,
+				},
+				cadNameGate: {
+					checked: false,
+					incompleteReview: false,
+					meetsMinNameRule: null,
+					rawProbe: null,
 				},
 				employmentTenures: {
 					considered: 0,
@@ -4324,6 +4625,14 @@ export async function runAutoProfileResearchPipeline(
 					persisted: 0,
 					heldBack: 0,
 					schemes: [],
+					lockedCount: 0,
+					lockedHeldBack: 0,
+				},
+				cadNameGate: {
+					checked: false,
+					incompleteReview: false,
+					meetsMinNameRule: null,
+					rawProbe: null,
 				},
 				employmentTenures: {
 					considered: 0,
@@ -4390,6 +4699,14 @@ export async function runAutoProfileResearchPipeline(
 				persisted: 0,
 				heldBack: 0,
 				schemes: [],
+				lockedCount: 0,
+				lockedHeldBack: 0,
+			},
+			cadNameGate: {
+				checked: false,
+				incompleteReview: false,
+				meetsMinNameRule: null,
+				rawProbe: null,
 			},
 			employmentTenures: {
 				considered: 0,
@@ -4734,6 +5051,22 @@ export async function runAutoProfileResearchPipeline(
 			],
 		});
 
+		// 2b. CAD / tax-roll minimum-name gate — stamp incomplete_review before synthesis / entity mint.
+		detail = getProfileDetail(profileId) || detail;
+		const cadGate = applyCadOwnerIncompleteReviewGate(profileId, detail);
+		status.stages.cadNameGate = cadGate;
+		if (cadGate.checked) {
+			detail = getProfileDetail(profileId) || detail;
+			emitFanOut({
+				summary: cadGate.incompleteReview
+					? `CAD name gate · incomplete_review (${(cadGate.rawProbe || '').slice(0, 48)})`
+					: `CAD name gate · ok (meets min name rule)`,
+				provider: 'profiles.sqlite',
+				status: cadGate.incompleteReview ? 'blocked' : 'ok',
+				roleChip: 'cad-name',
+			});
+		}
+
 		// 3. Stage 2 — External & Local Offline Wikipedia / Wikidata / ProPublica APIs
 		setStep(3, 'Looking up Wikipedia, Wikidata, ProPublica & TX SOS', autoModel);
 		const finraCrdForWiki = profileFinraCrd(detail);
@@ -4803,32 +5136,14 @@ export async function runAutoProfileResearchPipeline(
 		const pp = await lookupProPublica(detail);
 		if (pp) status.stages.apiLookup.propublica = true;
 
-		// Foreign / subsidiary ID fallback (GLEIF LEI + parent_sec_cik) before US SOS.
-		// Jurisdiction-gated: skip TX SOS when the firm has no Texas nexus (Bahamas/offshore etc.).
-		let foreignSubId: Awaited<ReturnType<typeof resolveForeignSubsidiaryIds>> | null = null;
-		if (detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit') {
-			try {
-				foreignSubId = await resolveForeignSubsidiaryIds(profileId, {
-					legalName: detail.profile.name,
-				});
-				detail = getProfileDetail(profileId) || detail;
-			} catch {
-				foreignSubId = null;
-			}
-		}
-
 		// Query official Texas Comptroller / SOS Open Data for verified TX SOS File #, Taxpayer #, charter date, and HQ address
 		let txSosHit: Awaited<ReturnType<typeof lookupTexasComptrollerEntity>> = null;
-		const allowTxSos =
+		if (
 			detail.profile.profileType === 'firm' ||
 			detail.profile.profileType === 'nonprofit' ||
 			detail.profile.profileType === 'education' ||
 			detail.profile.profileType === 'medical_hospital'
-			? firmSuggestsTexasJurisdiction(detail) ||
-				  detail.profile.profileType === 'education' ||
-				  detail.profile.profileType === 'medical_hospital'
-			: false;
-		if (allowTxSos) {
+		) {
 			txSosHit = await lookupTexasComptrollerEntity(detail.profile.name);
 			if (txSosHit) {
 				if (txSosHit.sosFileNumber && !detail.identifiers.some((i) => i.scheme === 'tx_sos_file')) {
@@ -5119,12 +5434,25 @@ export async function runAutoProfileResearchPipeline(
 		if (fdicHit) {
 			bundleParts.push(`FDIC BankFind: ${formatFdicHitForEvidence(fdicHit)}`);
 		}
+		const lockedIdentifiers = collectLockedIdentifiers(curDetail);
+		if (lockedIdentifiers.length) {
+			bundleParts.push(
+				`LOCKED IDENTIFIERS (authoritative · Steps 2–3 · DO NOT omit, alter, or contradict — copy verbatim into identifiers[] when citing; never invent replacements):\n${lockedIdentifiers
+					.map((l) => `- ${l.scheme}: ${l.value}`)
+					.join('\n')}`,
+			);
+		}
 		const idLines = (curDetail.identifiers || [])
 			.filter((i) => i.scheme !== 'url' || /banks\.data\.fdic\.gov|fdic\.gov/i.test(i.value))
 			.slice(0, 16)
 			.map((i) => `${i.scheme}: ${i.value}`);
 		if (idLines.length) {
 			bundleParts.push(`Sources & Identifiers:\n${idLines.map((l) => `- ${l}`).join('\n')}`);
+		}
+		if (parentBlocksHardEntityMint(curDetail)) {
+			bundleParts.push(
+				`INCOMPLETE_REVIEW / RequireBeforeEdge: display name fails First+Last or 2-initials+Last (or CAD roll is truncated). Do NOT invent kinship, peer people, or firm retypes. Soft CO_OWNER_WITH / ETAL fence only.`,
+			);
 		}
 		if (curDetail.locations.length) {
 			bundleParts.push(`Locations: ${curDetail.locations.slice(0, 8).map((l) => l.raw).join('; ')}`);
@@ -5310,19 +5638,23 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
-		// Persist Ollama-emitted strong identifiers into Sources & Identifiers (validated schemes only).
+		// Persist Ollama-emitted identifiers additive-only — never drop/replace locked Steps 2–3 IDs.
 		{
+			const idDetail = getProfileDetail(profileId) || detail;
+			const lockedIdentifiers = collectLockedIdentifiers(idDetail);
 			const beforeIds = new Set(
-				(getProfileDetail(profileId)?.identifiers || []).map(
-					(i) => `${i.scheme}:${String(i.value).toLowerCase()}`,
-				),
+				(idDetail.identifiers || []).map((i) => `${i.scheme}:${String(i.value).toLowerCase()}`),
 			);
 			let persisted = 0;
 			let skippedExisting = 0;
+			let lockedHeldBack = 0;
 			const schemesPersisted: string[] = [];
 			for (const id of extracted.identifiers) {
-				const key = `${id.scheme}:${id.value.toLowerCase()}`;
-				if (beforeIds.has(key)) {
+				const gate = shouldPersistProposedIdentifier(id, lockedIdentifiers, beforeIds);
+				if (!gate.ok) {
+					if (gate.reason === 'conflicts_locked' || gate.reason === 'conflicts_locked_parcel') {
+						lockedHeldBack += 1;
+					}
 					skippedExisting += 1;
 					continue;
 				}
@@ -5333,7 +5665,7 @@ export async function runAutoProfileResearchPipeline(
 						value: id.value,
 						sourceCorpus: PIPELINE_CORPUS,
 					});
-					beforeIds.add(key);
+					beforeIds.add(`${id.scheme}:${id.value.toLowerCase()}`);
 					persisted += 1;
 					schemesPersisted.push(id.scheme);
 					if (id.scheme === 'wikidata' && /^Q\d+$/i.test(id.value)) {
@@ -5358,6 +5690,8 @@ export async function runAutoProfileResearchPipeline(
 				persisted,
 				heldBack: skippedExisting,
 				schemes: [...new Set(schemesPersisted)],
+				lockedCount: lockedIdentifiers.length,
+				lockedHeldBack,
 			};
 		}
 
@@ -5495,7 +5829,9 @@ export async function runAutoProfileResearchPipeline(
 		// when the profile currently lacks a real ## Timeline (do NOT let bare ## Land Deeds block upgrade,
 		// and do NOT clobber an already user-curated narrative timeline).
 		const latestBeforeUpgrade = getProfile(profileId);
-		const currentSum = String(latestBeforeUpgrade?.summary || '').trim();
+		const currentSum = stripThinStubPlaceholderFromSummary(
+			String(latestBeforeUpgrade?.summary || ''),
+		).trim();
 		const hasNarrativeTimelineHeading = /^#{1,3}\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\b/im.test(currentSum);
 		const alreadyTimelined = summaryAlreadyHasTimelinedView(currentSum);
 		const hasOnlyDeedsStub =
@@ -5512,6 +5848,62 @@ export async function runAutoProfileResearchPipeline(
 		// skip upgrade via summaryAlreadyHasTimelinedView, leaving no summary Timeline rail.
 		const firmNeedsTimelineSection =
 			isFirmOrNonprofit && !hasNarrativeTimelineHeading && extracted.milestones.length >= 1;
+		// Thin person stubs (cure-minted CEO/officer cards, CAD people, etc.): same Overview
+		// upgrade path as firms when multi-select Research & Fill forces the pipeline —
+		// previously only FINRA persons could upgrade from lead alone, so persons stayed Δ0.
+		const isPersonSubject = detail.profile.profileType === 'person';
+		const thinPersonStub =
+			isPersonSubject &&
+			(currentSum.length < 600 ||
+				latestBeforeUpgrade?.metadata?.thinStub === true ||
+				!hasNarrativeTimelineHeading);
+		// When Ollama returns an empty lead/milestones but online Wikipedia already validated,
+		// seed from the wiki extract so thin person cards (CEO stubs, etc.) still upgrade.
+		// Previously persons stayed Δ0 whenever Kiwix identity missed and synth was empty.
+		if (thinPersonStub && wikiHit?.extract) {
+			const wikiLead = String(wikiHit.extract || '')
+				.split(/\n{2,}/)
+				.map((p) => p.replace(/\s+/g, ' ').trim())
+				.find((p) => p.length >= 40);
+			if (wikiLead && String(extracted.lead || '').trim().length < 40) {
+				extracted.lead = wikiLead.slice(0, 600);
+			}
+			if (extracted.milestones.length === 0) {
+				const yearRe = /\b(1[89]\d{2}|20[0-2]\d)\b/;
+				const verbRe =
+					/\b(born|joined|appointed|named|became|CEO|president|left|served|graduated|holds|member|manager|executive)\b/i;
+				const seeded: SynthesizedMilestone[] = [];
+				const sentences = String(wikiHit.extract)
+					.split(/\n+/)
+					.flatMap((p) => p.split(/(?<=[.!?])\s+/))
+					.map((p) => p.replace(/\s+/g, ' ').trim())
+					.filter((p) => p.length >= 35 && p.length <= 360);
+				for (const para of sentences) {
+					if (!verbRe.test(para)) continue;
+					const ym = para.match(yearRe);
+					if (!ym) continue;
+					const year = ym[1]!;
+					if (seeded.some((m) => m.date === year)) continue;
+					seeded.push({
+						date: year,
+						title: para.slice(0, 100),
+						summary: para,
+						sourceUrl: wikiHit.url || null,
+						sourceKind: 'api',
+					});
+					if (seeded.length >= 8) break;
+				}
+				if (seeded.length) {
+					extracted.milestones = seeded.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+				}
+			}
+		}
+		const usablePersonLead = String(extracted.lead || '').trim().length >= 40;
+		const personNeedsOverview =
+			thinPersonStub &&
+			(extracted.milestones.length >= 1 || usablePersonLead);
+		// Do not full-rewrite on wikiHit alone with an empty lead — that replaced curated
+		// officer stubs with "Name.\n\n## Timeline" (Δ shrink). Wikipedia merge stays in enrich.
 		// Full Overview rewrite only when there is no existing Timeline content.
 		// If ## Timeline already has bullets, append new milestones below (never replace).
 		const milestoneFloor = localDeeds.length > 0 || !alreadyTimelined ? 1 : 2;
@@ -5520,6 +5912,7 @@ export async function runAutoProfileResearchPipeline(
 			!hasNarrativeTimelineHeading &&
 			(extracted.milestones.length >= milestoneFloor ||
 				firmNeedsTimelineSection ||
+				personNeedsOverview ||
 				hasOnlyDeedsStub ||
 				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400)));
 
@@ -5623,7 +6016,20 @@ export async function runAutoProfileResearchPipeline(
 				),
 			].slice(0, 6);
 
-			const nextSummaryLines: string[] = [leadText, '', '## Timeline', ...tlLines];
+			const nextSummaryLines: string[] = [leadText];
+			const timelineBullets = [...tlLines];
+			// Preserve any prior laws, treaties, acts, or "v." / "vs." legal disputes from the pre-hydration summary
+			const preservedLegal = collectLegalContentToPreserve(
+				currentSum,
+				[leadText, '', '## Timeline', ...timelineBullets].join('\n'),
+			);
+			if (preservedLegal.datedBullets.length > 0) {
+				timelineBullets.unshift(...preservedLegal.datedBullets);
+			}
+			// Only emit ## Timeline when there is at least one dated bullet — never an empty heading.
+			if (timelineBullets.length > 0) {
+				nextSummaryLines.push('', '## Timeline', ...timelineBullets);
+			}
 			if (extracted.notes.length > 0) {
 				const notesHeading =
 					isFinraPersonSubject || (detail.profile.profileType === 'person' && profileFinraCrd(detail))
@@ -5635,14 +6041,6 @@ export async function runAutoProfileResearchPipeline(
 					...extracted.notes.map((n) => `- **${n.label}:** ${n.text}`),
 				);
 			}
-			// Preserve any prior laws, treaties, acts, or "v." / "vs." legal disputes from the pre-hydration summary
-			const preservedLegal = collectLegalContentToPreserve(currentSum, nextSummaryLines.join('\n'));
-			if (preservedLegal.datedBullets.length > 0) {
-				const tlIdx = nextSummaryLines.indexOf('## Timeline');
-				if (tlIdx !== -1) {
-					nextSummaryLines.splice(tlIdx + 1, 0, ...preservedLegal.datedBullets);
-				}
-			}
 			if (preservedLegal.undatedLines.length > 0) {
 				nextSummaryLines.push('', '## Laws, Treaties & Legal Disputes', ...preservedLegal.undatedLines);
 			}
@@ -5652,16 +6050,18 @@ export async function runAutoProfileResearchPipeline(
 			if (srcUrls.length) {
 				nextSummaryLines.push('', '## Sources', ...srcUrls.map((u) => `- ${u}`));
 			}
-			const nextRaw = `${nextSummaryLines.join('\n').trim()}\n`;
+			const nextRaw = stripEmptyTimelineHeadingFromSummary(`${nextSummaryLines.join('\n').trim()}\n`);
 			const reordered = await ensureSummaryTimelineNewestFirst(nextRaw, { useOllama: false });
+			const finalSummary = stripEmptyTimelineHeadingFromSummary(reordered.summary);
 			updateProfileFields(profileId, {
-				summary: reordered.summary,
+				summary: finalSummary,
 				metadata: {
-					overviewStyle: 'lead_plus_timeline_rail',
+					overviewStyle: timelineBullets.length > 0 ? 'lead_plus_timeline_rail' : 'lead_notes',
 					formatMode: 'dated_expressive',
+					thinStub: false,
 				},
 			});
-			syncSummaryTimelineToEntries(profileId, { summary: reordered.summary });
+			syncSummaryTimelineToEntries(profileId, { summary: finalSummary });
 			const refreshedForAddr = getProfileDetail(profileId);
 			if (refreshedForAddr) extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
 			status.stages.summaryUpgraded = true;
@@ -5681,18 +6081,21 @@ export async function runAutoProfileResearchPipeline(
 				})
 				.filter((item): item is { dateLabel: string; claim: string } => Boolean(item));
 			const merged = mergeOverviewTimelineMilestones(currentSum, mergeItems);
-			if (merged.changed) {
+			const cleanedMerged = stripThinStubPlaceholderFromSummary(merged.summary);
+			const stubLeadStripped = cleanedMerged !== String(latestBeforeUpgrade?.summary || '');
+			if (merged.changed || stubLeadStripped) {
 				updateProfileFields(profileId, {
-					summary: merged.summary,
+					summary: cleanedMerged,
 					metadata: {
 						overviewStyle: 'lead_plus_timeline_rail',
 						formatMode: 'dated_expressive',
 						overviewTimelineMergedAt: new Date().toISOString(),
 						overviewTimelineAppendedCount: merged.appended,
 						overviewTimelineUpgradedCount: merged.upgraded,
+						thinStub: false,
 					},
 				});
-				syncSummaryTimelineToEntries(profileId, { summary: merged.summary });
+				syncSummaryTimelineToEntries(profileId, { summary: cleanedMerged });
 				status.stages.summaryUpgraded = true;
 				status.stages.internetCrawl.milestonesAdded = Math.max(
 					Number(status.stages.internetCrawl.milestonesAdded || 0),
@@ -5773,8 +6176,6 @@ export async function runAutoProfileResearchPipeline(
 					status.stages.entitiesDiscovered.created += 1;
 					if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);
 					if (res.profileId) resolvedPeerIds.push(res.profileId);
-				} else if (res.action === 'skipped_event_actor_gate') {
-					/* opinion / undated / actor-less historic_event — dropped by Actor-Gate */
 				} else if (res.action === 'skipped_missing_dates') {
 					status.stages.entitiesDiscovered.skippedMissingDates =
 						(status.stages.entitiesDiscovered.skippedMissingDates || 0) + 1;

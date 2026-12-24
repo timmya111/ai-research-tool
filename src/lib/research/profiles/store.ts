@@ -89,6 +89,8 @@ import {
 	looksLikeBrandSubsidiaryAlias,
 	makeProfileSlug,
 	nearAddressCollapseKey,
+	nearAddressBuildingKey,
+	addressesShareBuilding,
 	normalizeCorporateLegalName,
 	normalizeIsoDate,
 	sanitizeActiveOrgEndDate,
@@ -2939,7 +2941,16 @@ export function addLocation(
 							role?: string;
 						}>)
 		);
-		const nearHit = siblings.find((s) => nearAddressCollapseKey(String(s.raw || '')) === nearKey);
+		const nearHit = siblings.find((s) => {
+			const sRaw = String(s.raw || '');
+			if (nearAddressCollapseKey(sRaw) === nearKey) return true;
+			return addressesShareBuilding(
+				raw,
+				sRaw,
+				{ city: norm.city, state: norm.state },
+				{ city: s.city, state: s.state },
+			);
+		});
 		if (nearHit?.id) {
 			const oldRaw = String(nearHit.raw || '');
 			const oldConfirmed = Boolean(nearHit.confirmed);
@@ -5466,8 +5477,30 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		if (!prev) interlockByPersonId.set(b.person.id, note);
 		else if (!prev.includes(b.targetFirm.name)) interlockByPersonId.set(b.person.id, `${prev}; ${note}`);
 	}
+	// Nonprofit GOVERNANCE_HUB: person→other-firm employed_by interlocks (PWS detail links omit those edges)
+	if (profile.profileType === 'nonprofit') {
+		const ixRows = db
+			.prepare(
+				`SELECT pl_hub.from_profile_id AS person_id, f.name AS firm_name
+         FROM profile_links pl_hub
+         JOIN profile_links pl_firm
+           ON pl_firm.from_profile_id = pl_hub.from_profile_id
+          AND pl_firm.relation_type = 'employed_by'
+          AND pl_firm.to_profile_id != ?
+         JOIN profiles f ON f.id = pl_firm.to_profile_id AND f.profile_type = 'firm'
+         WHERE pl_hub.to_profile_id = ?
+           AND pl_hub.relation_type IN ('employed_by', 'affiliated_with')`,
+			)
+			.all(profile.id, profile.id) as Array<{ person_id: string; firm_name: string }>;
+		for (const row of ixRows) {
+			const note = `⇄ ${row.firm_name}`;
+			const prev = interlockByPersonId.get(row.person_id);
+			if (!prev) interlockByPersonId.set(row.person_id, note);
+			else if (!prev.includes(row.firm_name)) interlockByPersonId.set(row.person_id, `${prev}; ${note}`);
+		}
+	}
 	const ownershipGroup =
-		profile.profileType === 'firm' ?
+		profile.profileType === 'firm' || profile.profileType === 'nonprofit' ?
 			attachGovernanceBoardBranch(ownershipGroupBase, links, { interlockByPersonId })
 		:	ownershipGroupBase;
 	const brokercheckDirectOwners: BrokercheckDirectOwner[] =

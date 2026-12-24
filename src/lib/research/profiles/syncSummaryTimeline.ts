@@ -3,7 +3,11 @@ import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
 import { matchSummaryDateRangeBullet } from '@/lib/research/profiles/timelineRangeNest';
 import { getProfile, upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { TimelineAngle } from '@/lib/research/profiles/types';
-import { isJunkMilestoneClaim, sanitizeMilestoneClaim } from '@/lib/research/profiles/claimSanitize';
+import {
+	isJunkMilestoneClaim,
+	sanitizeMilestoneClaim,
+	stripThinStubPlaceholderFromSummary,
+} from '@/lib/research/profiles/claimSanitize';
 
 const OWN_SOURCE = 'summary-timeline';
 const MIRROR_SOURCE = 'summary-timeline-mirror';
@@ -1532,7 +1536,7 @@ export function mergeOverviewTimelineMilestones(
 	summary: string,
 	milestones: MergeOverviewTimelineMilestone[],
 ): MergeOverviewTimelineResult {
-	let nextSum = String(summary || '');
+	let nextSum = stripThinStubPlaceholderFromSummary(String(summary || ''));
 	let appended = 0;
 	let upgraded = 0;
 	let skipped = 0;

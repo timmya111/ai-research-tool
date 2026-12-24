@@ -2443,6 +2443,90 @@ export function nearAddressCollapseKey(raw: string | null | undefined): string {
 	return normalizeText(s);
 }
 
+const STREET_TYPE_ABBR: Record<string, string> = {
+	street: 'st',
+	st: 'st',
+	avenue: 'ave',
+	ave: 'ave',
+	boulevard: 'blvd',
+	blvd: 'blvd',
+	drive: 'dr',
+	dr: 'dr',
+	road: 'rd',
+	rd: 'rd',
+	lane: 'ln',
+	ln: 'ln',
+	court: 'ct',
+	ct: 'ct',
+	place: 'pl',
+	pl: 'pl',
+	highway: 'hwy',
+	hwy: 'hwy',
+	parkway: 'pkwy',
+	pkwy: 'pkwy',
+	yards: 'yards',
+};
+
+/**
+ * Building-level collapse key: house# + street line (before first comma), suite-stripped.
+ * Collapses "50 Hudson Yards, NY" into "50 Hudson Yards, New York, NY 10001" when
+ * state/city are compatible. Empty when no digit (city-only rows).
+ */
+export function nearAddressBuildingKey(raw: string | null | undefined): string {
+	const full = String(raw || '').trim();
+	if (!full || !/\d/.test(full)) return '';
+	let street = (full.split(',')[0] || full)
+		.replace(
+			/\b(?:suite|ste\.?|unit|apt\.?|apartment|floor|fl\.?|room|rm\.?|bldg\.?|building|#)\s*[#.]?\s*[a-z0-9-]+\b/gi,
+			' ',
+		)
+		.replace(/[.,#]/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.toLowerCase();
+	street = street
+		.split(' ')
+		.filter(Boolean)
+		.map((tok) => STREET_TYPE_ABBR[tok] || tok)
+		.join(' ');
+	return normalizeText(street);
+}
+
+/** True when two address raws share house#+street and do not conflict on state/city. */
+export function addressesShareBuilding(
+	aRaw: string | null | undefined,
+	bRaw: string | null | undefined,
+	aMeta?: { city?: string | null; state?: string | null },
+	bMeta?: { city?: string | null; state?: string | null },
+): boolean {
+	const ak = nearAddressBuildingKey(aRaw);
+	const bk = nearAddressBuildingKey(bRaw);
+	if (!ak || !bk || ak !== bk) return false;
+	const stateOf = (raw: string, meta?: { state?: string | null }) => {
+		const fromMeta = String(meta?.state || '').trim().toLowerCase();
+		if (fromMeta) return fromMeta;
+		const m = String(raw || '').match(/\b([A-Z]{2})\b(?:\s+\d{5})?\s*$/i);
+		return m ? m[1].toLowerCase() : '';
+	};
+	const cityOf = (raw: string, meta?: { city?: string | null }) => {
+		const fromMeta = String(meta?.city || '').trim().toLowerCase();
+		if (fromMeta) return fromMeta;
+		const parts = String(raw || '')
+			.split(',')
+			.map((p) => p.trim())
+			.filter(Boolean);
+		if (parts.length >= 3) return parts[1].toLowerCase();
+		return '';
+	};
+	const aState = stateOf(String(aRaw || ''), aMeta);
+	const bState = stateOf(String(bRaw || ''), bMeta);
+	if (aState && bState && aState !== bState) return false;
+	const aCity = cityOf(String(aRaw || ''), aMeta);
+	const bCity = cityOf(String(bRaw || ''), bMeta);
+	if (aCity && bCity && normalizeText(aCity) !== normalizeText(bCity)) return false;
+	return true;
+}
+
 /**
  * Deduplicate locations consistently:
  * 1. Normalize every address via `normalizeLocationRecord`.
@@ -2492,16 +2576,55 @@ export function deduplicateLocations<
 
 	const unique = [...byExact.values()];
 
+	// Step 2b: Collapse same building (house# + street) when one row is a thin truncation
+	// e.g. "50 Hudson Yards, NY" vs "50 Hudson Yards, New York, NY 10001".
+	const byBuilding = new Map<string, T>();
+	const noBuilding: T[] = [];
+	for (const loc of unique) {
+		const bKey = nearAddressBuildingKey(loc.raw);
+		if (!bKey) {
+			noBuilding.push(loc);
+			continue;
+		}
+		// Bucket by building + role so hq vs branch of same street can coexist if intentional
+		const bucket = `${loc.role || ''}|${bKey}`;
+		const existing = byBuilding.get(bucket);
+		if (!existing) {
+			byBuilding.set(bucket, loc);
+			continue;
+		}
+		if (
+			!addressesShareBuilding(
+				existing.raw,
+				loc.raw,
+				{ city: existing.city, state: existing.state },
+				{ city: loc.city, state: loc.state },
+			)
+		) {
+			// State/city conflict — keep both under distinct keys
+			noBuilding.push(loc);
+			continue;
+		}
+		const exScore = scoreLocationCompleteness(existing);
+		const newScore = scoreLocationCompleteness(loc);
+		const exPri = LOCATION_ROLE_PRIORITY[existing.role] || 0;
+		const newPri = LOCATION_ROLE_PRIORITY[loc.role] || 0;
+		if (newScore > exScore || (newScore === exScore && newPri > exPri) || (newScore === exScore && loc.raw.length > existing.raw.length)) {
+			byBuilding.set(bucket, loc);
+		}
+	}
+	const afterBuilding = [...byBuilding.values(), ...noBuilding];
+
 	// Step 3: Identify city/state buckets that already have a specific street/neighborhood address (3+ comma parts)
 	const specificGeoKeys = new Set<string>();
-	for (const loc of unique) {
+	for (const loc of afterBuilding) {
 		const commaParts = loc.raw.split(',').map((p) => p.trim()).filter(Boolean);
 		if (commaParts.length >= 3 && loc.geoKey && !loc.geoKey.startsWith('raw:')) {
 			specificGeoKeys.add(loc.geoKey);
 		}
 	}
 
-	const pruned = unique.filter((loc) => {
+	const pruned = afterBuilding.filter((loc) => {
 		const commaParts = loc.raw.split(',').map((p) => p.trim()).filter(Boolean);
 		// Drop generic "City, ST" (2 parts) when we already have "<Street/Neighborhood>, City, ST" in the same geoKey
 		if (commaParts.length <= 2 && specificGeoKeys.has(loc.geoKey)) {

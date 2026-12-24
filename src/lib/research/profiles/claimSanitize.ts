@@ -50,6 +50,56 @@ export function isNullishLead(text: string): boolean {
 	return false;
 }
 
+/**
+ * Apply-mention fanout placeholder — must never survive as Overview lead / Timeline prose
+ * after Hydrate (e.g. "Thin stub created from mention in a related profile Apply…").
+ */
+const THIN_STUB_PLACEHOLDER_RE =
+	/thin\s+stub\s+created\s+from\s+mention\s+in\s+a\s+related\s+profile(?:\s+apply)?\.?(?:\s*awaiting\s+(?:hydrate|research\s*&\s*fill)\.?)?/i;
+
+export function isThinStubPlaceholderLead(text: string): boolean {
+	const t = String(text || '').replace(/\s+/g, ' ').trim();
+	if (!t) return false;
+	if (!THIN_STUB_PLACEHOLDER_RE.test(t)) return false;
+	// Whole lead is the placeholder (or placeholder + tiny residue).
+	const stripped = t.replace(THIN_STUB_PLACEHOLDER_RE, '').replace(/[^a-z0-9]+/gi, '').trim();
+	return stripped.length < 8 || t.length < 160;
+}
+
+/** Drop mention-stub placeholder lines from Overview lead; keep ## Timeline / Sources intact. */
+export function stripThinStubPlaceholderFromSummary(summary: string): string {
+	const src = String(summary || '');
+	if (!src || !/thin\s+stub\s+created\s+from\s+mention/i.test(src)) return src;
+	const cut = src.search(/^#{1,3}\s+/m);
+	const head = (cut >= 0 ? src.slice(0, cut) : src).replace(/\r\n/g, '\n');
+	const tail = cut >= 0 ? src.slice(cut) : '';
+	const nextHead = head
+		.split(/\n/)
+		.map((line) => line.replace(THIN_STUB_PLACEHOLDER_RE, '').trim())
+		.filter((line) => line.length > 0)
+		.join('\n')
+		.trim();
+	if (!nextHead) return tail.trimStart();
+	return tail ? `${nextHead}\n\n${tail.trimStart()}` : nextHead;
+}
+
+/**
+ * Remove empty Overview timeline headings when there are no dated bullets.
+ * Ollama / auto-research often emits `## Timeline\n\n## Record & Parcel Notes` with
+ * zero milestones — drop the orphan heading (and Chronology / Milestones aliases).
+ */
+export function stripEmptyTimelineHeadingFromSummary(summary: string): string {
+	let src = String(summary || '').replace(/\r\n/g, '\n');
+	if (!src) return src;
+	// Heading with only blank lines until the next ## heading or EOF
+	src = src.replace(
+		/^#{1,3}\s+(?:Timeline|Chronology|History|Key Dates|Milestones)\s*\n(?:[ \t]*\n)*(?=#{1,3}\s+|\s*$)/gim,
+		'',
+	);
+	// Collapse excess blank lines left behind
+	return src.replace(/\n{3,}/g, '\n\n').trim() + (src.trim() ? '\n' : '');
+}
+
 export function isJunkMilestoneClaim(text: string): boolean {
 	const t = stripNestedOverviewMarkup(text);
 	if (t.length < 12) return true;
@@ -58,6 +108,7 @@ export function isJunkMilestoneClaim(text: string): boolean {
 	if (/^Born:/i.test(t)) return true;
 	if (isScheduleARoleLead(t)) return true;
 	if (isNullishLead(t)) return true;
+	if (isThinStubPlaceholderLead(t)) return true;
 	if (/Welcome\s+You['’]?ve\s+reached/i.test(t)) return true;
 	if (/Send\s+along\s+your\s+tips/i.test(t)) return true;
 	if (/tell\s+your\s+friends\s+to\s+subscribe/i.test(t)) return true;
@@ -72,12 +123,12 @@ export function isJunkMilestoneClaim(text: string): boolean {
  * which models otherwise parrot into milestone claim fields.
  */
 export function extractLeadOnlyForEvidence(summary: string, maxLen = 4000): string {
-	const src = String(summary || '').trim();
+	const src = stripThinStubPlaceholderFromSummary(String(summary || '')).trim();
 	if (!src) return '';
 	const cut = src.search(/^#{1,3}\s+/m);
 	let head = (cut > 0 ? src.slice(0, cut) : src).trim();
 	head = stripNestedOverviewMarkup(head);
-	if (isScheduleARoleLead(head) || isNullishLead(head)) return '';
+	if (isScheduleARoleLead(head) || isNullishLead(head) || isThinStubPlaceholderLead(head)) return '';
 	if (head.length > maxLen) head = `${head.slice(0, maxLen - 1)}…`;
 	return head;
 }
@@ -87,7 +138,13 @@ export function sanitizeLeadText(text: string, fallbackName: string): string {
 	// Drop trailing ", null." fragments left after JSON nulls were stringified.
 	t = t.replace(/,\s*null\.?/gi, '.').replace(/\s{2,}/g, ' ').trim();
 	t = t.replace(/\.\s*\./g, '.').trim();
-	if (!t || isScheduleARoleLead(t) || isNullishLead(t) || t.length < 12) {
+	if (
+		!t ||
+		isScheduleARoleLead(t) ||
+		isNullishLead(t) ||
+		isThinStubPlaceholderLead(t) ||
+		t.length < 12
+	) {
 		const name = String(fallbackName || '').trim() || 'Profile';
 		return /\.$/.test(name) ? name : `${name}.`;
 	}

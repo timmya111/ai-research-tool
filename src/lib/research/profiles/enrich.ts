@@ -107,6 +107,11 @@ export type EnrichProfileOptions = {
 	kiwixBaseUrl?: string;
 	/** Optional durable audit run id (auto-generated when omitted). */
 	runId?: string;
+	/**
+	 * When true (Research & Fill multi-select / forced hydrate), allow Wikipedia lead
+	 * to upgrade summaries even if metadata.summaryLocked is set on thin curated stubs.
+	 */
+	bypassSummaryLock?: boolean;
 };
 
 export type EnrichBatchOptions = EnrichProfileOptions & {
@@ -213,6 +218,8 @@ type ParsedWikiArticle = {
 	title: string;
 	pageName: string;
 	articleId: number | null;
+	/** Wikidata Q-id when present in Kiwix HTML (wgWikibaseItemId or wikidata.org/wiki/Q…). */
+	wikidataQid: string | null;
 	canonicalUrl: string;
 	kiwixUrl: string;
 	categories: string[];
@@ -227,6 +234,42 @@ type ParsedWikiArticle = {
 	datedMilestones: Array<{ date: string; title: string; summary: string }>;
 	isDisambiguation: boolean;
 };
+
+/** Pull Wikidata Q-id out of Kiwix / MediaWiki HTML when RLCONF or footer links expose it. */
+function extractWikidataQidFromHtml(html: string): string | null {
+	const patterns = [
+		/"wgWikibaseItemId"\s*:\s*"(Q\d+)"/i,
+		/wgWikibaseItemId["'\s:=]+(Q\d+)/i,
+		/wikidata\.org\/wiki\/(Q\d+)/i,
+		/\bwb-itemlink[^>]*>\s*(Q\d+)/i,
+	];
+	for (const re of patterns) {
+		const m = html.match(re);
+		if (m?.[1] && /^Q\d+$/i.test(m[1])) return m[1].toUpperCase();
+	}
+	return null;
+}
+
+/** Map an en.wikipedia.org/wiki/… URL (or bare title) to a Kiwix content path. */
+function wikipediaUrlToKiwixLink(raw: string): string | null {
+	const s = String(raw || '').trim();
+	if (!s) return null;
+	let page = '';
+	const m = s.match(/wikipedia\.org\/wiki\/([^#?]+)/i);
+	if (m) {
+		try {
+			page = decodeURIComponent(m[1]!).replace(/\/+$/, '');
+		} catch {
+			page = m[1]!.replace(/\/+$/, '');
+		}
+	} else if (!/^https?:/i.test(s) && !/[/?#]/.test(s) && s.length >= 3) {
+		page = s.replace(/\s+/g, '_');
+	}
+	if (!page || /^(?:List_of_|Special:|File:|Category:|Help:|Wikipedia:|Template:)/i.test(page)) {
+		return null;
+	}
+	return `/content/wikipedia_en_all_maxi/${encodeURIComponent(page)}`;
+}
 
 type KiwixSearchHit = {
 	title: string;
@@ -343,6 +386,7 @@ async function fetchAndParseKiwixArticle(
 	let title = '';
 	let pageName = '';
 	let articleId: number | null = null;
+	let wikidataQid: string | null = null;
 	let categories: string[] = [];
 	const rlMatch = html.match(/RLCONF\s*=\s*(\{[\s\S]*?\});?\s*\n/);
 	if (rlMatch) {
@@ -351,6 +395,8 @@ async function fetchAndParseKiwixArticle(
 			title = String(conf.wgTitle || '').trim();
 			pageName = String(conf.wgPageName || '').trim();
 			articleId = typeof conf.wgArticleId === 'number' ? conf.wgArticleId : null;
+			const wb = String(conf.wgWikibaseItemId || '').trim();
+			if (/^Q\d+$/i.test(wb)) wikidataQid = wb.toUpperCase();
 			if (Array.isArray(conf.wgCategories)) {
 				categories = conf.wgCategories.map(String).filter((c) => !/^(?:Articles|All articles|CS1|Use |Short description|Wikipedia|Commons|Webarchive|Pages)/i.test(c));
 			}
@@ -358,6 +404,7 @@ async function fetchAndParseKiwixArticle(
 			/* ignore JSON parse issues */
 		}
 	}
+	if (!wikidataQid) wikidataQid = extractWikidataQidFromHtml(html);
 	if (!title) {
 		const tMatch = html.match(/<title>([\s\S]*?)<\/title>/i);
 		title = tMatch ? decodeHtmlEntities(tMatch[1]).replace(/\s*-\s*Wikipedia$/i, '').trim() : '';
@@ -476,6 +523,7 @@ async function fetchAndParseKiwixArticle(
 		title,
 		pageName,
 		articleId,
+		wikidataQid,
 		canonicalUrl: `https://en.wikipedia.org/wiki/${encodeURIComponent(pageName)}`,
 		kiwixUrl: fullUrl,
 		categories,
@@ -538,6 +586,12 @@ function buildWikiCandidateInput(article: ParsedWikiArticle): CandidateIdentityI
 	}
 
 	const identifiers: Array<{ scheme: string; value: string }> = [];
+	if (article.wikidataQid && /^Q\d+$/i.test(article.wikidataQid)) {
+		identifiers.push({ scheme: 'wikidata', value: article.wikidataQid.toUpperCase() });
+	}
+	if (article.canonicalUrl) {
+		identifiers.push({ scheme: 'url', value: article.canonicalUrl });
+	}
 	const tradedBox = article.infobox['traded as'];
 	const tradedRaw = [tradedBox?.text || '', tradedBox?.rawHtml || ''].join('\n');
 	for (const ticker of parseInfoboxTradedAsTickers(tradedRaw)) {
@@ -860,6 +914,7 @@ function applyValidatedWikipediaEnrichment(
 	profileName: string,
 	article: ParsedWikiArticle,
 	allowLocationUpdate = false,
+	bypassSummaryLock = false,
 ): { fieldsUpdated: string[]; countsAdded: ReturnType<typeof emptyCounts>; locationsWithheld: boolean } {
 	const counts = emptyCounts();
 	const fieldsUpdated: string[] = [];
@@ -868,10 +923,11 @@ function applyValidatedWikipediaEnrichment(
 
 	const existingMeta = detail.profile.metadata || {};
 	const summaryLocked =
-		existingMeta.summaryLocked === true ||
-		existingMeta.summaryLocked === 1 ||
-		existingMeta.summaryLocked === '1' ||
-		existingMeta.summaryLocked === 'true';
+		!bypassSummaryLock &&
+		(existingMeta.summaryLocked === true ||
+			existingMeta.summaryLocked === 1 ||
+			existingMeta.summaryLocked === '1' ||
+			existingMeta.summaryLocked === 'true');
 	const prevCorpora = Array.isArray(existingMeta.corpora) ? existingMeta.corpora.map(String) : [];
 	const nextCorpora = prevCorpora.includes('wikipedia-local')
 		? prevCorpora
@@ -1631,6 +1687,7 @@ function applyValidatedWikipediaEnrichment(
 async function enrichFromLocalWikipedia(
 	ctx: ProfileIdentityContext,
 	kiwixBaseUrl: string,
+	opts: { bypassSummaryLock?: boolean } = {},
 ): Promise<EnrichSourceOutcome> {
 	const counts = emptyCounts();
 	const searchQueries: string[] = [ctx.name];
@@ -1641,11 +1698,31 @@ async function enrichFromLocalWikipedia(
 	}
 
 	const candidateLinks = new Map<string, KiwixSearchHit>();
-	// Try direct exact Wikipedia article path first so e.g. "Bell Textron" hits /Bell_Textron before search results like "Textron"
+	// Prefer known Wikipedia / Wikidata anchors BEFORE bare-name direct slug.
+	// Bare "Björn Rosengren" resolves to the politician; ABB CEO cards carry the
+	// businessman URL / Q24018216 — without seeding those first, identity rejects all hits.
+	const knownWikiUrls: string[] = [];
+	for (const id of ctx.identifiers) {
+		if (id.scheme === 'url' && /wikipedia\.org\/wiki\//i.test(id.value)) {
+			knownWikiUrls.push(id.value);
+		}
+	}
+	for (const url of knownWikiUrls) {
+		const link = wikipediaUrlToKiwixLink(url);
+		if (link && !candidateLinks.has(link)) {
+			const titleGuess = decodeURIComponent(
+				(url.match(/\/wiki\/([^#?]+)/i)?.[1] || '').replace(/_/g, ' '),
+			);
+			candidateLinks.set(link, { title: titleGuess || ctx.name, link });
+		}
+	}
+	// Try direct exact Wikipedia article path so e.g. "Bell Textron" hits /Bell_Textron before search results like "Textron"
 	const directSlug = ctx.name.trim().replace(/\s+/g, '_');
 	if (directSlug.length >= 3 && !/[/?#]/.test(directSlug)) {
 		const directLink = `/content/wikipedia_en_all_maxi/${encodeURIComponent(directSlug)}`;
-		candidateLinks.set(directLink, { title: ctx.name, link: directLink });
+		if (!candidateLinks.has(directLink)) {
+			candidateLinks.set(directLink, { title: ctx.name, link: directLink });
+		}
 	}
 	for (const q of searchQueries) {
 		const hits = await searchKiwixWikipedia(q, kiwixBaseUrl, 6);
@@ -1701,6 +1778,7 @@ async function enrichFromLocalWikipedia(
 			ctx.name,
 			bestValidated.article,
 			allowLocationUpdate,
+			Boolean(opts.bypassSummaryLock),
 		);
 		const strongCount = countStrongLocationAlignments(bestValidated.evalRes);
 		const locNote = applied.locationsWithheld
@@ -3178,7 +3256,11 @@ export async function enrichProfile(
 	// Step 2: Local Offline English Wikipedia (kiwix-serve)
 	if (opts.includeWikipedia !== false) {
 		setActiveProfileAudit({ runId: enrichRunId, sourceCorpus: 'wikipedia-local' });
-		outcomes.push(await enrichFromLocalWikipedia(ctxAfterBc, kiwixBaseUrl));
+		outcomes.push(
+			await enrichFromLocalWikipedia(ctxAfterBc, kiwixBaseUrl, {
+				bypassSummaryLock: Boolean(opts.bypassSummaryLock),
+			}),
+		);
 	}
 
 	const detailAfterWiki = getProfileDetail(detail.profile.id) || detailAfterBc;

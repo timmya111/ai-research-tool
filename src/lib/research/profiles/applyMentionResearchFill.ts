@@ -512,7 +512,8 @@ async function resolveOrCreateMention(
 		const created = upsertProfile({
 			name: candidate.name,
 			profileType: candidate.profileType,
-			summary: `Thin stub created from mention in a related profile Apply. Awaiting Hydrate.`,
+			// No Overview/Timeline placeholder prose — thinStub lives in metadata until Hydrate.
+			summary: '',
 			sourceCorpus: 'apply-mention-fanout',
 			metadata: {
 				createdFromMention: true,

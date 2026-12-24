@@ -2874,6 +2874,7 @@ const GOVERNANCE_HUB_SORT: Record<string, number> = {
 	Chair: 0,
 	"Lead Independent Director": 1,
 	"Board Roster & Interlocks": 2,
+	"Technical Committee": 3,
 };
 
 function compareOwnershipPeers(
@@ -13251,6 +13252,15 @@ export default function ProfilesClient({
 				: [];
 		const onlySlugs = explicitOnly.length ? explicitOnly : historySeed;
 		const isHistoryFill = scope.type === 'history' && !explicitOnly.length;
+		const isSelectionFill = explicitOnly.length > 0;
+		// One selected card = that profile only (no peer crawl-connect). Multi-select / History / People tab may grow soft family peers.
+		const singleSelectionOnly = isSelectionFill && onlySlugs.length === 1;
+		const wantsDeepPersonFamily =
+			isHistoryFill ||
+			isSelectionFill ||
+			scope.type === 'person' ||
+			scope.type === 'people';
+		const wantsCrawlConnect = wantsDeepPersonFamily && !singleSelectionOnly;
 		// Purple completed cards (persisted until click) — skip on category/history fills.
 		const excludeSlugs =
 			explicitOnly.length > 0
@@ -13278,8 +13288,14 @@ export default function ProfilesClient({
 					type: explicitOnly.length ? 'selection' : scope.type,
 					excludeSlugs,
 					...(onlySlugs.length ? { onlySlugs, seedSlugs: onlySlugs } : {}),
-					...(isHistoryFill
-						? { allowCrawlConnect: true, prioritizeObituaries: true }
+					...(wantsDeepPersonFamily
+						? {
+								prioritizeObituaries: true,
+								allowCrawlConnect: wantsCrawlConnect,
+								...(wantsCrawlConnect && isSelectionFill && !isHistoryFill
+									? { crawlConnectMax: 80 }
+									: {}),
+							}
 						: {}),
 				}),
 			});
@@ -13296,8 +13312,10 @@ export default function ProfilesClient({
 					? `Hydrate is already running (${data.scopeLabel || scope.label}). Stop from the Ollama strip.`
 					: isHistoryFill
 						? `Hydrate started for History (${onlyN} viewed)· crawl-connect peers · obituary family search first${excludedN > 0 ? `; skipping ${excludedN} purple completed` : ''}. Stop anytime from the Ollama strip.`
-						: onlyN > 0
-							? `Hydrate started for ${onlyN} selected profile${onlyN === 1 ? '' : 's'} — then stops. Stop early from the Ollama strip.`
+						: onlyN === 1
+							? `Hydrate started for 1 selected profile only (no peer crawl-connect). Stop early from the Ollama strip.`
+							: onlyN > 1
+								? `Hydrate started for ${onlyN} selected profiles — obituaries/funerals/deeds/PDFs + slow family crawl-connect, then stops. Stop early from the Ollama strip.`
 							: excludedN > 0
 								? `Hydrate started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
 								: `Hydrate started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
