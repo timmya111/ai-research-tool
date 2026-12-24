@@ -34,6 +34,10 @@ export type AliasKind =
 	| 'other_name'
 	/** Form BD / ADV business / marketing name (DBA). */
 	| 'dba'
+	/** CAD/tax-roll / recorder "C/O …" header — roll metadata, never a person search alias. */
+	| 'source_roll_header'
+	/** County recorder spelling / inverted-order variant (not a distinct person). */
+	| 'recorder_variant'
 	| 'crd'
 	| 'cik'
 	| 'ticker'

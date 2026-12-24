@@ -86,19 +86,71 @@ export function splitTrailingShortAliasParenthetical(
 }
 
 /** Name used for slug generation after stripping trailing short-alias parentheticals. */
+/**
+ * Professional / certification suffixes that must never live in person display
+ * names or slugs (CSPO, PMC-I, Ph.D., MBA, PMP, …). Put them on
+ * `metadata.credentials` instead.
+ */
+const PERSON_CREDENTIAL_TOKEN_RE =
+	/^(?:cspo|csm|csp|cspo-?i|pmc-?i|pmc|pmp|pmi-?acp|cfa|cpa|cfp|cissp|ccna|ccnp|ccie|aws|azure|gcp|safe|phr|sphr|shrm-?cp|shrm-?scp|leed(?:-?ap)?|pe|ra|aia|esq\.?|phd|ph\.?d\.?|dphil|d\.?phil\.?|mba|m\.?b\.?a\.?|ms|m\.?s\.?|ma|m\.?a\.?|msc|m\.?sc\.?|meng|m\.?eng\.?|med|m\.?ed\.?|jd|j\.?d\.?|llm|ll\.?m\.?|md|m\.?d\.?|do|d\.?o\.?|rn|np|pa-?c|dds|dmd|od|pharm\.?d\.?|cma|cia|cfe|frm|caia|cqf)$/i;
+
+/**
+ * Strip trailing credential / certification tokens from a person name.
+ * "Tiny Freeman, CSPO, PMC-I" → { name: "Tiny Freeman", credentials: ["CSPO","PMC-I"] }
+ */
+export function stripPersonCredentialSuffixes(raw: string): { name: string; credentials: string[] } {
+	let s = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return { name: '', credentials: [] };
+	const credentials: string[] = [];
+	// Peel trailing ", CRED" / "; CRED" / " CRED" tokens from the end.
+	for (let i = 0; i < 8; i++) {
+		const m = s.match(/^(.*?)(?:[,;|/]+|\s+)([A-Za-z][A-Za-z0-9.+-]{1,24})\s*$/);
+		if (!m) break;
+		const head = String(m[1] || '').trim();
+		const tok = String(m[2] || '').trim();
+		if (!head || head.split(/\s+/).filter(Boolean).length < 2) break;
+		if (!PERSON_CREDENTIAL_TOKEN_RE.test(tok.replace(/\./g, ''))) break;
+		credentials.unshift(tok.toUpperCase().replace(/\s+/g, ''));
+		s = head.replace(/[,;|/]+$/g, '').trim();
+	}
+	// Also strip trailing parenthetical credential lists: "Jane Doe (CSPO, PMP)"
+	s = s
+		.replace(/\(([^)]+)\)\s*$/g, (_w, inner: string) => {
+			const parts = String(inner || '')
+				.split(/[,;/|]+/)
+				.map((p) => p.trim())
+				.filter(Boolean);
+			if (parts.length && parts.every((p) => PERSON_CREDENTIAL_TOKEN_RE.test(p.replace(/\./g, '')))) {
+				for (const p of parts) credentials.unshift(p.toUpperCase().replace(/\s+/g, ''));
+				return '';
+			}
+			return _w;
+		})
+		.replace(/\s+/g, ' ')
+		.trim();
+	return { name: s, credentials: [...new Set(credentials)] };
+}
+
 export function nameForProfileSlug(nameOrSlug: string): string {
 	const raw = String(nameOrSlug || '').trim();
 	const split = splitTrailingShortAliasParenthetical(raw);
-	return split?.canonical || raw;
+	const base = split?.canonical || raw;
+	return stripPersonCredentialSuffixes(base).name || base;
 }
 
 export function makeProfileSlug(profileType: ProfileType, nameOrSlug: string): string {
 	const raw = String(nameOrSlug || '').trim();
 	if (raw.startsWith(`${profileType}:`)) {
 		const bare = raw.slice(profileType.length + 1);
-		return `${profileType}:${slugifyPart(nameForProfileSlug(bare))}`;
+		const forSlug =
+			profileType === 'person' ? stripPersonCredentialSuffixes(nameForProfileSlug(bare)).name : nameForProfileSlug(bare);
+		return `${profileType}:${slugifyPart(forSlug)}`;
 	}
-	return `${profileType}:${slugifyPart(nameForProfileSlug(raw))}`;
+	const forSlug =
+		profileType === 'person' ? stripPersonCredentialSuffixes(nameForProfileSlug(raw)).name : nameForProfileSlug(raw);
+	return `${profileType}:${slugifyPart(forSlug)}`;
 }
 
 export function sha256Key(parts: Array<string | number | null | undefined>): string {
@@ -1027,6 +1079,41 @@ function toTitleCaseSegment(seg: string): string {
 		.join('');
 }
 
+/** Collapse OCR/pipeline twins like "Baxtershire Drive Drive" → "Baxtershire Drive". */
+const DUPLICATE_STREET_SUFFIX_RE =
+	/\b(Street|St\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Drive|Dr\.?|Road|Rd\.?|Lane|Ln\.?|Court|Ct\.?|Place|Pl\.?|Highway|Hwy\.?|Parkway|Pkwy\.?|Circle|Cir\.?|Trail|Trl\.?|Way|Terrace|Ter\.?)\s+\1\b/gi;
+
+export function collapseDuplicateStreetSuffix(raw: string | null | undefined): string {
+	let s = String(raw || '').replace(/\s+/g, ' ').trim();
+	if (!s) return '';
+	for (let i = 0; i < 4; i++) {
+		const next = s.replace(DUPLICATE_STREET_SUFFIX_RE, '$1').replace(/\s+/g, ' ').trim();
+		if (next === s) break;
+		s = next;
+	}
+	return s;
+}
+
+/** Prefer the longer cleaned form when two raws are the same building. */
+export function preferLongerAddressRaw(
+	a: string | null | undefined,
+	b: string | null | undefined,
+): string {
+	const ca = collapseDuplicateStreetSuffix(a);
+	const cb = collapseDuplicateStreetSuffix(b);
+	if (!ca) return cb;
+	if (!cb) return ca;
+	if (ca.length !== cb.length) return ca.length >= cb.length ? ca : cb;
+	// Prefer spelled-out street type over abbreviation when lengths tie after collapse.
+	const aScore = /\b(?:Street|Avenue|Boulevard|Drive|Road|Lane|Court|Place|Highway|Parkway)\b/i.test(ca)
+		? 1
+		: 0;
+	const bScore = /\b(?:Street|Avenue|Boulevard|Drive|Road|Lane|Court|Place|Highway|Parkway)\b/i.test(cb)
+		? 1
+		: 0;
+	return aScore >= bScore ? ca : cb;
+}
+
 /**
  * Clean and standardize an address / location string into a consistent naming convention:
  * - US street/neighborhood: "<Detail>, <City>, <ST>" (e.g. "30 Park Place, New York, NY")
@@ -1048,12 +1135,14 @@ export function normalizeLocationRecord(input: {
 	country: string | null;
 	geoKey: string;
 } {
-	const rawClean = String(input.raw || '')
-		.replace(/\s+,/g, ',')
-		.replace(/,\s*,+/g, ',')
-		.replace(/\s+/g, ' ')
-		.replace(/^[,;\s-]+|[,;\s-]+$/g, '')
-		.trim();
+	const rawClean = collapseDuplicateStreetSuffix(
+		String(input.raw || '')
+			.replace(/\s+,/g, ',')
+			.replace(/,\s*,+/g, ',')
+			.replace(/\s+/g, ' ')
+			.replace(/^[,;\s-]+|[,;\s-]+$/g, '')
+			.trim(),
+	);
 
 	let city = input.city ? toTitleCaseSegment(String(input.city)) : null;
 	let county = input.county ? toTitleCaseSegment(String(input.county)) : null;
@@ -1389,16 +1478,72 @@ function titleCasePersonToken(tok: string): string {
 }
 
 /**
+ * Strip mail-forward / CAD "C/o" (care-of) noise from person display names.
+ * "Carl Gregory C/o" / "C/o Carl Gregory" / "C/omike Kingery" → bare personal name.
+ */
+export function stripCareOfFromPersonName(raw: string | null | undefined): string {
+	let s = String(raw || '')
+		.replace(/\u00a0/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return '';
+	// Leading: "C/o Jane Doe", "C/O Jane", "Care of Jane", "% Jane", glued "C/omike"
+	s = s.replace(/^(?:c\s*\/\s*o|c\s*\/|%\s*|care\s+of)\s*/i, '');
+	s = s.replace(/^c\/o(?=[A-Za-z])/i, '');
+	// Trailing: "Jane Doe C/o", "Jane Doe care of"
+	s = s.replace(/\s+(?:c\s*\/\s*o|care\s+of)\s*$/i, '');
+	// Residual mid-string " C/o "
+	s = s.replace(/\s+c\s*\/\s*o\b/gi, ' ');
+	return s.replace(/\s+/g, ' ').trim();
+}
+
+/** True when an alias is CAD/mail "C/O …" roll noise (not a person AKA for fuzzy match / SearXNG). */
+export function isCareOfOrRollHeaderAlias(
+	alias: string | null | undefined,
+	aliasKind?: string | null,
+): boolean {
+	const kind = String(aliasKind || '')
+		.trim()
+		.toLowerCase();
+	if (kind === 'source_roll_header' || kind === 'recorder_variant') return true;
+	const s = String(alias || '')
+		.replace(/\u00a0/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return false;
+	return /^(?:c\s*\/\s*o|care\s+of)\b/i.test(s) || /\b(?:c\s*\/\s*o|care\s+of)\s*$/i.test(s);
+}
+
+/**
+ * Strip C/O, ETUX/ETAL, GIS/parcel tokens before building SearXNG person queries.
+ * "C/O AGNES JONES FISHBURN" / "BRAY GEORGE ETUX" → clean personal name tokens.
+ */
+export function stripRollNoiseFromPersonSearchName(raw: string | null | undefined): string {
+	let s = stripCareOfFromPersonName(raw);
+	if (!s) return '';
+	s = s.replace(
+		/\b(?:ETUX|ET\s*\.?\s*UX\.?|ETAL|ET\s*\.?\s*AL\.?|ETVIR|ET\s*\.?\s*VIR\.?|HRS|HEIRS|EST(?:ATE)?(?:\s+OF)?|L\s*\/\s*E)\b/gi,
+		' ',
+	);
+	s = s.replace(/\b(?:tn-impact-gislink|dcad-acct|tad-acct|gislink|parcel(?:id)?|mapid)[:#]?\s*[A-Z0-9_\-.]+/gi, ' ');
+	s = s.replace(/\b[0-9]{3,}[A-Z]?_[A-Z]_[0-9]{3,}\b/g, ' '); // IMPACT map keys like 056050F_A_00300
+	s = s.replace(/\s*[&+/]+\s*/g, ' ');
+	return s.replace(/\s+/g, ' ').trim();
+}
+
+/**
  * Convert recorder/directory "LASTNAME, FIRSTNAME [MIDDLE] [SUFFIX]" person names
  * into clean "Firstname [Middle] Lastname [Suffix]" order (e.g. "COGAN, ALFRED W" →
  * "Alfred W Cogan", "JAMES SR, CHARLES WILSON" → "Charles Wilson James Sr.").
  * Leaves non-inverted names and corporate names untouched.
  */
 export function formatPersonNameFirstLast(raw: string): string {
-	const cleaned = String(raw || '')
-		.replace(/[\[\]]+/g, '')
-		.replace(/\s+/g, ' ')
-		.trim();
+	const cleaned = stripCareOfFromPersonName(
+		String(raw || '')
+			.replace(/[\[\]]+/g, '')
+			.replace(/\s+/g, ' ')
+			.trim(),
+	);
 	if (!cleaned || !cleaned.includes(',')) return cleaned;
 	if (ORG_COMMA_SUFFIX_RE.test(cleaned)) return cleaned;
 	const parts = cleaned.split(',').map((p) => p.trim()).filter(Boolean);
@@ -1470,12 +1615,14 @@ function titleCaseEmploymentTitle(title: string): string {
  * callers can skip creating a person stub (never mint `person:*-ubo`).
  */
 export function splitPersonNameAndTitle(raw: string): { name: string; title: string | null } {
-	let cleaned = String(raw || '')
-		.replace(/\([^)]*$/g, '') // truncated "(executive vice president…"
-		.replace(/\([^)]*\)/g, '')
-		.replace(/\s+/g, ' ')
-		.trim()
-		.replace(/[,\s:]+$/g, '');
+	let cleaned = stripCareOfFromPersonName(
+		String(raw || '')
+			.replace(/\([^)]*$/g, '') // truncated "(executive vice president…"
+			.replace(/\([^)]*\)/g, '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.replace(/[,\s:]+$/g, ''),
+	);
 	if (!cleaned) return { name: '', title: null };
 
 	// Strip leading legal-role prefixes before other splits ("UBO Nikita Prudnikov").
@@ -2473,7 +2620,7 @@ const STREET_TYPE_ABBR: Record<string, string> = {
  * state/city are compatible. Empty when no digit (city-only rows).
  */
 export function nearAddressBuildingKey(raw: string | null | undefined): string {
-	const full = String(raw || '').trim();
+	const full = collapseDuplicateStreetSuffix(raw);
 	if (!full || !/\d/.test(full)) return '';
 	let street = (full.split(',')[0] || full)
 		.replace(
@@ -2484,11 +2631,18 @@ export function nearAddressBuildingKey(raw: string | null | undefined): string {
 		.replace(/\s+/g, ' ')
 		.trim()
 		.toLowerCase();
-	street = street
+	const toks = street
 		.split(' ')
 		.filter(Boolean)
-		.map((tok) => STREET_TYPE_ABBR[tok] || tok)
-		.join(' ');
+		.map((tok) => STREET_TYPE_ABBR[tok] || tok);
+	// Drop consecutive duplicate street-type tokens (drive drive → dr).
+	const collapsed: string[] = [];
+	for (const tok of toks) {
+		const prev = collapsed[collapsed.length - 1];
+		if (prev && prev === tok && STREET_TYPE_ABBR[tok]) continue;
+		collapsed.push(tok);
+	}
+	street = collapsed.join(' ');
 	return normalizeText(street);
 }
 

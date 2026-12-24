@@ -70,6 +70,7 @@ import {
 	deduplicateLocations,
 	formatCompactCityStateLocation,
 	formatPersonNameFirstLast,
+	stripCareOfFromPersonName,
 	isAcademicDegreeOnlyToken,
 	shouldRefuseEducationInstitutionMint,
 	shouldRefuseFirmForInstitutionalFacility,
@@ -91,6 +92,7 @@ import {
 	nearAddressCollapseKey,
 	nearAddressBuildingKey,
 	addressesShareBuilding,
+	preferLongerAddressRaw,
 	normalizeCorporateLegalName,
 	normalizeIsoDate,
 	sanitizeActiveOrgEndDate,
@@ -1160,7 +1162,24 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 		input.profileType !== 'person' && input.profileType !== 'historic_event'
 			? splitTrailingShortAliasParenthetical(rawName)
 			: null;
-	const cleanName = shortSplit?.canonical || rawName;
+	let cleanName = shortSplit?.canonical || rawName;
+	// Person CAD/mail "C/o …" / "… C/o" — never keep care-of in the display name.
+	if (input.profileType === 'person') {
+		const strippedCo = stripCareOfFromPersonName(cleanName);
+		if (strippedCo && strippedCo !== cleanName) {
+			const prevMetaEarly = (input.metadata || {}) as Record<string, unknown>;
+			input = {
+				...input,
+				metadata: {
+					...prevMetaEarly,
+					careOfRaw: String(prevMetaEarly.careOfRaw || cleanName).slice(0, 180),
+				},
+				name: strippedCo,
+			};
+			cleanName = strippedCo;
+		}
+		cleanName = formatPersonNameFirstLast(cleanName) || cleanName;
+	}
 
 	// Degree abbreviations / credential phrases / fraternal lodges are not education institutions.
 	if (input.profileType === 'education' && shouldRefuseEducationInstitutionMint(cleanName)) {
@@ -3009,6 +3028,81 @@ export function addLocation(
 				);
 			}
 			return String(nearHit.geo_key || norm.geoKey);
+		}
+	}
+
+	// Cross-role same-building collapse (e.g. residence + associated "Drive Drive" twin).
+	// Keep the higher-priority role; upgrade raw to the longer cleaned form.
+	if (/\d/.test(raw)) {
+		const ROLE_PRI: Record<string, number> = {
+			hq: 7,
+			residence: 6,
+			birthplace: 5,
+			primary: 5,
+			branch: 4,
+			site: 3,
+			property_record: 3,
+			associated: 1,
+			mailing: 0,
+			registered_agent: 0,
+		};
+		const crossSiblings = db
+			.prepare(
+				`SELECT id, raw, confirmed, geo_key, city, county, state, country, role
+         FROM profile_locations
+         WHERE profile_id = ?`,
+			)
+			.all(input.profileId) as Array<{
+			id: string;
+			raw?: string;
+			confirmed?: number;
+			geo_key?: string;
+			city?: string | null;
+			county?: string | null;
+			state?: string | null;
+			country?: string | null;
+			role?: string;
+		}>;
+		const crossHit = crossSiblings.find((s) =>
+			addressesShareBuilding(
+				raw,
+				String(s.raw || ''),
+				{ city: norm.city, state: norm.state },
+				{ city: s.city, state: s.state },
+			),
+		);
+		if (crossHit?.id) {
+			const oldRaw = String(crossHit.raw || '');
+			const preferredRaw = preferLongerAddressRaw(oldRaw, raw);
+			const oldPri = ROLE_PRI[String(crossHit.role || '')] || 0;
+			const newPri = ROLE_PRI[role] || 0;
+			const keepRole = newPri > oldPri ? role : String(crossHit.role || role);
+			const shouldBumpRaw = preferredRaw !== oldRaw;
+			db.prepare(
+				`UPDATE profile_locations
+         SET raw = CASE WHEN ? THEN ? ELSE raw END,
+             role = ?,
+             city = COALESCE(?, city), county = COALESCE(?, county),
+             state = COALESCE(?, state), country = COALESCE(?, country),
+             lat = COALESCE(?, lat), lon = COALESCE(?, lon),
+             source_corpus = COALESCE(?, source_corpus),
+             confirmed = CASE WHEN ? THEN 1 ELSE confirmed END
+         WHERE id = ?`,
+			).run(
+				shouldBumpRaw ? 1 : 0,
+				preferredRaw,
+				keepRole,
+				norm.city,
+				norm.county,
+				norm.state,
+				norm.country,
+				lat,
+				lon,
+				sourceCorpus,
+				confirmed,
+				crossHit.id,
+			);
+			return String(crossHit.geo_key || norm.geoKey);
 		}
 	}
 
@@ -4964,6 +5058,13 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 				/\bMEMBER_OF\b|\bMEMBER_LODGE\b|\bFRATERNAL\b|\bLODGE\b|\bSHRINER\b|\bMASON(?:IC)?\b|\bEASTERN\s+STAR\b|\bOES\b|\bVFW\b|\bAMERICAN\s+LEGION\b|\bROTARY\b|\bWOODMEN\b|\bZCBJ\b|\bWFLA\b|\bSPJST\b|\bKJT\b|\bKJZT\b|\bSOKOL\b/i.test(
 					roleStr,
 				)
+			) {
+				continue;
+			}
+			// Funeral-home service / obituary-source ties are Connected Profiles only — never Employment.
+			if (
+				(l.relationType === 'business_tie' || l.relationType === 'affiliated_with') &&
+				/\bFUNERAL_(?:HOME|SERVICE_BY)\b|\bOBITUARY_SOURCE\b|\bFUNERAL\s*HOME\b/i.test(roleStr)
 			) {
 				continue;
 			}

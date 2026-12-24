@@ -147,13 +147,13 @@ STAGE 3 — PUBLIC / REGULATORY CROSS-WALK: SOS officers, licensing boards, divo
 
 STAGE 4 — ASCENT (only after parents locked): 1950→1850 census walk (county + ages + birthplaces); vital/SSDI/SS-5/marriage/draft; pre-1850 wills/dower/tax/church — never invent household members.
 
-STAGE 5 — DESCEND TO LIVING: Obituary "survived by" / "preceded in death" chains; bridge daughters' married surnames then re-query deeds/address under the married name.
+STAGE 5 — DESCEND TO LIVING: Obituary / funeral invitation / funeral program "survived by" / "preceded in death" chains — capture the FULL named family list (spouse, children, siblings, parents, in-laws, grandchildren, kin-labeled pallbearers), not only the seed name. Those co-names are identity clues. Bridge daughters' married surnames then re-query deeds/address under the married name.
 
 Search buckets (run ALL before synthesizing):
 1. Household & Co-Residence: "<Person A>" "<Person B>" "<Street Address>" OR "<City>"
 2. Professional / Licensing: "<Person>" "<City>" ("Bar" OR "CPA" OR "LLC" OR "Consulting" OR "MD")
 3. Corporate / SEC Filings: "<Address>" OR "<Last Name>" ("SEC" OR "10-K" OR "13D" OR "proxy" OR "notice" OR "SOS")
-4. Obituaries & Probate: "<Last Name>" "<City>" ("obituary" OR "survived by" OR "preceded in death" OR "probate" OR "heirship")
+4. Obituaries, funeral invites & Probate: "<Last Name>" "<City>" ("obituary" OR "funeral invitation" OR "funeral program" OR "survived by" OR "preceded in death" OR "probate" OR "heirship")
 5. Aggregator Relative Leads: "<First Last>" "<City>" ("relatives" OR "associated with")
 
 STRICT GRAPH HYGIENE RULES:
@@ -395,7 +395,11 @@ function buildBucketQueries(seed: FamilyHistorySeed): Array<{ bucket: string; qu
 		},
 		{
 			bucket: 'obituaries_probate',
-			query: `"${last}" "${city}" (obituary OR "survived by" OR "preceded in death" OR probate)`,
+			query: `"${last}" "${city}" (obituary OR "funeral invitation" OR "funeral program" OR "survived by" OR "preceded in death" OR probate OR heirship)`,
+		},
+		{
+			bucket: 'funeral_invite_family',
+			query: `"${a}" ("funeral invitation" OR "funeral invite" OR "funeral program" OR "order of service" OR "survived by" OR "preceded in death" OR pallbearer)`,
 		},
 		{
 			bucket: 'aggregator_relatives',

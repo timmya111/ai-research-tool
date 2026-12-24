@@ -53,15 +53,21 @@ import { verifyPersonIdentityWithOllama } from '@/lib/research/profiles/ollamaId
 import { messageParsesAsJsonObject, ollamaChatCached } from '@/lib/research/profiles/ollamaCallCache';
 import {
 	classifyOrgType,
+	isCareOfOrRollHeaderAlias,
 	looksLikeCalendarDateName,
 	looksLikeMoneyOrMetricAmountName,
 	looksLikePhoneNumberName,
 	looksLikeTooShortOrNonEntityMentionName,
+	addressesShareBuilding,
+	collapseDuplicateStreetSuffix,
 	makeProfileSlug,
 	normalizeIsoDate,
 	normalizeText,
 	sha256Key,
+	stripCareOfFromPersonName,
 	stripLegalSuffixes,
+	stripPersonCredentialSuffixes,
+	stripRollNoiseFromPersonSearchName,
 } from '@/lib/research/profiles/normalize';
 import {
 	addAlias,
@@ -94,6 +100,7 @@ import {
 } from '@/lib/research/profiles/claimSanitize';
 import {
 	CHAIR_BOARD_LEADERSHIP_INSTRUCTIONS,
+	detectPersonMultiMatchMashup,
 	EVENT_ACTOR_GATE_PIPELINE_INSTRUCTIONS,
 	HYDRATION_GUARDRAILS_SYSTEM,
 	INVESTOR_DONOR_LEADERSHIP_INSTRUCTIONS,
@@ -101,6 +108,7 @@ import {
 	PERSON_IDENTITY_KINSHIP_PIPELINE_INSTRUCTIONS,
 } from '@/lib/research/profiles/hydrationGuardrails';
 import { evaluateEventActorGate } from '@/lib/research/profiles/eventActorGate';
+import { runFamilyHistoryResearch } from '@/lib/research/profiles/familyHistoryAgent';
 import {
 	cadOwnerIsTaxRollMultiOwner,
 	needsNameRepair,
@@ -415,6 +423,14 @@ export type AutoResearchStatus = {
 			duplicateAlignments: number;
 			rssEventsLinked: number;
 			rssFeedHits: number;
+			/** Alignments proposed during hydrate Step 2 (incl. shared_affiliation). */
+			alignmentProposed?: number;
+			/** shared_affiliation kind upserts from shared firm/edu hubs. */
+			sharedAffiliation?: number;
+			/** Peers scored with bilateral firm/family/ID graph from the other card. */
+			graphCorroborated?: number;
+			/** Hypothesis soft person↔person links for shared firm hubs. */
+			softSharedHubLinks?: number;
 		};
 		apiLookup: {
 			wikipedia: boolean;
@@ -450,6 +466,23 @@ export type AutoResearchStatus = {
 			/** Deterministic IDs locked before synthesis (additive-only persist). */
 			lockedCount?: number;
 			lockedHeldBack?: number;
+		};
+		/** Person hydrate found ≥2 distinct same-name hits — kept bare stub (no mashup edges). */
+		personMultiMatchBareStub?: {
+			reason: string;
+			firmEmployerCount: number;
+			kinCount: number;
+		};
+		/** Gemini family-tree path: familyHistoryAgent run during person Hydrate. */
+		familyHistory?: {
+			ran: boolean;
+			ok: boolean;
+			searxOnly: boolean;
+			leads: number;
+			edges: number;
+			promoteIds: number;
+			durationMs: number;
+			error?: string | null;
 		};
 		/** Step-2 CAD / tax-roll name completeness gate. */
 		cadNameGate?: {
@@ -987,9 +1020,14 @@ function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 	const isPerson = detail.profile.profileType === 'person';
 	let addedLocs = 0;
 	for (const m of summaryWithoutFencedProse(sum).matchAll(streetRe)) {
-		const rawAddr = m[1]!.replace(/\s+/g, ' ').trim();
+		const rawAddr = collapseDuplicateStreetSuffix(m[1]!.replace(/\s+/g, ' ').trim());
 		const normAddr = normalizeText(rawAddr);
 		if (!normAddr || existingLocNorms.has(normAddr)) continue;
+		// Same building already on the card (any role) — addLocation will keep the longer form.
+		const alreadySameBuilding = detail.locations.some((l) =>
+			addressesShareBuilding(rawAddr, l.raw, undefined, { city: l.city, state: l.state }),
+		);
+		if (alreadySameBuilding) continue;
 		existingLocNorms.add(normAddr);
 		if (fencedAddressText.includes(normAddr)) continue;
 		const partsM = rawAddr.match(/,\s*([A-Za-z.\s'-]{2,30}),\s*([A-Z]{2})\s+\d{5}/);
@@ -1035,17 +1073,71 @@ function fencedMetadataText(meta: Record<string, unknown> | null | undefined): s
 }
 
 /** Stage 1a: Check local profiles.sqlite for duplicate/alias alignments + matching RSS historic_events. */
-function runLocalDbCrossChecks(detail: ProfileDetail): {
+const HYDRATE_SHARED_HUB_CAP = 25;
+const HYDRATE_SHARED_PEER_CAP = 40;
+/** Skip only mega-hubs (align pass uses 40; hydrate still samples peers with LIMIT). */
+const HYDRATE_SHARED_HUB_DEGREE_MAX = 500;
+
+function profileBlocksSoftHubLink(detail: ProfileDetail | null | undefined): boolean {
+	if (!detail?.profile) return true;
+	const meta = (detail.profile.metadata || {}) as Record<string, unknown>;
+	if (meta.collisionFence === true) return true;
+	if (meta.rejectMerges === true) return true;
+	if (Array.isArray(meta.rejectMerges) && meta.rejectMerges.length > 0) return true;
+	return false;
+}
+
+function peerIdentityCandidateInput(peerCtx: ReturnType<typeof buildProfileIdentityContext>, peerType: string) {
+	return {
+		candidateName: peerCtx.name,
+		candidateAliases: peerCtx.aliases,
+		candidateIdentifiers: peerCtx.identifiers.map((i) => ({ scheme: i.scheme, value: i.value })),
+		candidateLocations: peerCtx.locations.map((l) => l.raw),
+		candidateFirms: peerCtx.firmsAndAssociates,
+		candidateInstitutions: peerCtx.institutions,
+		candidateMilitarySignals: peerCtx.militarySignals,
+		candidateStartDate: peerCtx.startDate,
+		candidateEndDate: peerCtx.endDate,
+		candidateText: [
+			peerCtx.summary,
+			peerCtx.descriptionText.slice(0, 2000),
+			...peerCtx.locations.map((l) => l.raw),
+			...peerCtx.firmsAndAssociates,
+			...peerCtx.institutions,
+			...peerCtx.militarySignals,
+			...peerCtx.graphNeighbors,
+		].join(' '),
+		candidateProfileType: peerType,
+	};
+}
+
+/** Exported for smoke / focused local-validation tests (hydrate Step 2 body). */
+export function runLocalDbCrossChecks(detail: ProfileDetail): {
 	duplicateAlignments: number;
 	rssEventsLinked: number;
 	rssExcerpts: string[];
+	alignmentProposed: number;
+	sharedAffiliation: number;
+	graphCorroborated: number;
+	softSharedHubLinks: number;
 } {
 	const db = getProfilesDb();
 	const p = detail.profile;
 	const idCtx = buildProfileIdentityContext(detail);
 	let duplicateAlignments = 0;
 	let rssEventsLinked = 0;
+	let alignmentProposed = 0;
+	let sharedAffiliation = 0;
+	let graphCorroborated = 0;
+	let softSharedHubLinks = 0;
 	const rssExcerpts: string[] = [];
+	const hydrateScan: Array<{
+		peerId: string;
+		peerSlug?: string;
+		kind: string;
+		score: number;
+		graph: boolean;
+	}> = [];
 
 	const norm = normalizeText(p.name);
 	const stripped = stripLegalSuffixes(p.name);
@@ -1081,20 +1173,27 @@ function runLocalDbCrossChecks(detail: ProfileDetail): {
 		if (!peer) continue;
 		if (p.profileType === 'person' && peer.profile.profileType !== 'person') continue;
 		if (p.profileType !== 'person' && peer.profile.profileType === 'person') continue;
-		const evalRes = evaluateIdentityMatch(idCtx, {
-			candidateName: peer.profile.name,
-			candidateAliases: peer.aliases.map((a) => a.alias),
-			candidateIdentifiers: peer.identifiers.map((i) => ({ scheme: i.scheme, value: i.value })),
-			candidateLocations: peer.locations.map((l) => l.raw),
-			candidateStartDate: peer.profile.startDate,
-			candidateEndDate: peer.profile.endDate,
-			candidateText: `${peer.profile.name} ${peer.profile.summary.slice(0, 800)}`,
-			candidateProfileType: peer.profile.profileType,
-		});
+		// Bilateral: use the other card's firm/family/ID graph (Sync & Align person path parity).
+		const peerCtx = buildProfileIdentityContext(peer);
+		const candInput = peerIdentityCandidateInput(peerCtx, peer.profile.profileType);
+		const evalRes = evaluateIdentityMatch(idCtx, candInput);
+		const graphHit =
+			peerCtx.firmsAndAssociates.length > 0 ||
+			peerCtx.institutions.length > 0 ||
+			peerCtx.identifiers.length > 0 ||
+			evalRes.corroborations.some(
+				(c) =>
+					c.kind === 'employer_or_firm' ||
+					c.kind === 'education_or_institution' ||
+					c.kind === 'shared_identifier' ||
+					c.kind === 'address_or_geo' ||
+					c.kind === 'graph_neighbor',
+			);
+		if (graphHit) graphCorroborated += 1;
 		// Hard merge gates reject type-mismatch / geo-wiki / parent-CIK collapses — record as
 		// dismissed quarantine so Re-run Alignment Pass does not keep re-proposing 96–98% MERGEs.
 		if (evalRes.decision === 'reject') {
-			if (/Hard merge gate:|Parent\/platform CIK|family EIN/i.test(evalRes.rationale || '')) {
+			if (/Hard merge gate:|Parent\/platform CIK|family EIN|Person pair with conflicting|Person geo-fence|Person 2-of-3/i.test(evalRes.rationale || '')) {
 				const [leftId, rightId] = [p.id, peer.profile.id].sort();
 				upsertAlignmentCandidate({
 					dedupeKey: sha256Key([PIPELINE_CORPUS, 'shared_identifier', leftId, rightId, 'gate-v1']),
@@ -1133,16 +1232,185 @@ function runLocalDbCrossChecks(detail: ProfileDetail): {
 			alignmentKind: alignKind,
 			score: evalRes.score,
 			cautionTier: hasSharedId || evalRes.decision === 'validated_merge' ? 'stronger_indicator' : 'closer_look',
-			rationale: `Auto-validation check: ${evalRes.rationale}`,
+			rationale: `Auto-validation check (graph-aware): ${evalRes.rationale}`,
 			evidence: [
 				{
 					corpus: PIPELINE_CORPUS,
-					label: `Identity validation (${evalRes.decision})`,
-					snippet: evalRes.corroborations.map((c) => c.detail).join('; ') || evalRes.rationale,
+					label: `Identity validation (${evalRes.decision})${graphHit ? ' · peer graph' : ''}`,
+					snippet: [
+						evalRes.corroborations.map((c) => c.detail).join('; ') || evalRes.rationale,
+						peerCtx.firmsAndAssociates.length
+							? `Peer firms/associates: ${peerCtx.firmsAndAssociates.slice(0, 8).join('; ')}`
+							: '',
+					]
+						.filter(Boolean)
+						.join(' | '),
 				},
 			],
 		});
 		duplicateAlignments += 1;
+		alignmentProposed += 1;
+		hydrateScan.push({
+			peerId: peer.profile.id,
+			peerSlug: peer.profile.slug,
+			kind: alignKind,
+			score: evalRes.score,
+			graph: graphHit,
+		});
+	}
+
+	// 1b. Shared firm/edu/gov hubs already on other cards → shared_affiliation + optional soft peer link
+	if (p.profileType === 'person' || ['firm', 'education', 'nonprofit', 'medical_hospital'].includes(p.profileType)) {
+		const hubRows = db
+			.prepare(
+				`SELECT l.to_profile_id AS hub_id, hub.name AS hub_name, hub.profile_type AS hub_type,
+                hub.slug AS hub_slug,
+                (SELECT COUNT(*) FROM profile_links pl WHERE pl.to_profile_id = l.to_profile_id) AS inbound
+         FROM profile_links l
+         JOIN profiles hub ON hub.id = l.to_profile_id
+         WHERE l.from_profile_id = ?
+           AND hub.profile_type IN ('firm', 'education', 'nonprofit', 'medical_hospital', 'government')
+           AND hub.status IN ('active', 'pinned')
+           AND (
+             SELECT COUNT(*) FROM profile_links pl WHERE pl.to_profile_id = l.to_profile_id
+           ) < ?
+         GROUP BY l.to_profile_id
+         ORDER BY inbound ASC
+         LIMIT ?`,
+			)
+			.all(p.id, HYDRATE_SHARED_HUB_DEGREE_MAX, HYDRATE_SHARED_HUB_CAP) as Array<{
+			hub_id: string;
+			hub_name: string;
+			hub_type: string;
+			hub_slug: string;
+			inbound: number;
+		}>;
+
+		const sharedPeerSeen = new Set<string>();
+		for (const hub of hubRows) {
+			if (sharedPeerSeen.size >= HYDRATE_SHARED_PEER_CAP) break;
+			const peerRows = db
+				.prepare(
+					`SELECT l.from_profile_id AS peer_id, a.name AS peer_name, a.slug AS peer_slug,
+                  a.profile_type AS peer_type, l.role_label AS role_label, l.source_corpus AS corpus
+           FROM profile_links l
+           JOIN profiles a ON a.id = l.from_profile_id
+           WHERE l.to_profile_id = ?
+             AND l.from_profile_id != ?
+             AND a.status IN ('active', 'pinned')
+             AND (
+               (? = 'person' AND a.profile_type = 'person')
+               OR (
+                 ? != 'person'
+                 AND a.profile_type IN ('firm', 'education', 'nonprofit', 'medical_hospital')
+               )
+             )
+           LIMIT 12`,
+				)
+				.all(hub.hub_id, p.id, p.profileType, p.profileType) as Array<{
+				peer_id: string;
+				peer_name: string;
+				peer_slug: string;
+				peer_type: string;
+				role_label: string | null;
+				corpus: string | null;
+			}>;
+
+			for (const pr of peerRows) {
+				if (sharedPeerSeen.has(pr.peer_id)) continue;
+				if (sharedPeerSeen.size >= HYDRATE_SHARED_PEER_CAP) break;
+				sharedPeerSeen.add(pr.peer_id);
+
+				const [leftId, rightId] = [p.id, pr.peer_id].sort();
+				upsertAlignmentCandidate({
+					dedupeKey: sha256Key([PIPELINE_CORPUS, 'shared_affiliation', leftId, rightId, hub.hub_id]),
+					leftProfileId: p.id,
+					rightProfileId: pr.peer_id,
+					alignmentKind: 'shared_affiliation',
+					score: 0.72,
+					cautionTier: 'observation',
+					rationale: `Hydrate shared hub: "${p.name}" and "${pr.peer_name}" both connect to ${hub.hub_name} (${hub.hub_type}).`,
+					evidence: [
+						{
+							corpus: PIPELINE_CORPUS,
+							label: `${p.name} → ${hub.hub_name}`,
+							snippet: hub.hub_slug,
+						},
+						{
+							corpus: pr.corpus || PIPELINE_CORPUS,
+							label: `${pr.peer_name} → ${hub.hub_name}${pr.role_label ? ` (${pr.role_label})` : ''}`,
+							snippet: hub.hub_slug,
+						},
+					],
+				});
+				sharedAffiliation += 1;
+				alignmentProposed += 1;
+				duplicateAlignments += 1;
+				hydrateScan.push({
+					peerId: pr.peer_id,
+					peerSlug: pr.peer_slug,
+					kind: 'shared_affiliation',
+					score: 0.72,
+					graph: true,
+				});
+
+				// Soft person↔person colleague edge only — never copy kinship or hard employed_by.
+				if (
+					p.profileType === 'person' &&
+					pr.peer_type === 'person' &&
+					!profileBlocksSoftHubLink(detail)
+				) {
+					const peerDetail = getProfileDetail(pr.peer_id);
+					if (!profileBlocksSoftHubLink(peerDetail)) {
+						const note = `SHARED_FIRM_HUB_SOFT via ${hub.hub_name} — hydrate cross-profile scan (hypothesis; not W-2 proof)`;
+						upsertProfileLink({
+							fromProfileId: p.id,
+							toProfileId: pr.peer_id,
+							relationType: 'business_tie',
+							roleLabel: 'SHARED_FIRM_HUB_SOFT',
+							status: 'hypothesis',
+							confidence: 0.35,
+							angle: 'corporate',
+							sourceCorpus: PIPELINE_CORPUS,
+							evidenceNote: note,
+							dedupeHint: `hydrate-shared-hub:${hub.hub_id}`,
+							tenureVerification: 'unverified',
+						});
+						softSharedHubLinks += 1;
+					}
+				}
+			}
+		}
+	}
+
+	// Persist compact hydrate alignment scan on metadata (no summary rewrite).
+	if (hydrateScan.length > 0) {
+		try {
+			const live = getProfile(p.id) || p;
+			const prevMeta = ((live as { metadata?: Record<string, unknown> }).metadata ||
+				p.metadata ||
+				{}) as Record<string, unknown>;
+			updateProfileFields(
+				p.id,
+				{
+					metadata: {
+						...prevMeta,
+						hydrateAlignmentScan: {
+							at: new Date().toISOString(),
+							alignmentProposed,
+							sharedAffiliation,
+							graphCorroborated,
+							softSharedHubLinks,
+							sample: hydrateScan.slice(0, 24),
+						},
+					},
+				},
+				db,
+				{ sourceCorpus: PIPELINE_CORPUS },
+			);
+		} catch {
+			/* non-fatal */
+		}
 	}
 
 	// 2. Cross-check local RSS historic_event cards mentioning this profile
@@ -1361,7 +1629,15 @@ function runLocalDbCrossChecks(detail: ProfileDetail): {
 		}
 	}
 
-	return { duplicateAlignments, rssEventsLinked, rssExcerpts };
+	return {
+		duplicateAlignments,
+		rssEventsLinked,
+		rssExcerpts,
+		alignmentProposed,
+		sharedAffiliation,
+		graphCorroborated,
+		softSharedHubLinks,
+	};
 }
 
 /** Check recently seen RSS feed state files under .data/news-feeds/*-state.json for matches. */
@@ -1731,6 +2007,22 @@ function envPrioritizeObituaries(): boolean {
 	return true;
 }
 
+/**
+ * Run the 3-phase family-history agent during person Hydrate (Gemini family-tree path).
+ * Default ON when obituary priority is on. Set AUTO_RESEARCH_FAMILY_HISTORY=0 to disable.
+ * AUTO_RESEARCH_FAMILY_HISTORY_FULL=1 enables the Ollama tool loop (slower); default is searxOnly.
+ */
+function envFamilyHistoryOnHydrate(): boolean {
+	const v = process.env.AUTO_RESEARCH_FAMILY_HISTORY;
+	if (v != null && /^(0|false|off|no)$/i.test(String(v).trim())) return false;
+	if (v != null && /^(1|true|on|yes)$/i.test(String(v).trim())) return true;
+	return envPrioritizeObituaries();
+}
+
+function envFamilyHistoryFullToolLoop(): boolean {
+	return /^(1|true|on|yes)$/i.test(String(process.env.AUTO_RESEARCH_FAMILY_HISTORY_FULL || '').trim());
+}
+
 /** Connected person peers on a firm/nonprofit card (employment / governance / soft ties). */
 function collectConnectedPersonNamesForObitSearch(detail: ProfileDetail, limit = 5): string[] {
 	const out: string[] = [];
@@ -1777,24 +2069,82 @@ const FIRM_BOILERPLATE_MILESTONE_RE =
 	/\b(?:assets under management|\bAUM\b|manages?\s+\$[\d.,]+\s*(?:billion|million|trillion)|serves?\s+[\d,]+\s+(?:states?|clients?|advisors?|households?)|licensed advisors?|founded as|began in\s+(?:1[6-9]|20)\d{2}|investors syndicate|headquartered in|corporate parent|subsidiary of|nasdaq\s*:\s*[A-Z]{1,5}|nyse\s*:\s*[A-Z]{1,5}|client(?:s)?\s+across|wealth-management network|retail wealth-management)\b/i;
 
 function personNameTokens(name: string): string[] {
-	return String(name || '')
+	const cleaned = stripPersonCredentialSuffixes(name).name || name;
+	return String(cleaned || '')
 		.replace(/\s*\([^)]*\)\s*/g, ' ')
 		.split(/\s+/)
 		.map((t) => t.replace(/[^A-Za-z'-]/g, ''))
 		.filter((t) => t.length >= 3 && !/^(?:jr|sr|iii|ii|iv|the|and)$/i.test(t));
 }
 
+/**
+ * Require First+Last for multi-token people. Last-name-only (or bare first-name
+ * brand domains like tinytask/tinypng) must not count as a person mention.
+ */
 function textMentionsPerson(hay: string, personName: string): boolean {
 	const tokens = personNameTokens(personName);
 	if (!tokens.length) return false;
 	const last = tokens[tokens.length - 1]!;
 	const reLast = new RegExp(`\\b${last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-	if (reLast.test(hay)) return true;
 	if (tokens.length >= 2) {
 		const first = tokens[0]!;
 		const reFirst = new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
 		return reFirst.test(hay) && reLast.test(hay);
 	}
+	return reLast.test(hay);
+}
+
+/** Generic memorial / obituary index pages — never persist as Sources. */
+function isGenericMemorialIndexUrl(url: string): boolean {
+	try {
+		const u = new URL(url);
+		const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+		const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
+		if (
+			/(?:dignitymemorial|echovita|tributes)\.com$/i.test(host) &&
+			/^\/obituaries(?:\/name)?$/i.test(path)
+		) {
+			return true;
+		}
+		// legacy.com/us/obituaries/local/{state}/{city} — city index, not a person memorial
+		if (/legacy\.com$/i.test(host) && /\/obituaries\/local\/[^/]+\/[^/]+$/i.test(path)) {
+			return true;
+		}
+		if (/(?:legacy|echovita|dignitymemorial|tributes)\.com$/i.test(host) && path === '/obituaries') {
+			return true;
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Domain-root / brand hits that only echo the first name (tinytask.net, tinypng.com)
+ * without the surname — Step 4 false positives for short given names.
+ */
+function isFirstNameOnlyBrandDomainHit(url: string, personName: string): boolean {
+	const tokens = personNameTokens(personName);
+	if (tokens.length < 2) return false;
+	const first = tokens[0]!.toLowerCase();
+	const last = tokens[tokens.length - 1]!.toLowerCase();
+	if (first.length < 3 || last.length < 3) return false;
+	let host = '';
+	try {
+		host = new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+	} catch {
+		return false;
+	}
+	const hostCompact = host.replace(/[^a-z0-9]/g, '');
+	if (!hostCompact.includes(first)) return false;
+	if (hostCompact.includes(last)) return false;
+	return true;
+}
+
+function isNoiseCrawlUrl(url: string, personName: string): boolean {
+	if (!url || !/^https?:\/\//i.test(url)) return true;
+	if (isGenericMemorialIndexUrl(url)) return true;
+	if (isFirstNameOnlyBrandDomainHit(url, personName)) return true;
 	return false;
 }
 
@@ -1906,7 +2256,12 @@ async function crawlInternetForProfile(
 	pdfsExtracted: number;
 	dataLayersFound: number;
 }> {
-	const name = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+	// Never feed C/O · ETUX/ETAL · GIS/parcel tokens OR credential suffixes (CSPO/PMC-I/…) into SearXNG.
+	const name = stripRollNoiseFromPersonSearchName(
+		stripPersonCredentialSuffixes(
+			detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim(),
+		).name || detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim(),
+	);
 	const primaryLoc = detail.locations[0];
 	// Also pull county/state & site context (e.g. dam, pond, lake, ranch) from linked region profiles when researching a person
 	let linkedSiteName = '';
@@ -1953,7 +2308,9 @@ async function crawlInternetForProfile(
 	}
 	for (const al of detail.aliases || []) {
 		if (al.aliasKind === 'slug') continue;
-		const clean = String(al.alias || '').replace(/\s+/g, ' ').trim();
+		// Roll headers (C/O …) are metadata — never OR them into person SearXNG queries.
+		if (isCareOfOrRollHeaderAlias(al.alias, al.aliasKind)) continue;
+		const clean = stripRollNoiseFromPersonSearchName(String(al.alias || '').replace(/\s+/g, ' ').trim());
 		if (!clean || clean.length < 5) continue;
 		// Flip "LAST, FIRST" into "FIRST LAST" so web search can also match natural-order pages
 		const flipped = clean.includes(',')
@@ -1982,6 +2339,18 @@ async function crawlInternetForProfile(
 	const isPerson = detail.profile.profileType === 'person';
 	const isOrgWithPeople =
 		detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit';
+	// Curated Step-4 query seeds (staging audits) — exact quoted name + domain cues first.
+	{
+		const metaQ = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const seeds = Array.isArray(metaQ.step4QuerySeeds) ? metaQ.step4QuerySeeds : [];
+		for (const raw of seeds.slice(0, 8)) {
+			const q = String(raw || '')
+				.replace(/\s+/g, ' ')
+				.trim();
+			if (q.length < 8) continue;
+			queries.push({ q, preferKind: 'website' });
+		}
+	}
 	// Obituary / funeral / memorial / family-event hunt first for people (default ON)
 	// and for firm-connected people. Also prefer PDFs (obit programs, genealogy scans).
 	if (isPerson && prioritizeObituaries) {
@@ -1997,13 +2366,32 @@ async function crawlInternetForProfile(
 				preferKind: 'website',
 			},
 			{
-				q: `${nameGroup} (wife OR husband OR son OR daughter OR brother OR sister OR mother OR father OR spouse) (obituary OR funeral OR "survived by") ${geoSoft}`
+				q: `${nameGroup} ("funeral notice" OR "funeral services" OR "funeral home" OR visitation OR "memorial service" OR "celebration of life" OR "arrangements by") ${geoSoft}`
 					.replace(/\s+/g, ' ')
 					.trim(),
 				preferKind: 'website',
 			},
 			{
-				q: `${nameGroup} (Legacy.com OR Echovita OR Dignity OR "Find a Grave" OR "funeral home") ${geoSoft}`
+				// Funeral invites / programs often name the wider family — pull those co-names as identity clues.
+				q: `${nameGroup} ("funeral invitation" OR "funeral invite" OR "funeral program" OR "order of service" OR "in lieu of flowers" OR guestbook OR "guest book" OR pallbearer OR "survived by" OR "preceded in death") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (wife OR husband OR son OR daughter OR brother OR sister OR mother OR father OR spouse OR nephew OR niece OR grandchild OR "son-in-law" OR "daughter-in-law") (obituary OR funeral OR "funeral invitation" OR "survived by") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (Legacy.com OR Echovita OR Dignity OR "Find a Grave" OR "funeral home" OR "tributes.com" OR "legacy.com") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (LinkedIn OR site:linkedin.com/in) ${geoSoft}`
 					.replace(/\s+/g, ' ')
 					.trim(),
 				preferKind: 'website',
@@ -2020,7 +2408,87 @@ async function crawlInternetForProfile(
 					.trim(),
 				preferKind: 'pdf',
 			},
+			// Tier 1 — primary legal / household kinship (census, vital, deeds, NARA)
+			{
+				q: `${nameGroup} ("1950 census" OR "1940 census" OR "1930 census" OR "federal census" OR "household" OR "head of household") ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (marriage OR "marriage license" OR "marriage certificate" OR "vital records" OR probate OR will OR heirship OR "warranty deed" OR "husband and wife" OR JTROS) ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (site:archives.gov OR "national archives" OR naturalization OR "passenger list" OR "draft registration" OR SSDI) ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			// Tier 2 — genealogy indexes / memorials (verify before hard kinship)
+			{
+				q: `${nameGroup} (site:familysearch.org OR FamilySearch OR "Find a Grave" OR site:findagrave.com OR BillionGraves OR site:billiongraves.com) ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (USGenWeb OR site:usgenweb.org OR "city directory" OR CyndisList OR site:cyndislist.com) ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${nameGroup} (Ancestry OR site:ancestry.com OR MyHeritage OR site:myheritage.com OR Findmypast OR site:findmypast.com) ${geoSoft}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
 		);
+		// Progressive fallback (Tier B/D): First+Last without middle; street-only; county probate.
+		const tokens = name.split(/\s+/).filter(Boolean);
+		const shortName =
+			nameNoMiddle !== name && nameNoMiddle.split(/\s+/).length >= 2
+				? `"${nameNoMiddle.replace(/"/g, '')}"`
+				: tokens.length >= 3
+					? `"${tokens[0]} ${tokens[tokens.length - 1]}"`
+					: null;
+		if (shortName && shortName !== quoted) {
+			queries.push({
+				q: `${shortName} ${[cityHint, stateFull || stateAbbrev].filter(Boolean).join(' ')} (obituary OR funeral OR "survived by")`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			});
+			queries.push({
+				q: `${shortName} ${stateFull || stateAbbrev || ''} (obituary OR "preceded in death" OR site:findagrave.com OR site:legacy.com)`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			});
+		}
+		const streetRaw = String(primaryLoc?.raw || '').replace(/\s+/g, ' ').trim();
+		if (streetRaw.length >= 8 && (cityHint || countyHint)) {
+			queries.push({
+				q: `"${streetRaw.replace(/"/g, '')}" ${[cityHint, stateFull || stateAbbrev].filter(Boolean).join(' ')}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			});
+		}
+		if (countyHint && (stateFull || stateAbbrev)) {
+			const lastTok = tokens[tokens.length - 1] || '';
+			if (lastTok.length >= 3) {
+				queries.push({
+					q: `"${lastTok.replace(/"/g, '')}" "${countyHint}" ${stateFull || stateAbbrev} (probate OR estate OR "warranty deed" OR "quitclaim")`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				});
+			}
+		}
 	}
 	if (isOrgWithPeople && prioritizeObituaries) {
 		const connectedPeople = collectConnectedPersonNamesForObitSearch(detail, 5);
@@ -2239,7 +2707,12 @@ async function crawlInternetForProfile(
 
 	const hitMatchesIdentity = (url: string, title: string, snippet: string): boolean => {
 		const blob = `${title}\n${url}\n${snippet}`;
-		if (!strongAnchors.length) return true;
+		if (isNoiseCrawlUrl(url, name)) return false;
+		// Thin stubs (no CRD/CIK/street): still require First+Last — never accept every SearXNG hit.
+		if (!strongAnchors.length) {
+			if (isPerson) return textMentionsPerson(blob, name);
+			return true;
+		}
 		const finraCrdAnchor = strongAnchors.find((a) => a.kind === 'finra_crd')?.value;
 		// BrokerCheck / IAPD individual pages must match THIS registrant's CRD — never accept another CRD's page.
 		if (/brokercheck\.finra\.org/i.test(url) || /adviserinfo\.sec\.gov/i.test(url)) {
@@ -2265,6 +2738,25 @@ async function crawlInternetForProfile(
 				kinds: ['fdic_cert', 'us_rssd', 'lei'],
 			});
 		}
+		// Person obit / funeral / LinkedIn / directory: name (+ soft geo) is enough —
+		// do not require parcel/street tokens that memorial pages never print.
+		if (
+			isPerson &&
+			prioritizeObituaries &&
+			/(?:legacy\.com|echovita\.com|dignitymemorial\.com|findagrave\.com|billiongraves\.com|tributes\.com|funeral|obituar|memorial|linkedin\.com\/in|mylife\.com|truepeoplesearch|fastpeoplesearch|beenverified|whitepages|spokeo|intelius|familysearch\.org|ancestry\.com|myheritage\.com|findmypast\.com|archives\.gov|usgenweb\.org|cyndislist\.com|genealogy)/i.test(
+				url,
+			)
+		) {
+			if (!textMentionsPerson(blob, name)) return false;
+			const geoBits = [cityHint, stateAbbrev, stateFull].filter(Boolean) as string[];
+			if (geoBits.length && !geoBits.some((g) => new RegExp(`\\b${g.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(blob))) {
+				// Name match alone OK for LinkedIn / people-search; memorial hosts prefer geo when present.
+				if (!/linkedin\.com\/in|mylife\.com|truepeoplesearch|fastpeoplesearch|beenverified|whitepages|spokeo/i.test(url)) {
+					return false;
+				}
+			}
+			return true;
+		}
 		return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
 	};
 
@@ -2281,16 +2773,49 @@ async function crawlInternetForProfile(
 	) => {
 		for (const item of queryItems) {
 			queriesRun += 1;
-			const res = await searchWeb({ query: item.q, limit: 5 });
+			const res = await searchWeb({
+				query: item.q,
+				limit: 5,
+				...(isPerson && prioritizeObituaries
+					? {
+							preferHosts: [
+								'familysearch.org',
+								'findagrave.com',
+								'billiongraves.com',
+								'archives.gov',
+								'usgenweb.org',
+								'legacy.com',
+								'echovita.com',
+								'dignitymemorial.com',
+								'linkedin.com',
+								'ancestry.com',
+								'cyndislist.com',
+							],
+						}
+					: {}),
+			});
 			if (!res.ok || !res.hits.length) continue;
 			for (const hit of res.hits) {
 				const cleanUrl = hit.url.split('#')[0] || hit.url;
 				if (!cleanUrl || seenUrl.has(cleanUrl)) continue;
-				// Skip Wikipedia (already checked directly) and noisy social walls
-				if (/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|linkedin\.com\/in\/)/i.test(cleanUrl)) {
+				// Skip Wikipedia (already checked directly) and noisy social walls.
+				// LinkedIn /in profiles are kept for person hydrate (employment + connection leads).
+				const isLinkedInPerson =
+					isPerson && prioritizeObituaries && /linkedin\.com\/in\//i.test(cleanUrl);
+				if (
+					/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com)/i.test(
+						cleanUrl,
+					) ||
+					(/linkedin\.com\/in\//i.test(cleanUrl) && !isLinkedInPerson)
+				) {
 					continue;
 				}
-				// Drop name-only hits when strong IDs (CRD/CIK/ticker/address/…) are known.
+				// Reject generic /obituaries indexes and first-name-only brand domains (tinytask/tinypng).
+				if (isPerson && isNoiseCrawlUrl(cleanUrl, name)) {
+					continue;
+				}
+				// Drop name-only hits when strong IDs (CRD/CIK/ticker/address/…) are known;
+				// for thin persons require First+Last in title/url/snippet.
 				if (!hitMatchesIdentity(cleanUrl, hit.title || '', hit.snippet || '')) {
 					continue;
 				}
@@ -2556,20 +3081,54 @@ type DiscoveredEntity = {
 };
 
 /**
- * Promote obituary / kinship language to family_or_associate with Tree Studio roleLabels.
- * Soft leads (SOFT_SIBLING_LEAD / SOFT_SPOUSE_LEAD_PENDING) stay affiliated_with — never
- * promote those into BROTHER_OF / SPOUSE without a marriage/birth index.
+ * Family-line verification tiers (Step 6 encode):
+ * Tier 1 — deed tenancy / census household / vital / probate → hard family_or_associate
+ * Tier 2 — obituary verb / funeral notice → hard when verb present; Find a Grave / FamilySearch
+ *           user links without verb → LEAD_ONLY soft
+ * Tier 3 — CAD/tax-roll ETUX/ETAL/"&" / aggregator / unsourced trees → soft CO_OWNER_WITH only
+ */
+function familyEvidenceTier(hay: string): {
+	tier1: boolean;
+	tier2Hard: boolean;
+	tier2Soft: boolean;
+	tier3: boolean;
+} {
+	const tier1 =
+		/\b(?:husband and wife|wife and husband|joint tenants|tenants by the entirety|JTROS|tenancy by the entirety|warranty deed|quitclaim|affidavit of heirship|lady bird|transfer on death|TOD deed|probate|last will|executor|executrix|heir(?:s|ship)?|marriage (?:license|certificate|record)|vital (?:record|index)|birth certificate|death certificate|\b(?:19[0-4]\d|1950)\s+census\b|head of household|relationship to head)\b/i.test(
+			hay,
+		);
+	const tier2Hard =
+		/\b(survived by|preceded in death|beloved (?:wife|husband|son|daughter|mother|father|brother|sister)|funeral notice|funeral services|passed away|in loving memory|obituary)\b/i.test(
+			hay,
+		);
+	const tier2Soft =
+		/\b(find a grave|findagrave|billiongraves|familysearch|ancestry\.com|myheritage|findmypast|usgenweb|city directory|unsourced tree|user[- ]submitted)\b/i.test(
+			hay,
+		);
+	const tier3 =
+		/\b(?:ETUX|ET\s*UX|ETAL|ET\s*AL|&\s*ETAL|tax[- ]?roll|CAD owner|co[- ]owner|aggregator|411\.com|beenverified|truepeoplesearch|fastpeoplesearch|CO_OWNER_WITH|CO_LOCATED_SAME_SURNAME|AGGREGATOR_RELATIVE_LEAD)\b/i.test(
+			hay,
+		);
+	return { tier1, tier2Hard, tier2Soft, tier3 };
+}
+
+/**
+ * Promote kinship language to family_or_associate with Tree Studio roleLabels,
+ * gated by the family-line verification stack (Tier 1–3).
  */
 function refineFamilyRelation(entity: DiscoveredEntity): DiscoveredEntity {
 	if (entity.profileType !== 'person') return entity;
 	const roleRaw = String(entity.role || '').trim();
 	const mile = String(entity.milestone || '');
 	const hay = `${roleRaw} ${mile}`;
+	const tiers = familyEvidenceTier(hay);
 	if (
 		/\bSOFT_(?:SIBLING|SPOUSE)_LEAD\b/i.test(hay) ||
 		/\bno kinship asserted\b/i.test(hay) ||
 		/\bpending marriage index\b/i.test(hay) ||
-		/\bSOFT_SPOUSE_LEAD_PENDING\b/i.test(hay)
+		/\bSOFT_SPOUSE_LEAD_PENDING\b/i.test(hay) ||
+		/\bRequireBeforeEdge\b/i.test(hay) ||
+		/\bLEAD_ONLY\b/i.test(hay)
 	) {
 		return {
 			...entity,
@@ -2577,20 +3136,53 @@ function refineFamilyRelation(entity: DiscoveredEntity): DiscoveredEntity {
 			role: roleRaw || 'SOFT_SIBLING_LEAD',
 		};
 	}
+	// Tier 3 — never hard kinship from tax-roll / aggregator co-listing alone.
+	if (tiers.tier3 && !tiers.tier1 && !tiers.tier2Hard) {
+		return {
+			...entity,
+			relationType: 'business_tie',
+			role: roleRaw.includes('CO_OWNER')
+				? roleRaw
+				: 'CO_OWNER_WITH — LEAD_ONLY (RequireBeforeEdge)',
+		};
+	}
+	// Tier 2 soft (Find a Grave / FamilySearch tree link without kinship verb) → soft lead.
+	if (tiers.tier2Soft && !tiers.tier1 && !tiers.tier2Hard) {
+		return {
+			...entity,
+			relationType: 'affiliated_with',
+			role: roleRaw || 'SOFT_SIBLING_LEAD — LEAD_ONLY (RequireBeforeEdge)',
+		};
+	}
 	if (entity.relationType === 'family_or_associate') {
 		const canon = canonicalizeKinshipRoleLabel(roleRaw, mile);
-		return canon ? { ...entity, role: canon } : entity;
+		if (!canon) return entity;
+		// Hard roles without Tier 1 / Tier 2-hard evidence → demote to soft.
+		if (!tiers.tier1 && !tiers.tier2Hard) {
+			return {
+				...entity,
+				relationType: 'affiliated_with',
+				role: `${canon} — LEAD_ONLY (RequireBeforeEdge)`,
+			};
+		}
+		return { ...entity, role: canon };
 	}
 	const kin =
-		/\b(survived by|preceded in death|beloved (?:wife|husband|son|daughter|mother|father|brother|sister)|obituary)\b/i.test(
-			hay,
-		) ||
+		tiers.tier1 ||
+		tiers.tier2Hard ||
 		/\b(wife|husband|spouse|widow|widower|son|daughter|mother|father|brother|sister|sibling|parent|child|grandson|granddaughter|niece|nephew|aunt|uncle|cousin)\b/i.test(
 			hay,
 		);
 	if (!kin) return entity;
 	const canon = canonicalizeKinshipRoleLabel(roleRaw, mile);
 	if (!canon) return entity;
+	if (!tiers.tier1 && !tiers.tier2Hard) {
+		return {
+			...entity,
+			relationType: 'affiliated_with',
+			role: `${canon} — LEAD_ONLY (RequireBeforeEdge)`,
+		};
+	}
 	return {
 		...entity,
 		relationType: 'family_or_associate',
@@ -2799,6 +3391,28 @@ const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
 					source: { type: ['string', 'null'] },
 				},
 				required: ['scheme', 'value'],
+			},
+		},
+		/** Structured kinship from obit/deed/census evidence (merged into entities with evidenceSnippet). */
+		kinshipCandidates: {
+			type: 'array',
+			items: {
+				type: 'object',
+				properties: {
+					name: { type: 'string' },
+					relation: {
+						type: 'string',
+						enum: ['spouse', 'parent', 'child', 'sibling', 'in_law', 'unknown'],
+					},
+					maidenName: { type: ['string', 'null'] },
+					evidenceSnippet: { type: 'string' },
+					sourceType: {
+						type: 'string',
+						enum: ['obituary', 'deed', 'census', 'findagrave', 'bio', 'probate', 'unknown'],
+					},
+					confidence: { type: 'number' },
+				},
+				required: ['name', 'relation', 'evidenceSnippet'],
 			},
 		},
 		entities: {
@@ -3091,6 +3705,33 @@ function applyCadOwnerIncompleteReviewGate(
 		} catch {
 			/* non-fatal */
 		}
+	} else if (
+		check.complete &&
+		(meta.RequireBeforeEdge === true ||
+			meta.incomplete_review === true ||
+			meta.meetsMinNameRule === false)
+	) {
+		// Name gate passed — lift densify/CAD mint fence so Tier 1–2 kinship can mint soft leads.
+		try {
+			updateProfileFields(
+				profileId,
+				{
+					metadata: {
+						...meta,
+						incomplete_review: false,
+						incompleteNameReview: false,
+						meetsMinNameRule: true,
+						RequireBeforeEdge: false,
+						nameGateClearedAt: new Date().toISOString(),
+						nameRuleProbe: probe.slice(0, 180),
+					},
+				},
+				undefined,
+				{ sourceCorpus: PIPELINE_CORPUS, skipAutoResearch: true },
+			);
+		} catch {
+			/* non-fatal */
+		}
 	}
 	return {
 		checked: true,
@@ -3120,18 +3761,9 @@ function shouldPersistProposedIdentifier(
 ): { ok: boolean; reason?: string } {
 	const key = `${proposed.scheme}:${proposed.value.toLowerCase()}`;
 	if (existingKeys.has(key)) return { ok: false, reason: 'already_present' };
-	const lockedSameScheme = locked.filter((l) => l.scheme === proposed.scheme);
-	if (isLockedDeterministicIdentifier(proposed.scheme, proposed.value)) {
-		// Same locked scheme, different value (e.g. second tn-impact-gislink) — hold back.
-		if (
-			lockedSameScheme.length > 0 &&
-			!lockedSameScheme.some((l) => l.value.toLowerCase() === proposed.value.toLowerCase())
-		) {
-			return { ok: false, reason: 'conflicts_locked' };
-		}
-	}
-	// Don't let model invent a second parcel/CAD source_id family when one is locked.
-	if (proposed.scheme === 'source_id' && LOCKED_SOURCE_ID_PREFIX_RE.test(proposed.value)) {
+	const scheme = String(proposed.scheme || '').toLowerCase();
+	// source_id families are prefix-scoped (tn-impact-gislink ≠ dcad-acct) — never block across prefixes.
+	if (scheme === 'source_id' && LOCKED_SOURCE_ID_PREFIX_RE.test(proposed.value)) {
 		const pref = proposed.value.split(':')[0]!.toLowerCase();
 		const lockedParcel = locked.filter(
 			(l) => l.scheme === 'source_id' && l.value.toLowerCase().startsWith(`${pref}:`),
@@ -3141,6 +3773,17 @@ function shouldPersistProposedIdentifier(
 			!lockedParcel.some((l) => l.value.toLowerCase() === proposed.value.toLowerCase())
 		) {
 			return { ok: false, reason: 'conflicts_locked_parcel' };
+		}
+		return { ok: true };
+	}
+	// Singleton locked schemes (CRD / CIK / EIN / LEI via scheme / TX SOS / QID): one value per scheme.
+	if (isLockedDeterministicIdentifier(proposed.scheme, proposed.value)) {
+		const lockedSameScheme = locked.filter((l) => l.scheme === proposed.scheme);
+		if (
+			lockedSameScheme.length > 0 &&
+			!lockedSameScheme.some((l) => l.value.toLowerCase() === proposed.value.toLowerCase())
+		) {
+			return { ok: false, reason: 'conflicts_locked' };
 		}
 	}
 	return { ok: true };
@@ -3269,20 +3912,25 @@ ${LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS}${ambiguousLenderInstructions}`
 	const personFamilyInstructions =
 		p.profileType === 'person'
 			? `
-PERSON / FAMILY TREE CONNECTIONS${prioritizeObituariesSynth ? ' (OBITUARY-FIRST MODE)' : ''}:
-- When evidence is an obituary, funeral notice, or "survived by" / "preceded in death" list, extract EVERY named relative as a person entity.
-- Kinship → relationType **"family_or_associate"** with role one of: **SPOUSE**, **MOTHER_OF**, **FATHER_OF**, **SON_OF**, **DAUGHTER_OF**, **BROTHER_OF**, **SISTER_OF**, **SIBLING_OF**, **GRANDPARENT_OF**, **GRANDCHILD_OF**, **AUNT_UNCLE_OF**, **NIECE_NEPHEW_OF**, **COUSIN_OF**. Put the exact obituary phrase + place in milestone.
-- Soft / unverified leads (same surname in an obit cluster without a clear kinship verb, or "pending marriage index") → relationType **"affiliated_with"** with role **"SOFT_SIBLING_LEAD"** or **"SOFT_SPOUSE_LEAD_PENDING"** — NEVER invent BROTHER_OF / SISTER_OF / SPOUSE without the kinship verb or a vital-record index.
-- Tax-roll "&" / aggregator co-listings without deed tenancy → **"business_tie"** **"CO_OWNER_WITH"** / **"CO_LOCATED_SAME_SURNAME"** / **"AGGREGATOR_RELATIVE_LEAD"** (LEAD_ONLY · RequireBeforeEdge) — never CONFIRMED SPOUSE/PARENT/SIBLING.
-- Employers / firms named for the person → **"employed_by"** (person→firm). Do not use family_or_associate for workplaces.
-- Prefer sparse accurate kin over inventing middle names, birth years, or maiden names not printed in the evidence.
+PERSON / FAMILY TREE CONNECTIONS${prioritizeObituariesSynth ? ' (FAMILY-LINE VERIFICATION STACK)' : ''}:
+- Extract every named relative / spouse / employer / school grounded in the evidence. Cite the exact phrase + place in milestone.
+- FUNERAL INVITE / PROGRAM SWEEP: When evidence is a funeral invitation, funeral program, visitation card, memorial notice, or obituary — capture **all** other named family members (spouse, children, siblings, parents, in-laws, grandchildren, "survived by" / "preceded in death" lists, kin-labeled pallbearers). Those co-names are identity clues; do **not** stop at the seed name alone.
+- FAMILY-LINE TIERS (highest → lowest; collision guards always on):
+  - **Tier 1 (hard kinship OK):** county clerk warranty deeds / probate / wills with vesting or heirs; U.S. Federal Census 1950→earlier with Head/Wife/Son/Daughter; marriage certificates & official vital indexes; NARA military / immigration / naturalization when they name kin. → relationType **"family_or_associate"** + **SPOUSE** / **MOTHER_OF** / **FATHER_OF** / **SON_OF** / **DAUGHTER_OF** / **BROTHER_OF** / **SISTER_OF** / …
+  - **Tier 2 (cross-check before hard):** obituaries, funeral invitations & funeral notices with explicit kinship verbs (survived by / preceded in death / beloved …) → hard kin OK. Find a Grave / BillionGraves / FamilySearch digitized films / city directories without a kinship verb or headstone photo match → **"affiliated_with"** **"SOFT_*_LEAD"** / LEAD_ONLY · RequireBeforeEdge (never promote from user-edited tree links alone).
+  - **Tier 3 (fenced — NEVER hard kinship):** CAD/tax-roll ETUX/ETAL/"&", shared addresses, board co-service, unsourced FamilySearch/Ancestry crowd trees → **"business_tie"** **"CO_OWNER_WITH"** / **"CO_LOCATED_SAME_SURNAME"** / **"AGGREGATOR_RELATIVE_LEAD"** (LEAD_ONLY · RequireBeforeEdge).
+- Also emit **"kinshipCandidates"** whenever an obituary, funeral invitation/program, funeral notice, Find a Grave, census, deed, or probate names relatives. Each item needs name (First+Last or 2 initials+Last), relation, **exact evidenceSnippet quote**, sourceType, confidence. Prefer the full survivor list over a single seed hit. Do not invent kin without a quote.
+- LinkedIn employers / titles → **"employed_by"**; LinkedIn schools → **"affiliated_with"** education. Do not invent kinship from LinkedIn alone.
+- Prefer FamilySearch / Find a Grave / USGenWeb / NARA / census / deed / vital **source documents** over unsourced tree edges. Prefer sparse accurate kin over inventing middle names, birth years, or maiden names not printed in the evidence.
 - When emitting a **historic_event** peer from this person card, it must pass the Event Actor-Gate (dated + primary class + hard actor + primary source) — never mint opinion/trend stubs.
+- MULTI-MATCH BARE STUB: If the material describes ≥2 distinct people sharing this name (different employers/metros/professions, or an unrelated obituary kin) and no secondary anchor ties one of them to THIS card — do **not** mash them. lead = short bare stub; notes name the **firms/employers** of the other hits; entities[] = []; Sources/identifiers: at most **one** LinkedIn people-profile URL (never two people's LinkedIns on one card); do not mint twin candidate profiles.
 ${PERSON_IDENTITY_KINSHIP_PIPELINE_INSTRUCTIONS}`
 			: p.profileType === 'firm' || p.profileType === 'nonprofit'
 				? prioritizeObituariesSynth
 					? `
 CONNECTED PEOPLE / OBITUARY CONTEXT (OBITUARY-FIRST MODE):
-- When research material includes obituaries, funeral notices, or memorials naming officers, employees, founders, or relatives tied to "${p.name}", extract those people and grounded kinship / employment facts.
+- When research material includes obituaries, funeral invitations/programs, funeral notices, or memorials naming officers, employees, founders, or relatives tied to "${p.name}", extract those people and grounded kinship / employment facts.
+- Funeral invite / obit sweep: capture the **full** named family list around any seed person (not only the employee/officer name) — co-relatives are identity clues.
 - Person → firm employment stays **"employed_by"**; kinship among people stays **"family_or_associate"** with explicit roles only when the obituary verb supports it.
 - Soft same-surname memorial mentions without a kinship verb → **"affiliated_with"** **"SOFT_SIBLING_LEAD"** (or note only) — never invent SPOUSE / BROTHER_OF from co-listing alone.
 - Funeral-home arrangement mentions → person→firm **"business_tie"** **"FUNERAL_HOME"** (service-only; never ownership/employment of the funeral home).`
@@ -3332,6 +3980,7 @@ Return STRICT JSON ONLY with this exact shape:
 Rules:
 - Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker (prefer US:EXCHANGE:SYM), CUSIP, ISIN (source_id "isin:…"), SEC file (source_id "sec-file:…"), SIC (source_id "sic:…"), official company website URL, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". DIRECT vs INHERITED: use scheme "sec_cik" / "lei" / "ticker" / jurisdiction SOS only when issued to THIS exact entity; when the only EDGAR/GLEIF hit is a parent, successor, or Exhibit 21 owner, emit scheme "parent_sec_cik" (10-digit) and put inherited_from:<name|CIK> in source — NEVER copy a parent's CIK onto the child as sec_cik. NEVER invent CRD, CIK, EIN, LEI, NMLS, CUSIP, ISIN, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
 - LOCATION & ALIAS GUARD (CRITICAL): NEVER take an entity "location" or a person's name variant from text inside audit, same-street bleed, homonym, collision, "distinct_from", identity-hygiene or rejected-collision passages — those addresses and names belong to OTHER people/parcels. NEVER emit a "low-confidence alias candidate" string (e.g. a PDF roster name) as an entity or as the subject's name. An address is the subject's own only when the subject's exact name is the owner/grantee on a county deed or CAD roll for that parcel.
+- ADDRESS DEDUPE (CRITICAL): For the same building/parcel, keep ONE address — prefer the longer / more complete form (full street type + city + state + ZIP) over a truncated twin. NEVER emit duplicated street suffixes ("Drive Drive", "Street Street", "Ave Ave"). When evidence shows both "7229 Baxtershire Drive, Dallas, TX 75230" and a garbled/truncated twin, keep only the longer clean form.
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
@@ -3534,6 +4183,73 @@ ${evidenceBundle.slice(0, 16_000)}`;
 			relationType,
 		});
 		if (entities.length >= MAX_ENTITIES) break;
+	}
+
+	// Merge structured kinshipCandidates[] (obit/deed quotes) into person entities.
+	const rawKin = Array.isArray(parsed.kinshipCandidates) ? parsed.kinshipCandidates : [];
+	const KIN_ROLE: Record<string, string> = {
+		spouse: 'SPOUSE',
+		wife: 'SPOUSE',
+		husband: 'SPOUSE',
+		parent: 'PARENT',
+		mother: 'MOTHER_OF',
+		father: 'FATHER_OF',
+		child: 'CHILD',
+		son: 'SON_OF',
+		daughter: 'DAUGHTER_OF',
+		sibling: 'SIBLING',
+		brother: 'BROTHER_OF',
+		sister: 'SISTER_OF',
+		nephew: 'NEPHEW_OF',
+		niece: 'NIECE_OF',
+		aunt: 'AUNT_OF',
+		uncle: 'UNCLE_OF',
+		grandchild: 'GRANDCHILD_OF',
+		in_law: 'IN_LAW',
+		unknown: 'SOFT_SIBLING_LEAD',
+	};
+	const KIN_HARD_SOURCE = /^(?:obituary|deed|census|probate)$/i;
+	for (const item of rawKin as Array<Record<string, unknown>>) {
+		if (entities.length >= MAX_ENTITIES) break;
+		const kinName = stripCareOfFromPersonName(String(item?.name || '').replace(/\s+/g, ' ').trim());
+		if (!kinName || kinName.length < 3 || kinName.length > 120) continue;
+		if (normalizeText(kinName) === selfNorm) continue;
+		const withoutHonorific = kinName
+			.replace(
+				/^(?:mr|mrs|ms|miss|dr|prof|judge|justice|sen|rep|gov|rev|hon|sir|lord|lady)\.?\s+/i,
+				'',
+			)
+			.trim();
+		const nameTokens = withoutHonorific.split(/\s+/).filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
+		if (nameTokens.length < 2) continue;
+		const snippet = String(item?.evidenceSnippet || '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.slice(0, 280);
+		if (snippet.length < 12) continue; // require a real quote
+		const relation = String(item?.relation || 'unknown')
+			.trim()
+			.toLowerCase();
+		const sourceType = String(item?.sourceType || 'unknown')
+			.trim()
+			.toLowerCase();
+		const roleBase = KIN_ROLE[relation] || 'SOFT_SIBLING_LEAD';
+		const hardOk = KIN_HARD_SOURCE.test(sourceType) && relation !== 'unknown';
+		const role = hardOk
+			? roleBase
+			: `${roleBase.startsWith('SOFT_') ? roleBase : `SOFT_${roleBase}_LEAD`} — LEAD_ONLY (RequireBeforeEdge)`;
+		const key = `person:${normalizeText(kinName)}`;
+		if (seenE.has(key)) continue;
+		seenE.add(key);
+		entities.push({
+			name: kinName,
+			profileType: 'person',
+			role,
+			affiliation: item?.maidenName ? `maiden:${String(item.maidenName).trim().slice(0, 80)}` : null,
+			location: null,
+			milestone: `[${sourceType}] "${snippet}"`,
+			relationType: hardOk ? 'family_or_associate' : 'affiliated_with',
+		});
 	}
 
 	const finraPerson = p.profileType === 'person' && Boolean(profileFinraCrd(detail));
@@ -3975,6 +4691,17 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		for (const r of fuzzyRows) if (r.id) candidateIds.add(String(r.id));
 	}
 
+	// Parent-card firm/family graph: helps match discovered peers already densified on other pages
+	// (e.g. spouse/colleague named without affiliation while parent + existing peer share a firm hub).
+	const parentCtx = buildProfileIdentityContext(parentDetail);
+	const parentFamilyNames: string[] = [];
+	for (const link of parentDetail.links || []) {
+		if (link.relationType !== 'family_or_associate') continue;
+		const isOut = link.fromProfileId === parentDetail.profile.id;
+		const peerName = isOut ? link.toName : link.fromName;
+		const peerType = isOut ? link.toType : link.fromType;
+		if (peerName && peerType === 'person') parentFamilyNames.push(peerName);
+	}
 	const candInput = {
 		candidateName: entity.name,
 		candidateAliases: wikiHit?.title && wikiHit.title !== entity.name ? [wikiHit.title] : [],
@@ -3983,10 +4710,28 @@ async function matchUpdateOrCreateDiscoveredEntity(
 			...(wikiHit?.url ? [{ scheme: 'url', value: wikiHit.url }] : []),
 		],
 		candidateLocations: entity.location ? [entity.location] : [],
-		candidateFirms: entity.affiliation ? [entity.affiliation] : [],
-		candidateInstitutions: entity.affiliation ? [entity.affiliation] : [],
+		candidateFirms: [
+			...(entity.affiliation ? [entity.affiliation] : []),
+			...parentCtx.firmsAndAssociates.slice(0, 10),
+		],
+		candidateInstitutions: [
+			...(entity.affiliation ? [entity.affiliation] : []),
+			...parentCtx.institutions.slice(0, 8),
+		],
 		candidateStartDate: wikiHit?.inception || null,
-		candidateText: `${entity.name} ${entity.role || ''} ${entity.affiliation || ''} ${entity.location || ''} ${entity.milestone} ${wikiHit?.extract || ''} ${parentDetail.profile.name}`,
+		candidateText: [
+			entity.name,
+			entity.role || '',
+			entity.affiliation || '',
+			entity.location || '',
+			entity.milestone,
+			wikiHit?.extract || '',
+			parentDetail.profile.name,
+			`Parent-card firms: ${parentCtx.firmsAndAssociates.slice(0, 10).join('; ')}`,
+			parentFamilyNames.length ? `Parent-card family: ${parentFamilyNames.slice(0, 12).join('; ')}` : '',
+		]
+			.filter(Boolean)
+			.join(' '),
 	};
 
 	let bestMatch: {
@@ -4012,10 +4757,31 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		const exactName =
 			normalizeText(detail.profile.name) === norm ||
 			stripLegalSuffixes(detail.profile.name) === stripped;
+		// Shared firm hub between parent page and this existing card → prefer link over minting a twin.
+		const sharedHubWithParent = idCtx.firmsAndAssociates.some((f) => {
+			const fn = normalizeText(f);
+			if (!fn || fn.length < 3) return false;
+			return parentCtx.firmsAndAssociates.some((pf) => {
+				const pn = normalizeText(pf);
+				return pn === fn || stripLegalSuffixes(pn) === stripLegalSuffixes(fn);
+			});
+		});
+		const graphCorrob = evalRes.corroborations.some(
+			(c) =>
+				c.kind === 'employer_or_firm' ||
+				c.kind === 'education_or_institution' ||
+				c.kind === 'address_or_geo' ||
+				c.kind === 'graph_neighbor',
+		);
 		const isStrong =
 			(hasSharedId && !evalRes.dateConflict) ||
 			evalRes.decision === 'validated_merge' ||
-			(entity.profileType !== 'person' && (exactName || evalRes.nameMatch === 'exact_name') && !evalRes.dateConflict);
+			(entity.profileType !== 'person' && (exactName || evalRes.nameMatch === 'exact_name') && !evalRes.dateConflict) ||
+			(entity.profileType === 'person' &&
+				exactName &&
+				!evalRes.dateConflict &&
+				evalRes.decision !== 'reject' &&
+				(sharedHubWithParent || graphCorrob));
 		if (isStrong) {
 			if (!bestMatch || evalRes.score > bestMatch.score || (hasSharedId && !bestMatch.hasSharedId)) {
 				bestMatch = { detail, score: evalRes.score, hasSharedId, evalRes };
@@ -4119,13 +4885,25 @@ async function matchUpdateOrCreateDiscoveredEntity(
 			addAlias({ profileId: existing.id, alias: entity.name, aliasKind: 'name', sourceCorpus: PIPELINE_CORPUS });
 		}
 		const linkEnds = discoveredEntityLinkEndpoints(parentDetail.profile.id, existing.id, entity);
+		const softLeadLink =
+			softFamilyLead ||
+			/\bLEAD_ONLY\b|\bSOFT_(?:SIBLING|SPOUSE)_LEAD\b|\bCO_OWNER_WITH\b|\bAGGREGATOR_RELATIVE_LEAD\b/i.test(
+				`${entity.role || ''} ${entity.milestone || ''}`,
+			);
+		const hardKinLink =
+			!softLeadLink &&
+			entity.relationType === 'family_or_associate' &&
+			/\b(?:SPOUSE|MOTHER_OF|FATHER_OF|SON_OF|DAUGHTER_OF|BROTHER_OF|SISTER_OF)\b/i.test(
+				String(entity.role || ''),
+			);
 		upsertProfileLink({
 			fromProfileId: linkEnds.fromProfileId,
 			toProfileId: linkEnds.toProfileId,
 			relationType: linkEnds.relationType,
 			roleLabel: entity.role,
 			startDate: eventDate,
-			status: 'observed',
+			// Soft obit/CAD leads → hypothesis; cross-verified hard kin → verified.
+			status: softLeadLink ? 'hypothesis' : hardKinLink ? 'verified' : 'observed',
 			confidence: Math.max(0.8, Math.min(0.98, bestMatch.score || 0.85)),
 			sourceCorpus: PIPELINE_CORPUS,
 			evidenceNote: [entity.milestone || `Discovered from ${parentDetail.profile.name}`, bestMatch.ollamaRationale || '']
@@ -4414,13 +5192,24 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	if (entity.location) addLocation({ profileId: created.id, raw: entity.location, role: 'associated', sourceCorpus: PIPELINE_CORPUS });
 
 	const createdLinkEnds = discoveredEntityLinkEndpoints(parentDetail.profile.id, created.id, entity);
+	const softLeadCreate =
+		softFamilyLead ||
+		/\bLEAD_ONLY\b|\bSOFT_(?:SIBLING|SPOUSE)_LEAD\b|\bCO_OWNER_WITH\b|\bAGGREGATOR_RELATIVE_LEAD\b/i.test(
+			`${entity.role || ''} ${entity.milestone || ''}`,
+		);
+	const hardKinCreate =
+		!softLeadCreate &&
+		entity.relationType === 'family_or_associate' &&
+		/\b(?:SPOUSE|MOTHER_OF|FATHER_OF|SON_OF|DAUGHTER_OF|BROTHER_OF|SISTER_OF)\b/i.test(
+			String(entity.role || ''),
+		);
 	upsertProfileLink({
 		fromProfileId: createdLinkEnds.fromProfileId,
 		toProfileId: createdLinkEnds.toProfileId,
 		relationType: createdLinkEnds.relationType,
 		roleLabel: entity.role,
 		startDate: eventDate,
-		status: 'observed',
+		status: softLeadCreate ? 'hypothesis' : hardKinCreate ? 'verified' : 'observed',
 		confidence: 0.88,
 		sourceCorpus: PIPELINE_CORPUS,
 		evidenceNote: entity.milestone || `Discovered from ${parentDetail.profile.name}`,
@@ -5014,12 +5803,30 @@ export async function runAutoProfileResearchPipeline(
 		const localCross = runLocalDbCrossChecks(detail);
 		status.stages.localValidation.duplicateAlignments = localCross.duplicateAlignments;
 		status.stages.localValidation.rssEventsLinked = localCross.rssEventsLinked;
+		status.stages.localValidation.alignmentProposed = localCross.alignmentProposed;
+		status.stages.localValidation.sharedAffiliation = localCross.sharedAffiliation;
+		status.stages.localValidation.graphCorroborated = localCross.graphCorroborated;
+		status.stages.localValidation.softSharedHubLinks = localCross.softSharedHubLinks;
 
 		const rssStateHits = checkLocalRssStateFiles(detail.profile.name);
 		status.stages.localValidation.rssFeedHits = rssStateHits.length;
 
+		const alignBits = [
+			localCross.alignmentProposed ? `${localCross.alignmentProposed} proposed` : null,
+			localCross.sharedAffiliation ? `${localCross.sharedAffiliation} shared-hub` : null,
+			localCross.graphCorroborated ? `${localCross.graphCorroborated} graph-corroborated` : null,
+			localCross.softSharedHubLinks ? `${localCross.softSharedHubLinks} soft hub links` : null,
+		].filter(Boolean);
+		setStep(
+			2,
+			alignBits.length
+				? `Local validation · ${alignBits.join(' · ')}`
+				: 'Local validation, deeds & RSS cross-checks',
+			autoModel,
+		);
+
 		emitFanOut({
-			summary: `Local SQLite / Redis CRD + duplicate alignments`,
+			summary: `Local SQLite / Redis CRD + duplicate alignments${alignBits.length ? ` · ${alignBits.join(' · ')}` : ''}`,
 			provider: 'redis_sqlite',
 			status: 'ok',
 			roleChip: 'local',
@@ -5031,7 +5838,8 @@ export async function runAutoProfileResearchPipeline(
 					cache: 'hit',
 					rows:
 						(status.stages.localValidation.duplicateAlignments || 0) +
-						(status.stages.localValidation.rssEventsLinked || 0),
+						(status.stages.localValidation.rssEventsLinked || 0) +
+						(status.stages.localValidation.alignmentProposed || 0),
 				},
 			],
 		});
@@ -5336,9 +6144,44 @@ export async function runAutoProfileResearchPipeline(
 
 		// 4. Stage 3 — New Internet Crawl for websites, PDFs, and data layers (person/deed-aware when applicable)
 		// Runs AFTER Sources & Identifiers so SearXNG can combine name + FDIC/RSSD/LEI/CRD/…
-		setStep(4, 'Crawling websites, PDFs & public data layers', autoModel);
+		// High-collision thin stubs (e.g. blank-headline LinkedIn roster) may set step4CrawlHold
+		// to skip bare-name DFW/obituary crawls until a secondary anchor exists.
+		const crawlHoldMeta = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const step4CrawlHold =
+			crawlHoldMeta.step4CrawlHold === true ||
+			(crawlHoldMeta.highNameCollisionRisk === true &&
+				crawlHoldMeta.thinStub === true &&
+				(!crawlHoldMeta.headlineSoft ||
+					String(crawlHoldMeta.headlineSoft).trim() === '' ||
+					String(crawlHoldMeta.headlineSoft).trim() === '--') &&
+				!(Array.isArray(crawlHoldMeta.step4QuerySeeds) && crawlHoldMeta.step4QuerySeeds.length > 0));
+		let crawl: Awaited<ReturnType<typeof crawlInternetForProfile>>;
 		const crawlStartedAt = Date.now();
-		const crawl = await crawlInternetForProfile(detail, localDeeds);
+		if (step4CrawlHold) {
+			setStep(4, 'Step 4 crawl held (high-collision / no disambiguator)', autoModel);
+			crawl = {
+				queriesRun: 0,
+				resources: [],
+				pdfsExtracted: 0,
+				dataLayersFound: 0,
+				searchSnippets: [],
+			};
+			try {
+				updateProfileFields(profileId, {
+					metadata: {
+						step4CrawlHeldAt: new Date().toISOString(),
+						step4CrawlHoldReason:
+							String(crawlHoldMeta.step4CrawlGuard || '').trim() ||
+							'high_collision_thin_stub_no_headline_or_seeds',
+					},
+				});
+			} catch {
+				/* non-fatal */
+			}
+		} else {
+			setStep(4, 'Crawling websites, PDFs & public data layers', autoModel);
+			crawl = await crawlInternetForProfile(detail, localDeeds);
+		}
 		status.stages.internetCrawl.queriesRun = crawl.queriesRun;
 		status.stages.internetCrawl.urlsCrawled = crawl.resources.length;
 		status.stages.internetCrawl.pdfsExtracted = crawl.pdfsExtracted;
@@ -5490,12 +6333,22 @@ export async function runAutoProfileResearchPipeline(
 			);
 		}
 
-		// OCC / CLO oil & minerals API probe — context for Ollama include/exclude of oil/geo
+		// OCC / CLO oil & minerals API probe — context for Ollama include/exclude of oil/geo.
+		// Skip for TN IMPACT / out-of-OK CAMA densify cards (zero-hit prose polluted TN summaries).
 		let okOilProbe: OkOilApiProbe | null = null;
+		const metaForOil = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const locsForOil = detail.locations || [];
+		const tnImpactOnly =
+			metaForOil.tnImpactOwner === true ||
+			String(metaForOil.curatedCorpus || '').startsWith('tn-') ||
+			(locsForOil.length > 0 &&
+				locsForOil.every((l) => String(l.state || '').toUpperCase() === 'TN') &&
+				!locsForOil.some((l) => String(l.state || '').toUpperCase() === 'OK'));
 		const shouldProbeOkOil =
-			detail.profile.profileType === 'firm' ||
-			detail.profile.profileType === 'person' ||
-			detail.profile.profileType === 'structure';
+			!tnImpactOnly &&
+			(detail.profile.profileType === 'firm' ||
+				detail.profile.profileType === 'person' ||
+				detail.profile.profileType === 'structure');
 		if (shouldProbeOkOil) {
 			try {
 				okOilProbe = await probeOkOilAndMineralsApi(detail.profile.name, {
@@ -5503,7 +6356,10 @@ export async function runAutoProfileResearchPipeline(
 					slug: detail.profile.slug,
 					profileType: detail.profile.profileType,
 				});
-				bundleParts.push(formatOkOilProbeForOllama(okOilProbe));
+				// Only inject probe text when include=true — zero-hit blocks must stay metadata-only.
+				if (okOilProbe.include) {
+					bundleParts.push(formatOkOilProbeForOllama(okOilProbe));
+				}
 				try {
 					const metaNow = (getProfileDetail(profileId)?.profile.metadata || {}) as Record<string, unknown>;
 					updateProfileFields(
@@ -5579,7 +6435,12 @@ export async function runAutoProfileResearchPipeline(
 			detail,
 			bundleParts.join('\n\n'),
 			autoModel,
-			{ hasLocalDeeds: localDeeds.length > 0, okOilProbe, bypassCache: opts.freshLlm === true },
+			{
+				hasLocalDeeds: localDeeds.length > 0,
+				// Never feed include=false OCC zero-hit text into synthesis (pollutes TN CAMA leads).
+				okOilProbe: okOilProbe?.include ? okOilProbe : null,
+				bypassCache: opts.freshLlm === true,
+			},
 		);
 		if (traceForks.synthLlmId) {
 			try {
@@ -5635,6 +6496,70 @@ export async function runAutoProfileResearchPipeline(
 				});
 			} catch {
 				/* ignore */
+			}
+		}
+
+		// Person multi-match mashup guard: ≥2 distinct same-name web hits → bare stub only.
+		// Do not promote collision employers / kin / LinkedIn URLs onto this card.
+		let personMultiMatchBareStub = false;
+		if (detail.profile.profileType === 'person') {
+			const metaNow = (detail.profile.metadata || {}) as Record<string, unknown>;
+			const thinOrStaging =
+				metaNow.thinStub === true ||
+				metaNow.stagingStub === true ||
+				metaNow.entityKind === 'person_staging' ||
+				String(detail.profile.summary || '').length < 600;
+			const mash = detectPersonMultiMatchMashup({
+				lead: extracted.lead,
+				notes: extracted.notes,
+				entities: extracted.entities,
+				thinOrStaging,
+			});
+			if (mash.mashup) {
+				personMultiMatchBareStub = true;
+				const softHeadline =
+					typeof metaNow.headlineSoft === 'string' && metaNow.headlineSoft.trim()
+						? metaNow.headlineSoft.trim()
+						: null;
+				extracted.lead = softHeadline
+					? `${detail.profile.name} — thin roster / staging stub (${softHeadline}). Open-web hits name multiple distinct people; no secondary anchor confirms which (if any) is this card. Keep bare stub until LinkedIn URL, employer, phone, or street corroborates.`
+					: `${detail.profile.name} — thin person stub. Open-web hits name multiple distinct people; no secondary anchor confirms identity. Keep bare stub (needs_disambiguation) — do not attach collision employers, schools, kin, or Sources URLs.`;
+				extracted.entities = [];
+				extracted.milestones = [];
+				extracted.identifiers = (extracted.identifiers || []).filter((id) => {
+					const scheme = String(id.scheme || '').toLowerCase();
+					if (scheme === 'url' || scheme === 'source_id') {
+						const v = String(id.value || '').toLowerCase();
+						if (/linkedin\.com|legacy\.com|obituar|medicalnewstoday|findagrave/i.test(v)) {
+							return false;
+						}
+					}
+					return true;
+				});
+				extracted.notes = [
+					{
+						label: 'Name collision',
+						text: `needs_disambiguation — ${mash.reason}; collisions stay metadata-only (no twin profiles, no firm/kin edges).`,
+					},
+				];
+				try {
+					updateProfileFields(profileId, {
+						metadata: {
+							evidenceStatus: 'needs_disambiguation',
+							RequireBeforeEdge: true,
+							rejectMerges: true,
+							multiMatchBareStubAt: new Date().toISOString(),
+							multiMatchBareStubReason: mash.reason,
+						},
+					});
+				} catch {
+					/* non-fatal */
+				}
+				status.stages.personMultiMatchBareStub = {
+					reason: mash.reason,
+					firmEmployerCount: mash.firmEmployerCount,
+					kinCount: mash.kinCount,
+				};
 			}
 		}
 
@@ -6006,6 +6931,9 @@ export async function runAutoProfileResearchPipeline(
 				...new Set(
 					srcUrlCandidates.filter((u) => {
 						if (!u) return false;
+						if (detail.profile.profileType === 'person' && isNoiseCrawlUrl(u, detail.profile.name)) {
+							return false;
+						}
 						if (!(finraCrdForSources && detail.profile.profileType === 'person')) return true;
 						if (u.includes(finraCrdForSources)) return true;
 						if (/brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(u)) return false;
@@ -6047,7 +6975,8 @@ export async function runAutoProfileResearchPipeline(
 			if (preservedLandDeeds) {
 				nextSummaryLines.push('', preservedLandDeeds);
 			}
-			if (srcUrls.length) {
+			// Multi-match person mashups: never promote collision LinkedIn/obituary crawl URLs into ## Sources.
+			if (srcUrls.length && !personMultiMatchBareStub) {
 				nextSummaryLines.push('', '## Sources', ...srcUrls.map((u) => `- ${u}`));
 			}
 			const nextRaw = stripEmptyTimelineHeadingFromSummary(`${nextSummaryLines.join('\n').trim()}\n`);
@@ -6058,14 +6987,29 @@ export async function runAutoProfileResearchPipeline(
 				metadata: {
 					overviewStyle: timelineBullets.length > 0 ? 'lead_plus_timeline_rail' : 'lead_notes',
 					formatMode: 'dated_expressive',
-					thinStub: false,
+					// Keep thinStub when identity is unresolved multi-match — do not densify as confirmed.
+					thinStub: personMultiMatchBareStub ? true : false,
+					...(personMultiMatchBareStub
+						? {
+								evidenceStatus: 'needs_disambiguation',
+								RequireBeforeEdge: true,
+								rejectMerges: true,
+							}
+						: {}),
 				},
 			});
 			syncSummaryTimelineToEntries(profileId, { summary: finalSummary });
 			const refreshedForAddr = getProfileDetail(profileId);
-			if (refreshedForAddr) extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
+			if (refreshedForAddr && !personMultiMatchBareStub) {
+				extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
+			}
 			status.stages.summaryUpgraded = true;
-		} else if ((alreadyTimelined || hasNarrativeTimelineHeading) && extracted.milestones.length > 0 && latestBeforeUpgrade) {
+		} else if (
+			(alreadyTimelined || hasNarrativeTimelineHeading) &&
+			extracted.milestones.length > 0 &&
+			latestBeforeUpgrade &&
+			!personMultiMatchBareStub
+		) {
 			// Existing Overview ## Timeline: merge net-new / richer bullets; keep unrelated text.
 			const mergeItems = extracted.milestones
 				.map((m) => {
@@ -6325,6 +7269,160 @@ export async function runAutoProfileResearchPipeline(
 						metrics: [],
 					};
 				}
+			}
+		}
+
+		// 9. Family-history agent (LAST hydrate stage) — SearXNG buckets + LEAD_ONLY staging.
+		// Runs after entity link / tenure / valuations; never mints hard SPOUSE from CAD/aggregators.
+		if (
+			detail.profile.profileType === 'person' &&
+			envFamilyHistoryOnHydrate() &&
+			!personMultiMatchBareStub
+		) {
+			const fhMeta = (detail.profile.metadata || {}) as Record<string, unknown>;
+			const thinLockedNoSitus =
+				fhMeta.thinStub === true &&
+				fhMeta.summaryLocked === true &&
+				fhMeta.ollamaEnrichSkip === true &&
+				!(detail.locations || []).some((l) =>
+					Boolean(
+						(l as { raw?: string; city?: string; line1?: string }).raw ||
+							(l as { city?: string }).city ||
+							(l as { line1?: string }).line1,
+					),
+				);
+			const familyHistoryHold =
+				fhMeta.familyHistoryHold === true ||
+				fhMeta.step4CrawlHold === true ||
+				(fhMeta.highNameCollisionRisk === true && fhMeta.thinStub === true);
+			if (familyHistoryHold) {
+				status.stages.familyHistory = {
+					ran: false,
+					ok: true,
+					searxOnly: true,
+					leads: 0,
+					edges: 0,
+					promoteIds: 0,
+					durationMs: 0,
+					error: 'skipped_high_collision_or_crawl_hold',
+				};
+			} else if (!thinLockedNoSitus) {
+				const searxOnly = !envFamilyHistoryFullToolLoop();
+				setStep(
+					9,
+					searxOnly
+						? 'Family-history search (SearXNG buckets · LEAD_ONLY)'
+						: 'Family-history agent (SearXNG + Ollama tools · LEAD_ONLY)',
+					autoModel,
+				);
+				try {
+					const fh = await runFamilyHistoryResearch({
+						slug: detail.profile.slug,
+						model: autoModel,
+						searxOnly,
+						persistStaging: true,
+						maxToolIterations: searxOnly ? 1 : 4,
+					});
+					const leads = fh.extraction?.quarantined_family_leads || [];
+					const edges = fh.extraction?.verified_edges || [];
+					status.stages.familyHistory = {
+						ran: true,
+						ok: Boolean(fh.ok),
+						searxOnly,
+						leads: leads.length,
+						edges: edges.length,
+						promoteIds: (fh.promoteIds || []).length,
+						durationMs: fh.durationMs,
+						error: fh.ok ? null : fh.error || 'family-history failed',
+					};
+					// Soft-mint LEAD_ONLY relatives now that entity discovery (step 6) already finished.
+					detail = getProfileDetail(profileId) || detail;
+					const seenNames = new Set([normalizeText(detail.profile.name)]);
+					for (const lead of leads.slice(0, 12)) {
+						const kinName = stripCareOfFromPersonName(String(lead.name || '').replace(/\s+/g, ' ').trim());
+						if (!kinName || kinName.length < 3) continue;
+						const tokens = kinName
+							.replace(/^(?:mr|mrs|ms|miss|dr)\.?\s+/i, '')
+							.trim()
+							.split(/\s+/)
+							.filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
+						if (tokens.length < 2) continue;
+						const key = normalizeText(kinName);
+						if (seenNames.has(key)) continue;
+						seenNames.add(key);
+						const roleHint =
+							lead.possible_role === 'sibling'
+								? 'SOFT_SIBLING_LEAD'
+								: lead.possible_role === 'elder_relative'
+									? 'SOFT_PARENT_LEAD'
+									: 'AGGREGATOR_RELATIVE_LEAD';
+						const snippet = String(lead.evidence_snippet || lead.source_url || '')
+							.replace(/\s+/g, ' ')
+							.trim()
+							.slice(0, 240);
+						try {
+							const res = await matchUpdateOrCreateDiscoveredEntity(
+								refineFamilyRelation({
+									name: kinName,
+									profileType: 'person',
+									role: `${roleHint} — LEAD_ONLY (RequireBeforeEdge)`,
+									affiliation: lead.city_state || null,
+									location: lead.city_state || null,
+									milestone: snippet
+										? `[family_history/${lead.requires_verification}] "${snippet}"`
+										: `[family_history] LEAD_ONLY — needs ${lead.requires_verification}`,
+									relationType: 'affiliated_with',
+								}),
+								detail,
+							);
+							if (res.action === 'updated') {
+								status.stages.entitiesDiscovered.matchedUpdated += 1;
+								if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);
+							} else if (res.action === 'created') {
+								status.stages.entitiesDiscovered.created += 1;
+								if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);
+							}
+						} catch {
+							/* continue on single FH lead failure */
+						}
+					}
+					try {
+						updateProfileFields(profileId, {
+							metadata: {
+								familyHistoryAt: new Date().toISOString(),
+								familyHistoryJobId: fh.jobId,
+								familyHistorySearxOnly: searxOnly,
+								quarantinedFamilyLeads: leads.slice(0, 20),
+								familyHistoryVerifiedEdges: edges.slice(0, 12),
+								familyHistoryPromoteIds: fh.promoteIds || [],
+							},
+						});
+					} catch {
+						/* non-fatal */
+					}
+				} catch (err: unknown) {
+					status.stages.familyHistory = {
+						ran: true,
+						ok: false,
+						searxOnly: !envFamilyHistoryFullToolLoop(),
+						leads: 0,
+						edges: 0,
+						promoteIds: 0,
+						durationMs: 0,
+						error: err instanceof Error ? err.message : String(err),
+					};
+				}
+			} else {
+				status.stages.familyHistory = {
+					ran: false,
+					ok: true,
+					searxOnly: true,
+					leads: 0,
+					edges: 0,
+					promoteIds: 0,
+					durationMs: 0,
+					error: 'skipped_thin_locked_stub_without_situs',
+				};
 			}
 		}
 

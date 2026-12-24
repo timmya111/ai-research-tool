@@ -249,6 +249,8 @@ const AMBIGUOUS_WORD_TICKERS = new Set(
 		'SEE',
 		'SET',
 		'SHE',
+		// SET:SINGER — occupation word ("South Korean singer") + case captions ("Singer v. …")
+		'SINGER',
 		'SIR',
 		'SIT',
 		'SIX',
@@ -293,6 +295,9 @@ export function tickerNeedsStrongContext(symbol: string): boolean {
 	const sym = String(symbol || '').trim();
 	if (!sym) return true;
 	if (sym.length <= 2) return true;
+	// Pure numeric / year-like tickers (e.g. SABIC Tadawul:2010) false-positive on
+	// every "2010-*" peer milestone when matched by bare year boundary.
+	if (/^\d{3,5}$/.test(sym)) return true;
 	return AMBIGUOUS_WORD_TICKERS.has(sym.toUpperCase());
 }
 
@@ -314,9 +319,14 @@ export function haystackIncludesTicker(haystack: string, rawTicker: string): boo
 		const strong = [
 			new RegExp(`\\$${escSym}\\b`, 'i'),
 			new RegExp(`\\(${escSym}\\)`, 'i'),
-			new RegExp(`\\b(?:NYSE|NASDAQ|AMEX)\\s*[:\\s]+\\(?${escSym}\\)?\\b`, 'i'),
+			new RegExp(
+				`\\b(?:NYSE|NASDAQ|AMEX|Tadawul|TADAWUL|SET|BKK|BK|LSE|HKEX|TYO|SSE|SZSE)\\s*[:\\-]?\\s*\\(?${escSym}\\)?\\b`,
+				'i',
+			),
+			// Bloomberg / Yahoo Thailand feed forms: SINGER TB · SINGER.BK
+			new RegExp(`\\b${escSym}\\s*(?:TB|\\.BK)\\b`, 'i'),
 			new RegExp(`\\bTicker\\s*[:\\s]+\\(?${escSym}\\)?\\b`, 'i'),
-			// Full qualified form stored on the profile (e.g. US:NYSE:T)
+			// Full qualified form stored on the profile (e.g. US:NYSE:T / Tadawul:2010)
 			...(raw !== symbol ? [new RegExp(`\\b${escRaw}\\b`, 'i')] : []),
 		];
 		return strong.some((re) => re.test(hay));

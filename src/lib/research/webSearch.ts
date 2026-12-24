@@ -112,38 +112,67 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 		};
 	}
 
-	const url = new URL('/search', origin);
-	url.searchParams.set('q', query);
-	url.searchParams.set('format', 'json');
-	url.searchParams.set('language', 'en');
-	url.searchParams.set('categories', categories);
+	/** Prefer engines that still answer when DDG/Google CSE are CAPTCHA/suspended. */
+	const PREFERRED_ENGINES = 'brave,bing,yahoo,duckduckgo,wikipedia';
 
-	const ctrl = new AbortController();
-	const timer = setTimeout(() => ctrl.abort(), 25_000);
+	const fetchSearx = async (engines: string | null): Promise<{
+		ok: boolean;
+		status: number;
+		text: string;
+		error?: string;
+	}> => {
+		const url = new URL('/search', origin);
+		url.searchParams.set('q', query);
+		url.searchParams.set('format', 'json');
+		url.searchParams.set('language', 'en');
+		url.searchParams.set('categories', categories);
+		if (engines) url.searchParams.set('engines', engines);
+		const ctrl = new AbortController();
+		const timer = setTimeout(() => ctrl.abort(), 25_000);
+		try {
+			const res = await fetch(url.toString(), {
+				method: 'GET',
+				headers: {
+					Accept: 'application/json',
+					'User-Agent': 'ai-research-tool/web_search',
+				},
+				signal: ctrl.signal,
+			});
+			const text = await res.text();
+			return { ok: res.ok, status: res.status, text };
+		} catch (e: unknown) {
+			return {
+				ok: false,
+				status: 0,
+				text: '',
+				error: e instanceof Error ? e.message : String(e),
+			};
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
 	try {
-		const res = await fetch(url.toString(), {
-			method: 'GET',
-			headers: {
-				Accept: 'application/json',
-				'User-Agent': 'ai-research-tool/web_search',
-			},
-			signal: ctrl.signal,
-		});
-		const text = await res.text();
-		if (!res.ok) {
+		// Lead with diversified engines (Brave/Bing/Yahoo) — default pool often only tries dead DDG/CSE.
+		let fetched = await fetchSearx(PREFERRED_ENGINES);
+		if (!fetched.ok || !fetched.text) {
+			fetched = await fetchSearx(null);
+		}
+		if (!fetched.ok) {
 			return {
 				ok: false,
 				query,
 				origin,
 				returned: 0,
 				hits: [],
-				error: `SearXNG HTTP ${res.status}`,
+				error: fetched.error || `SearXNG HTTP ${fetched.status}`,
 				hint:
-					res.status === 403 || res.status === 429
+					fetched.status === 403 || fetched.status === 429
 						? 'SearXNG blocked or rate-limited the request.'
 						: `Ensure SearXNG is running at ${origin} with JSON format enabled (docker: searxng on :8888).`,
 			};
 		}
+		const text = fetched.text;
 		let data: { results?: Array<Record<string, unknown>> };
 		try {
 			data = JSON.parse(text) as { results?: Array<Record<string, unknown>> };
@@ -159,7 +188,19 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 			};
 		}
 
-		const raw = Array.isArray(data.results) ? data.results : [];
+		let raw = Array.isArray(data.results) ? data.results : [];
+		// Zero-hit retry without engine pin (some instances ignore engines=).
+		if (raw.length === 0) {
+			const retry = await fetchSearx(null);
+			if (retry.ok && retry.text) {
+				try {
+					const d2 = JSON.parse(retry.text) as { results?: Array<Record<string, unknown>> };
+					raw = Array.isArray(d2.results) ? d2.results : [];
+				} catch {
+					/* keep empty */
+				}
+			}
+		}
 		const mapped: Array<WebSearchHit & { _rank: number }> = [];
 		for (const r of raw) {
 			const href = String(r.url || r.href || '').trim();
@@ -234,7 +275,5 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 			error: aborted ? 'SearXNG request timed out' : message,
 			hint: `Start SearXNG: docker start searxng (port 8888). Settings live under .data/searxng/settings.yml.`,
 		};
-	} finally {
-		clearTimeout(timer);
 	}
 }

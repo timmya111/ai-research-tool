@@ -97,3 +97,7 @@ scripts/STATUS_*.md
 # Ephemeral densify/cure handoff notes (session scratch — keep on disk, out of git/IDE)
 docs/handoff-*.md
 **/handoff-*.md
+scripts/data/linkedin-roster-merged-2026-12-23.json
+scripts/data/okcr-geo-aquifer-mineral-ok.json
+scripts/data/okcr-military-uap-geo-corridor-ok.json
+scripts/data/us_geo_aquifer_mineral_roster.json

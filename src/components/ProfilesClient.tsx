@@ -10183,7 +10183,7 @@ export default function ProfilesClient({
 	const [savingEmp, setSavingEmp] = useState(false);
 	const [connStatusFilter, setConnStatusFilter] = useState<'all' | 'current' | 'old'>('all');
 	/** Direct/litigation/governance vs directory mentions — default Direct to keep noise below the fold. */
-	const [connKindFilter, setConnKindFilter] = useState<'direct' | 'all' | 'mentions'>('direct');
+	const [connKindFilter, setConnKindFilter] = useState<'direct' | 'all' | 'mentions'>('all');
 	/** Nearby list: hide already-linked peers by default so + Link stays useful. */
 	const [nearbyShowFilter, setNearbyShowFilter] = useState<'unlinked' | 'all'>('unlinked');
 	const [disabledFinraOpen, setDisabledFinraOpen] = useState(false);
@@ -12398,7 +12398,7 @@ export default function ProfilesClient({
 		if (!selectedId || (mainView !== 'profile' && mainView !== 'tree')) return;
 		const timer = setTimeout(() => {
 			setConnStatusFilter('all');
-			setConnKindFilter('direct');
+			setConnKindFilter('all');
 			setNearbyShowFilter('unlinked');
 			void loadDetail(selectedId);
 		}, 0);
@@ -16800,7 +16800,7 @@ export default function ProfilesClient({
 														title={
 															enriching && !enrichTargetOpen
 																? 'Another profile is still hydrating — wait for it to finish (or Stop from the Ollama strip) before starting Hydrate here'
-																: 'Run full enrichment flow: Redis CRDs first (local FINRA/SEC), then Wikipedia/Kiwix, county deeds/knowledge, free-org, timeline; live BrokerCheck/AdviserInfo are validation-only. Custom summary is kept. Also CFPB/court OCR, internet/PDF crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+																: 'Run full enrichment flow: Redis CRDs first (local FINRA/SEC), then Wikipedia/Kiwix, county deeds/knowledge, free-org, timeline; live BrokerCheck/AdviserInfo are validation-only. Custom summary is kept. Also CFPB/court OCR, internet/PDF crawl, AI milestone extraction & validated entity discovery. For people, family-history (SearXNG LEAD_ONLY) runs last when AUTO_RESEARCH_FAMILY_HISTORY is on.'
 														}
 														className='p-btn p-detail-head__btn p-btn--accent'>
 														{enriching && enrichTargetOpen ? 'Hydrating…' : 'Hydrate'}
@@ -19704,7 +19704,7 @@ export default function ProfilesClient({
 																<p className='p-conn__hint'>
 																	Structural ties only: ownership, employment, governance, trade/licensing, litigation/docket, and verified client/counsel.
 																	County land deeds and other dated public filings stay on the Timeline chronological rail as independent nodes; name matches also pin into that profile&apos;s Overview summary.
-																	Default view is Direct / Verified; open Mentions for blog and directory `mentioned_in` rows.
+																	Default view is All kinds; use Direct for verified structural ties only, or Mentions for blog and directory `mentioned_in` rows.
 																	Family stays under Family / Relatives above.
 																	{profileEditing ? ' Edit relation, role, dates, and note on each row — or Remove — then Apply.' : ''}
 																</p>

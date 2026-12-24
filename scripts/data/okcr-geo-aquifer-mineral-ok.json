@@ -1,5 +1,5 @@
 {
-  "description": "OKCR sites for geo-aquifer-mineral OK counties",
+  "description": "OKCR sites for geo-aquifer-mineral + military-UAP corridor OK counties",
   "fromYear": 2016,
   "counties": [
     {
@@ -43,6 +43,42 @@
       "hub": "Hobart",
       "fips": "40075",
       "clusterId": "ok-wichita-soa"
+    },
+    {
+      "site": "pittsburg",
+      "name": "Pittsburg County",
+      "hub": "McAlester",
+      "fips": "40121",
+      "clusterId": "ok-ouachita-arkoma"
+    },
+    {
+      "site": "leflore",
+      "name": "Le Flore County",
+      "hub": "Poteau",
+      "fips": "40079",
+      "clusterId": "ok-ouachita-arkoma",
+      "okcrOption": "LeFlore"
+    },
+    {
+      "site": "mccurtain",
+      "name": "McCurtain County",
+      "hub": "Idabel",
+      "fips": "40089",
+      "clusterId": "ok-ouachita-arkoma"
+    },
+    {
+      "site": "latimer",
+      "name": "Latimer County",
+      "hub": "Wilburton",
+      "fips": "40077",
+      "clusterId": "ok-ouachita-arkoma"
+    },
+    {
+      "site": "haskell",
+      "name": "Haskell County",
+      "hub": "Stigler",
+      "fips": "40061",
+      "clusterId": "ok-ouachita-arkoma"
     }
   ]
 }

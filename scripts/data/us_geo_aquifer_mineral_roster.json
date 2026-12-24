@@ -1,7 +1,8 @@
 {
-  "campaign": "us-geo-aquifer-mineral-counties-2026-12-23",
-  "description": "Counties where USGS Earth MRI / aeromagnetic belts, principal aquifers, and critical/industrial mineral districts intersect. Ownership + deed + open scientific layers (not a single federal ranking).",
+  "campaign": "us-geo-aquifer-mineral-military-uap-2026-12-24",
+  "description": "Counties where military/test ranges, USGS Earth MRI / aeromagnetic belts, principal aquifers, hydrocarbon/mineral basins, and documented UAP/archaeology corridors intersect. Ownership + deed + open scientific layers (not a single federal ranking).",
   "cascadesNote": "Oregon Cascades buried aquifer research (visual): https://www.youtube.com/watch?v=UHDhIYsRuRk",
+  "ownershipNote": "OK: year-desc OKCR via okcr-historic-years-desc.mjs (one year at a time). Non-OK: open ArcGIS parcels + state CAD where licensed/open. Skip actDataScout ToS-gated assessors.",
   "clusters": [
     {
       "id": "ok-arbuckle-ouachita",
@@ -9,6 +10,7 @@
       "geomagnetic": "Southern Oklahoma Aulacogen / Arbuckle–Ouachita transition",
       "aquifers": ["Arbuckle-Simpson", "Antlers"],
       "minerals": ["silica sand", "limestone/dolomite", "asphalt/bitumen", "oil", "gas", "brines"],
+      "militaryUap": "Choctaw Nation BVLOS / SE OK aviation corridor; Caddo/Woodland mounds",
       "counties": [
         { "state": "OK", "name": "Bryan", "fips": "40013", "okcr": "bryan", "hub": "Durant" },
         { "state": "OK", "name": "Johnston", "fips": "40069", "okcr": "johnston", "hub": "Tishomingo" },
@@ -22,32 +24,59 @@
       "geomagnetic": "Wichita Mountains Uplift — sharp magnetic/gravity highs",
       "aquifers": ["Arbuckle Group", "Rush Springs", "alluvial"],
       "minerals": ["granite", "gabbro", "Ti/Fe igneous", "REE alkaline intrusions"],
+      "militaryUap": "Fort Sill; historic UAP near ranges",
       "counties": [
         { "state": "OK", "name": "Comanche", "fips": "40031", "okcr": "comanche", "hub": "Lawton" },
         { "state": "OK", "name": "Kiowa", "fips": "40075", "okcr": "kiowa", "hub": "Hobart" }
       ]
     },
     {
-      "id": "mn-mesabi",
-      "label": "Mesabi Range / Midcontinent Rift margin",
-      "geomagnetic": "BIF aeromagnetic highs · Midcontinent Rift margin",
-      "aquifers": ["glacial drift", "Biwabik Iron Formation", "Precambrian fractured rock"],
-      "minerals": ["taconite iron", "Cu-Ni-PGM (Duluth Complex)"],
+      "id": "ok-ouachita-arkoma",
+      "label": "Ouachita thrust / Arkoma Basin (McAlester–Spiro)",
+      "geomagnetic": "Ouachita Mountains tectonic zone; Arkoma Basin",
+      "aquifers": ["Trinity", "Antlers recharge"],
+      "minerals": ["natural gas", "coal", "timber", "oil"],
+      "militaryUap": "McAlester Army Ammunition Plant; Spiro/Caddo mound sphere",
       "counties": [
-        { "state": "MN", "name": "St. Louis", "fips": "27137", "hub": "Duluth" },
-        { "state": "MN", "name": "Itasca", "fips": "27061", "hub": "Grand Rapids" }
+        { "state": "OK", "name": "Pittsburg", "fips": "40121", "okcr": "pittsburg", "hub": "McAlester" },
+        { "state": "OK", "name": "Le Flore", "fips": "40079", "okcr": "leflore", "hub": "Poteau", "okcrOption": "LeFlore" },
+        { "state": "OK", "name": "McCurtain", "fips": "40089", "okcr": "mccurtain", "hub": "Idabel" },
+        { "state": "OK", "name": "Latimer", "fips": "40077", "okcr": "latimer", "hub": "Wilburton" }
       ]
     },
     {
-      "id": "mi-keweenaw",
-      "label": "UP Midcontinent Rift copper/iron",
-      "geomagnetic": "Keweenawan flood basalts · Midcontinent Rift",
-      "aquifers": ["Jacobsville Sandstone", "glacial sand-gravel"],
-      "minerals": ["native copper", "iron", "Ni-Cu-Co-PGM"],
+      "id": "tx-fort-cavazos-balcones",
+      "label": "Fort Cavazos / Balcones Fault / Edwards-Trinity",
+      "geomagnetic": "Balcones Fault Zone; Edwards Plateau margin",
+      "aquifers": ["Edwards-Trinity"],
+      "minerals": ["limestone", "oil/gas fringe"],
+      "militaryUap": "Fort Cavazos; 2008 Stephenville UAP (Erath)",
       "counties": [
-        { "state": "MI", "name": "Ontonagon", "fips": "26131", "hub": "Ontonagon" },
-        { "state": "MI", "name": "Houghton", "fips": "26061", "hub": "Houghton" },
-        { "state": "MI", "name": "Marquette", "fips": "26103", "hub": "Marquette" }
+        { "state": "TX", "name": "Bell", "fips": "48027", "hub": "Belton" },
+        { "state": "TX", "name": "Coryell", "fips": "48099", "hub": "Gatesville" },
+        { "state": "TX", "name": "Erath", "fips": "48143", "hub": "Stephenville" }
+      ]
+    },
+    {
+      "id": "tx-marfa-presidio",
+      "label": "Marfa Lights / West Texas Basin & Range fringe",
+      "geomagnetic": "Igneous / Rio Grande Rift proximity; electrotelluric debate",
+      "aquifers": ["basin-fill", "alluvial"],
+      "minerals": ["oil/gas fringe", "industrial minerals"],
+      "militaryUap": "Marfa Lights; West Texas military airspace",
+      "counties": [
+        { "state": "TX", "name": "Presidio", "fips": "48377", "hub": "Marfa" }
+      ]
+    },
+    {
+      "id": "tx-levelland-high-plains",
+      "label": "Southern High Plains / Levelland EM corridor",
+      "geomagnetic": "High Plains crust; 1957 Levelland EM-interference reports",
+      "aquifers": ["Ogallala"],
+      "minerals": ["Permian Basin oil"],
+      "militaryUap": "1957 Levelland UFO / EM engine-interference case",
+      "counties": [
+        { "state": "TX", "name": "Hockley", "fips": "48219", "hub": "Levelland" }
       ]
     },
     {
@@ -63,16 +92,71 @@
       ]
     },
     {
-      "id": "se-trail-ridge",
-      "label": "Trail Ridge / Folkston heavy-mineral + Floridan",
-      "geomagnetic": "Paleoshoreline placer magnetic/radiometric signatures",
-      "aquifers": ["Floridan Aquifer System"],
-      "minerals": ["Ti", "Zr", "REE heavy-mineral sands"],
+      "id": "nm-roswell-permian-rim",
+      "label": "Roswell / Permian rim / artillery & AFB corridor",
+      "geomagnetic": "Permian Basin rim; Tularosa Basin flank",
+      "aquifers": ["Roswell Artesian Basin"],
+      "minerals": ["oil", "gas"],
+      "militaryUap": "Historic Walker AFB / Cannon AFB proximity; Roswell UAP lore",
       "counties": [
-        { "state": "GA", "name": "Charlton", "fips": "13049", "hub": "Folkston" },
-        { "state": "FL", "name": "Baker", "fips": "12003", "hub": "Macclenny" },
-        { "state": "FL", "name": "Nassau", "fips": "12089", "hub": "Fernandina Beach" },
-        { "state": "FL", "name": "Clay", "fips": "12019", "hub": "Green Cove Springs" }
+        { "state": "NM", "name": "Chaves", "fips": "35005", "hub": "Roswell" }
+      ]
+    },
+    {
+      "id": "nm-white-sands-rift",
+      "label": "White Sands / Holloman / Rio Grande Rift south",
+      "geomagnetic": "Rio Grande Rift; Tularosa Basin tectonics",
+      "aquifers": ["basin-fill", "saline/fresh nested aquifers"],
+      "minerals": ["gypsum", "industrial minerals", "oil/gas fringe"],
+      "militaryUap": "White Sands Missile Range; Holloman AFB; Jornada Mogollon sites",
+      "counties": [
+        { "state": "NM", "name": "Otero", "fips": "35035", "hub": "Alamogordo" },
+        { "state": "NM", "name": "Doña Ana", "fips": "35013", "hub": "Las Cruces" }
+      ]
+    },
+    {
+      "id": "nm-san-juan-chaco",
+      "label": "San Juan Basin / Chaco archaeological landscape",
+      "geomagnetic": "San Juan Basin; Colorado Plateau margin",
+      "aquifers": ["San Juan Basin aquifers"],
+      "minerals": ["oil", "gas", "coal"],
+      "militaryUap": "1950 Farmington mass sighting; Ancestral Puebloan burial/kiva landscape",
+      "counties": [
+        { "state": "NM", "name": "San Juan", "fips": "35045", "hub": "Farmington" }
+      ]
+    },
+    {
+      "id": "nm-rio-grande",
+      "label": "Albuquerque Basin / Rio Grande Rift",
+      "geomagnetic": "Rio Grande Rift magnetic sediments + volcanics (USGS rank-1 coverage)",
+      "aquifers": ["Rio Grande Aquifer System"],
+      "minerals": ["uranium", "geothermal", "industrial minerals", "volcanic base/precious metals"],
+      "counties": [
+        { "state": "NM", "name": "Bernalillo", "fips": "35001", "hub": "Albuquerque" },
+        { "state": "NM", "name": "Sandoval", "fips": "35043", "hub": "Bernalillo" }
+      ]
+    },
+    {
+      "id": "ut-uinta-skinwalker",
+      "label": "Uinta Basin / Skinwalker Ranch corridor",
+      "geomagnetic": "Uinta Basin complex; reported geomagnetic anomalies",
+      "aquifers": ["basin aquifers"],
+      "minerals": ["oil", "natural gas", "oil shale"],
+      "militaryUap": "Intensive UAP/paranormal reporting; Fremont burial/habitation",
+      "counties": [
+        { "state": "UT", "name": "Uintah", "fips": "49047", "hub": "Vernal" }
+      ]
+    },
+    {
+      "id": "az-colorado-plateau-uap",
+      "label": "Colorado Plateau / Apache-Sitgreaves UAP corridor",
+      "geomagnetic": "Colorado Plateau; Mogollon Rim",
+      "aquifers": ["Coconino Aquifer"],
+      "minerals": ["uranium fringe", "coal fringe"],
+      "militaryUap": "1975 Travis Walton incident; Ancestral Puebloan/Mogollon ruins; military routes",
+      "counties": [
+        { "state": "AZ", "name": "Navajo", "fips": "04017", "hub": "Holbrook" },
+        { "state": "AZ", "name": "Apache", "fips": "04001", "hub": "St. Johns" }
       ]
     },
     {
@@ -87,14 +171,122 @@
       ]
     },
     {
-      "id": "nm-rio-grande",
-      "label": "Albuquerque Basin / Rio Grande Rift",
-      "geomagnetic": "Rio Grande Rift magnetic sediments + volcanics (USGS rank-1 coverage)",
-      "aquifers": ["Rio Grande Aquifer System"],
-      "minerals": ["uranium", "geothermal", "industrial minerals", "volcanic base/precious metals"],
+      "id": "nv-nellis-nnss",
+      "label": "Nellis Range / Area 51 / NNSS",
+      "geomagnetic": "Basin and Range normal faulting; volcanic caldera geology",
+      "aquifers": ["regional carbonate aquifers"],
+      "minerals": ["gold fringe", "industrial minerals"],
+      "militaryUap": "Nellis AFR / Area 51; Nevada National Security Site; Southern Paiute/Western Shoshone sites",
       "counties": [
-        { "state": "NM", "name": "Bernalillo", "fips": "35001", "hub": "Albuquerque" },
-        { "state": "NM", "name": "Sandoval", "fips": "35043", "hub": "Bernalillo" }
+        { "state": "NV", "name": "Lincoln", "fips": "32017", "hub": "Pioche" },
+        { "state": "NV", "name": "Nye", "fips": "32023", "hub": "Tonopah" }
+      ]
+    },
+    {
+      "id": "oh-hopewell-wpafb",
+      "label": "Hopewell / Adena earthworks & Wright-Patterson",
+      "geomagnetic": "Serpent Mound cryptoexplosion magnetic/gravity anomalies; buried-valley aquifers",
+      "aquifers": ["Great Miami buried-valley", "karst/sandstone"],
+      "minerals": ["industrial limestone", "oil/gas fringe"],
+      "militaryUap": "Wright-Patterson AFB / Project Blue Book; dense Hopewell-Adena mounds",
+      "counties": [
+        { "state": "OH", "name": "Greene", "fips": "39057", "hub": "Xenia" },
+        { "state": "OH", "name": "Ross", "fips": "39141", "hub": "Chillicothe" },
+        { "state": "OH", "name": "Adams", "fips": "39001", "hub": "West Union" }
+      ]
+    },
+    {
+      "id": "ky-hopkinsville-campbell",
+      "label": "Fort Campbell / Kelly–Hopkinsville",
+      "geomagnetic": "Mississippian karst; Illinois Basin flank",
+      "aquifers": ["Mississippian karst aquifer"],
+      "minerals": ["Illinois Basin oil/coal fringe"],
+      "militaryUap": "Fort Campbell; 1955 Kelly–Hopkinsville encounter",
+      "counties": [
+        { "state": "KY", "name": "Christian", "fips": "21047", "hub": "Hopkinsville" }
+      ]
+    },
+    {
+      "id": "ar-ozark-devils-den",
+      "label": "Ozark Plateau / Devil's Den corridor",
+      "geomagnetic": "Ozark Plateau sandstone canyons; karst",
+      "aquifers": ["Ozark Plateaus / karst groundwater"],
+      "minerals": ["lead/zinc fringe", "natural gas fringe"],
+      "militaryUap": "Regional military corridors; local UAP/disappearance folklore",
+      "counties": [
+        { "state": "AR", "name": "Washington", "fips": "05143", "hub": "Fayetteville" }
+      ]
+    },
+    {
+      "id": "wv-flatwoods",
+      "label": "Appalachian Basin / Flatwoods 1952",
+      "geomagnetic": "Appalachian sandstone/shale; basin gas",
+      "aquifers": ["Appalachian Basin aquifers"],
+      "minerals": ["natural gas", "oil", "coal"],
+      "militaryUap": "1952 Flatwoods incident",
+      "counties": [
+        { "state": "WV", "name": "Braxton", "fips": "54007", "hub": "Sutton" }
+      ]
+    },
+    {
+      "id": "mi-keweenaw",
+      "label": "UP Midcontinent Rift copper/iron",
+      "geomagnetic": "Keweenawan flood basalts · Midcontinent Rift · high crustal conductivity",
+      "aquifers": ["Jacobsville Sandstone", "glacial sand-gravel", "Lake Superior watershed"],
+      "minerals": ["native copper", "iron", "Ni-Cu-Co-PGM"],
+      "militaryUap": "Old Copper Complex burial/mining sites",
+      "counties": [
+        { "state": "MI", "name": "Keweenaw", "fips": "26083", "hub": "Eagle River" },
+        { "state": "MI", "name": "Ontonagon", "fips": "26131", "hub": "Ontonagon" },
+        { "state": "MI", "name": "Houghton", "fips": "26061", "hub": "Houghton" },
+        { "state": "MI", "name": "Marquette", "fips": "26103", "hub": "Marquette" }
+      ]
+    },
+    {
+      "id": "mn-mesabi",
+      "label": "Mesabi Range / Midcontinent Rift margin",
+      "geomagnetic": "BIF aeromagnetic highs · Midcontinent Rift margin",
+      "aquifers": ["glacial drift", "Biwabik Iron Formation", "Precambrian fractured rock"],
+      "minerals": ["taconite iron", "Cu-Ni-PGM (Duluth Complex)"],
+      "counties": [
+        { "state": "MN", "name": "St. Louis", "fips": "27137", "hub": "Duluth" },
+        { "state": "MN", "name": "Itasca", "fips": "27061", "hub": "Grand Rapids" }
+      ]
+    },
+    {
+      "id": "sd-black-hills",
+      "label": "Black Hills / Ellsworth AFB / Madison Aquifer",
+      "geomagnetic": "Precambrian metamorphic/pegmatite quartz core; piezoelectric potential",
+      "aquifers": ["Madison Aquifer"],
+      "minerals": ["gold", "pegmatite minerals", "uranium fringe"],
+      "militaryUap": "Ellsworth AFB; sacred Lakota/prehistoric sites",
+      "counties": [
+        { "state": "SD", "name": "Pennington", "fips": "46103", "hub": "Rapid City" }
+      ]
+    },
+    {
+      "id": "wa-yakima-cascade",
+      "label": "Yakima Training Center / Columbia River Basalt",
+      "geomagnetic": "Columbia River Basalt Group magnetotelluric signatures",
+      "aquifers": ["basalt interflow aquifers", "regional alluvial"],
+      "minerals": ["basalt industrial", "agricultural"],
+      "militaryUap": "Yakima Training Center; decades of Cascade-range UAP reports",
+      "counties": [
+        { "state": "WA", "name": "Yakima", "fips": "53077", "hub": "Yakima" },
+        { "state": "WA", "name": "Kittitas", "fips": "53037", "hub": "Ellensburg" }
+      ]
+    },
+    {
+      "id": "se-trail-ridge",
+      "label": "Trail Ridge / Folkston heavy-mineral + Floridan",
+      "geomagnetic": "Paleoshoreline placer magnetic/radiometric signatures",
+      "aquifers": ["Floridan Aquifer System"],
+      "minerals": ["Ti", "Zr", "REE heavy-mineral sands"],
+      "counties": [
+        { "state": "GA", "name": "Charlton", "fips": "13049", "hub": "Folkston" },
+        { "state": "FL", "name": "Baker", "fips": "12003", "hub": "Macclenny" },
+        { "state": "FL", "name": "Nassau", "fips": "12089", "hub": "Fernandina Beach" },
+        { "state": "FL", "name": "Clay", "fips": "12019", "hub": "Green Cove Springs" }
       ]
     },
     {
@@ -113,6 +305,7 @@
   "guardrails": {
     "okAssessor": "actDataScout ToS forbids bots — do not scrape RealProperty; prefer OKCR deeds + licensed/open GIS",
     "deedImages": "Paid ROD portals remain book/page / index only unless licensed",
-    "kinship": "RequireBeforeEdge — CAD/deed co-owners ≠ invent kinship"
+    "kinship": "RequireBeforeEdge — CAD/deed co-owners ≠ invent kinship",
+    "flareChrome": "Do not run Dallas Playwright historic while FlareSolverr owns Chrome for OKCR"
   }
 }

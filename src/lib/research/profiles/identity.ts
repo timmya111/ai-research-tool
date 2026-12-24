@@ -1574,6 +1574,8 @@ export function evaluateIdentityMatch(
 	// A ticker is supporting evidence only; it cannot identify an issuer without a name match.
 	const nonTickerIdentCorrobs = strongIdentCorrobs.filter((c) => !c.value.startsWith('ticker:'));
 	const sharedIdBlob = nonTickerIdentCorrobs.map((c) => c.value).join(', ');
+	const leftBirthYear = extractYearsFromDateStr(profile.startDate);
+	const rightBirthYear = extractYearsFromDateStr(candidate.candidateStartDate ?? null);
 	const typeGate =
 		candidate.candidateProfileType != null && String(candidate.candidateProfileType).trim()
 			? gateAlignmentPair({
@@ -1583,6 +1585,15 @@ export function evaluateIdentityMatch(
 					rightName: candidate.candidateName,
 					sharedIdBlob,
 					evidenceBlob: candidate.candidateText,
+					leftIds: profile.identifiers.map((i) => ({ scheme: i.scheme, value: i.value })),
+					rightIds: (candidate.candidateIdentifiers || []).map((i) => ({
+						scheme: i.scheme,
+						value: i.value,
+					})),
+					leftLocs: profile.locations.map((l) => l.raw).filter(Boolean),
+					rightLocs: (candidate.candidateLocations || []).filter(Boolean),
+					leftBirthYear,
+					rightBirthYear,
 				})
 			: null;
 	const parentCollapse =

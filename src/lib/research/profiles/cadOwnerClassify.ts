@@ -37,7 +37,10 @@ export const CAD_OWNER_CORP_SUFFIX_RE =
 
 /** Tax-roll multi-owner / estate abbreviations — person markers, NOT firm markers. */
 export const CAD_OWNER_TAX_ROLL_MULTI_RE =
-	/\b(?:ETUX|ET\s*\.?\s*UX\.?|ETAL|ET\s*\.?\s*AL\.?|ET\s*\.?\s*VIR\.?|HEIRS|HRS|EST(?:ATE)?(?:\s+OF)?)\b/i;
+	/\b(?:ETUX|ET\s*\.?\s*UX\.?|ETAL|ET\s*\.?\s*AL\.?|ET\s*\.?\s*VIR\.?|HEIRS|HRS|EST(?:ATE)?(?:\s+OF)?|L\s*\/\s*E)\b/i;
+
+/** Tennessee IMPACT / CAMA "L/E" = Life Estate (never a middle initial). */
+export const CAD_OWNER_LIFE_ESTATE_RE = /\bL\s*\/\s*E\b/i;
 
 /** Words that are also surnames; in roll order (`CHURCH THOMAS & SADIE`, `BANK MICHAEL C`) they lead the string. */
 const SURNAME_LEAD_RE =
@@ -103,6 +106,8 @@ export type TaxRollStripFlags = {
 	etal: boolean;
 	heirs: boolean;
 	estate: boolean;
+	/** TN IMPACT / CAMA L/E (Life Estate) — remainder/ETAL structure, not a middle initial. */
+	lifeEstate: boolean;
 	trailingAmp: boolean;
 };
 
@@ -116,6 +121,7 @@ export function stripTaxRollMultiOwnerSuffixes(raw: string | null | undefined): 
 		etal: false,
 		heirs: false,
 		estate: false,
+		lifeEstate: false,
 		trailingAmp: false,
 	};
 	let s = String(raw || '')
@@ -125,6 +131,10 @@ export function stripTaxRollMultiOwnerSuffixes(raw: string | null | undefined): 
 	if (/\bET\s*\.?\s*UX\.?\b|\bETUX\b/i.test(s)) flags.etux = true;
 	if (/\bET\s*\.?\s*AL\.?\b|\bETAL\b/i.test(s)) flags.etal = true;
 	if (/\bHEIRS\b|\bHRS\b/i.test(s)) flags.heirs = true;
+	if (CAD_OWNER_LIFE_ESTATE_RE.test(s)) {
+		flags.lifeEstate = true;
+		flags.estate = true;
+	}
 	if (/\bEST(?:ATE)?(?:\s+OF)?\b/i.test(s)) flags.estate = true;
 	if (/\s+&\s*$/.test(s) || /\(\s*&\s*\)/.test(s)) flags.trailingAmp = true;
 
@@ -136,6 +146,8 @@ export function stripTaxRollMultiOwnerSuffixes(raw: string | null | undefined): 
 		.replace(/\bETAL\b/gi, ' ')
 		.replace(/\bHEIRS\b/gi, ' ')
 		.replace(/\bHRS\b/gi, ' ')
+		// TN IMPACT Life Estate marker — strip before person inversion (never treat as middle initial)
+		.replace(/\bL\s*\/\s*E\b/gi, ' ')
 		.replace(/\bESTATE\s+OF\b/gi, ' ')
 		.replace(/\bEST\s+OF\b/gi, ' ')
 		.replace(/\bEST\b/gi, ' ')

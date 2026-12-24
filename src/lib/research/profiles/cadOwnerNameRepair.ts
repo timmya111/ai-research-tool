@@ -168,7 +168,7 @@ function asOwner(row: unknown): CadOwnerRepairedOwner | null {
 	};
 }
 
-const ROLL_TOKEN_RX = /^(?:ETUX|ETAL|ETVIR|HRS|HEIRS|EST|AND|&+)$/i;
+const ROLL_TOKEN_RX = /^(?:ETUX|ETAL|ETVIR|HRS|HEIRS|EST|L\/E|L\s*\/\s*E|AND|&+)$/i;
 
 /** Re-apply min-rule after Ollama (never trust meets_min_rule alone). */
 export function ownerMeetsMinRule(owner: Pick<CadOwnerRepairedOwner, 'first' | 'middle' | 'last' | 'full_name'>): boolean {

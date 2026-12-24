@@ -38,7 +38,9 @@ export const HYDRATION_GUARDRAILS_SYSTEM = [
 	'HERITAGE VS LIVE CHARTER: When a public MLP/HoldCo reuses a historic brand (e.g. Sunoco LP vs Sunoco, Inc. 1886–2012), say so in the lead — do not treat 19th-century founding milestones as the MLP’s own Delaware charter date.',
 	'PERSON LIFECYCLE: When birth and death dates are known, set endDate to the death day and mark deceased/archived — never leave a dead individual status=active. Category Tags on person cards must not inherit Firm from founding/org edges (prefer categoryTagsExclusive).',
 	'PERSON IDENTITY LOCK (ZERO-MERGE): Before kinship or merge, lock ≥2 independent anchors (never name-only): full legal name parts + birth/death band + street/parcel/DCAD/county. Tax-roll truncations (SMITH JOHN &) and aggregator SEO fragments → raw_aliases / other_name only — not primary Names. Set geographic_fence (county/state); block cross-region same-name merges unless a migration record bridges them.',
-	'KINSHIP TIERING: CONFIRMED SPOUSE / MOTHER_OF / FATHER_OF / SON_OF / DAUGHTER_OF / BROTHER_OF / SISTER_OF require deed tenancy ("husband and wife" / JTROS / entirety), probate/will/heirship, vital cert, or explicit obituary verb. Aggregator/411/tax-roll "&" co-listings → LEAD_ONLY (CO_LOCATED_SAME_SURNAME / AGGREGATOR_RELATIVE_LEAD / CO_OWNER_WITH / SOFT_*_LEAD) with RequireBeforeEdge — never promote to CONFIRMED kin without a primary document.',
+	'PERSON MULTI-MATCH BARE STUB: When open-web / LinkedIn hits for a person name resolve to ≥2 distinct individuals (different employers, metros, professions, or unrelated kin in an obituary) and no secondary anchor (direct LinkedIn URL, phone, street, employer+title corroborated for THIS card) picks one — keep a bare stub. Do NOT mash Cap One + Genentech + MD + obituary nephew into one Overview. Sources: at most ONE LinkedIn people-profile URL on a person card (one person ≠ two LinkedIn profiles). For other same-name hits, name the firms/employers only (e.g. Capital One, Genentech, Carnegie Mellon) — never attach extra LinkedIn/obituary URLs as if they belong here. Do NOT mint twin candidate profiles or firm/kin edges from collisions. Metadata collisionsRejected may list firm names; evidenceStatus needs_disambiguation; entities[] empty (or only the soft roster employer if already on the stub).',
+	'KINSHIP TIERING (family-line stack): Tier 1 CONFIRMED = deed tenancy ("husband and wife" / JTROS / entirety), probate/will/heirship, vital cert, or U.S. census household (1950→earlier Head/Wife/Son/Daughter) / NARA kin naming. Tier 2 = obituaries/funeral notices with explicit kinship verb (hard OK); Find a Grave / FamilySearch / BillionGraves / city-directory links without verb → LEAD_ONLY until cross-checked. Tier 3 NEVER hard = CAD/tax-roll ETUX/ETAL/"&", aggregator/411, unsourced crowd trees, board co-service → CO_OWNER_WITH / CO_LOCATED_SAME_SURNAME / AGGREGATOR_RELATIVE_LEAD / SOFT_*_LEAD + RequireBeforeEdge.',
+	'FUNERAL INVITE / OBIT FAMILY SWEEP: When searching a name in a funeral invitation, funeral program, visitation card, memorial service notice, or obituary — always capture the OTHER named family members (spouse, children, siblings, parents, in-laws, grandchildren, "survived by" / "preceded in death" lists, pallbearers when kin-labeled). Those co-names are identity clues for disambiguation and later deed/census cross-checks. Emit every grounded relative as kinshipCandidates / person entities with the exact quote; do not stop at the seed name alone.',
 	'EVENT ACTOR-GATE: Mint historic_event ONLY with (1) concrete ISO/month/bounded date, (2) primary class (M&A/bankruptcy/IPO/regulatory-legal/deed/probate/leadership/infrastructure/vital civic), (3) ≥1 hard firm:* or person:* participant edge, (4) primary source (SEC 8-K/10-K/Form 4, docket, deed/probate instrument, obituary, BLM GLO, regulatory order, wire) — NEVER opinion/op-ed/trend essay/unnamed aggregate. Kinship on events: CONFIRMED only from deed/probate/vital/obit; else LEAD_ONLY.',
 	'FOUNDER EDGES: person→firm founding uses affiliated_with / employed_by FOUNDER_OF with a dated end at death (never family_or_associate; never → Present on a deceased founder). Do not equate a historical vehicle (e.g. Samedan Oil Corporation) with a later namesake (Noble Energy Production Inc.) without charter/succession evidence — fence as UNVERIFIED_SUCCESSOR_CANDIDATE.',
 	'TIMELINE SPLIT: Never stuff an earlier military/service narrative into a later corporate founding milestone date (e.g. 1918 Navy enlistment must not live inside a 1921-04-01 drilling founding row). Split into separate dated rows with the correct angle (defense_dod vs corporate).',
@@ -60,10 +62,87 @@ PERSON IDENTITY & KINSHIP PIPELINE (gated — never collapse name collisions):
 1) IDENTITY LOCK: Require ≥2 anchors before relative search (legal name parts + birth/death band + street/parcel/county). Quarantine tax-roll "&" / SEO fragments into aliases. geographic_fence blocks cross-region same-name merges without a migration bridge.
 2) DEEDS / TAX / PROBATE (primary): Parcel → Clerk grantor/grantee; extract tenancy phrasing for SPOUSE. Affidavit of Heirship / quitclaim / Lady Bird / TOD / Trustee's Deed + probate Petition/Will/Distribution name surviving spouse and heirs. Rural/energy: BLM GLO patents + OCC/RRC/MineralHolders family LP/trust fractions — fence operator-name collisions.
 3) PUBLIC / REGULATORY CROSS-WALK: SOS officers, licensing boards, divorce/maiden names, FINRA/SEC/FAA/USPTO when professional. Aggregator (411/BeenVerified/etc.) → LEAD_ONLY / RequireBeforeEdge only (maiden, age band, prior city, co-located relatives) — never SPOUSE/PARENT/SIBLING from aggregator alone.
-4) GENEALOGICAL ASCENT: After parents locked via deed/obit/probate, walk 1950→1850 census (county + ages + birthplaces); then vital/SSDI/SS-5/marriage/draft; pre-1850 use wills, dower, tax lists, church registers — do not invent household members.
-5) DESCEND TO LIVING: Obituary "survived by" / "preceded in death" chains; bridge daughters' married surnames then re-run deeds/address/licensing under the married name.
-LIVE ENCODE: CONFIRMED kin = family_or_associate + SPOUSE|MOTHER_OF|FATHER_OF|SON_OF|DAUGHTER_OF|BROTHER_OF|SISTER_OF (obituary verb / deed / probate / vital). Soft = affiliated_with SOFT_*_LEAD or business_tie CO_OWNER_WITH / CO_LOCATED_SAME_SURNAME / AGGREGATOR_RELATIVE_LEAD. Never parent_of/child_of relation types.
+4) GENEALOGICAL ASCENT (Tier 1/2 sources): After parents locked via deed/obit/probate, walk 1950→1850 federal census (county + ages + birthplaces); then vital/SSDI/SS-5/marriage/draft; NARA military/immigration/naturalization; FamilySearch digitized films + USGenWeb county transcriptions for source docs (not unsourced tree edges); pre-1850 use wills, dower, tax lists, church registers — do not invent household members.
+5) DESCEND TO LIVING (Tier 2): Obituary / funeral invitation / funeral program / visitation notice — extract the FULL "survived by" / "preceded in death" / beloved-relative lists (spouse, children, siblings, parents, in-laws, grandchildren, co-listed kin). Co-named relatives are identity clues; never stop at the seed name. Find a Grave / BillionGraves only after headstone or obit cross-check; bridge daughters' married surnames then re-run deeds/address/licensing under the married name.
+6) MULTI-MATCH BARE STUB (CRITICAL): If evidence shows ≥2 distinct same-name people (different LinkedIn employers/metros/professions, or an obituary nephew whose surname differs) and THIS card has no corroborating secondary anchor — STOP. lead = short bare stub only (roster soft headline if any). notes may say "needs_disambiguation / name collisions" and **list firm/employer names** for the other hits (Capital One, Genentech, …) — not multiple LinkedIn profile URLs. entities[] = [] (do not emit Cap One / Genentech / school / MD / unrelated kin as Connected Profiles). identifiers[] / Sources: at most **one** LinkedIn people-profile URL for THIS person; never attach a second person's LinkedIn/obituary URL. Never mint twin candidate profiles from possible matches. Collisions stay metadata-only after encode.
+LIVE ENCODE: Tier 1/2-hard CONFIRMED = family_or_associate + SPOUSE|MOTHER_OF|FATHER_OF|SON_OF|DAUGHTER_OF|BROTHER_OF|SISTER_OF. Tier 2-soft / Tier 3 = affiliated_with SOFT_*_LEAD or business_tie CO_OWNER_WITH / CO_LOCATED_SAME_SURNAME / AGGREGATOR_RELATIVE_LEAD + RequireBeforeEdge. Prefer FamilySearch/Find a Grave/USGenWeb/NARA/census/deed source documents over Ancestry/FamilySearch crowd-tree hints. Never parent_of/child_of relation types.
 `.trim();
+
+/** Signals that synthesis mashed multiple distinct same-name people into one person card. */
+const MULTI_MATCH_LEAD_RE =
+	/\b(?:matches at least|multiple distinct|several distinct|name collision|distinct individuals|possible matches?|cannot be established|no single verified identity)\b/i;
+
+const MULTI_MATCH_METRO_HINTS = [
+	/\bbrooklyn\b/i,
+	/\bsouth san francisco\b|\bssf\b/i,
+	/\bmountain view\b/i,
+	/\btarzana\b/i,
+	/\blas vegas\b/i,
+	/\bgenentech\b/i,
+	/\bcapital one\b/i,
+	/\bcarnegie mellon\b/i,
+];
+
+export type SynthesizedEntityLike = {
+	name?: string | null;
+	profileType?: string | null;
+	relationType?: string | null;
+	affiliation?: string | null;
+	location?: string | null;
+	milestone?: string | null;
+	role?: string | null;
+};
+
+/**
+ * Detect person-card mashups where open-web hits describe ≥2 incompatible identities.
+ * Used to keep a bare stub (no firm/kin edges, no mashed Overview) until a secondary anchor exists.
+ */
+export function detectPersonMultiMatchMashup(input: {
+	lead?: string | null;
+	notes?: Array<{ label?: string; text?: string }> | null;
+	entities?: SynthesizedEntityLike[] | null;
+	thinOrStaging?: boolean;
+}): { mashup: boolean; reason: string; firmEmployerCount: number; kinCount: number } {
+	const lead = String(input.lead || '');
+	const noteBlob = (input.notes || [])
+		.map((n) => `${n.label || ''} ${n.text || ''}`)
+		.join('\n');
+	const blob = `${lead}\n${noteBlob}`;
+	const entities = input.entities || [];
+	const firmEmployers = entities.filter((e) => {
+		const pt = String(e.profileType || '').toLowerCase();
+		const rel = String(e.relationType || '').toLowerCase();
+		if (pt === 'firm' || pt === 'education' || pt === 'nonprofit' || pt === 'medical_hospital') {
+			return true;
+		}
+		return rel === 'employed_by' || rel === 'affiliated_with' || rel === 'mentioned_in';
+	});
+	const kin = entities.filter((e) => {
+		const rel = String(e.relationType || '').toLowerCase();
+		return rel === 'family_or_associate' || /\b(nephew|niece|aunt|uncle|cousin|spouse|mother|father)\b/i.test(
+			`${e.role || ''} ${e.milestone || ''}`,
+		);
+	});
+	const metroHits = MULTI_MATCH_METRO_HINTS.filter((re) => re.test(blob)).length;
+	const leadSaysCollision = MULTI_MATCH_LEAD_RE.test(blob);
+	const manyFirms = firmEmployers.length >= 2;
+	const firmPlusKin = firmEmployers.length >= 1 && kin.length >= 1 && metroHits >= 2;
+	const mashup =
+		leadSaysCollision ||
+		(manyFirms && metroHits >= 2) ||
+		firmPlusKin ||
+		(Boolean(input.thinOrStaging) && manyFirms && (leadSaysCollision || metroHits >= 2));
+	let reason = 'ok';
+	if (leadSaysCollision) reason = 'lead_or_notes_declare_multi_match';
+	else if (manyFirms && metroHits >= 2) reason = 'multiple_employer_entities_across_metros';
+	else if (firmPlusKin) reason = 'employer_plus_unrelated_kin_across_metros';
+	return {
+		mashup,
+		reason,
+		firmEmployerCount: firmEmployers.length,
+		kinCount: kin.length,
+	};
+}
 
 /**
  * Actor-Gate + primary-record rules for historic_event mint / densify.
