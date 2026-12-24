@@ -1,5 +1,5 @@
 /**
- * Bounded per-profile deed co-party adjustments for Research & Fill:
+ * Bounded per-profile deed co-party adjustments for Hydrate:
  * - Parse Grantor/Grantee (etc.) from the firm's land_records + knowledge deed text
  * - Exact-match existing profiles (name / safe aliases)
  * - Create thin firm/person stubs for frequent unmatched parties (priority firms only)

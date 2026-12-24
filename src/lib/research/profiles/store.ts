@@ -71,6 +71,17 @@ import {
 	formatCompactCityStateLocation,
 	formatPersonNameFirstLast,
 	isAcademicDegreeOnlyToken,
+	shouldRefuseEducationInstitutionMint,
+	shouldRefuseFirmForInstitutionalFacility,
+	shouldRefuseGovernmentForContractor,
+	shouldRefuseGovernmentForPhysicalAsset,
+	shouldRefuseNonprofitForChurch,
+	shouldRefuseStructureForInstitutionalFacility,
+	classifyAgencyJurisdictionLevel,
+	classifyAgencyType,
+	classifyFacilityOwnershipClass,
+	classifyFacilityType,
+	normalizeIrsEin,
 	isJunkLocationRaw,
 	isSelfCanonicalAlias,
 	isTooGenericLocation,
@@ -381,6 +392,10 @@ const UNIQUE_DEDUPE_ID_SCHEMES = new Set([
 	'dodaac',
 	'uic',
 	'dmis_id',
+	'cms_ccn',
+	'npi',
+	'hifld_id',
+	'samhsa_id',
 ]);
 
 /**
@@ -1145,6 +1160,80 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 			: null;
 	const cleanName = shortSplit?.canonical || rawName;
 
+	// Degree abbreviations / credential phrases / fraternal lodges are not education institutions.
+	if (input.profileType === 'education' && shouldRefuseEducationInstitutionMint(cleanName)) {
+		const degreeSlug = makeProfileSlug('education', cleanName);
+		const existingDegreeStub = db.prepare('SELECT id FROM profiles WHERE slug = ?').get(degreeSlug) as
+			| { id: string }
+			| undefined;
+		if (!existingDegreeStub) {
+			throw new Error(
+				`Refusing to mint education profile from non-institution token: ${cleanName}`,
+			);
+		}
+	}
+
+	// Congregations / dioceses belong under education:* — never mint as nonprofit.
+	if (input.profileType === 'nonprofit' && shouldRefuseNonprofitForChurch(cleanName)) {
+		const npSlug = makeProfileSlug('nonprofit', cleanName);
+		const existingNp = db.prepare('SELECT id FROM profiles WHERE slug = ?').get(npSlug) as
+			| { id: string }
+			| undefined;
+		if (!existingNp) {
+			throw new Error(
+				`Refusing to mint nonprofit profile for congregation (reclassify to education): ${cleanName}`,
+			);
+		}
+	}
+
+	// Physical facilities (hospital / psych / prison / jail / youth home) → medical_hospital lane.
+	if (input.profileType === 'firm' && shouldRefuseFirmForInstitutionalFacility(cleanName)) {
+		const firmSlug = makeProfileSlug('firm', cleanName);
+		const existingFirm = db.prepare('SELECT id FROM profiles WHERE slug = ?').get(firmSlug) as
+			| { id: string }
+			| undefined;
+		if (!existingFirm) {
+			throw new Error(
+				`Refusing to mint firm profile for institutional facility (reclassify to medical_hospital): ${cleanName}`,
+			);
+		}
+	}
+	if (input.profileType === 'structure' && shouldRefuseStructureForInstitutionalFacility(cleanName)) {
+		const stSlug = makeProfileSlug('structure', cleanName);
+		const existingSt = db.prepare('SELECT id FROM profiles WHERE slug = ?').get(stSlug) as
+			| { id: string }
+			| undefined;
+		if (!existingSt) {
+			throw new Error(
+				`Refusing to mint structure profile for institutional facility (reclassify to medical_hospital): ${cleanName}`,
+			);
+		}
+	}
+
+	// Government lane: statutory bodies only — not bases/hospitals or defense primes.
+	if (input.profileType === 'government' && shouldRefuseGovernmentForPhysicalAsset(cleanName)) {
+		const gSlug = makeProfileSlug('government', cleanName);
+		const existingG = db.prepare('SELECT id FROM profiles WHERE slug = ?').get(gSlug) as
+			| { id: string }
+			| undefined;
+		if (!existingG) {
+			throw new Error(
+				`Refusing to mint government profile for physical asset (reclassify to structure/facility): ${cleanName}`,
+			);
+		}
+	}
+	if (input.profileType === 'government' && shouldRefuseGovernmentForContractor(cleanName)) {
+		const gSlug = makeProfileSlug('government', cleanName);
+		const existingG = db.prepare('SELECT id FROM profiles WHERE slug = ?').get(gSlug) as
+			| { id: string }
+			| undefined;
+		if (!existingG) {
+			throw new Error(
+				`Refusing to mint government profile for contractor (reclassify to firm): ${cleanName}`,
+			);
+		}
+	}
+
 	let slug = input.slug ? makeProfileSlug(input.profileType, input.slug) : makeProfileSlug(input.profileType, cleanName);
 	const normalizedName = normalizeText(cleanName);
 	const now = new Date().toISOString();
@@ -1232,6 +1321,24 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 				mergedMeta.corpora = [...prevCorpora, input.sourceCorpus];
 			} else {
 				mergedMeta.corpora = prevCorpora;
+			}
+		}
+		if (String(existing.profile_type) === 'medical_hospital' || input.profileType === 'medical_hospital') {
+			if (!mergedMeta.facilityType) {
+				const ft = classifyFacilityType(cleanName);
+				if (ft) mergedMeta.facilityType = ft;
+			}
+			if (!mergedMeta.ownershipClass) {
+				mergedMeta.ownershipClass = classifyFacilityOwnershipClass(cleanName);
+			}
+		}
+		if (String(existing.profile_type) === 'government' || input.profileType === 'government') {
+			if (!mergedMeta.agencyType) {
+				const at = classifyAgencyType(cleanName);
+				if (at) mergedMeta.agencyType = at;
+			}
+			if (!mergedMeta.jurisdictionLevel) {
+				mergedMeta.jurisdictionLevel = classifyAgencyJurisdictionLevel(cleanName);
 			}
 		}
 
@@ -1384,6 +1491,24 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 	}
 	if (input.profileType === 'person') {
 		meta = withInferredPersonGender(cleanName, meta);
+	}
+	if (input.profileType === 'medical_hospital') {
+		if (!meta.facilityType) {
+			const ft = classifyFacilityType(cleanName);
+			if (ft) meta.facilityType = ft;
+		}
+		if (!meta.ownershipClass) {
+			meta.ownershipClass = classifyFacilityOwnershipClass(cleanName);
+		}
+	}
+	if (input.profileType === 'government') {
+		if (!meta.agencyType) {
+			const at = classifyAgencyType(cleanName);
+			if (at) meta.agencyType = at;
+		}
+		if (!meta.jurisdictionLevel) {
+			meta.jurisdictionLevel = classifyAgencyJurisdictionLevel(cleanName);
+		}
 	}
 
 	db.prepare(
@@ -2763,26 +2888,57 @@ export function addLocation(
 		return norm.geoKey;
 	}
 
-	// Near-duplicate street+role (different geo_key): e.g. FINRA visualizer HQ without
-	// country vs confirmed HQ with ", Ireland". Collapse instead of inserting a twin.
+	// Near-duplicate street (different geo_key / ZIP / role): e.g. FINRA HQ without
+	// country vs confirmed HQ with ", Ireland"; CAD situs 75209 vs mailing ZIP 75201 on
+	// the same house# street (residence vs owner_address). Collapse instead of inserting a twin.
 	const nearKey = nearAddressCollapseKey(raw);
+	const PERSON_SITUS_ROLES = new Set([
+		'residence',
+		'owner_address',
+		'associated',
+		'primary',
+		'mailing',
+	]);
 	if (nearKey && /\d/.test(raw)) {
-		const siblings = db
-			.prepare(
-				`SELECT id, raw, confirmed, geo_key, city, county, state, country
+		const crossRole = PERSON_SITUS_ROLES.has(role);
+		const siblings = (
+			crossRole
+				? (db
+						.prepare(
+							`SELECT id, raw, confirmed, geo_key, city, county, state, country, role
+         FROM profile_locations
+         WHERE profile_id = ?
+           AND role IN ('residence', 'owner_address', 'associated', 'primary', 'mailing')`,
+						)
+						.all(input.profileId) as Array<{
+							id: string;
+							raw?: string;
+							confirmed?: number;
+							geo_key?: string;
+							city?: string | null;
+							county?: string | null;
+							state?: string | null;
+							country?: string | null;
+							role?: string;
+						}>)
+				: (db
+						.prepare(
+							`SELECT id, raw, confirmed, geo_key, city, county, state, country, role
          FROM profile_locations
          WHERE profile_id = ? AND role = ?`,
-			)
-			.all(input.profileId, role) as Array<{
-			id: string;
-			raw?: string;
-			confirmed?: number;
-			geo_key?: string;
-			city?: string | null;
-			county?: string | null;
-			state?: string | null;
-			country?: string | null;
-		}>;
+						)
+						.all(input.profileId, role) as Array<{
+							id: string;
+							raw?: string;
+							confirmed?: number;
+							geo_key?: string;
+							city?: string | null;
+							county?: string | null;
+							state?: string | null;
+							country?: string | null;
+							role?: string;
+						}>)
+		);
 		const nearHit = siblings.find((s) => nearAddressCollapseKey(String(s.raw || '')) === nearKey);
 		if (nearHit?.id) {
 			const oldRaw = String(nearHit.raw || '');
@@ -2790,14 +2946,36 @@ export function addLocation(
 			const newHasCountry = Boolean(norm.country) || /,\s*[A-Za-z][A-Za-z .]+$/.test(raw);
 			const oldHasCountry =
 				Boolean(nearHit.country) || /,\s*[A-Za-z][A-Za-z .]+$/.test(oldRaw);
+			const zipOf = (s: string) => {
+				const m = s.match(/\b(\d{5})(?:-\d{4})?\b/);
+				return m ? m[1] : '';
+			};
+			const oldZip = zipOf(oldRaw);
+			const newZip = zipOf(raw);
+			const zipConflict = Boolean(oldZip && newZip && oldZip !== newZip);
+			// Prefer promoting associated/owner_address → residence; never demote residence → associated.
+			const roleRank: Record<string, number> = {
+				residence: 5,
+				primary: 4,
+				owner_address: 3,
+				mailing: 2,
+				associated: 1,
+			};
+			const oldRole = String(nearHit.role || role);
+			const promoteRole =
+				crossRole && (roleRank[role] || 0) > (roleRank[oldRole] || 0) ? role : oldRole;
+			// Do not overwrite a confirmed situs ZIP with a different mailing ZIP.
 			const shouldUpgradeRaw =
-				(raw.length > oldRaw.length && (!oldConfirmed || Boolean(input.confirmed))) ||
-				(Boolean(input.confirmed) && !oldConfirmed) ||
-				(newHasCountry && !oldHasCountry);
-			if (shouldUpgradeRaw || (input.confirmed && !oldConfirmed)) {
+				(!zipConflict &&
+					((raw.length > oldRaw.length && (!oldConfirmed || Boolean(input.confirmed))) ||
+						(Boolean(input.confirmed) && !oldConfirmed) ||
+						(newHasCountry && !oldHasCountry))) ||
+				(zipConflict && Boolean(input.confirmed) && !oldConfirmed);
+			if (shouldUpgradeRaw || (input.confirmed && !oldConfirmed) || promoteRole !== oldRole) {
 				db.prepare(
 					`UPDATE profile_locations
            SET raw = CASE WHEN ? THEN ? ELSE raw END,
+               role = ?,
                city = COALESCE(?, city), county = COALESCE(?, county),
                state = COALESCE(?, state), country = COALESCE(?, country),
                lat = COALESCE(?, lat), lon = COALESCE(?, lon),
@@ -2807,6 +2985,7 @@ export function addLocation(
 				).run(
 					shouldUpgradeRaw ? 1 : 0,
 					raw,
+					promoteRole,
 					norm.city,
 					norm.county,
 					norm.state,
@@ -4789,6 +4968,13 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 					!/\b(?:EMPLOYEE|STAFF|EXECUTIVE_DIRECTOR|CEO|CFO|PAID)\b/i.test(roleStr);
 				if (civicOfficer || nonprofitMember) continue;
 			}
+			// Statutory registered agent is Connected Profiles only — not Employment History.
+			if (
+				l.relationType === 'affiliated_with' &&
+				/\bREGISTERED_AGENT\b/i.test(roleStr)
+			) {
+				continue;
+			}
 			let isCurrent: boolean | null = null;
 			if (
 				/current/i.test(roleStr) ||
@@ -4890,14 +5076,25 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		});
 	}
 
-	// Deduplicate connected profile links by peerId (collapsing bidirectional & multi-corpus duplicate links)
+	// Deduplicate connected profile links by peerId (collapsing bidirectional & multi-corpus duplicate links).
+	// Keep statutory registered-agent / registered_at edges as their own slot so they stay queryable
+	// beside employed_by officer titles on the same org peer (Sunbiz / TN SOS pattern).
 	const linkByPeer = new Map<string, ProfileLink>();
+	const connectedPeerKey = (l: ProfileLink): string => {
+		const isOut = l.fromProfileId === profile.id;
+		const peerId = isOut ? l.toProfileId : l.fromProfileId;
+		const role = String(l.roleLabel || '');
+		if (l.relationType === 'registered_at' || /\bREGISTERED_AGENT\b/i.test(role)) {
+			return `${peerId}|registered_agent`;
+		}
+		return peerId;
+	};
 	for (const l of links) {
 		const isOut = l.fromProfileId === profile.id;
 		const peerId = isOut ? l.toProfileId : l.fromProfileId;
-		const existing = linkByPeer.get(peerId);
+		const existing = linkByPeer.get(connectedPeerKey(l));
 		if (!existing) {
-			linkByPeer.set(peerId, { ...l, sources: [l.sourceCorpus] });
+			linkByPeer.set(connectedPeerKey(l), { ...l, sources: [l.sourceCorpus] });
 			continue;
 		}
 		const existOut = existing.fromProfileId === profile.id;
@@ -5019,7 +5216,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			l.sourceCorpus,
 		]);
 		winner.sources = [...mergedSources];
-		linkByPeer.set(peerId, winner);
+		linkByPeer.set(connectedPeerKey(winner), winner);
 	}
 	const dedupedLinks = [...linkByPeer.values()].sort((a, b) => {
 		const da = a.startDate || a.endDate || '';
@@ -5894,9 +6091,9 @@ export function addPersonEmployment(input: {
 	const orgName = String(input.orgName || '').trim();
 	if (!orgName) throw new Error('orgName is required');
 
-	// Academic degree abbreviations (BCom, MBA, J.D., …) are not institutions.
-	// Reject before upsertProfile so Wikipedia education scrapes cannot mint education:bcom stubs.
-	if (isAcademicDegreeOnlyToken(orgName)) return null;
+	// Academic degree abbreviations / credential phrases are not institutions.
+	// Reject before upsertProfile so Wikipedia scrapes cannot mint education:bcom stubs.
+	if (shouldRefuseEducationInstitutionMint(orgName) || isAcademicDegreeOnlyToken(orgName)) return null;
 
 	const allowedOrgCategories: ProfileType[] = [
 		'firm',

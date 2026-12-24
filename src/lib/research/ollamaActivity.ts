@@ -64,7 +64,7 @@ export function clearAllOllamaActivities(): number {
 /** Bumped by status-strip Stop so in-flight auto-research / chat can abort between stages. */
 let researchStopGeneration = 0;
 /**
- * Latched by Stop until the user explicitly starts Research & Fill / enrich / fill-all.
+ * Latched by Stop until the user explicitly starts Hydrate / enrich / fill-all.
  * Blocks mention-fanout peers and other background auto-research from starting after Stop
  * (generation alone is not enough — each new peer would capture the post-Stop generation).
  * Disk-backed so Next HMR / route reloads cannot clear a user Stop.
@@ -130,7 +130,7 @@ export function bumpResearchStopGeneration(): number {
 	return researchStopGeneration;
 }
 
-/** Clear after an intentional Research & Fill / enrich / fill-all start. */
+/** Clear after an intentional Hydrate / enrich / fill-all start. */
 export function clearResearchStopLatch(): void {
 	researchStopLatch = false;
 	persistResearchStopState();
@@ -657,11 +657,11 @@ const KNOWN_MONITORS: Array<{
 	},
 	{
 		id: 'research-fill-all-ollama',
-		label: 'Research & Fill All Details',
+		label: 'Hydrate All',
 		fileName: 'research-fill-all-ollama.json',
 		totalKey: 'total',
 		itemKey: 'currentItem',
-		defaultStep: 'Research & Fill · OK banks → oil → RE → thin stubs',
+		defaultStep: 'Hydrate · OK banks → oil → RE → thin stubs',
 	},
 ];
 

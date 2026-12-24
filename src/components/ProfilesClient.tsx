@@ -130,8 +130,8 @@ const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: str
 		group: 'actor',
 	},
 	medical_hospital: {
-		label: 'Hospital',
-		plural: 'Hospitals',
+		label: 'Facility',
+		plural: 'Facilities',
 		badge: 'p-type-badge--medical_hospital',
 		group: 'actor',
 	},
@@ -539,26 +539,30 @@ type GoogleMapsLaunchOpts = {
 const GOOGLE_MAPS_LAUNCH_SPINNER_MS = 2800;
 
 /**
- * Open same-origin `/maps-popup` in a named window (reusable across clicks).
- * Direct google.com popups break reuse via Cross-Origin-Opener-Policy; the shell
- * embeds OpenStreetMap and links out to full Google Maps.
+ * Open same-origin `/maps-popup` in a named window (reusable across clicks),
+ * then bounce to Google Maps (`engine=google`) for home / business addresses.
+ * Direct google.com popups break reuse via Cross-Origin-Opener-Policy; the
+ * same-origin shell preserves the named window like AI Chat / deed parcels.
  * (Chrome-app `/api/maps/open` can return ok without a visible window, which made
  * Map appear broken — prefer the in-app popup shell.)
  */
 async function openGoogleMapsApp(opts: GoogleMapsLaunchOpts): Promise<void> {
-	// Prefer pinned lat/lon for the in-app popup so OSM embed skips Nominatim
-	// (suite/unit queries often return zero hits). Google Maps href still uses
-	// buildGoogleMapsSearchUrl, which already special-cases coordinates.
+	// Prefer pinned lat/lon when present; otherwise street / soft city-state query.
+	// Home & business addresses always use Google Maps (not the OSM embed).
 	const query =
 		isValidCoordinatePair(opts.lat, opts.lon) ?
 			`${Number(opts.lat)},${Number(opts.lon)}`
 		:	buildGoogleMapsSearchQuery(opts) || (opts.softQuery ? String(opts.softQuery).trim() || null : null);
 	if (!query) return;
-	openAppPopup(`/maps-popup?q=${encodeURIComponent(query)}`, 'google-maps-popup', {
-		width: 1100,
-		height: 800,
-		scrollbars: true,
-	});
+	openAppPopup(
+		`/maps-popup?q=${encodeURIComponent(query)}&engine=google`,
+		'google-maps-popup',
+		{
+			width: 1100,
+			height: 800,
+			scrollbars: true,
+		},
+	);
 }
 
 function headerLocationMapsLaunch(
@@ -1469,7 +1473,7 @@ function typeFilterAcceptsProfile(typeFilter: string, profileType: ProfileType):
 	return typeFilter === profileType;
 }
 
-/** Research & Fill scope from the selected top tab (History → viewHistory seeds). */
+/** Hydrate scope from the selected top tab (History → viewHistory seeds). */
 function researchFillScopeFromTypeFilter(typeFilter: string): { type: string; label: string } {
 	if (typeFilter === BOOKMARKS_FILTER) return { type: 'bookmarks', label: 'Bookmarks' };
 	if (typeFilter === 'actors') return { type: 'actors', label: 'Actors' };
@@ -8887,6 +8891,97 @@ function lookupOutlineProfileLink(raw: string | null | undefined, links: Record<
 	return null;
 }
 
+/** House-number street lines for CAD street-hub address catalogs. */
+function looksLikeAddressCatalogLine(raw: string | null | undefined): boolean {
+	const t = String(raw || '')
+		.replace(/\*\*|__/g, '')
+		.replace(/^[-*•]\s+/, '')
+		.trim();
+	if (!t) return false;
+	if (!/^\d{1,6}\s+\S+/.test(t)) return false;
+	return /\b(?:lane|ln|drive|dr|street|st|road|rd|court|ct|avenue|ave|boulevard|blvd|way|place|pl|circle|cir|parkway|pkwy|terrace|ter|trail|trl|highway|hwy|freeway|fwy|boulevard)\b/i.test(
+		t,
+	);
+}
+
+/** Prefer plain list over timeline-rail when ≥60% of bullets look like street addresses. */
+function bulletsAreAddressCatalog(entries: SummaryBulletEntry[]): boolean {
+	if (!entries.length) return false;
+	let hits = 0;
+	for (const e of entries) {
+		const line = String(e.title || e.text || '').trim();
+		if (looksLikeAddressCatalogLine(line)) hits += 1;
+	}
+	return hits >= Math.max(1, Math.ceil(entries.length * 0.6));
+}
+
+function timelineEntriesAllUndated(entries: SummaryTimelineEntry[]): boolean {
+	if (!entries.length) return false;
+	return entries.every((e) => {
+		const d = String(e.date || '').trim();
+		return !d || /^undated$/i.test(d) || !looksLikeSummaryDateLabel(d);
+	});
+}
+
+function SummaryPlainBulletList({
+	entries,
+	profileLinks = null,
+	onOpenProfile = null,
+}: {
+	entries: SummaryBulletEntry[];
+	profileLinks?: Record<string, OverviewEventLink> | null;
+	onOpenProfile?: ((idOrSlug: string) => void) | null;
+}) {
+	return (
+		<ul className='p-section-card__list p-section-card__list--tight overview-summary-panel__address-list'>
+			{entries.map((entry, ei) => {
+				const titleRaw = String(entry.title || '').replace(/\*\*/g, '').trim();
+				const textRaw = String(entry.text || '').replace(/\*\*/g, '').trim();
+				const hasDesc = Boolean(titleRaw && textRaw);
+				const label = hasDesc ? titleRaw : titleRaw || textRaw;
+				const desc = hasDesc ? textRaw : '';
+				const hit =
+					label && onOpenProfile && profileLinks ? lookupOutlineProfileLink(label, profileLinks) : null;
+				const descHit =
+					desc && onOpenProfile && profileLinks ? lookupOutlineProfileLink(desc, profileLinks) : null;
+				return (
+					<li key={`addr-${ei}`} className='overview-summary-panel__address-item'>
+						<div className='overview-summary-panel__address-line'>
+							{hit && onOpenProfile ?
+								<button
+									type='button'
+									onClick={() => onOpenProfile(hit.slug || hit.id)}
+									title={`Open profile: ${hit.name}`}
+									className='p-outline-dots__btn overview-summary-panel__address-btn'>
+									{label}
+								</button>
+							:	(
+									<SummaryMarkdown
+										text={hasDesc ? entry.title || '' : entry.title || entry.text || ''}
+										inline
+									/>
+								)}
+						</div>
+						{desc ?
+							<div className='overview-summary-panel__address-desc'>
+								{descHit && onOpenProfile ?
+									<button
+										type='button'
+										onClick={() => onOpenProfile(descHit.slug || descHit.id)}
+										title={`Open profile: ${descHit.name}`}
+										className='p-outline-dots__btn overview-summary-panel__address-desc-btn'>
+										{desc}
+									</button>
+								:	<SummaryMarkdown text={entry.text || ''} inline />}
+							</div>
+						:	null}
+					</li>
+				);
+			})}
+		</ul>
+	);
+}
+
 /** Timeline-style left rail for undated outline / index / catalog bullets. */
 function SummaryOutlineRail({
 	entries,
@@ -9236,7 +9331,7 @@ function ProfileSummaryText({
 		else leadBlocks.push(block);
 	}
 
-	const renderBlock = (block: SummaryBlock, idx: string, opts?: { geometricsSection?: boolean; landDeedsSection?: boolean }): ReactNode => {
+	const renderBlock = (block: SummaryBlock, idx: string, opts?: { geometricsSection?: boolean; landDeedsSection?: boolean; addressListSection?: boolean }): ReactNode => {
 		if (block.kind === 'heading') {
 			const isSub = (block.level ?? 2) >= 3;
 			const geoClass = geometricsHeadingClass(block.text);
@@ -9248,6 +9343,22 @@ function ProfileSummaryText({
 			);
 		}
 		if (block.kind === 'timeline') {
+			if (timelineEntriesAllUndated(block.entries)) {
+				const asBullets: SummaryBulletEntry[] = block.entries.map((e) => ({
+					text: String(e.text || e.date || '').trim(),
+					title: null,
+					href: null,
+				}));
+				return (
+					<div key={`t-${idx}`}>
+						<SummaryPlainBulletList
+							entries={asBullets}
+							profileLinks={relatedProfileLinks}
+							onOpenProfile={onOpenProfile}
+						/>
+					</div>
+				);
+			}
 			return (
 				<SummaryTimelineRail
 					key={`t-${idx}`}
@@ -9258,13 +9369,20 @@ function ProfileSummaryText({
 			);
 		}
 		if (block.kind === 'bullets') {
+			const useAddressList = Boolean(opts?.addressListSection) || bulletsAreAddressCatalog(block.entries);
 			return (
 				<div key={`b-${idx}`}>
-					<SummaryOutlineRail
-						entries={block.entries}
-						profileLinks={relatedProfileLinks}
-						onOpenProfile={onOpenProfile}
-					/>
+					{useAddressList ?
+						<SummaryPlainBulletList
+							entries={block.entries}
+							profileLinks={relatedProfileLinks}
+							onOpenProfile={onOpenProfile}
+						/>
+					:	<SummaryOutlineRail
+							entries={block.entries}
+							profileLinks={relatedProfileLinks}
+							onOpenProfile={onOpenProfile}
+						/>}
 				</div>
 			);
 		}
@@ -9507,8 +9625,20 @@ function ProfileSummaryText({
 					const title = section.heading.text;
 					const geometricsSection = isGeophysicalSectionTitle(title);
 					const landDeedsSection = /^land\s*deeds?\b/i.test(String(title || '').trim());
+					const addressListSection =
+						/^(?:addresses?|parcels?|sites?|properties|street\s+addresses?|owner\s+parcels?|current\s+parcels?|situs\s+list|residential|commercial)\b/i.test(
+							String(title || '').trim(),
+						);
+					// Undated Timeline with no real dates is catalog/address noise — omit the section.
+					const undatedTimelineSection =
+						headingImpliesOverviewTimeline(title) &&
+						section.body.length > 0 &&
+						section.body.every(
+							(b) => b.kind === 'timeline' && timelineEntriesAllUndated(b.entries),
+						);
+					if (undatedTimelineSection) return null;
 					const bodyNodes = section.body.map((block, bIdx) =>
-						renderBlock(block, `s${sIdx}-${bIdx}`, { geometricsSection, landDeedsSection }),
+						renderBlock(block, `s${sIdx}-${bIdx}`, { geometricsSection, landDeedsSection, addressListSection }),
 					);
 					return (
 						<div
@@ -9517,10 +9647,11 @@ function ProfileSummaryText({
 								'overview-summary-panel__section',
 								geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
 								landDeedsSection ? 'overview-summary-panel__section--land-deeds' : '',
+								addressListSection ? 'overview-summary-panel__section--address-list' : '',
 							]
 								.filter(Boolean)
 								.join(' ')}>
-							{renderBlock(section.heading, `sh-${sIdx}`, { geometricsSection, landDeedsSection })}
+							{renderBlock(section.heading, `sh-${sIdx}`, { geometricsSection, landDeedsSection, addressListSection })}
 							{bodyNodes}
 						</div>
 					);
@@ -9757,12 +9888,22 @@ export default function ProfilesClient({
 	const [researchFillAllRunning, setResearchFillAllRunning] = useState(false);
 	const [researchFillAllCurrentSlug, setResearchFillAllCurrentSlug] = useState<string | null>(null);
 	const [enriching, setEnriching] = useState(false);
-	/** Profile id/slug whose background Research & Fill / Timeline job we keep polling after navigate. */
+	/**
+	 * Profile id/slug the in-flight single Hydrate POST targets.
+	 * Must NOT follow selectedId — navigating away mid-hydrate used to paint the newly
+	 * opened card blue / lock it as if it were hydrating.
+	 */
+	const [enrichingKey, setEnrichingKey] = useState<string | null>(null);
+	const enrichingKeyRef = useRef<string | null>(null);
+	enrichingKeyRef.current = enrichingKey;
+	/** Profile id/slug whose background Hydrate / Timeline job we keep polling after navigate. */
 	const [autoResearchWatchKey, setAutoResearchWatchKey] = useState<string | null>(null);
+	/** Slugs from OllamaStatusBar "{n} active" (running + Waiting for slot). Blues left-rail for the full set. */
+	const [ollamaActiveSlugs, setOllamaActiveSlugs] = useState<string[]>([]);
 	/**
 	 * Left-card purple highlight + hydration-flow queue:
 	 * completed hydrated cards stay purple until clicked. Persisted in localStorage so a
-	 * browser refresh keeps them; Research & Fill All excludes these slugs on the next start.
+	 * browser refresh keeps them; Hydrate All excludes these slugs on the next start.
 	 */
 	const HYDRATED_UNREAD_LS = 'profiles.hydratedUnread.v1';
 	type HydratedUnreadStore = { keys: string[]; cards: Profile[] };
@@ -9912,11 +10053,11 @@ export default function ProfilesClient({
 	const wasInHydrationFlowRef = useRef(false);
 	/**
 	 * Dashboard knob PROFILES_FOCUS_ON_ENRICH_COMPLETE (default on).
-	 * When Research & Fill / auto-research finishes, jump to that profile if you navigated away.
+	 * When Hydrate / auto-research finishes, jump to that profile if you navigated away.
 	 */
 	const [focusOnEnrichComplete, setFocusOnEnrichComplete] = useState(true);
 	const focusOnEnrichCompleteRef = useRef(true);
-	/** After strip Stop, hold focus-jumps until explicit Research & Fill / enrich. */
+	/** After strip Stop, hold focus-jumps until explicit Hydrate / enrich. */
 	const researchStopHoldRef = useRef(false);
 	const [lastEnrichReport, setLastEnrichReport] = useState<EnrichProfileReport | null>(null);
 	const [banner, setBanner] = useState<string | null>(null);
@@ -9955,6 +10096,18 @@ export default function ProfilesClient({
 	const [detailBookmarked, setDetailBookmarked] = useState(false);
 	const [bookmarkBusy, setBookmarkBusy] = useState(false);
 	const [bookmarkFlashed, setBookmarkFlashed] = useState(false);
+	/** Profile ids currently bookmarked — drives left-rail gold corner. */
+	const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(() => new Set());
+	const refreshBookmarkedIds = useCallback(async () => {
+		try {
+			const res = await fetch('/api/profiles/bookmarks?idsOnly=1', { cache: 'no-store' });
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok || !data?.ok || !Array.isArray(data.ids)) return;
+			setBookmarkedIds(new Set(data.ids.map((id: unknown) => String(id || '').trim()).filter(Boolean)));
+		} catch {
+			/* non-fatal */
+		}
+	}, []);
 	const [profileDossierCopied, setProfileDossierCopied] = useState(false);
 	const [typeDraft, setTypeDraft] = useState<ProfileType>('firm');
 	const [savingCategory, setSavingCategory] = useState(false);
@@ -11004,8 +11157,17 @@ export default function ProfilesClient({
 		});
 		const previous = detailBookmarked;
 		const optimistic = !previous;
+		const profileId = String(detail?.profile?.id || '').trim();
 		setDetailBookmarked(optimistic);
 		setBookmarkCount((c) => Math.max(0, c + (optimistic ? 1 : -1)));
+		if (profileId) {
+			setBookmarkedIds((prev) => {
+				const next = new Set(prev);
+				if (optimistic) next.add(profileId);
+				else next.delete(profileId);
+				return next;
+			});
+		}
 		setBookmarkBusy(true);
 		try {
 			const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/bookmark`, { method: 'POST' });
@@ -11014,7 +11176,18 @@ export default function ProfilesClient({
 				throw new Error(data?.error || `Bookmark failed (${res.status})`);
 			}
 			const next = Boolean(data.bookmarked);
+			const resolvedId = String(data.profileId || profileId || '').trim();
 			setDetailBookmarked(next);
+			if (resolvedId) {
+				setBookmarkedIds((prev) => {
+					const s = new Set(prev);
+					if (next) s.add(resolvedId);
+					else s.delete(resolvedId);
+					return s;
+				});
+			} else {
+				void refreshBookmarkedIds();
+			}
 			if (next !== optimistic) {
 				setBookmarkCount((c) => Math.max(0, c + (next ? 1 : -1) - (optimistic ? 1 : -1)));
 			}
@@ -11031,6 +11204,14 @@ export default function ProfilesClient({
 		} catch (e: unknown) {
 			setDetailBookmarked(previous);
 			setBookmarkCount((c) => Math.max(0, c + (previous ? 1 : -1) - (optimistic ? 1 : -1)));
+			if (profileId) {
+				setBookmarkedIds((prev) => {
+					const s = new Set(prev);
+					if (previous) s.add(profileId);
+					else s.delete(profileId);
+					return s;
+				});
+			}
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			setBookmarkBusy(false);
@@ -11164,12 +11345,21 @@ export default function ProfilesClient({
 				const method = mode === 'add' ? 'PUT' : 'DELETE';
 				await fetch(`/api/profiles/${encodeURIComponent(id)}/bookmark`, { method });
 			}
+			setBookmarkedIds((prev) => {
+				const s = new Set(prev);
+				for (const id of ids) {
+					if (mode === 'add') s.add(id);
+					else s.delete(id);
+				}
+				return s;
+			});
 			void fetch('/api/profiles/bookmarks?countOnly=1', { cache: 'no-store' })
 				.then((r) => r.json())
 				.then((d) => {
 					if (d?.ok && typeof d.total === 'number') setBookmarkCount(d.total);
 				})
 				.catch(() => undefined);
+			void refreshBookmarkedIds();
 			if (typeFilter === BOOKMARKS_FILTER) void loadList();
 			const openId = detail?.profile?.id;
 			if (openId && ids.includes(openId)) {
@@ -11389,7 +11579,7 @@ export default function ProfilesClient({
 	const [selCreateName, setSelCreateName] = useState('');
 	const [selCreateType, setSelCreateType] = useState<ProfileType>('firm');
 	const [selCreateLinkCurrent, setSelCreateLinkCurrent] = useState(true);
-	const [selCreateAutoResearch, setSelCreateAutoResearch] = useState(true);
+	const [selCreateAutoResearch, setSelCreateAutoResearch] = useState(false);
 	const [selCreateConflict, setSelCreateConflict] = useState<{
 		id: string;
 		slug?: string;
@@ -11482,7 +11672,7 @@ export default function ProfilesClient({
 		setSelCreateName(cleaned);
 		setSelCreateType(guessProfileTypeFromSelection(cleaned));
 		setSelCreateLinkCurrent(true);
-		setSelCreateAutoResearch(true);
+		setSelCreateAutoResearch(false);
 		setSelConnectQuery(cleaned);
 		setSelConnectLinkCurrent(true);
 		setSelectionMenu({ x, y, text: cleaned, mode: 'menu' });
@@ -12064,7 +12254,7 @@ export default function ProfilesClient({
 		prevFillAllSlugRef.current = cur;
 	}, [researchFillAllCurrentSlug, researchFillAllRunning, markHydratedUnread]);
 
-	// Bookmark count for the gear menu (and keep Bookmarks list in sync after toggles via handleToggleBookmark).
+	// Bookmark count + id set for left-rail gold corners.
 	useEffect(() => {
 		let cancelled = false;
 		void (async () => {
@@ -12077,11 +12267,12 @@ export default function ProfilesClient({
 			} catch {
 				/* non-fatal */
 			}
+			if (!cancelled) void refreshBookmarkedIds();
 		})();
 		return () => {
 			cancelled = true;
 		};
-	}, []);
+	}, [refreshBookmarkedIds]);
 
 	// Persist viewed profiles into History (newest first, max HISTORY_LIMIT).
 	useEffect(() => {
@@ -12389,7 +12580,7 @@ export default function ProfilesClient({
 		return () => clearTimeout(timer);
 	}, [selectedId, mainView, profileTab, loadTimeline, detail?.profile?.profileType]);
 
-	// Dashboard knob: focus finished Research & Fill / auto-research profiles.
+	// Dashboard knob: focus finished Hydrate / auto-research profiles.
 	useEffect(() => {
 		let cancelled = false;
 		const loadFocusKnob = async () => {
@@ -12419,6 +12610,22 @@ export default function ProfilesClient({
 		};
 	}, []);
 
+	// Keep left-rail blue in sync with OllamaStatusBar "{n} active" (includes slot waiters).
+	useEffect(() => {
+		const onActiveProfiles = (ev: Event) => {
+			const detail = (ev as CustomEvent<{ slugs?: string[] }>).detail;
+			const next = Array.isArray(detail?.slugs)
+				? [...new Set(detail.slugs.map((s) => String(s || '').trim()).filter(Boolean))]
+				: [];
+			setOllamaActiveSlugs((prev) => {
+				if (prev.length === next.length && prev.every((s, i) => s === next[i])) return prev;
+				return next;
+			});
+		};
+		window.addEventListener('ai-research-active-profiles', onActiveProfiles);
+		return () => window.removeEventListener('ai-research-active-profiles', onActiveProfiles);
+	}, []);
+
 	// Auto-refresh while background auto-research / Timeline build is queued or running.
 	// `autoResearchWatchKey` keeps polling even after navigating to another profile.
 	const autoResearchState = (detail?.profile?.metadata as { autoResearch?: { status?: string } } | undefined)?.autoResearch?.status;
@@ -12432,8 +12639,14 @@ export default function ProfilesClient({
 		Boolean(researchFillAllCurrentSlug) &&
 		(researchFillAllCurrentSlug === openProfileSlug ||
 			researchFillAllCurrentSlug === detail?.profile?.id);
+	const enrichTargetOpen =
+		Boolean(enrichingKey) &&
+		(enrichingKey === openProfileSlug ||
+			enrichingKey === selectedId ||
+			enrichingKey === detail?.profile?.id ||
+			enrichingKey === detail?.profile?.slug);
 	const profileHydrationLocked = Boolean(
-		enriching || openAutoResearchBusy || fillAllOnOpenProfile,
+		(enriching && enrichTargetOpen) || openAutoResearchBusy || fillAllOnOpenProfile,
 	);
 	/** Gear fill-all / enrich / watched auto-research — left column is completed purple cards only. */
 	const inHydrationFlow = Boolean(
@@ -12513,8 +12726,8 @@ export default function ProfilesClient({
 					jumpToProfileRef.current(focusTarget);
 					setBanner(
 						label ?
-							`Research finished — focused “${label}”.`
-						:	'Research finished — focused that profile.',
+							`Hydrate finished — focused “${label}”.`
+						:	'Hydrate finished — focused that profile.',
 					);
 				}
 				await loadList({ resetOffset: true });
@@ -12749,6 +12962,10 @@ export default function ProfilesClient({
 		const skipEcosystemFold =
 			meta.entityKind === 'vendor_ecosystem_hub' ||
 			meta.entityKind === 'role_layer' ||
+			meta.entityKind === 'street_corridor' ||
+			meta.addressListUndated === true ||
+			meta.formatMode === 'address_bullet_list' ||
+			meta.overviewStyle === 'lead_plus_address_list' ||
 			meta.noAccountRosterInvented === true;
 		const foldPeersIntoTimeline =
 			(ptype === 'historic_event' || ptype === 'region' || ptype === 'structure') && !skipEcosystemFold;
@@ -13050,7 +13267,7 @@ export default function ProfilesClient({
 					];
 		try {
 			if (isHistoryFill && !onlySlugs.length) {
-				setError('History is empty — open profiles first, then Research & Fill History.');
+				setError('History is empty — open profiles first, then Hydrate History.');
 				return;
 			}
 			const res = await fetch('/api/profiles/research-fill-all', {
@@ -13068,7 +13285,7 @@ export default function ProfilesClient({
 			});
 			const data = await res.json().catch(() => null);
 			if (!res.ok || !data?.ok) {
-				setError(data?.error || `Research & Fill all failed (${res.status})`);
+				setError(data?.error || `Hydrate all failed (${res.status})`);
 				return;
 			}
 			setResearchFillAllRunning(true);
@@ -13076,14 +13293,14 @@ export default function ProfilesClient({
 			const onlyN = Number(data.onlyCount ?? onlySlugs.length) || 0;
 			setBanner(
 				data.alreadyRunning
-					? `Research & Fill is already running (${data.scopeLabel || scope.label}). Stop from the Ollama strip.`
+					? `Hydrate is already running (${data.scopeLabel || scope.label}). Stop from the Ollama strip.`
 					: isHistoryFill
-						? `Research & Fill started for History (${onlyN} viewed)· crawl-connect peers · obituary family search first${excludedN > 0 ? `; skipping ${excludedN} purple completed` : ''}. Stop anytime from the Ollama strip.`
+						? `Hydrate started for History (${onlyN} viewed)· crawl-connect peers · obituary family search first${excludedN > 0 ? `; skipping ${excludedN} purple completed` : ''}. Stop anytime from the Ollama strip.`
 						: onlyN > 0
-							? `Research & Fill started for ${onlyN} selected profile${onlyN === 1 ? '' : 's'} — then stops. Stop early from the Ollama strip.`
+							? `Hydrate started for ${onlyN} selected profile${onlyN === 1 ? '' : 's'} — then stops. Stop early from the Ollama strip.`
 							: excludedN > 0
-								? `Research & Fill started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
-								: `Research & Fill started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
+								? `Hydrate started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
+								: `Hydrate started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
 			);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -13835,87 +14052,7 @@ export default function ProfilesClient({
 				}
 			})();
 
-			// Kick Research & Fill for this page + named profiles in the applied content.
-			void (async () => {
-				const rfKey = latest.profile.slug || latest.profile.id;
-				setAutoResearchWatchKey(rfKey);
-				setEnriching(true);
-				try {
-					window.dispatchEvent(new CustomEvent('ai-research-activity-refresh'));
-				} catch {
-					/* ignore */
-				}
-				try {
-					const rfRes = await fetch(`/api/profiles/${encodeURIComponent(rfKey)}/enrich`, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						keepalive: true,
-						body: JSON.stringify({
-							includeWikipedia: true,
-							includeBrokercheck: true,
-							includeKnowledge: true,
-							includeFreeOrgEnrich: true,
-							includeFullFlow: true,
-							includeLegalDocs: true,
-							fanOutMentionsFromSummary: true,
-							createMissingMentions: true,
-						}),
-					});
-					const rfData = await rfRes.json().catch(() => null);
-					if (rfRes.ok && rfData?.ok) {
-						const peers = Array.isArray(rfData?.mentionFanOut?.peerIdsQueued)
-							? rfData.mentionFanOut.peerIdsQueued.length
-							: 0;
-						const created = Array.isArray(rfData?.mentionFanOut?.resolved)
-							? rfData.mentionFanOut.resolved.filter((r: { action?: string }) => r.action === 'created').length
-							: 0;
-						const matched = Array.isArray(rfData?.mentionFanOut?.resolved)
-							? rfData.mentionFanOut.resolved.filter((r: { action?: string }) => r.action === 'matched').length
-							: 0;
-						const detailOut = rfData.detail as ProfileDetail | undefined;
-						const watchSlug = detailOut?.profile?.slug || rfKey;
-						const watchId = detailOut?.profile?.id || rfKey;
-						if (detailOut?.profile) {
-							const still =
-								selectedId === rfKey ||
-								selectedId === detailOut.profile.slug ||
-								selectedId === detailOut.profile.id;
-							if (still) setDetail(detailOut);
-						}
-						const autoQueued = Boolean(
-							rfData?.autoResearch?.scheduled ||
-								['queued', 'running'].includes(
-									String(
-										(detailOut?.profile?.metadata as { autoResearch?: { status?: string } } | undefined)
-											?.autoResearch?.status || '',
-									).toLowerCase(),
-								),
-						);
-						// Same left-rail colors as Research & Fill: blue while updating,
-						// purple when this pass is done (or when auto-research poller finishes).
-						if (!autoQueued) {
-							markHydratedUnread([rfKey, watchSlug, watchId]);
-							setAutoResearchWatchKey(null);
-						} else {
-							setAutoResearchWatchKey(watchSlug || watchId);
-						}
-						setBanner(
-							`Applied profile edits. Research & Fill started for this page${
-								peers > 0
-									? ` and ${peers} named profile${peers === 1 ? '' : 's'} (${matched} matched, ${created} created)`
-									: ''
-							}.`,
-						);
-					} else {
-						setAutoResearchWatchKey(null);
-					}
-				} catch {
-					/* non-fatal — Apply already succeeded */
-					setAutoResearchWatchKey(null);
-				} finally {
-					setEnriching(false);
-				}
-			})();
+			// Do not auto Hydrate on Apply — hydrate only via explicit Hydrate / gear fill-all.
 			const refreshKey = latest.profile.slug || latest.profile.id;
 			const refreshType = latest.profile.profileType;
 			const shouldReloadTimeline = summaryChanged;
@@ -14710,9 +14847,12 @@ export default function ProfilesClient({
 
 	async function handleEnrichProfile() {
 		if (!selectedId) return;
+		// Pin to the card Hydrate was clicked on — never retarget from a later selection.
 		const enrichKey = selectedId;
 		researchStopHoldRef.current = false;
 		setEnriching(true);
+		setEnrichingKey(enrichKey);
+		enrichingKeyRef.current = enrichKey;
 		setAutoResearchWatchKey(enrichKey);
 		setError(null);
 		setBanner(null);
@@ -14805,6 +14945,8 @@ export default function ProfilesClient({
 			});
 		} catch (e: unknown) {
 			setAutoResearchWatchKey(null);
+			setEnrichingKey(null);
+			enrichingKeyRef.current = null;
 			setError(e instanceof Error ? e.message : String(e));
 			void notifyJobComplete({
 				title: 'Enrichment failed',
@@ -14814,28 +14956,36 @@ export default function ProfilesClient({
 			});
 		} finally {
 			setEnriching(false);
+			setEnrichingKey(null);
+			enrichingKeyRef.current = null;
 		}
 	}
 
-	// While Research & Fill is in flight, refresh detail so autoResearch status
-	// reaches the chip; clear a stuck enriching flag if *this* research finished
-	// or the POST hangs past maxDuration (~5m).
+	// While Hydrate is in flight, refresh the *enrich target* (not selectedId) so
+	// autoResearch status reaches the chip if you stayed on that card. Navigating
+	// to another profile must not poll/lock/blue-paint the newly opened card.
 	useEffect(() => {
-		if (!enriching || !selectedId) return;
+		if (!enriching || !enrichingKey) return;
 		let cancelled = false;
 		const enrichStartedMs = Date.now();
+		const targetKey = enrichingKey;
 		const SAFETY_MS = 5 * 60 * 1000;
 		const tick = async () => {
 			if (cancelled) return;
 			try {
-				const res = await fetch(`/api/profiles/${encodeURIComponent(selectedId)}`, {
+				const res = await fetch(`/api/profiles/${encodeURIComponent(targetKey)}`, {
 					cache: 'no-store',
 				});
 				const data = (await res.json().catch(() => null)) as ProfileDetail | null;
 				if (cancelled || !data?.profile) return;
-				setDetail(data);
+				const prof = data.profile;
+				const stillViewing =
+					selectedIdRef.current === prof.id ||
+					selectedIdRef.current === prof.slug ||
+					selectedIdRef.current === targetKey;
+				if (stillViewing) setDetail(data);
 				const ar = (
-					data.profile.metadata as
+					prof.metadata as
 						| {
 								autoResearch?: {
 									status?: string | null;
@@ -14855,6 +15005,8 @@ export default function ProfilesClient({
 					// Soft-clear so the chip can show completed/failed even if the
 					// enrich POST is still draining (legacy legal-docs await).
 					setEnriching(false);
+					setEnrichingKey(null);
+					enrichingKeyRef.current = null;
 				}
 			} catch {
 				/* ignore poll errors */
@@ -14866,7 +15018,7 @@ export default function ProfilesClient({
 			cancelled = true;
 			window.clearInterval(id);
 		};
-	}, [enriching, selectedId]);
+	}, [enriching, enrichingKey]);
 
 	useEffect(() => {
 		if (!detail?.profile || !typeFilterReady) return;
@@ -15372,8 +15524,8 @@ export default function ProfilesClient({
 										disabled={researchFillAllStarting || researchFillAllRunning}
 										title={
 											typeFilter === HISTORY_FILTER
-												? 'Research & Fill the browser History list (newest views first), crawl-connect related profiles, prioritize obituary family searches. Non-blocking; stop from the Ollama strip.'
-												: `Research & Fill the current category (${researchFillScopeFromTypeFilter(typeFilter).label}) newest → oldest, staying in this tab only. Non-blocking; stop from the Ollama strip.`
+												? 'Hydrate the browser History list (newest views first), crawl-connect related profiles, prioritize obituary family searches. Non-blocking; stop from the Ollama strip.'
+												: `Hydrate the current category (${researchFillScopeFromTypeFilter(typeFilter).label}) newest → oldest, staying in this tab only. Non-blocking; stop from the Ollama strip.`
 										}
 										onClick={() => {
 											setShowChromeMenu(false);
@@ -15381,10 +15533,10 @@ export default function ProfilesClient({
 										}}
 										className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
 										{researchFillAllRunning
-											? `Research & Fill ${researchFillScopeFromTypeFilter(typeFilter).label} (running…)`
+											? `Hydrate ${researchFillScopeFromTypeFilter(typeFilter).label} (running…)`
 											: researchFillAllStarting
-												? 'Starting Research & Fill…'
-												: `Research & Fill ${researchFillScopeFromTypeFilter(typeFilter).label}`}
+												? 'Starting Hydrate…'
+												: `Hydrate ${researchFillScopeFromTypeFilter(typeFilter).label}`}
 									</button>
 										<div className='p-chrome-menu__font'>
 											<AppFontPicker variant='panel' scope='profile-detail' className='p-chrome-menu__font-picker' />
@@ -15641,7 +15793,7 @@ export default function ProfilesClient({
 										<option value='firm'>Firm / Company</option>
 										<option value='education'>Education (University / School / District)</option>
 										<option value='nonprofit'>Non-Profit / Foundation / Institute</option>
-										<option value='medical_hospital'>Hospital / Health System</option>
+										<option value='medical_hospital'>Facility (hospital / psych / prison / youth)</option>
 										<option value='government'>Government (Domestic / Foreign / Intl)</option>
 									</optgroup>
 									<optgroup label='Events &amp; Timelines'>
@@ -16241,7 +16393,7 @@ export default function ProfilesClient({
 											})()
 										:	null;
 									// Purple completed-hydration cards pin at the very top; blue "working"
-									// (Research & Fill / enrich) pins directly under them. Search hides queue
+									// (Hydrate / enrich) pins directly under them. Search hides queue
 									// pins that do not match. Selecting a card clears purple unread styling
 									// only — it must not unpin, prune, prepend, or reshuffle the rail.
 									const baseList = pinnedDetailItem ? [...profiles, pinnedDetailItem] : profiles;
@@ -16266,18 +16418,35 @@ export default function ProfilesClient({
 										processingKeySet.add(String(researchFillAllCurrentSlug));
 									}
 									if (autoResearchWatchKey) processingKeySet.add(String(autoResearchWatchKey));
-									if (enriching) {
-										if (selectedId) processingKeySet.add(String(selectedId));
-										if (detail?.profile?.id) processingKeySet.add(String(detail.profile.id));
-										if (detail?.profile?.slug) processingKeySet.add(String(detail.profile.slug));
-									}
+									for (const slug of ollamaActiveSlugs) processingKeySet.add(slug);
+									// Single Hydrate: only the pinned enrich target — not whatever card is open.
+									if (enriching && enrichingKey) processingKeySet.add(String(enrichingKey));
 									const isProcessingPin = (p: Profile) =>
 										processingKeySet.has(p.id) || processingKeySet.has(p.slug);
+									// History / Bookmarks: never inject purple/blue pins that are not on that list.
+									const tabPinKeys: Set<string> | null =
+										typeFilter === HISTORY_FILTER
+											? new Set(
+													viewHistory.flatMap((e) =>
+														[e.id, e.slug].filter(Boolean) as string[],
+													),
+												)
+										: typeFilter === BOOKMARKS_FILTER
+											? new Set(
+													baseList.flatMap((p) =>
+														[p.id, p.slug].filter(Boolean) as string[],
+													),
+												)
+											: null;
+									const inCurrentTabPins = (p: Profile) =>
+										!tabPinKeys || tabPinKeys.has(p.id) || tabPinKeys.has(p.slug);
 									// Purple completed pins sit under blue working — exclude anything currently blue/working.
 									const purpleTop = (qNorm
 										? hydrationFinishedProfiles.filter(purpleMatchesQuery)
 										: hydrationFinishedProfiles
-									).filter((p) => !isProcessingPin(p));
+									)
+										.filter((p) => !isProcessingPin(p))
+										.filter(inCurrentTabPins);
 									const purpleKeys = new Set(
 										purpleTop.flatMap((p) => [p.id, p.slug].filter(Boolean) as string[]),
 									);
@@ -16285,6 +16454,7 @@ export default function ProfilesClient({
 									const bluePool: Profile[] = [];
 									const pushBlue = (p: Profile | null | undefined) => {
 										if (!p || !isProcessingPin(p)) return;
+										if (!inCurrentTabPins(p)) return;
 										if (qNorm && !purpleMatchesQuery(p)) return;
 										if (bluePool.some((x) => x.id === p.id || x.slug === p.slug)) return;
 										bluePool.push(p);
@@ -16344,15 +16514,15 @@ export default function ProfilesClient({
 											Boolean(researchFillAllCurrentSlug) &&
 											(researchFillAllCurrentSlug === p.slug ||
 												researchFillAllCurrentSlug === p.id);
-										// Apply / Research & Fill: same blue "updating" as fill-all.
+										// Apply / Hydrate: same blue "updating" as fill-all — pinned to enrich target only.
 										const enrichOrWatchProcessing =
 											(Boolean(autoResearchWatchKey) &&
 												(autoResearchWatchKey === p.slug || autoResearchWatchKey === p.id)) ||
-											(enriching &&
-												(selectedId === p.slug ||
-													selectedId === p.id ||
-													detail?.profile?.id === p.id ||
-													detail?.profile?.slug === p.slug));
+											ollamaActiveSlugs.includes(p.slug) ||
+											ollamaActiveSlugs.includes(p.id) ||
+											(Boolean(enriching) &&
+												Boolean(enrichingKey) &&
+												(enrichingKey === p.slug || enrichingKey === p.id));
 										const fillProcessing = fillAllProcessing || enrichOrWatchProcessing;
 										const badgeTone =
 											p.profileType === 'firm' ? firmTypeBadgeClass(p)
@@ -16360,6 +16530,7 @@ export default function ProfilesClient({
 											: tm.badge;
 										const typeLabel = p.profileType === 'firm' ? firmTypeBadgeLabel(p) : tm.label;
 										const multiSelected = sidebarMultiIds.includes(p.id);
+										const isBookmarkedRow = typeFilter !== BOOKMARKS_FILTER && bookmarkedIds.has(p.id);
 										return (
 											<button
 												key={p.id}
@@ -16370,14 +16541,14 @@ export default function ProfilesClient({
 												data-sidebar-profile-slug={p.slug}
 												aria-selected={multiSelected || active}
 												title={
-													fillProcessing ? 'Research & Fill processing…'
+													fillProcessing ? 'Hydrating…'
 													: hydratedUnread ? 'Hydration finished — click to open'
 													: multiSelected ? 'In multi-select (Shift+click range · right-click for actions)'
-													: 'Click to open · ↑/↓ to move · Shift+click to range-select · right-click for bookmarks / Research & Fill'
+													: 'Click to open · ↑/↓ to move · Shift+click to range-select · right-click for bookmarks / Hydrate'
 												}
 												onClick={(e) => handleSidebarRowClick(e, p)}
 												onContextMenu={(e) => handleSidebarRowContextMenu(e, p)}
-												className={`p-sidebar__row ${rowTone}${fillProcessing ? ' p-row--processing' : ''}${hydratedUnread ? ' p-row--hydrated-unread' : ''}${multiSelected ? ' p-sidebar__row--multi-selected' : ''}`.trim()}>
+												className={`p-sidebar__row ${rowTone}${fillProcessing ? ' p-row--processing' : ''}${hydratedUnread ? ' p-row--hydrated-unread' : ''}${multiSelected ? ' p-sidebar__row--multi-selected' : ''}${isBookmarkedRow ? ' p-sidebar__row--bookmarked' : ''}`.trim()}>
 												{typeFilter === 'all' ||
 												typeFilter === 'actors' ||
 												typeFilter === HISTORY_FILTER ||
@@ -16551,7 +16722,7 @@ export default function ProfilesClient({
 																onClick={() => void handleApplyProfileEdit()}
 												title={
 													profileHydrationLocked
-														? 'Apply disabled while Research & Fill / Ollama hydration is running on this profile'
+														? 'Apply disabled while Hydrate / Ollama is running on this profile'
 														: undefined
 												}
 																className='p-btn p-detail-head__btn p-btn--emerald'>
@@ -16585,7 +16756,7 @@ export default function ProfilesClient({
 																className='p-btn p-detail-head__btn'
 																title={
 													profileHydrationLocked
-														? 'Edit disabled while Research & Fill / Ollama hydration is running on this profile'
+														? 'Edit disabled while Hydrate / Ollama is running on this profile'
 														: 'Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'
 												}>
 																{savingCore ? 'Applying…' : 'Edit'}
@@ -16608,9 +16779,13 @@ export default function ProfilesClient({
 														type='button'
 														disabled={enriching || profileEditing}
 														onClick={() => void handleEnrichProfile()}
-														title='Run full enrichment flow: Redis CRDs first (local FINRA/SEC), then Wikipedia/Kiwix, county deeds/knowledge, free-org, timeline; live BrokerCheck/AdviserInfo are validation-only. Custom summary is kept. Also CFPB/court OCR, internet/PDF crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+														title={
+															enriching && !enrichTargetOpen
+																? 'Another profile is still hydrating — wait for it to finish (or Stop from the Ollama strip) before starting Hydrate here'
+																: 'Run full enrichment flow: Redis CRDs first (local FINRA/SEC), then Wikipedia/Kiwix, county deeds/knowledge, free-org, timeline; live BrokerCheck/AdviserInfo are validation-only. Custom summary is kept. Also CFPB/court OCR, internet/PDF crawl, AI milestone extraction & validated entity discovery (requires start/end dates before creating new profiles).'
+														}
 														className='p-btn p-detail-head__btn p-btn--accent'>
-														{enriching ? 'Researching…' : 'Research & Fill Details'}
+														{enriching && enrichTargetOpen ? 'Hydrating…' : 'Hydrate'}
 													</button>
 												</div>
 												<div className='p-detail-head__actions-right'>
@@ -21311,7 +21486,7 @@ const extracted = extractDeedPartiesFromSummary(displaySummary || '');
 								void handleSidebarResearchFillSelected();
 							}}
 							className='p-sel-menu__item p-sel-menu__item--emerald'>
-							Research &amp; Fill selected
+							Hydrate selected
 							<span className='p-sel-menu__item-hint'>Only these · then stop</span>
 						</button>
 						<button
@@ -21435,7 +21610,7 @@ const extracted = extractDeedPartiesFromSummary(displaySummary || '');
 								:	null}
 								<label className='p-sel-menu__check'>
 									<input type='checkbox' checked={selCreateAutoResearch} onChange={(e) => setSelCreateAutoResearch(e.target.checked)} />
-									<span>Run auto-research on new page</span>
+									<span>Hydrate new page</span>
 								</label>
 							</div>
 							{selActionError ?

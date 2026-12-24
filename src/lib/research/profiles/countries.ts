@@ -108,7 +108,8 @@ const COUNTRY_PATTERNS: Array<{ code: string; re: RegExp }> = [
 	},
 	{
 		code: 'ca',
-		re: /\b(?:Canada|Canadian|Toronto|Montreal|Montréal|Vancouver|Ottawa|Calgary|Quebec|Québec|Ontario|British Columbia|Alberta|Queen'?s University|McGill University|University of Toronto|University of Waterloo)\b/i,
+		// Bare "Canadian" alone is unsafe — U.S. "Canadian County, OK" must not flag Canada.
+		re: /\b(?:Canada|Canadian(?!\s+County)\b|Toronto|Montreal|Montréal|Vancouver|Ottawa|Calgary|Quebec|Québec|Ontario|British Columbia|Alberta|Queen'?s University|McGill University|University of Toronto|University of Waterloo)\b/i,
 	},
 	{
 		code: 'za',
@@ -197,7 +198,8 @@ const COUNTRY_PATTERNS: Array<{ code: string; re: RegExp }> = [
 	},
 	{
 		code: 'cz',
-		re: /\b(?:Czech Republic|Czechia|Czech|Prague)\b/i,
+		// Bare "Czech"/"Prague" collide with OK Czech diaspora towns (Prague OK, Yukon Czech Hall).
+		re: /\b(?:Czech Republic|Czechia|Prague(?!,?\s*Oklahoma)|(?<!Oklahoma\s)Czech(?!\s+(?:Hall|Festival|immigrants?|heritage|settlement|pioneer|Music|kolache|surnames?)))\b/i,
 	},
 	{
 		code: 'hu',
@@ -266,6 +268,11 @@ const COUNTRY_PATTERNS: Array<{ code: string; re: RegExp }> = [
 	{
 		code: 'rs',
 		re: /\b(?:Serbia|Serbian|Belgrade|Yugoslavia|Yugoslav)\b/i,
+	},
+	{
+		code: 'pg',
+		// Always prefer full "Papua New Guinea" over soft trailing-token "Guinea".
+		re: /\bPapua\s+New\s+Guinea\b|\bPort\s+Moresby\b/i,
 	},
 	{
 		code: 'hr',
@@ -454,6 +461,16 @@ function scanTextForCountries(text: string, add: (code: string, weight: number) 
 		.replace(/\bNew South Wales\b/gi, 'NSW_AU')
 		.replace(/\bNew Jersey\b/gi, 'New_Jer_US')
 		.replace(/\bBritish Columbia\b/gi, 'BC_Canada')
+		// U.S. place-name collisions (must run before demonym / capital patterns).
+		.replace(/\bCanadian\s+County\b/gi, 'CanadianCounty_US')
+		.replace(/\bPrague,?\s+Oklahoma\b/gi, 'PragueOK_US')
+		.replace(/\bYukon\s+Czech\s+Hall\b/gi, 'YukonCzechHall_US')
+		.replace(/\bOklahoma\s+Czech\b/gi, 'OKCzech_US')
+		.replace(
+			/\bCzech\s+(?:Hall|Festival|immigrants?|heritage|settlement|pioneer|Music(?:\s+Festival)?|kolache|surnames?)\b/gi,
+			'CzechCultural_US',
+		)
+		.replace(/\bPapua\s+New\s+Guinea\b/gi, 'PapuaNewGuinea_PG')
 		// US place / water names that start with a demonym ("German Creek", "French Broad River")
 		.replace(
 			/\b(?:German|French|Spanish|Dutch|Russian|Indian|Chinese|Irish|Swedish|Norwegian|Danish|Polish|Italian|Mexican)(?:\s+[A-Za-z.]+){0,2}\s+(?:Creek|River|Branch|Brook|Run|Fork|Bayou|Lake|Pond|Hollow|Mountain|Mt\.?|Hill|Valley|Township|County|Road|Rd\.?|Street|St\.?|Avenue|Ave\.?)\b/gi,
@@ -464,9 +481,16 @@ function scanTextForCountries(text: string, add: (code: string, weight: number) 
 			'EthnicAm_US',
 		);
 
-	if (/\b(?:New_Eng_US|New_Mex_US|New_Jer_US|EthnicAm_US)\b/.test(sanitized)) add('us', weight);
+	if (
+		/\b(?:New_Eng_US|New_Mex_US|New_Jer_US|EthnicAm_US|CanadianCounty_US|PragueOK_US|YukonCzechHall_US|OKCzech_US|CzechCultural_US|DemonymPlace_US)\b/.test(
+			sanitized,
+		)
+	) {
+		add('us', weight);
+	}
 	if (/\bNSW_AU\b/.test(sanitized)) add('au', weight);
 	if (/\bBC_Canada\b/.test(sanitized)) add('ca', weight);
+	if (/\bPapuaNewGuinea_PG\b/.test(sanitized)) add('pg', weight);
 	if (US_STATE_FULL_RE.test(sanitized)) add('us', weight);
 
 	for (const { code, re } of COUNTRY_PATTERNS) {
@@ -555,7 +579,38 @@ function resolveLocationCountryCodes(
 	// Soft "City, Country/region" (and raw:city-country geoKeys) when structured fields
 	// did not already resolve a single country. Prefer the trailing segment
 	// ("Cambridge, England" → England) so city names like Cambridge do not invent a flag.
+	// Multi-word sovereign names (Papua New Guinea, South Korea, …) must win over the
+	// trailing single token ("Guinea", "Korea") which would otherwise mis-flag.
 	if (locationCodes.size !== 1 && soft) {
+		const softLower = soft.toLowerCase().replace(/\s+/g, ' ').trim();
+		const multiWordHits: Array<{ phrase: string; code: string }> = [
+			{ phrase: 'papua new guinea', code: 'pg' },
+			{ phrase: 'south korea', code: 'kr' },
+			{ phrase: 'north korea', code: 'kp' },
+			{ phrase: 'united states', code: 'us' },
+			{ phrase: 'united kingdom', code: 'gb' },
+			{ phrase: 'czech republic', code: 'cz' },
+			{ phrase: 'new zealand', code: 'nz' },
+			{ phrase: 'saudi arabia', code: 'sa' },
+			{ phrase: 'south africa', code: 'za' },
+			{ phrase: 'costa rica', code: 'cr' },
+			{ phrase: 'sri lanka', code: 'lk' },
+			{ phrase: 'el salvador', code: 'sv' },
+			{ phrase: 'bosnia and herzegovina', code: 'ba' },
+		];
+		for (const hit of multiWordHits) {
+			if (softLower === hit.phrase || softLower.endsWith(hit.phrase) || softLower.includes(hit.phrase)) {
+				if (validMap.has(hit.code)) {
+					locationCodes.add(hit.code);
+					return locationCodes;
+				}
+			}
+		}
+		const whole = exactNames.get(softLower);
+		if (whole) {
+			locationCodes.add(whole);
+			return locationCodes;
+		}
 		const parts = soft
 			.split(/[,;/|·]+/)
 			.map((p) => p.trim())
@@ -564,8 +619,16 @@ function resolveLocationCountryCodes(
 			parts.length === 1 ? soft.split(/\s+/).map((p) => p.trim()).filter(Boolean) : parts;
 		const softCodes = new Set<string>();
 		if (spaceParts.length > 0) {
-			const trailing = exactNames.get(spaceParts[spaceParts.length - 1].toLowerCase());
-			if (trailing) softCodes.add(trailing);
+			// Try 3- then 2-token trailing phrases before the bare last token.
+			for (const n of [3, 2, 1]) {
+				if (spaceParts.length < n) continue;
+				const phrase = spaceParts.slice(-n).join(' ').toLowerCase();
+				const mapped = exactNames.get(phrase);
+				if (mapped) {
+					softCodes.add(mapped);
+					break;
+				}
+			}
 		}
 		if (softCodes.size !== 1) {
 			for (const part of spaceParts) {
@@ -606,9 +669,20 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 	}
 
 	const isHistoricEvent = input.profileType === 'historic_event';
+	const isRegion = input.profileType === 'region';
 	const hasFinraAnchor =
 		(input.identifiers || []).some((id) => id.scheme === 'finra_crd') ||
 		Boolean(meta.finraCrd && /^\d{1,10}$/.test(String(meta.finraCrd).trim()));
+
+	// 0b. Structured metadata.country (ISO-2 or exact country name) — strong for region cards.
+	if (typeof meta.country === 'string' && meta.country.trim()) {
+		const cNorm = meta.country.trim().toLowerCase();
+		const mapped =
+			exactNames.get(cNorm) ||
+			(cNorm.length === 2 && validMap.has(cNorm) ? cNorm : '') ||
+			(cNorm === 'usa' || cNorm === 'us' ? 'us' : '');
+		if (mapped) add(mapped, isRegion ? 12 : 6);
+	}
 
 	// 1. Structured location records establish address-based flags (geoKey / US state / country).
 	// Confirmed is not required — plain address text like "Stockholm, Sweden" or geoKey
@@ -747,10 +821,34 @@ export function detectProfileCountryCodes(input: DetectCountryInput): string[] {
 	// regional/country theater clues from name, summary, eventLocation, or soft location text.
 	const minNonAddressWeight =
 		isHistoricEvent && addressLocationCodes.size === 0 ? 2.5 : 6;
-	const ranked = [...weights.entries()]
+	let ranked = [...weights.entries()]
 		.filter(([code, weight]) => !addressLocationCodes.has(code) && weight >= minNonAddressWeight)
 		.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
 		.map(([code]) => code);
+
+	// Region sovereign lock: a U.S. county/city/bay place must not inherit foreign flags from
+	// operators, investors, or diaspora festival prose in the summary (Tubacex/Spain, KNOC/Korea,
+	// Czech Hall, etc.). Keep a foreign code only when the region *name* itself names that country.
+	const nameText = String(input.name || '');
+	const usRegionPlace =
+		isRegion &&
+		(addressLocationCodes.has('us') ||
+			(typeof meta.country === 'string' && /^(?:us|usa|united states)$/i.test(meta.country.trim())) ||
+			US_STATE_FULL_RE.test(nameText) ||
+			/\b(?:County|Parish|Borough)\b.+\b(?:Oklahoma|Texas|Tennessee|Maine|California|Florida|Pennsylvania)\b/i.test(
+				nameText,
+			) ||
+			/\b(?:Oklahoma|Texas|Tennessee|Maine)\b/i.test(nameText));
+	if (usRegionPlace) {
+		const nameForeign = new Set<string>();
+		scanTextForCountries(nameText, (code) => {
+			if (code !== 'us') nameForeign.add(code);
+		}, 1);
+		ranked = ranked.filter((code) => code === 'us' || nameForeign.has(code));
+		if (!addressLocationCodes.has('us') && !ranked.includes('us')) {
+			ranked = ['us', ...ranked];
+		}
+	}
 
 	return [...addressLocationCodes, ...ranked].slice(0, 6);
 }

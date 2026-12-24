@@ -274,8 +274,401 @@ export function normalizeSecIssuerName(name: string): string {
 const MEDICAL_HOSPITAL_RE =
 	/\b(hospital|medical\s+center|medical\s+centre|health\s+system|healthcare\s+system|health\s+center|health\s+centre|infirmary|clinic\b|mayo\s+clinic|cleveland\s+clinic|va\s+medical|children'?s\s+hospital|general\s+hospital|memorial\s+hospital|regional\s+medical|surgical\s+center|trauma\s+center|cancer\s+center|maternity\s+hospital|psychiatric\s+(?:hospital|center|centre|institute|clinic|facility)|behavioral\s+health\s+(?:hospital|center|centre|system)|asylum|sanitarium|sanatorium|neuropsychiatric|mental\s+health\s+(?:hospital|center|centre|institute|facility|authority))\b/i;
 
+/** Adult / juvenile corrections + residential youth homes (not NID dams co-named with prisons). */
+const CORRECTIONAL_YOUTH_FACILITY_RE =
+	/\b(?:state\s+prison|federal\s+prison|federal\s+correctional|correctional\s+(?:facility|institution|center|centre)|penitentiary|county\s+jail|city\s+jail|parish\s+jail|detention\s+(?:center|centre|facility|home)|juvenile\s+(?:detention|justice|facility|center|centre|hall)|youth\s+(?:detention|facility|center|centre|home|ranch)|boys?\s+town|girls?\s+(?:and\s+)?boys?\s+town|orphanage|children'?s\s+home|residential\s+(?:treatment|youth|care)\s+(?:center|centre|facility|home)|reformatory|training\s+school\s+for\s+(?:boys|girls))\b/i;
+
+/** Built-work tokens that co-occur with prison names on NID / HIFLD dams — stay structure. */
+const FACILITY_BUILTWORK_EXCLUDE_RE =
+	/\b(?:dam|dike|levee|spillway|reservoir|lake|bridge|lock|canal|tower|tunnel|pipeline|water\s+suppl)\b/i;
+
+export type FacilityType =
+	| 'general_hospital'
+	| 'psychiatric_hospital'
+	| 'mental_health_residential'
+	| 'juvenile_detention'
+	| 'youth_home_boys_town'
+	| 'adult_prison'
+	| 'county_jail'
+	| 'historic_asylum_orphanage';
+
+export type FacilityOwnershipClass =
+	| 'nonprofit'
+	| 'for_profit'
+	| 'state'
+	| 'county'
+	| 'municipal'
+	| 'federal'
+	| 'religious_affiliated'
+	| 'unknown';
+
+/**
+ * Physical institutional facilities for the medical_hospital lane:
+ * hospitals, psych/MH, juvenile detention, boys towns / youth homes, adult prisons/jails.
+ * Excludes dams/bridges that merely mention a prison campus.
+ */
+export function looksLikeInstitutionalFacility(name: string): boolean {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return false;
+	if (FACILITY_BUILTWORK_EXCLUDE_RE.test(s) && !MEDICAL_HOSPITAL_RE.test(s)) return false;
+	if (MEDICAL_HOSPITAL_RE.test(s) && !/\bhospitality\b/i.test(s)) return true;
+	if (CORRECTIONAL_YOUTH_FACILITY_RE.test(s)) return true;
+	return false;
+}
+
+/** Classify facility_type for medical_hospital:* metadata (routing only). */
+export function classifyFacilityType(name: string): FacilityType | null {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s || !looksLikeInstitutionalFacility(s)) return null;
+	if (
+		/\b(?:orphanage|children'?s\s+home|historic\s+asylum|lunatic\s+asylum|state\s+hospital)\b/i.test(s) &&
+		/\b(?:historic|former|closed|demolished|19\d{2}|18\d{2})\b/i.test(s)
+	) {
+		return 'historic_asylum_orphanage';
+	}
+	if (/\b(?:orphanage|children'?s\s+home|boys?\s+town|girls?\s+(?:and\s+)?boys?\s+town|youth\s+(?:home|ranch)|residential\s+(?:treatment|youth|care))\b/i.test(s)) {
+		return 'youth_home_boys_town';
+	}
+	if (/\b(?:juvenile|youth\s+detention|detention\s+home)\b/i.test(s)) return 'juvenile_detention';
+	if (/\b(?:county\s+jail|city\s+jail|parish\s+jail)\b/i.test(s)) return 'county_jail';
+	if (
+		/\b(?:state\s+prison|federal\s+prison|federal\s+correctional|correctional\s+(?:facility|institution|center|centre)|penitentiary|reformatory)\b/i.test(
+			s,
+		)
+	) {
+		return 'adult_prison';
+	}
+	if (
+		/\b(?:psychiatric|neuropsychiatric|behavioral\s+health\s+hospital|inpatient\s+psychiatric|ipf)\b/i.test(s)
+	) {
+		return 'psychiatric_hospital';
+	}
+	if (
+		/\b(?:mental\s+health|behavioral\s+health|residential\s+treatment|psychiatric\s+(?:center|centre|institute|clinic|facility)|asylum|sanitarium|sanatorium)\b/i.test(
+			s,
+		)
+	) {
+		return 'mental_health_residential';
+	}
+	if (/\b(?:asylum|orphanage)\b/i.test(s)) return 'historic_asylum_orphanage';
+	if (MEDICAL_HOSPITAL_RE.test(s)) return 'general_hospital';
+	return null;
+}
+
+/** Heuristic ownership_class from name cues (CMS POS / DOC / BOP still authoritative). */
+export function classifyFacilityOwnershipClass(name: string): FacilityOwnershipClass {
+	const s = String(name || '');
+	if (/\b(?:va\b|veterans\s+affairs|federal\s+(?:prison|correctional|medical)|bureau\s+of\s+prisons|\bbop\b|fci\b|usp\b)\b/i.test(s)) {
+		return 'federal';
+	}
+	if (/\b(?:county\s+(?:jail|hospital|medical)|parish\s+jail)\b/i.test(s)) return 'county';
+	if (/\b(?:city\s+(?:jail|hospital)|municipal)\b/i.test(s)) return 'municipal';
+	if (
+		/\b(?:state\s+(?:prison|hospital|penitentiary|correctional)|department\s+of\s+corrections|\btdcj\b|\bdoc\b)\b/i.test(
+			s,
+		)
+	) {
+		return 'state';
+	}
+	if (
+		/\b(?:baptist|methodist|presbyterian|catholic|adventist|jewish|lutheran|episcopal|saint\s+|st\.\s+)\b/i.test(s) &&
+		/\b(?:hospital|medical|clinic|health|home|boys?\s+town)\b/i.test(s)
+	) {
+		return 'religious_affiliated';
+	}
+	if (
+		/\b(?:\bhca\b|tenet|community\s+health\s+systems|universal\s+health|corecivic|geo\s+group)\b/i.test(s)
+	) {
+		return 'for_profit';
+	}
+	if (/\b(?:foundation|non[- ]?profit|charity|boys?\s+town)\b/i.test(s)) return 'nonprofit';
+	return 'unknown';
+}
+
+/** Refuse firm:* mint for physical facilities — reclassify to medical_hospital. */
+export function shouldRefuseFirmForInstitutionalFacility(name: string): boolean {
+	return looksLikeInstitutionalFacility(name);
+}
+
+/**
+ * Refuse structure:* mint for institutional facilities (hospital/prison/jail/youth home).
+ * Keep NID dams / bridges that mention a prison campus as structure.
+ */
+export function shouldRefuseStructureForInstitutionalFacility(name: string): boolean {
+	return looksLikeInstitutionalFacility(name);
+}
+
+/** CMS CCN: 6 alphanumeric characters (hospital / IPF). */
+export function normalizeCmsCcn(raw: string | null | undefined): string | null {
+	const s = String(raw || '')
+		.trim()
+		.toUpperCase()
+		.replace(/[^A-Z0-9]/g, '');
+	if (s.length !== 6) return null;
+	return s;
+}
+
+/** NPPES NPI: exactly 10 digits. */
+export function normalizeNpi(raw: string | null | undefined): string | null {
+	const digits = String(raw || '').replace(/\D/g, '');
+	if (digits.length !== 10) return null;
+	return digits;
+}
+
+export type AgencyType =
+	| 'executive_dept'
+	| 'regulatory_authority'
+	| 'legislature_council'
+	| 'judiciary_court'
+	| 'military_branch_command'
+	| 'public_health_agency'
+	| 'food_agriculture_agency'
+	| 'local_special_district'
+	| 'intergovernmental_body';
+
+export type AgencyJurisdictionLevel =
+	| 'supranational'
+	| 'federal'
+	| 'state_province'
+	| 'county'
+	| 'municipal'
+	| 'tribal_sovereign';
+
+/** Physical installations / assets — not government:* statutory bodies. */
+const PHYSICAL_GOV_ASSET_RE =
+	/\b(?:fort\s+[a-z]|camp\s+[a-z]|air\s+force\s+base|\bafb\b|naval\s+(?:base|station|air\s+station)|marine\s+corps\s+base|army\s+depot|naval\s+shipyard|arsenal|proving\s+ground|missile\s+range|quarantine\s+station|va\s+medical\s+center|veterans\s+(?:affairs\s+)?medical\s+center|coast\s+guard\s+station)\b/i;
+
+/** Defense primes / contractors — firm:*, never government:*. */
+const DEFENSE_CONTRACTOR_RE =
+	/\b(?:lockheed\s+martin|raytheon|rtx\b|boeing|northrop\s+grumman|general\s+dynamics|l3harris|bae\s+systems|leidos|caci|saic\b|huntington\s+ingalls|textron|mcdonnell\s+douglas|pratt\s*&\s*whitney|collins\s+aerospace|booz\s+allen|palantir|anduril|space\s*x|spacex)\b/i;
+
+/**
+ * Statutory government / public-authority body (cabinet dept, regulator, military
+ * branch/command, public-health/food agency, special district, IGO).
+ * Excludes physical bases/labs/hospitals and named defense contractors.
+ */
+export function looksLikeGovernmentAgency(name: string): boolean {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return false;
+	if (looksLikePhysicalGovAsset(s)) return false;
+	if (looksLikeDefenseContractor(s)) return false;
+	if (looksLikeInstitutionalFacility(s) && !/\b(?:department|agency|administration|commission|authority|bureau|ministry|corps|command|guard)\b/i.test(s)) {
+		// VA Medical Center etc. — facility lane, not agency
+		return false;
+	}
+	if (US_GOVERNMENT_RE.test(s) || FOREIGN_GOV_RE.test(s)) return true;
+	// IGOs / public-health authorities often also match nonprofit cues — keep them government.
+	if (
+		/\b(?:world\s+health\s+organization|\bwho\b|efsa\b|european\s+food\s+safety|codex\s+alimentarius|world\s+bank|\bimf\b|oecd\b|united\s+nations|\bun\b|nato\b|african\s+union)\b/i.test(
+			s,
+		)
+	) {
+		return true;
+	}
+	if (
+		/\b(?:legislative\s+assembly|national\s+assembly|house\s+of\s+(?:commons|lords|representatives)|provincial\s+parliament)\b/i.test(
+			s,
+		)
+	) {
+		return true;
+	}
+	if (
+		/\b(?:port\s+authority|turnpike\s+(?:authority|commission)|public\s+utility\s+commission|water\s+(?:district|authority|commission)|appraisal\s+district|housing\s+authority|transit\s+authority|power\s+(?:authority|pool)|regional\s+transmission|independent\s+system\s+operator|\biso\b|central\s+bank|federal\s+reserve|self[- ]regulatory|financial\s+industry\s+regulatory)\b/i.test(
+			s,
+		)
+	) {
+		return true;
+	}
+	return false;
+}
+
+/** Forts, AFBs, arsenals, quarantine stations, VA campuses — structure/facility, not agency. */
+export function looksLikePhysicalGovAsset(name: string): boolean {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return false;
+	// "Department of the Army" is an agency; "Fort Bragg" is an asset.
+	if (/\b(?:department|agency|administration|ministry|bureau|commission|authority|corps\s+of\s+engineers)\b/i.test(s) && !PHYSICAL_GOV_ASSET_RE.test(s)) {
+		return false;
+	}
+	return PHYSICAL_GOV_ASSET_RE.test(s);
+}
+
+export function looksLikeDefenseContractor(name: string): boolean {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return false;
+	if (DEFENSE_CONTRACTOR_RE.test(s)) return true;
+	// Generic contractor cue + corp suffix without statutory agency words
+	if (
+		/\b(?:defense|aerospace|weapons|munitions)\b/i.test(s) &&
+		/\b(?:llc|inc\.?|corp\.?|ltd\.?|plc|gmbh|company|systems|solutions|technologies)\b/i.test(s) &&
+		!/\b(?:department|agency|administration|ministry|bureau|commission|authority|command|corps)\b/i.test(s)
+	) {
+		return true;
+	}
+	return false;
+}
+
+/** Classify agency_type for government:* metadata. */
+export function classifyAgencyType(name: string): AgencyType | null {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s || looksLikePhysicalGovAsset(s) || looksLikeDefenseContractor(s)) return null;
+	if (
+		/\b(?:supreme\s+court|court\s+of\s+appeals|district\s+court|circuit\s+court|tribunal|judiciary)\b/i.test(s)
+	) {
+		return 'judiciary_court';
+	}
+	if (
+		/\b(?:senate|congress|house\s+of\s+representatives|parliament|national\s+assembly|legislative\s+assembly|city\s+council|county\s+commission)\b/i.test(
+			s,
+		)
+	) {
+		return 'legislature_council';
+	}
+	if (
+		/\b(?:army|navy|air\s+force|space\s+force|marines|marine\s+corps|coast\s+guard|national\s+guard|spacecom|northcom|centcom|indopacom|eucom|africom|southcom|cybercom|socom|command|fleet|division|brigade|battalion|regiment|wing\b|squadron)\b/i.test(
+			s,
+		) &&
+		!looksLikePhysicalGovAsset(s)
+	) {
+		return 'military_branch_command';
+	}
+	if (
+		/\b(?:cdc|centers\s+for\s+disease|nih\b|national\s+institutes\s+of\s+health|fda\b|food\s+and\s+drug|cms\b|centers\s+for\s+medicare|public\s+health|department\s+of\s+health|health\s+and\s+human\s+services|\bhhs\b|who\b|world\s+health)\b/i.test(
+			s,
+		)
+	) {
+		return 'public_health_agency';
+	}
+	if (
+		/\b(?:usda|department\s+of\s+agriculture|fsis|aphis|nrcs|food\s+safety|agriculture|efsa|codex)\b/i.test(s)
+	) {
+		return 'food_agriculture_agency';
+	}
+	if (
+		/\b(?:commission|authority|board\s+of|regulatory|securities\s+and\s+exchange|\bsec\b|fcc\b|ftc\b|cftc|epa\b|environmental\s+protection|utility\s+commission|finra|self[- ]regulatory)\b/i.test(
+			s,
+		)
+	) {
+		return 'regulatory_authority';
+	}
+	if (
+		/\b(?:united\s+nations|\bun\b|european\s+union|\beu\b|nato\b|who\b|world\s+bank|imf\b|oecd|intergovernmental|african\s+union)\b/i.test(
+			s,
+		)
+	) {
+		return 'intergovernmental_body';
+	}
+	if (
+		/\b(?:water\s+district|appraisal\s+district|housing\s+authority|port\s+authority|turnpike|transit\s+authority|school\s+board|municipal\s+utility|special\s+district)\b/i.test(
+			s,
+		)
+	) {
+		return 'local_special_district';
+	}
+	if (/\b(?:department|ministry|cabinet|executive\s+office|white\s+house|governor'?s?\s+office)\b/i.test(s)) {
+		return 'executive_dept';
+	}
+	if (looksLikeGovernmentAgency(s)) return 'executive_dept';
+	return null;
+}
+
+export function classifyAgencyJurisdictionLevel(name: string): AgencyJurisdictionLevel {
+	const s = String(name || '');
+	if (
+		/\b(?:united\s+nations|\bun\b|european\s+union|\beu\b|nato\b|world\s+health\s+organization|\bwho\b|world\s+bank|\bimf\b|oecd|african\s+union|supranational|efsa\b|codex)\b/i.test(
+			s,
+		)
+	) {
+		return 'supranational';
+	}
+	if (/\b(?:tribal|nation\s+of\s+the|indian\s+nation|pueblo\s+of|band\s+of\s+[a-z]+)\b/i.test(s)) {
+		return 'tribal_sovereign';
+	}
+	if (
+		/\b(?:u\.?s\.?|united\s+states|federal\s+(?:bureau|agency|commission|administration|reserve|department)|department\s+of\s+(?:defense|justice|state|treasury|energy|interior|agriculture|commerce|labor|transportation|education|veterans|homeland)|white\s+house|congress|senate|pentagon|\bdod\b|\bdhs\b|\bdoj\b|\bepa\b|\bfda\b|\bcdc\b|\bsec\b|\bnasa\b)\b/i.test(
+			s,
+		)
+	) {
+		return 'federal';
+	}
+	if (/\b(?:county|parish)\b/i.test(s)) return 'county';
+	if (/\b(?:city\s+of|municipal|town\s+of|village\s+of|borough)\b/i.test(s)) return 'municipal';
+	if (
+		/\b(?:state\s+of|commonwealth\s+of|province|provincial|department\s+of\s+(?:texas|oklahoma|california)|texas\s+(?:department|commission|agency)|oklahoma\s+(?:department|commission)|government\s+of|legislative\s+assembly\s+of|(?:ontario|quebec|alberta|manitoba|saskatchewan|british\s+columbia|nova\s+scotia|new\s+brunswick|newfoundland|prince\s+edward)\b)\b/i.test(
+			s,
+		)
+	) {
+		return 'state_province';
+	}
+	if (US_GOVERNMENT_RE.test(s) && !/\b(?:state|county|city|municipal)\b/i.test(s)) return 'federal';
+	if (FOREIGN_GOV_RE.test(s) || /\b(?:legislative\s+assembly|ministry\s+of|government\s+of)\b/i.test(s)) {
+		return 'state_province';
+	}
+	return 'federal';
+}
+
+/** Refuse government:* mint for physical assets — reclassify to structure/facility. */
+export function shouldRefuseGovernmentForPhysicalAsset(name: string): boolean {
+	return looksLikePhysicalGovAsset(name) || (looksLikeInstitutionalFacility(name) && !looksLikeGovernmentAgency(name));
+}
+
+/** Refuse government:* mint for defense contractors — reclassify to firm. */
+export function shouldRefuseGovernmentForContractor(name: string): boolean {
+	return looksLikeDefenseContractor(name);
+}
+
+/** FIPS: 2-digit state, 5-digit county, or 7+ place — digits only. */
+export function normalizeFipsCode(raw: string | null | undefined): string | null {
+	const digits = String(raw || '').replace(/\D/g, '');
+	if (![2, 5, 7, 10].includes(digits.length)) return null;
+	return digits;
+}
+
+/** SAM.gov UEI: 12 alphanumeric. */
+export function normalizeSamUei(raw: string | null | undefined): string | null {
+	const s = String(raw || '')
+		.trim()
+		.toUpperCase()
+		.replace(/[^A-Z0-9]/g, '');
+	if (s.length !== 12) return null;
+	return s;
+}
+
+/** CAGE code: 5 alphanumeric. */
+export function normalizeCageCode(raw: string | null | undefined): string | null {
+	const s = String(raw || '')
+		.trim()
+		.toUpperCase()
+		.replace(/[^A-Z0-9]/g, '');
+	if (s.length !== 5) return null;
+	return s;
+}
+
+/** ISO 3166-1 alpha-2 or 3166-2 (e.g. US, US-TX). */
+export function normalizeIso3166(raw: string | null | undefined): string | null {
+	const s = String(raw || '')
+		.trim()
+		.toUpperCase()
+		.replace(/\s+/g, '');
+	if (/^[A-Z]{2}$/.test(s)) return s;
+	if (/^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(s)) return s;
+	return null;
+}
+
 const EDUCATION_RE =
-	/\b(universit[a-z]*|universidade|universidad|université|college|polytechnic|politecnico|mit\b|caltech|eth\s+zurich|itmo|sorbonne|stanford|harvard|oxford|cambridge|princeton|yale|columbia\s+univ|berkeley|nyu\b|ucla\b|ut\s+dallas|nazarbayev|novosibirsk\s+state|moscow\s+institute\s+of\s+physics|technion|imperial\s+college|tsinghua|peking\s+univ|kyoto\s+univ|tokyo\s+institute\s+of\s+technology|faculty\s+of|school\s+district|independent\s+school|public\s+schools|board\s+of\s+education|high\s+school|middle\s+school|elementary\s+school|prep(?:aratory)?\s+school|law\s+school|business\s+school|medical\s+school|divinity\s+school|graduate\s+school|school\s+of\b|conservatory|seminary|educational\s+(?:trust|foundation|institute|board|system|services|group)|education\s+(?:board|district|network|system|group)|academy\s+of\s+(?!sciences|medicine)|k-?12|charter\s+school|montessori|lyceum|gymnasium|edtech|teaching\s+institute|instituto\s+superior|karolinska|virginia\s+tech)\b/i;
+	/\b(universit[a-z]*|universidade|universidad|université|college|polytechnic|politecnico|mit\b|caltech|eth\s+zurich|itmo|sorbonne|stanford|harvard|oxford|cambridge|princeton|yale|columbia\s+univ|berkeley|nyu\b|ucla\b|ut\s+dallas|nazarbayev|novosibirsk\s+state|moscow\s+institute\s+of\s+physics|technion|imperial\s+college|tsinghua|peking\s+univ|kyoto\s+univ|tokyo\s+institute\s+of\s+technology|faculty\s+of|school\s+district|independent\s+school|public\s+schools|board\s+of\s+education|high\s+school|middle\s+school|elementary\s+school|prep(?:aratory)?\s+school|law\s+school|business\s+school|medical\s+school|divinity\s+school|graduate\s+school|school\s+of\b|conservatory|seminary|educational\s+(?:trust|foundation|institute|board|system|services|group)|education\s+(?:board|district|network|system|group)|academy\s+of\s+(?!sciences|medicine)|k-?12|charter\s+school|montessori|lyceum|gymnasium|edtech|teaching\s+institute|instituto\s+superior|karolinska|virginia\s+tech|parochial\s+school|divinity\s+school)\b/i;
 
 const US_GOVERNMENT_RE =
 	/\b(u\.?s\.?\s+(?:department|dept|army|navy|air\s+force|marines|coast\s+guard|customs|border|marshals|secret\s+service|treasury|justice|state|defense|health|geological|government|federal|senate|congress|house\s+of\s+representatives)|united\s+states\s+(?:department|government|army|navy|air\s+force|secret\s+service|senate|congress)|federal\s+(?:bureau|reserve|trade|communications|aviation|emergency|agency|commission|administration|government)|white\s+house|\bcdc\b|centers\s+for\s+disease\s+control|\bhhs\b|health\s+and\s+human\s+services|\bdod\b|department\s+of\s+defense|\bdhs\b|homeland\s+security|\bice\b|immigration\s+and\s+customs|\bdea\b|drug\s+enforcement|\bcbp\b|customs\s+and\s+border|\bfbi\b|\batf\b|\busss\b|\bdoj\b|\bfda\b|food\s+and\s+drug\s+administration|\bnih\b|national\s+institutes\s+of\s+health|\bniaid\b|\bfema\b|\bnoaa\b|national\s+oceanic|\busgs\b|\bsec\b|securities\s+and\s+exchange\s+commission|\bnasa\b|\bdarpa\b|\bbarda\b|\bnorthcom\b|national\s+guard|\bngb\b|pentagon|war\.gov|central\s+intelligence\s+agency|\bcia\b|\bnsa\b|veterans\s+affairs|internal\s+revenue\s+service|\birs\b|environmental\s+protection\s+agency|\bepa\b|operation\s+warp\s+speed|texas\s+water\s+development\s+board|\btwdb\b|city\s+of\s+(?:atlanta|dallas|austin|houston|oklahoma\s+city|tulsa|durant|new\s+york|chicago|los\s+angeles|san\s+francisco|seattle|boston|miami|denver|phoenix)|state\s+of\s+(?:alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming)|(?:texas|oklahoma|california|new\s+york|florida|illinois|virginia|ohio|georgia|michigan|pennsylvania|north\s+carolina|arizona|colorado|washington|massachusetts|minnesota|missouri|tennessee|indiana|maryland|wisconsin|oregon|nevada|kansas|arkansas|louisiana|alabama|utah|iowa|kentucky|new\s+mexico)\s+(?:department|dept|commission|board|agency|legislature|senate|house|supreme\s+court|attorney\s+general|treasurer|comptroller|governor|state\s+police|highway\s+patrol|health\s+department|water\s+board)|state\s+(?:department\s+of|commission|board\s+of|legislature|senate|assembly|treasurer|comptroller|attorney\s+general|health\s+department|governor|agency|authority)|county\s+(?:clerk|commissioner|sheriff|assessor|treasurer|court|board|government))\b/i;
@@ -283,8 +676,9 @@ const US_GOVERNMENT_RE =
 const FOREIGN_GOV_RE =
 	/\b(ministry\s+of|government\s+of|department\s+of|bureau\s+of|agency|administration|commission|state\s+committee|municipal|city\s+of\s+|parliament|national\s+assembly|embassy|consulate|central\s+bank|bank\s+of\s+england|european\s+commission|european\s+parliament)\b/i;
 
+// Congregations (church/parish/…) route to education — not nonprofit. Keep charity/foundation/NGO cues here.
 const NONPROFIT_RE =
-	/\b(foundation|non[- ]?profit|ngo|charity|charitable|trust|society|association|institute|institution|academy|consortium|alliance|coalition|council|forum|world\s+health\s+organization|\bwho\b|united\s+nations|\bun\b|unesco|unicef|iaea|red\s+cross|bill\s*&\s*melinda|rockefeller\s+foundation|gates\s+foundation|open\s+society|brookings|rand\s+corporation|cern|infn|joint\s+institute|ras\b|russian\s+academy|isde|world\s+economic\s+forum|wef|church|baptist|methodist|catholic|synagogue|mosque|mission|relief|civic|museum|observatory|laboratory|laboratori|center\s+for|centre\s+for)\b/i;
+	/\b(foundation|non[- ]?profit|ngo|charity|charitable|trust|society|association|institute|institution|academy|consortium|alliance|coalition|council|forum|world\s+health\s+organization|\bwho\b|united\s+nations|\bun\b|unesco|unicef|iaea|red\s+cross|bill\s*&\s*melinda|rockefeller\s+foundation|gates\s+foundation|open\s+society|brookings|rand\s+corporation|cern|infn|joint\s+institute|ras\b|russian\s+academy|isde|world\s+economic\s+forum|wef|mission|relief|civic|museum|observatory|laboratory|laboratori|center\s+for|centre\s+for|501\s*\(\s*c\s*\)|form\s+990|private\s+foundation|public\s+charity|trade\s+association|chamber\s+of\s+commerce|fraternal)\b/i;
 
 const FIRM_RE =
 	/\b(llc|l\.l\.c\.|inc\.?|corp\.?|corporation|ltd\.?|limited|plc|gmbh|s\.a\.|co\.|company|capital|ventures|partners|holdings|bank|financial|securities|advisors|advisers|investments|management|pharma|pharmaceuticals|therapeutics|biotech|biosciences|labs|systems|solutions|technologies|consulting|energy|oil|gas|realty|properties|restaurants|games|enterprises|industries|manufacturing|logistics|airlines|telecom|media|studios|group)\b/i;
@@ -354,10 +748,31 @@ export function classifyOrgType(
 	// Commercial brokers / holdings that only borrow a university brand → firm first.
 	if (isCommercialFirmName(name)) return 'firm';
 
-	if (rawHint === 'medical_hospital' || rawHint === 'medical_mental_hospital' || rawHint === 'hospital' || rawHint === 'medical') {
+	if (
+		rawHint === 'medical_hospital' ||
+		rawHint === 'medical_mental_hospital' ||
+		rawHint === 'hospital' ||
+		rawHint === 'medical' ||
+		rawHint === 'facility' ||
+		rawHint === 'prison' ||
+		rawHint === 'jail' ||
+		rawHint === 'detention' ||
+		rawHint === 'psychiatric' ||
+		rawHint === 'boys_town' ||
+		rawHint === 'youth_home'
+	) {
 		return 'medical_hospital';
 	}
-	if (rawHint === 'education' || rawHint === 'university' || rawHint === 'academic' || rawHint === 'school') {
+	if (
+		rawHint === 'education' ||
+		rawHint === 'university' ||
+		rawHint === 'academic' ||
+		rawHint === 'school' ||
+		rawHint === 'church' ||
+		rawHint === 'parish' ||
+		rawHint === 'diocese' ||
+		rawHint === 'congregation'
+	) {
 		return 'education';
 	}
 	if (
@@ -369,8 +784,12 @@ export function classifyOrgType(
 		rawHint === 'state' ||
 		rawHint === 'foreign' ||
 		rawHint === 'foreign_gov' ||
-		rawHint === 'agency'
+		rawHint === 'agency' ||
+		rawHint === 'quasi_gov'
 	) {
+		// Physical bases / contractor brands must not inherit government from a soft hint.
+		if (looksLikeDefenseContractor(name)) return 'firm';
+		if (looksLikePhysicalGovAsset(name)) return 'structure';
 		return 'government';
 	}
 	if (rawHint === 'nonprofit' || rawHint === 'non-profit' || rawHint === 'ngo' || rawHint === 'foundation') {
@@ -379,17 +798,35 @@ export function classifyOrgType(
 	if (rawHint === 'firm' || rawHint === 'company' || rawHint === 'business') return 'firm';
 
 	const hay = `${name} ${rawHint}`;
-	// 1. Medical hospitals & health centers (avoid "Hospitality")
-	if (MEDICAL_HOSPITAL_RE.test(hay) && !/\bhospitality\b/i.test(hay)) return 'medical_hospital';
+	// 1. Institutional facilities (hospitals / psych / jails / prisons / youth homes)
+	//    — never dams/bridges that merely mention a prison campus.
+	if (looksLikeInstitutionalFacility(name) && !/\bhospitality\b/i.test(hay)) return 'medical_hospital';
+	// 1b. Fraternal lodges → nonprofit (never education / firm)
+	if (looksLikeFraternalLodgeNotSchool(name)) return 'nonprofit';
+	// 1c. Congregations / dioceses / houses of worship → education (not nonprofit Form-990 lane)
+	if (looksLikeChurchCongregation(name)) return 'education';
+	// 1d. Faith-affiliated operating charities (Church World Service, * Church Aid)
+	if (
+		/\b(?:church\s+world\s+service|world\s+service|church\s+aid|mennonite\s+church\s+aid)\b/i.test(name) ||
+		(/\bchurch\b/i.test(name) &&
+			/\b(?:aid|relief|services?|foundation|hospital|clinic)\b/i.test(name) &&
+			!looksLikeChurchCongregation(name))
+	) {
+		return 'nonprofit';
+	}
 	// 2. Education (universities, colleges, schools, districts, boards) — not commercial brands
 	if (EDUCATION_RE.test(hay) && !isCommercialFirmName(name)) return 'education';
-	// 3. Government (domestic + foreign ministries / embassies / intl bodies)
-	if (US_GOVERNMENT_RE.test(hay)) return 'government';
+	// 2b. Defense primes / contractors → firm (never government)
+	if (looksLikeDefenseContractor(name)) return 'firm';
+	// 2c. Physical bases / arsenals / quarantine stations → structure (not agency)
+	if (looksLikePhysicalGovAsset(name)) return 'structure';
+	// 3. Government (domestic + foreign ministries / embassies / intl bodies / quasi-gov)
+	if (looksLikeGovernmentAgency(name) || US_GOVERNMENT_RE.test(hay)) return 'government';
 	if (FOREIGN_GOV_RE.test(hay) && !/\b(co\.?\s*ltd|llc|inc\.?|corp\.?|plc|gmbh)\b/i.test(hay)) {
 		return 'government';
 	}
 	// 4. Commercial firms vs nonprofits
-	if (FIRM_RE.test(hay) && !/\b(foundation|society|association|non[- ]?profit|church|charity|museum)\b/i.test(hay)) {
+	if (FIRM_RE.test(hay) && !/\b(foundation|society|association|non[- ]?profit|charity|museum|fraternal|lodge)\b/i.test(hay)) {
 		return 'firm';
 	}
 	if (NONPROFIT_RE.test(hay)) return 'nonprofit';
@@ -1610,11 +2047,11 @@ const GENERIC_PLACE_PHRASE_RE =
  * (e.g. "University of New South Wales (BCom)" wrongly spawned education:bcom).
  */
 export const DEGREE_ONLY_RE =
-	/^(B\.?A\.?S\.?|B\.?A\.?|B\.?S\.?|B\.?Sc\.?|B\.?Com\.?|B\.?B\.?A\.?|B\.?Eng\.?|LL\.?B\.?|M\.?A\.?|M\.?S\.?|M\.?Sc\.?|M\.?B\.?A\.?|M\.?Com\.?|M\.?Ed\.?|M\.?P\.?A\.?|M\.?P\.?P\.?|MPAP|LL\.?M\.?|J\.?D\.?|M\.?D\.?|Ph\.?D\.?|D\.?Phil\.?|Ed\.?D\.?|C\.?P\.?A\.?)$/i;
+	/^(B\.?A\.?S\.?|B\.?A\.?|B\.?S\.?|B\.?Sc\.?|B\.?Com\.?|B\.?B\.?A\.?|B\.?Eng\.?|B\.?E\.?|L\.?L\.?B\.?|LL\.?B\.?|M\.?A\.?|M\.?S\.?|M\.?Sc\.?|M\.?B\.?A\.?|M\.?Com\.?|M\.?Eng\.?|M\.?Ed\.?|M\.?E\.?|ME|M\.?P\.?A\.?|M\.?P\.?P\.?|MPAP|L\.?L\.?M\.?|LL\.?M\.?|J\.?D\.?|M\.?D\.?|Ph\.?D\.?|D\.?Phil\.?|Ed\.?D\.?|C\.?P\.?A\.?)$/i;
 
 /** Expanded / spelled-out degree phrases that are also not institutions. */
 const DEGREE_PHRASE_RE =
-	/^(bachelor(?:'s)?(?:\s+of\s+(?:arts|science|applied\s+science|commerce|business(?:\s+administration)?|engineering|laws?))?|master(?:'s)?(?:\s+of\s+(?:arts|science|commerce|business(?:\s+administration)?|education|public\s+administration|public\s+policy|public\s+affairs(?:\s+and\s+policy)?|laws?))?|doctor(?:ate)?(?:\s+of\s+(?:philosophy|medicine|laws?|education))?|juris\s+doctor|doctor\s+of\s+philosophy)$/i;
+	/^(bachelor(?:'s)?(?:\s+of\s+(?:arts|science|applied\s+science|commerce|business(?:\s+administration)?|engineering|laws?))?|master(?:'s)?(?:\s+of\s+(?:arts|science|commerce|business(?:\s+administration)?|education|engineering|public\s+administration|public\s+policy|public\s+affairs(?:\s+and\s+policy)?|laws?))?|doctor(?:ate)?(?:\s+of\s+(?:philosophy|medicine|laws?|education))?|juris\s+doctor|doctor\s+of\s+philosophy)$/i;
 
 const DEGREE_LABELS: Record<string, string> = {
 	ba: 'Bachelor of Arts (B.A.)',
@@ -1656,6 +2093,12 @@ const DEGREE_LABELS: Record<string, string> = {
 	mcom: 'Master of Commerce (MCom)',
 	'm.com': 'Master of Commerce (MCom)',
 	'm.com.': 'Master of Commerce (MCom)',
+	meng: 'Master of Engineering (M.Eng.)',
+	'm.eng': 'Master of Engineering (M.Eng.)',
+	'm.eng.': 'Master of Engineering (M.Eng.)',
+	me: 'Master of Engineering (M.E.)',
+	'm.e': 'Master of Engineering (M.E.)',
+	'm.e.': 'Master of Engineering (M.E.)',
 	med: 'Master of Education (M.Ed.)',
 	'm.ed': 'Master of Education (M.Ed.)',
 	'm.ed.': 'Master of Education (M.Ed.)',
@@ -1693,18 +2136,206 @@ function degreeLookupKey(raw: string): string {
 	return String(raw || '')
 		.trim()
 		.toLowerCase()
-		.replace(/\s+/g, '');
+		.replace(/\s+/g, '')
+		.replace(/\./g, '');
+}
+
+/** Strip quarantine / stub parentheticals before degree-token tests. */
+function stripDegreeStubNoise(name: string): string {
+	return String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/\s*\((?:quarantined[^)]*|degree(?:\s+only)?(?:\s+stub)?[^)]*|stub[^)]*)\)\s*$/i, '')
+		.trim();
 }
 
 /** True when `name` is only an academic degree token/phrase, not an institution. */
 export function isAcademicDegreeOnlyToken(name: string): boolean {
-	const s = String(name || '')
-		.replace(/\s+/g, ' ')
-		.trim();
+	const s = stripDegreeStubNoise(name);
 	if (!s) return true;
 	if (DEGREE_ONLY_RE.test(s)) return true;
 	if (DEGREE_PHRASE_RE.test(s)) return true;
+	// Dotted forms like "L.L.M" / "M.E." collapse to llm / me via degreeLookupKey.
+	if (DEGREE_LABELS[degreeLookupKey(s)]) return true;
 	return false;
+}
+
+/**
+ * Infobox / OCR phrases that encode a credential sentence, not an institution
+ * (e.g. "Earned J.D. from University of Oklahoma").
+ */
+export function isEducationCredentialPhraseStub(name: string): boolean {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return false;
+	if (/^(?:earned|received|completed|holds|obtained|was\s+awarded|graduated)\b/i.test(s)) return true;
+	if (
+		/\b(?:j\.?d\.?|ph\.?d\.?|m\.?b\.?a\.?|m\.?e\.?|m\.?s\.?|b\.?s\.?|b\.?a\.?|ll\.?m\.?|l\.?l\.?m\.?)\b/i.test(s) &&
+		/\bfrom\b/i.test(s) &&
+		/\b(?:university|college|school|institute|academy)\b/i.test(s)
+	) {
+		return true;
+	}
+	return false;
+}
+
+/** Masonic / fraternal lodges must not live under education:* (they are nonprofit). */
+export function looksLikeFraternalLodgeNotSchool(name: string): boolean {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!/\blodge\b/i.test(s)) return false;
+	return /\b(?:a\.?\s*f\.?\s*&?\s*a\.?\s*m\.?|f\.?\s*&?\s*a\.?\s*m\.?|masonic|eastern\s+star|o\.?\s*e\.?\s*s\.?|order\s+of\s+the\s+eastern\s+star)\b/i.test(
+		s,
+	);
+}
+
+/**
+ * Congregations / dioceses / houses of worship belong under education:*
+ * (filing_regime church_508c1a) — NOT nonprofit Form 990 lane.
+ * Faith-affiliated operating charities (Church World Service, * Church Aid) stay nonprofit.
+ */
+export function looksLikeChurchCongregation(name: string): boolean {
+	const s = String(name || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return false;
+	// Fraternal / civic lodges that use "Temple" as city or lodge-hall language — stay nonprofit.
+	if (
+		/\b(?:a\.?\s*f\.?\s*&?\s*a\.?\s*m\.?|masonic|scottish\s+rite|eastern\s+star|elks|odd\s+fellows|moose\s+lodge|shriners?)\b/i.test(
+			s,
+		) ||
+		/\blodge\s+no\.?\s*\d+/i.test(s)
+	) {
+		return false;
+	}
+	// Operating charities / hospitals / schools / museums that merely include "Church"/"Temple".
+	if (
+		/\b(?:church|parish|diocese|synagogue|mosque|temple|cathedral)\b.+\b(?:aid|relief|service|services|foundation|hospital|clinic|charity|world\s+service|development|college|university|academy|school|museum|genealogy)\b/i.test(
+			s,
+		)
+	) {
+		return false;
+	}
+	if (
+		/\b(?:aid|relief|service|services|foundation|hospital|world\s+service|college|university|museum|genealogy)\b.+\b(?:church|parish|diocese|temple)\b/i.test(
+			s,
+		)
+	) {
+		return false;
+	}
+	// City-of-Temple TX parenthetical — not a synagogue (e.g. "… Center (Temple)").
+	if (/\([^)]*\btemple\b[^)]*\)/i.test(s) && !/\b(?:emanu|beth|israel|shalom|judea|synagogue)\b/i.test(s)) {
+		return false;
+	}
+	if (/\b(?:church|parish|diocese|synagogue|mosque|cathedral|basilica|congregation)\b/i.test(s)) {
+		return true;
+	}
+	// Synagogue / house-of-worship "Temple X" (not lodge, not city parenthetical).
+	if (/\btemple\b/i.test(s)) {
+		return true;
+	}
+	// Denominational labels without school/hospital/foundation cues.
+	if (
+		/\b(?:baptist|methodist|presbyterian|lutheran|episcopal|catholic|orthodox|mennonite|brethren|pentecostal|latter[- ]day\s+saints|\blds\b|unitarian|congregational|moravian|nazarene|adventist)\b/i.test(
+			s,
+		) &&
+		!/\b(?:university|college|school|hospital|foundation|association|league|aid|relief|service)\b/i.test(s)
+	) {
+		return true;
+	}
+	return false;
+}
+
+/** Refuse nonprofit:* mint for congregations — reclassify to education. */
+export function shouldRefuseNonprofitForChurch(name: string): boolean {
+	return looksLikeChurchCongregation(name);
+}
+
+/** Normalize IRS EIN to XX-XXXXXXX when 9 digits are present; otherwise null. */
+export function normalizeIrsEin(raw: string | null | undefined): string | null {
+	const digits = String(raw || '').replace(/\D/g, '');
+	if (digits.length !== 9) return null;
+	return `${digits.slice(0, 2)}-${digits.slice(2)}`;
+}
+
+/**
+ * TEOS / ProPublica name-search normalization: strip leading "The" and trailing
+ * bare "Foundation" for query variants while preserving the legal name separately.
+ */
+export function normalizeNonprofitSearchName(raw: string): string {
+	return String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/^the\s+/i, '')
+		.replace(/\s+foundation\.?$/i, '')
+		.trim();
+}
+
+/** IRS EO BMF / ProPublica subsection code → 501(c)(N) label. */
+export function irsSubsectionLabel(code: string | number | null | undefined): string | null {
+	const n = String(code ?? '').replace(/\D/g, '');
+	if (!n) return null;
+	const num = String(Number(n));
+	if (!num || num === 'NaN') return null;
+	return `501(c)(${num})`;
+}
+
+/**
+ * EO BMF FOUNDATION code → public_charity vs private_foundation (routing only).
+ * 02–04 / 09–14-ish private; 10/15/16 common public-charity buckets.
+ */
+export function irsFoundationKind(code: string | number | null | undefined): 'public_charity' | 'private_foundation' | 'unknown' {
+	const n = String(code ?? '').replace(/\D/g, '');
+	if (!n) return 'unknown';
+	const v = Number(n);
+	if ([2, 3, 4, 9, 11, 12, 13, 14].includes(v)) return 'private_foundation';
+	if ([10, 15, 16, 17, 21, 22].includes(v)) return 'public_charity';
+	return 'unknown';
+}
+
+/** NTEE major-group letter A–Z only — never hard-filter on granular sub-codes. */
+export function nteeMajorLetter(ntee: string | null | undefined): string | null {
+	const m = String(ntee || '')
+		.trim()
+		.toUpperCase()
+		.match(/^([A-Z])/);
+	return m ? m[1] : null;
+}
+
+/**
+ * Map IRS EO BMF STATUS → profile archive flag + taxExemptStatus metadata.
+ * Auto-revocation is usually surfaced via ProPublica `revocation`; BMF STATUS 01 = active exemption.
+ */
+export function mapIrsEoBmfStatus(code: string | null | undefined): {
+	profileStatus: 'active' | 'archived';
+	taxExemptStatus: 'active' | 'revoked' | 'inactive' | 'unknown';
+} {
+	const c = String(code || '').trim();
+	if (c === '01') return { profileStatus: 'active', taxExemptStatus: 'active' };
+	if (!c) return { profileStatus: 'active', taxExemptStatus: 'unknown' };
+	// Non-01 BMF rows are kept as archived profile but not deleted — preserve historical edges.
+	return { profileStatus: 'archived', taxExemptStatus: 'inactive' };
+}
+
+/** Bare academic fields / majors without an institution — not education:* nodes. */
+const FIELD_OF_STUDY_ONLY_RE =
+	/^(?:(?:mechanical|electrical|civil|chemical|computer|software|petroleum|industrial|biomedical|aerospace|nuclear|environmental)\s+engineering|biology|chemistry|physics|mathematics|history|english|economics|finance|accounting|nursing|psychology|sociology|anthropology|political\s+science|computer\s+science|business\s+administration|public\s+administration|public\s+policy)$/i;
+
+export function isFieldOfStudyOnlyToken(name: string): boolean {
+	const s = stripDegreeStubNoise(name);
+	return FIELD_OF_STUDY_ONLY_RE.test(s);
+}
+
+/** Refuse education:* mint for degrees, credential phrases, bare majors, or fraternal lodges. */
+export function shouldRefuseEducationInstitutionMint(name: string): boolean {
+	return (
+		isAcademicDegreeOnlyToken(name) ||
+		isEducationCredentialPhraseStub(name) ||
+		isFieldOfStudyOnlyToken(name) ||
+		looksLikeFraternalLodgeNotSchool(name)
+	);
 }
 
 /** Pretty label for a degree abbreviation, e.g. BCom → "Bachelor of Commerce (BCom)". */

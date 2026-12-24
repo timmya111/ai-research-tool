@@ -100,17 +100,21 @@ export const IDENTIFIER_SCHEME_ALLOWED_TYPES: Record<IdentifierScheme, readonly 
 	/** Defense Medical Information System facility ID. */
 	dmis_id: [MEDICAL, GOVERNMENT],
 
-	// Labor / government registries
-	/** DOL OLMS file number — union locals (nonprofit; firm when mistyped). */
-	dol_olms_file: [NONPROFIT, FIRM],
-	/** Census FIPS / GEOID of the governing body (not its sub-agencies). */
-	gov_fips: [GOVERNMENT],
+	// Institutional facility registries (medical_hospital lane)
+	cms_ccn: [MEDICAL],
+	samhsa_id: [MEDICAL],
+	hifld_id: [MEDICAL, STRUCTURE, GOVERNMENT],
+	state_doc_id: [MEDICAL, GOVERNMENT],
+	ojjdp_id: [MEDICAL, GOVERNMENT],
+	state_license_id: [MEDICAL, NONPROFIT, GOVERNMENT],
+	nrhp_id: [MEDICAL, STRUCTURE, EDUCATION, REGION, GOVERNMENT],
 
-	// Aviation registries
-	/** FAA Releasable Airmen Unique ID — the airman, never the employer. */
-	faa_airman_id: [PERSON],
-	/** NTSB investigation number — the accident / incident event. */
-	ntsb_number: [HISTORIC],
+	// Government / public-authority registries
+	agency_code: [GOVERNMENT],
+	fips_code: [GOVERNMENT, REGION],
+	iso_3166: [GOVERNMENT, REGION],
+	sam_uei: [GOVERNMENT, FIRM, NONPROFIT, EDUCATION, MEDICAL],
+	cage_code: [GOVERNMENT, FIRM],
 };
 
 /** Alias / legacy scheme names → canonical IdentifierScheme. */
@@ -137,25 +141,37 @@ export const IDENTIFIER_SCHEME_ALIASES: Record<string, IdentifierScheme> = {
 	unit_identification_code: 'uic',
 	dmis: 'dmis_id',
 	dmis_facility_id: 'dmis_id',
-	// Labor / government registries
-	olms: 'dol_olms_file',
-	olms_file: 'dol_olms_file',
-	olms_file_no: 'dol_olms_file',
-	dol_olms: 'dol_olms_file',
-	dol_olms_file_no: 'dol_olms_file',
-	fips: 'gov_fips',
-	gov_fips_code: 'gov_fips',
-	census_fips: 'gov_fips',
-	// Aviation registries
-	faa_unique_id: 'faa_airman_id',
-	faa_airman: 'faa_airman_id',
-	airman_id: 'faa_airman_id',
-	faa_airman_unique_id: 'faa_airman_id',
-	ntsb: 'ntsb_number',
-	ntsb_id: 'ntsb_number',
-	ntsb_case: 'ntsb_number',
-	ntsb_case_number: 'ntsb_number',
-	ntsb_docket: 'ntsb_number',
+	ccn: 'cms_ccn',
+	cms_certification_number: 'cms_ccn',
+	medicare_ccn: 'cms_ccn',
+	samhsa: 'samhsa_id',
+	hifld: 'hifld_id',
+	hifld_facility_id: 'hifld_id',
+	facilityid: 'hifld_id',
+	bop_code: 'state_doc_id',
+	tdcj_unit: 'state_doc_id',
+	ok_doc_id: 'state_doc_id',
+	doc_facility_id: 'state_doc_id',
+	ojjdp: 'ojjdp_id',
+	jrfc_id: 'ojjdp_id',
+	cjrp_id: 'ojjdp_id',
+	tjjd_id: 'ojjdp_id',
+	oja_id: 'ojjdp_id',
+	childcare_license: 'state_license_id',
+	state_childcare_id: 'state_license_id',
+	nrhp: 'nrhp_id',
+	nris: 'nrhp_id',
+	fr_agency_id: 'agency_code',
+	federal_register_agency: 'agency_code',
+	usaspending_agency: 'agency_code',
+	cfda: 'agency_code',
+	assistance_listing: 'agency_code',
+	fips: 'fips_code',
+	iso3166: 'iso_3166',
+	iso_code: 'iso_3166',
+	uei: 'sam_uei',
+	sam_gov_uei: 'sam_uei',
+	cage: 'cage_code',
 };
 
 export type ResolveIdentifierSchemeResult =
@@ -260,6 +276,13 @@ export function editableIdentifierSchemesForProfileType(
 		'isni',
 		'viaf',
 		'npi',
+		'cms_ccn',
+		'samhsa_id',
+		'hifld_id',
+		'state_doc_id',
+		'ojjdp_id',
+		'state_license_id',
+		'nrhp_id',
 		'us_ssn',
 		'us_itin',
 		'national_tin',
@@ -277,10 +300,11 @@ export function editableIdentifierSchemesForProfileType(
 		'dodaac',
 		'uic',
 		'dmis_id',
-		'dol_olms_file',
-		'gov_fips',
-		'faa_airman_id',
-		'ntsb_number',
+		'agency_code',
+		'fips_code',
+		'iso_3166',
+		'sam_uei',
+		'cage_code',
 		'okcr_instrument',
 		'dossier_slug',
 		'source_id',

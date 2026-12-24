@@ -608,7 +608,7 @@ export async function PATCH(request: Request, context: Ctx) {
 
 		// Do NOT auto-run background research/entity discovery on profile edits.
 		// Auto-research runs only on profile creation (POST /api/profiles), explicit
-		// "Research & Fill Details" (POST /api/profiles/[id]/enrich), or when a caller
+		// "Hydrate" (POST /api/profiles/[id]/enrich), or when a caller
 		// explicitly passes autoResearch: true.
 		const skipAutoResearch =
 			body.skipAutoResearch === true ||

@@ -115,6 +115,30 @@ export type IdentifierScheme =
 	| 'uic'
 	/** Defense Medical Information System facility ID (hospitals / clinics). */
 	| 'dmis_id'
+	/** CMS Certification Number (6-char) — Medicare-certified hospitals / IPFs. */
+	| 'cms_ccn'
+	/** SAMHSA National Directory mental-health / behavioral facility ID. */
+	| 'samhsa_id'
+	/** HIFLD Prison Boundaries FACILITYID (adult prisons / jails). */
+	| 'hifld_id'
+	/** State DOC / BOP facility code (e.g. TDCJ unit, OK DOC, BOP 3-letter). */
+	| 'state_doc_id'
+	/** OJJDP CJRP / JRFC or state juvenile-justice facility ID (TJJD / OJA). */
+	| 'ojjdp_id'
+	/** State childcare / youth-home licensing ID (boys towns / residential youth homes). */
+	| 'state_license_id'
+	/** National Register of Historic Places ID (historic asylums / orphanages). */
+	| 'nrhp_id'
+	/** Federal/state agency code (FR Agency ID, USASpending, DoD/HHS/USDA component). */
+	| 'agency_code'
+	/** FIPS state/county/place code. */
+	| 'fips_code'
+	/** ISO 3166-1 / 3166-2 sovereign or subnational code. */
+	| 'iso_3166'
+	/** SAM.gov Unique Entity Identifier (12-char). */
+	| 'sam_uei'
+	/** NATO Commercial and Government Entity (CAGE) code. */
+	| 'cage_code'
 
 export type LocationRole =
 	| 'hq'

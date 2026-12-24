@@ -684,7 +684,7 @@ export const FLOW_NODES: FlowNode[] = [
 						lane: 'profiles',
 						title: 'Enrich 5 · Timeline sync',
 						detail:
-							'Validated milestones written during each enrich merge; summary timeline sync helpers. When PROFILES_FOCUS_ON_ENRICH_COMPLETE is on, Profiles jumps to the card after Research & Fill / auto-research finishes.',
+							'Validated milestones written during each enrich merge; summary timeline sync helpers. When PROFILES_FOCUS_ON_ENRICH_COMPLETE is on, Profiles jumps to the card after Hydrate / auto-research finishes.',
 						codePath: 'profiles/store.ts · syncSummaryTimeline.ts · ProfilesClient.tsx',
 						tools: ['get_profile_timeline', 'list_timeline_milestone_candidates', 'triage_timeline_milestone'],
 						knobs: ['PROFILES_FOCUS_ON_ENRICH_COMPLETE'],
@@ -1024,7 +1024,7 @@ export const CONFIG_KNOBS: ConfigKnob[] = [
 	{
 		env: 'PROFILES_FOCUS_ON_ENRICH_COMPLETE',
 		defaultValue: '1',
-		summary: 'Focus profile when Research & Fill / auto-research finishes',
+		summary: 'Focus profile when Hydrate / auto-research finishes',
 		affects: 'ProfilesClient jumps to the finished card (even if you navigated away)',
 		control: 'toggle',
 	},

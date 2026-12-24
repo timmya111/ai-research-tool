@@ -1,6 +1,6 @@
 /**
  * After Apply / enrich: extract named profiles from summary content,
- * match or create thin stubs, then queue Research & Fill for each peer.
+ * match or create thin stubs, then queue Hydrate for each peer.
  */
 import { runAutoProfileResearchPipeline } from '@/lib/research/profiles/autoResearchPipeline';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
@@ -146,7 +146,13 @@ function guessTypeFromName(name: string, slugHint?: string | null): ProfileType 
 		return 'government';
 	}
 	if (/\b(?:University|College|Institute|School of)\b/i.test(name)) return 'education';
-	if (/\b(?:Hospital|Medical Center|Clinic)\b/i.test(name)) return 'medical_hospital';
+	if (
+		/\b(?:Hospital|Medical Center|Clinic|Psychiatric|Correctional Facility|State Prison|County Jail|Detention Center|Boys Town|Orphanage)\b/i.test(
+			name,
+		)
+	) {
+		return 'medical_hospital';
+	}
 	if (
 		/\b(?:Inc\.?|LLC|L\.?L\.?C\.?|Corp\.?|Corporation|Company|Co\.|Ltd\.?|Holdings|Technologies|Group|Partners|S\.?A\.?|S\.?L\.?|GmbH|PLC)\b/i.test(
 			name,
@@ -506,7 +512,7 @@ async function resolveOrCreateMention(
 		const created = upsertProfile({
 			name: candidate.name,
 			profileType: candidate.profileType,
-			summary: `Thin stub created from mention in a related profile Apply. Awaiting Research & Fill.`,
+			summary: `Thin stub created from mention in a related profile Apply. Awaiting Hydrate.`,
 			sourceCorpus: 'apply-mention-fanout',
 			metadata: {
 				createdFromMention: true,
@@ -563,8 +569,8 @@ async function researchFillOne(profileId: string): Promise<void> {
 }
 
 /**
- * Match/create mention stubs from content and run Research & Fill serially for each peer.
- * Caller should already have scheduled (or completed) subject Research & Fill.
+ * Match/create mention stubs from content and run Hydrate serially for each peer.
+ * Caller should already have scheduled (or completed) subject Hydrate.
  */
 export async function fanOutMentionResearchFill(
 	subjectId: string,

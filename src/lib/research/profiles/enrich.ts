@@ -36,6 +36,9 @@ import {
 	extractParentheticalDegrees,
 	formatAcademicDegreeLabel,
 	isAcademicDegreeOnlyToken,
+	shouldRefuseEducationInstitutionMint,
+	normalizeIrsEin,
+	normalizeNpi,
 	normalizeIsoDate,
 	normalizeText,
 	parseAddressParts,
@@ -1207,7 +1210,7 @@ function applyValidatedWikipediaEnrichment(
 						.replace(/\s+/g, ' ')
 						.trim();
 					if (!clean || clean.length < 4 || clean.length > 90) continue;
-					if (isAcademicDegreeOnlyToken(clean)) continue;
+					if (shouldRefuseEducationInstitutionMint(clean) || isAcademicDegreeOnlyToken(clean)) continue;
 					const norm = normalizeText(clean);
 					if (!norm) continue;
 					const prev = eduByNorm.get(norm);
@@ -2796,7 +2799,11 @@ async function enrichFromFreeOrgSources(
 
 	const hasStreet = (detail.locations || []).some((l) => /\d/.test(String(l.raw || '')));
 	const hasStart = Boolean(detail.profile.startDate && String(detail.profile.startDate).trim());
-	if (hasStreet && hasStart) {
+	const hasNpi = (detail.identifiers || []).some((id) => id.scheme === 'npi');
+	const meta0 = (detail.profile.metadata || {}) as Record<string, unknown>;
+	const needsFacilityMeta =
+		ctx.profileType === 'medical_hospital' && (!meta0.facilityType || !meta0.ownershipClass || !hasNpi);
+	if (hasStreet && hasStart && !needsFacilityMeta) {
 		return {
 			source: 'free_org_enrich',
 			status: 'skipped',
@@ -2808,17 +2815,35 @@ async function enrichFromFreeOrgSources(
 
 	const ein =
 		(detail.identifiers || []).find((id) => id.scheme === 'irs_ein')?.value || null;
+	const npiExisting =
+		(detail.identifiers || []).find((id) => id.scheme === 'npi')?.value || null;
+	const stateHint =
+		(detail.locations || []).map((l) => l.state).find((s) => s && String(s).trim()) || null;
 
 	try {
 		const hit = await lookupOrgFreeEnrich({
 			name: ctx.name,
 			profileType: ctx.profileType,
 			ein,
+			npi: npiExisting,
+			stateHint: stateHint ? String(stateHint) : null,
 			skipNominatim: hasStreet,
 			skipProPublica: ctx.profileType !== 'nonprofit',
+			skipNppes: ctx.profileType !== 'medical_hospital',
 		});
 
-		if (!hit.address && !hit.startDate && !hit.endDate && !hit.wikidataQid && !hit.ein) {
+		if (
+			!hit.address &&
+			!hit.startDate &&
+			!hit.endDate &&
+			!hit.wikidataQid &&
+			!hit.ein &&
+			!hit.irsSubsection &&
+			!hit.filingsLatest &&
+			!hit.taxExemptStatus &&
+			!hit.npi &&
+			!hit.facilityType
+		) {
 			return {
 				source: 'free_org_enrich',
 				status: 'not_found',
@@ -2830,6 +2855,7 @@ async function enrichFromFreeOrgSources(
 		const candidateIdents: Array<{ scheme: string; value: string }> = [];
 		if (hit.wikidataQid) candidateIdents.push({ scheme: 'wikidata', value: hit.wikidataQid });
 		if (hit.ein) candidateIdents.push({ scheme: 'irs_ein', value: hit.ein });
+		if (hit.npi) candidateIdents.push({ scheme: 'npi', value: hit.npi });
 		const freeOrgEval = evaluateIdentityMatch(ctx, {
 			candidateName: ctx.name,
 			candidateIdentifiers: candidateIdents,
@@ -2844,6 +2870,7 @@ async function enrichFromFreeOrgSources(
 				hit.address?.country || '',
 				hit.wikidataQid || '',
 				hit.ein || '',
+				hit.npi || '',
 				...hit.evidence.map((ev) => `${ev.source} ${ev.field} ${ev.value}`),
 			]
 				.filter(Boolean)
@@ -2881,6 +2908,7 @@ async function enrichFromFreeOrgSources(
 				startDate?: string | null;
 				endDate?: string | null;
 				status?: 'active' | 'archived';
+				metadata?: Record<string, unknown>;
 			} = {};
 			if (!hasStart && hit.startDate) {
 				patch.startDate = hit.startDate;
@@ -2897,6 +2925,36 @@ async function enrichFromFreeOrgSources(
 			) {
 				patch.status = 'archived';
 				fieldsUpdated.push('status');
+			}
+			if (ctx.profileType === 'nonprofit') {
+				const metaPatch: Record<string, unknown> = {};
+				if (hit.irsSubsection) metaPatch.irsSubsection = hit.irsSubsection;
+				if (hit.foundationCode) metaPatch.foundationCode = hit.foundationCode;
+				if (hit.foundationKind) metaPatch.foundationKind = hit.foundationKind;
+				if (hit.nteeMajor) metaPatch.nteeMajor = hit.nteeMajor;
+				if (hit.nteeCode) metaPatch.nteeCode = hit.nteeCode;
+				if (hit.taxExemptStatus) metaPatch.taxExemptStatus = hit.taxExemptStatus;
+				if (hit.filingsLatest) metaPatch.filingsLatest = hit.filingsLatest;
+				if (Object.keys(metaPatch).length) {
+					patch.metadata = {
+						...(detail.profile.metadata || {}),
+						...metaPatch,
+					};
+					fieldsUpdated.push('metadata');
+				}
+			}
+			if (ctx.profileType === 'medical_hospital') {
+				const metaPatch: Record<string, unknown> = {};
+				if (hit.facilityType) metaPatch.facilityType = hit.facilityType;
+				if (hit.ownershipClass) metaPatch.ownershipClass = hit.ownershipClass;
+				if (Object.keys(metaPatch).length) {
+					patch.metadata = {
+						...(detail.profile.metadata || {}),
+						...(patch.metadata || {}),
+						...metaPatch,
+					};
+					fieldsUpdated.push('metadata');
+				}
 			}
 			if (Object.keys(patch).length) {
 				updateProfileFieldsTracked(ctx.profileId, patch, tx, 'free-org');
@@ -2915,13 +2973,30 @@ async function enrichFromFreeOrgSources(
 				counts.identifiers += 1;
 				fieldsUpdated.push('identifiers');
 			}
-			if (hit.ein && ctx.profileType === 'nonprofit') {
+			const einNorm = hit.ein ? normalizeIrsEin(hit.ein) : null;
+			if (einNorm && ctx.profileType === 'nonprofit') {
 				addIdentifier(
 					{
 						profileId: ctx.profileId,
 						scheme: 'irs_ein',
-						value: hit.ein,
-						sourceCorpus: 'free-propublica',
+						value: einNorm,
+						sourceCorpus: hit.evidence.some((e) => e.source === 'irs-eo-bmf')
+							? 'free-irs-eo-bmf'
+							: 'free-propublica',
+					},
+					tx,
+				);
+				counts.identifiers += 1;
+				fieldsUpdated.push('identifiers');
+			}
+			const npiNorm = hit.npi ? normalizeNpi(hit.npi) : null;
+			if (npiNorm && ctx.profileType === 'medical_hospital' && !hasNpi) {
+				addIdentifier(
+					{
+						profileId: ctx.profileId,
+						scheme: 'npi',
+						value: npiNorm,
+						sourceCorpus: 'free-nppes',
 					},
 					tx,
 				);

@@ -6,6 +6,7 @@
  *  - College Scorecard API + IPEDS HD (education address + operating)
  *  - Wikidata SPARQL (P6375/P969 address, P625 coords, P571 inception, P576 dissolved)
  *  - ProPublica Nonprofit Explorer API v2 (ruling_date, address, EIN)
+ *  - NPPES NPI Registry (Type-2 org NPI for medical_hospital)
  *  - Nominatim / OpenStreetMap (structured address; ≤1 req/s)
  */
 
@@ -15,6 +16,13 @@ import {
 	lookupIpedsHd,
 	lookupIrsEoBmf,
 } from '@/lib/research/profiles/freeOrgBulk';
+import { lookupNppesOrganization } from '@/lib/research/profiles/facilityNppes';
+import {
+	classifyFacilityOwnershipClass,
+	classifyFacilityType,
+	type FacilityOwnershipClass,
+	type FacilityType,
+} from '@/lib/research/profiles/normalize';
 
 const UA =
 	process.env.FREE_ORG_ENRICH_UA ||
@@ -37,8 +45,17 @@ export type FreeOrgAddress = {
 		| 'propublica'
 		| 'irs-eo-bmf'
 		| 'college-scorecard'
-		| 'ipeds-hd';
+		| 'ipeds-hd'
+		| 'nppes';
 	sourceUrl?: string;
+};
+
+export type NonprofitFilingsLatest = {
+	taxYear?: number | null;
+	form?: '990' | '990-EZ' | '990-N' | '990-PF' | '990-T' | string | null;
+	grossReceipts?: number | null;
+	totalAssets?: number | null;
+	sourceUrl?: string | null;
 };
 
 export type FreeOrgEnrichResult = {
@@ -48,6 +65,17 @@ export type FreeOrgEnrichResult = {
 	status?: 'active' | 'archived';
 	wikidataQid?: string;
 	ein?: string;
+	irsSubsection?: string | null;
+	foundationCode?: string | null;
+	foundationKind?: 'public_charity' | 'private_foundation' | 'unknown' | null;
+	nteeMajor?: string | null;
+	nteeCode?: string | null;
+	taxExemptStatus?: 'active' | 'revoked' | 'inactive' | 'unknown' | null;
+	filingsLatest?: NonprofitFilingsLatest | null;
+	/** NPPES Type-2 organization NPI (medical_hospital). */
+	npi?: string | null;
+	facilityType?: FacilityType | null;
+	ownershipClass?: FacilityOwnershipClass | null;
 	evidence: Array<{ field: string; source: string; value: string; url?: string }>;
 };
 
@@ -55,7 +83,9 @@ export type FreeOrgEnrichInput = {
 	name: string;
 	profileType: ProfileType;
 	ein?: string | null;
+	npi?: string | null;
 	countryHint?: string | null;
+	stateHint?: string | null;
 	/** Skip Nominatim (e.g. when only dates needed). */
 	skipNominatim?: boolean;
 	/** Skip ProPublica. */
@@ -64,6 +94,8 @@ export type FreeOrgEnrichInput = {
 	skipIrsBmf?: boolean;
 	/** Skip College Scorecard / IPEDS. */
 	skipScorecard?: boolean;
+	/** Skip NPPES NPI registry. */
+	skipNppes?: boolean;
 };
 
 let lastNominatimAt = 0;
@@ -95,6 +127,13 @@ import {
 	BLOCKED_IRS_EINS,
 	isContaminantFreeOrgAddress,
 } from '@/lib/research/profiles/freeOrgShared';
+import {
+	irsFoundationKind,
+	irsSubsectionLabel,
+	looksLikeChurchCongregation,
+	normalizeNonprofitSearchName,
+	nteeMajorLetter,
+} from '@/lib/research/profiles/normalize';
 
 export {
 	isPlausibleStreetHq,
@@ -105,6 +144,16 @@ export {
 	BLOCKED_IRS_EINS,
 	isContaminantFreeOrgAddress,
 };
+
+function formTypeFromProPublica(code: unknown): NonprofitFilingsLatest['form'] {
+	// ProPublica formtype: 0=990, 1=990-EZ, 2=990-PF, 3=990-T (approx; treat unknown as string)
+	const n = Number(code);
+	if (n === 0) return '990';
+	if (n === 1) return '990-EZ';
+	if (n === 2) return '990-PF';
+	if (n === 3) return '990-T';
+	return null;
+}
 
 function parseWktPoint(wkt: string): { lat: number; lon: number } | null {
 	const m = String(wkt || '').match(/Point\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)/i);
@@ -275,32 +324,56 @@ async function lookupProPublica(
 	startDate?: string;
 	status?: 'active' | 'archived';
 	ein?: string;
+	irsSubsection?: string | null;
+	foundationCode?: string | null;
+	foundationKind?: 'public_charity' | 'private_foundation' | 'unknown' | null;
+	nteeMajor?: string | null;
+	nteeCode?: string | null;
+	taxExemptStatus?: 'active' | 'revoked' | 'inactive' | 'unknown' | null;
+	filingsLatest?: NonprofitFilingsLatest | null;
 }> {
 	let org: Record<string, unknown> | null = null;
+	let filings: Array<Record<string, unknown>> = [];
 	const einDigits = String(ein || '').replace(/\D/g, '');
 
-	if (einDigits.length === 9) {
-		const data = (await fetchJson(`${PROPUBLICA}/organizations/${einDigits}.json`)) as {
+	const loadOrg = async (digits: string) => {
+		const data = (await fetchJson(`${PROPUBLICA}/organizations/${digits}.json`)) as {
 			organization?: Record<string, unknown>;
+			filings_with_data?: Array<Record<string, unknown>>;
 		};
 		org = data.organization || null;
+		filings = Array.isArray(data.filings_with_data) ? data.filings_with_data : [];
+	};
+
+	if (einDigits.length === 9) {
+		await loadOrg(einDigits);
 	} else {
-		const data = (await fetchJson(
-			`${PROPUBLICA}/search.json?q=${encodeURIComponent(name.slice(0, 80))}`,
-		)) as {
-			organizations?: Array<Record<string, unknown>>;
-		};
-		const orgs = data.organizations || [];
-		// Never take ProPublica's top hit without a name match. Short IRS names
-		// ("Sea" = SMUD Employees Association) rank above unrelated "research" orgs.
-		const hit = orgs.find((o) => nameLooksLikeHit(name, String(o.name || '')));
+		const queries = [
+			name.slice(0, 80),
+			normalizeNonprofitSearchName(name).slice(0, 80),
+		].filter((q, i, arr) => q.length >= 3 && arr.indexOf(q) === i);
+		let hit: Record<string, unknown> | undefined;
+		for (const q of queries) {
+			const data = (await fetchJson(
+				`${PROPUBLICA}/search.json?q=${encodeURIComponent(q)}`,
+			)) as {
+				organizations?: Array<Record<string, unknown>>;
+			};
+			const orgs = data.organizations || [];
+			// Never take ProPublica's top hit without a name match. Short IRS names
+			// ("Sea" = SMUD Employees Association) rank above unrelated "research" orgs.
+			hit = orgs.find(
+				(o) =>
+					nameLooksLikeHit(name, String(o.name || '')) ||
+					nameLooksLikeHit(normalizeNonprofitSearchName(name), String(o.name || '')),
+			);
+			if (hit) break;
+		}
 		if (!hit) return {};
 		const id = String(hit.ein || '').replace(/\D/g, '');
 		if (id.length === 9) {
-			const full = (await fetchJson(`${PROPUBLICA}/organizations/${id}.json`)) as {
-				organization?: Record<string, unknown>;
-			};
-			org = full.organization || hit;
+			await loadOrg(id);
+			if (!org) org = hit;
 		} else {
 			org = hit;
 		}
@@ -310,7 +383,11 @@ async function lookupProPublica(
 	const orgName = String(org.name || '');
 	// An EIN already stored on the profile is not proof of identity — fuzzy enrich
 	// has copied other orgs' EINs. Require the IRS legal name to match.
-	if (orgName && !nameLooksLikeHit(name, orgName)) {
+	if (
+		orgName &&
+		!nameLooksLikeHit(name, orgName) &&
+		!nameLooksLikeHit(normalizeNonprofitSearchName(name), orgName)
+	) {
 		return {};
 	}
 
@@ -319,6 +396,13 @@ async function lookupProPublica(
 		startDate?: string;
 		status?: 'active' | 'archived';
 		ein?: string;
+		irsSubsection?: string | null;
+		foundationCode?: string | null;
+		foundationKind?: 'public_charity' | 'private_foundation' | 'unknown' | null;
+		nteeMajor?: string | null;
+		nteeCode?: string | null;
+		taxExemptStatus?: 'active' | 'revoked' | 'inactive' | 'unknown' | null;
+		filingsLatest?: NonprofitFilingsLatest | null;
 	} = {};
 
 	const formattedEin = formatEin(String(org.ein || einDigits));
@@ -327,11 +411,51 @@ async function lookupProPublica(
 	const ruling = rulingToIso(String(org.ruling_date || org.ruling_date_raw || ''));
 	if (ruling) out.startDate = ruling;
 
-	// revoked orgs often have revoked indicator in filings; treat missing recent activity softly
+	const sub = irsSubsectionLabel(org.subsection_code as string | number | undefined);
+	if (sub) out.irsSubsection = sub;
+	if (org.foundation_code != null && String(org.foundation_code).trim()) {
+		out.foundationCode = String(org.foundation_code).trim();
+		out.foundationKind = irsFoundationKind(out.foundationCode);
+	}
+	if (org.ntee_code != null && String(org.ntee_code).trim()) {
+		out.nteeCode = String(org.ntee_code).trim();
+		out.nteeMajor = nteeMajorLetter(out.nteeCode);
+	}
+
+	// Auto-revocation / ProPublica revocation — keep node as archived + taxExemptStatus revoked.
 	if (org.revocation != null || /revok/i.test(String(org.classification || ''))) {
 		out.status = 'archived';
+		out.taxExemptStatus = 'revoked';
 	} else {
 		out.status = 'active';
+		out.taxExemptStatus = 'active';
+	}
+
+	if (filings.length) {
+		const latest = filings[0];
+		const taxYear =
+			typeof latest.tax_prd_yr === 'number'
+				? latest.tax_prd_yr
+				: Number(String(latest.tax_prd || '').slice(0, 4)) || null;
+		out.filingsLatest = {
+			taxYear,
+			form: formTypeFromProPublica(latest.formtype),
+			grossReceipts:
+				typeof latest.totrevenue === 'number'
+					? latest.totrevenue
+					: typeof org.revenue_amount === 'number'
+						? org.revenue_amount
+						: null,
+			totalAssets:
+				typeof latest.totassetsend === 'number'
+					? latest.totassetsend
+					: typeof org.asset_amount === 'number'
+						? org.asset_amount
+						: null,
+			sourceUrl: formattedEin
+				? `https://projects.propublica.org/nonprofits/organizations/${formattedEin.replace(/\D/g, '')}`
+				: null,
+		};
 	}
 
 	const line1 = String(org.address || org.street || '').trim();
@@ -363,7 +487,9 @@ function nominatimClassOk(profileType: ProfileType, cls: string, typ: string): b
 		return /university|college|school|education|campus/.test(c);
 	}
 	if (profileType === 'medical_hospital') {
-		return /hospital|clinic|healthcare|doctors/.test(c);
+		return /hospital|clinic|healthcare|doctors|prison|jail|detention|correctional|amenity|building/.test(
+			c,
+		);
 	}
 	if (profileType === 'nonprofit') {
 		return /ngo|charity|community|social|foundation|association|office|building|amenity/.test(c);
@@ -491,11 +617,45 @@ export async function lookupOrgFreeEnrich(
 		if (bulk.endDate && !result.endDate) result.endDate = bulk.endDate;
 		if (bulk.status === 'archived') result.status = 'archived';
 		else if (bulk.status === 'active' && result.status !== 'archived') result.status = 'active';
+		if (bulk.irsSubsection && !result.irsSubsection) result.irsSubsection = bulk.irsSubsection;
+		if (bulk.foundationCode && !result.foundationCode) {
+			result.foundationCode = bulk.foundationCode;
+			result.foundationKind = bulk.foundationKind ?? null;
+		}
+		if (bulk.nteeMajor && !result.nteeMajor) result.nteeMajor = bulk.nteeMajor;
+		if (bulk.nteeCode && !result.nteeCode) result.nteeCode = bulk.nteeCode;
+		if (bulk.taxExemptStatus && !result.taxExemptStatus) {
+			result.taxExemptStatus = bulk.taxExemptStatus;
+		}
+		if (
+			!result.filingsLatest &&
+			(bulk.assetAmount != null || bulk.revenueAmount != null || bulk.taxPeriod)
+		) {
+			const taxYear = bulk.taxPeriod ? Number(String(bulk.taxPeriod).slice(0, 4)) : null;
+			result.filingsLatest = {
+				taxYear: Number.isFinite(taxYear as number) ? (taxYear as number) : null,
+				form: null,
+				grossReceipts: bulk.revenueAmount ?? null,
+				totalAssets: bulk.assetAmount ?? null,
+				sourceUrl:
+					'https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf',
+			};
+		}
 		for (const e of bulk.evidence) evidence.push(e);
 	};
 
-	// IRS EO BMF (local CSVs) — U.S. nonprofits only
-	if (input.profileType === 'nonprofit' && !input.skipIrsBmf && !foreignNonprofit) {
+	const isCongregation =
+		looksLikeChurchCongregation(input.name) ||
+		(input.profileType === 'education' &&
+			/\b(?:church|parish|diocese|synagogue|mosque|temple|congregation)\b/i.test(input.name));
+
+	// IRS EO BMF (local CSVs) — U.S. nonprofits only (never congregations → education lane).
+	if (
+		input.profileType === 'nonprofit' &&
+		!input.skipIrsBmf &&
+		!foreignNonprofit &&
+		!isCongregation
+	) {
 		try {
 			mergeBulk(await lookupIrsEoBmf({ name: input.name, ein: input.ein }));
 		} catch {
@@ -503,8 +663,8 @@ export async function lookupOrgFreeEnrich(
 		}
 	}
 
-	// College Scorecard API + IPEDS HD for U.S. education address/operating status
-	if (input.profileType === 'education' && !input.skipScorecard) {
+	// College Scorecard API + IPEDS HD for U.S. education — skip church_508c1a congregations.
+	if (input.profileType === 'education' && !input.skipScorecard && !isCongregation) {
 		try {
 			mergeBulk(await lookupCollegeScorecard({ name: input.name }));
 		} catch {
@@ -517,8 +677,82 @@ export async function lookupOrgFreeEnrich(
 		}
 	}
 
+	// NPPES Type-2 NPI + facility_type / ownership_class for institutional facilities.
+	if (input.profileType === 'medical_hospital') {
+		const ft = classifyFacilityType(input.name);
+		if (ft) result.facilityType = ft;
+		result.ownershipClass = classifyFacilityOwnershipClass(input.name);
+		if (result.facilityType) {
+			evidence.push({
+				field: 'facilityType',
+				source: 'facility-classify',
+				value: result.facilityType,
+			});
+		}
+		if (result.ownershipClass) {
+			evidence.push({
+				field: 'ownershipClass',
+				source: 'facility-classify',
+				value: result.ownershipClass,
+			});
+		}
+		const hospitalish =
+			!ft ||
+			ft === 'general_hospital' ||
+			ft === 'psychiatric_hospital' ||
+			ft === 'mental_health_residential';
+		if (!input.skipNppes && hospitalish) {
+			try {
+				const nppes = await lookupNppesOrganization({
+					name: input.name,
+					npi: input.npi,
+					state: input.stateHint,
+				});
+				if (nppes?.npi) {
+					result.npi = nppes.npi;
+					evidence.push({
+						field: 'npi',
+						source: 'nppes',
+						value: nppes.npi,
+						url: nppes.sourceUrl,
+					});
+					if (
+						nppes.address &&
+						!result.address &&
+						!isContaminantFreeOrgAddress(nppes.address)
+					) {
+						result.address = {
+							raw: nppes.address,
+							city: nppes.city,
+							state: nppes.state,
+							country: 'US',
+							source: 'nppes',
+							sourceUrl: nppes.sourceUrl,
+						};
+						evidence.push({
+							field: 'address',
+							source: 'nppes',
+							value: nppes.address,
+							url: nppes.sourceUrl,
+						});
+					}
+					if (nppes.enumerationDate && !result.startDate) {
+						result.startDate = nppes.enumerationDate;
+						evidence.push({
+							field: 'startDate',
+							source: 'nppes',
+							value: nppes.enumerationDate,
+						});
+					}
+				}
+			} catch {
+				/* soft-fail */
+			}
+		}
+	}
+
 	const applyProPublica = async () => {
-		if (!runProPublica) return;
+		if (!runProPublica || isCongregation) return;
 		try {
 			const pp = await lookupProPublica(input.name, input.ein);
 			if (pp.ein && allowEin(pp.ein, input.name)) {
@@ -542,11 +776,33 @@ export async function lookupOrgFreeEnrich(
 				result.startDate = pp.startDate;
 				evidence.push({ field: 'startDate', source: 'propublica', value: pp.startDate });
 			}
-			if (pp.status === 'archived') {
+			if (pp.irsSubsection && !result.irsSubsection) result.irsSubsection = pp.irsSubsection;
+			if (pp.foundationCode && !result.foundationCode) {
+				result.foundationCode = pp.foundationCode;
+				result.foundationKind = pp.foundationKind ?? null;
+			}
+			if (pp.nteeMajor && !result.nteeMajor) result.nteeMajor = pp.nteeMajor;
+			if (pp.nteeCode && !result.nteeCode) result.nteeCode = pp.nteeCode;
+			if (pp.filingsLatest) {
+				result.filingsLatest = pp.filingsLatest;
+				evidence.push({
+					field: 'filingsLatest',
+					source: 'propublica',
+					value: `${pp.filingsLatest.form || '990'}@${pp.filingsLatest.taxYear || '?'}`,
+					url: pp.filingsLatest.sourceUrl || undefined,
+				});
+			}
+			if (pp.taxExemptStatus === 'revoked' || pp.status === 'archived') {
 				result.status = 'archived';
-				evidence.push({ field: 'status', source: 'propublica', value: 'archived' });
+				result.taxExemptStatus = pp.taxExemptStatus || 'revoked';
+				evidence.push({
+					field: 'status',
+					source: 'propublica',
+					value: result.taxExemptStatus || 'archived',
+				});
 			} else if (pp.status === 'active' && result.status !== 'archived') {
 				result.status = 'active';
+				if (!result.taxExemptStatus) result.taxExemptStatus = 'active';
 			}
 		} catch {
 			/* soft-fail */

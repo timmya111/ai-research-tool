@@ -210,7 +210,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 
 		const cadenceMs = (data: OllamaActivitySnapshot | null): number => {
 			if (!data) return 2000;
-			// During Research & Fill / Sync / auto-research, poll slower so the
+			// During Hydrate / Sync / auto-research, poll slower so the
 			// UI does not hammer /api/ollama/activity + SQLite while Ollama runs.
 			if (data.activeWork) return 4500;
 			// Idle: poll a bit faster so hydrate → Active flips within ~1–2s.
@@ -311,6 +311,17 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	const fallbackChunks = useMemo(() => (snap ? buildFallbackChunks(snap) : []), [snap]);
 	const chunks = profileChunks.length ? profileChunks : fallbackChunks;
 	const profileActiveCount = profileChunks.length;
+
+	// Broadcast the same profile set used for "{n} active" so Profiles left-rail
+	// can blue every in-flight / slot-waiting card, not only local autoResearchWatchKey.
+	useEffect(() => {
+		const slugs = profileChunks
+			.map((c) => c.profileId)
+			.filter((id): id is string => Boolean(id));
+		window.dispatchEvent(
+			new CustomEvent('ai-research-active-profiles', { detail: { slugs } }),
+		);
+	}, [profileChunks.map((c) => c.profileId).join('|')]);
 
 	useEffect(() => {
 		setChunkIdx(0);
@@ -425,7 +436,7 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 	const countTitle =
 		totalActive > 0 ? 'Profiles currently being processed'
 		: syncTask ?
-			`${syncTitle || 'Sync'} — SQLite name/text match (not a profile Research & Fill)`
+			`${syncTitle || 'Sync'} — SQLite name/text match (not a profile Hydrate)`
 		:	'Non-profile Ollama work in flight';
 	const activeChunk = chunks[chunkIdx % Math.max(1, chunks.length)] || chunks[0];
 	const primaryModel = snap.loadedModels[0]?.name;

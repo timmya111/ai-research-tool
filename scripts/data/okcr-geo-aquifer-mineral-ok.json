@@ -1,0 +1,48 @@
+{
+  "description": "OKCR sites for geo-aquifer-mineral OK counties",
+  "fromYear": 2016,
+  "counties": [
+    {
+      "site": "bryan",
+      "name": "Bryan County",
+      "hub": "Durant",
+      "fips": "40013",
+      "clusterId": "ok-arbuckle-ouachita"
+    },
+    {
+      "site": "johnston",
+      "name": "Johnston County",
+      "hub": "Tishomingo",
+      "fips": "40069",
+      "clusterId": "ok-arbuckle-ouachita"
+    },
+    {
+      "site": "murray",
+      "name": "Murray County",
+      "hub": "Sulphur",
+      "fips": "40099",
+      "clusterId": "ok-arbuckle-ouachita"
+    },
+    {
+      "site": "pontotoc",
+      "name": "Pontotoc County",
+      "hub": "Ada",
+      "fips": "40123",
+      "clusterId": "ok-arbuckle-ouachita"
+    },
+    {
+      "site": "comanche",
+      "name": "Comanche County",
+      "hub": "Lawton",
+      "fips": "40031",
+      "clusterId": "ok-wichita-soa"
+    },
+    {
+      "site": "kiowa",
+      "name": "Kiowa County",
+      "hub": "Hobart",
+      "fips": "40075",
+      "clusterId": "ok-wichita-soa"
+    }
+  ]
+}

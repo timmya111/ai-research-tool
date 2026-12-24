@@ -81,6 +81,17 @@ Chart Studio profile-mint rules (hard):
 7. summaryLocked / researchFillAllSkip protect curated cards from category crawls;
    explicit selection Research & Fill may still hydrate them.
 8. Reject cross-type merges (person↔firm, structure facility↔person) on name alone.
+9. historic_event mint: Actor-Gate — concrete date + primary class (M&A/bankruptcy/IPO/regulatory/
+   deed/probate/leadership/infrastructure/vital) + ≥1 firm/person hard edge + primary filing/
+   deed/docket/obituary/wire — NEVER opinion/op-ed/trend essays or unnamed aggregates.
+10. education:* = institutions ONLY (university/college/K-12/district/academy/seminary) PLUS
+    churches/parishes/dioceses/congregations (filing_regime church_508c1a — do NOT require
+    IPEDS/NCES/990). Never mint education nodes from bare degrees (M.E., B.S., MBA, J.D.,
+    Ph.D., L.L.M.), majors, or credential phrases. Fraternal lodges (A.F. & A.M.) are nonprofit.
+11. nonprofit:* = tax-exempt orgs anchored to IRS EIN + Form 990/990-PF/990-EZ (not SEC CIK/
+    ticker). Keep private foundations DISTINCT from founding firm/family (FUNDED_BY /
+    RELATED_ORG). Reject churches/parishes/dioceses → education. NTEE major letter only.
+    Auto-revocation → status revoked (keep edges). Never guess EIN.
 `.trim();
 
 const GATE_CHOICES = [...CREATE_GATE_DECISIONS];

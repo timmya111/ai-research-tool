@@ -64,7 +64,7 @@ export async function POST(request: Request, context: Ctx) {
 		}
 
 		const scheduleFullFlowEarly = body.includeFullFlow !== false;
-		// Stamp the Ollama strip as soon as Research & Fill is requested — local enrich
+		// Stamp the Ollama strip as soon as Hydrate is requested — local enrich
 		// can take seconds before `after()` starts the pipeline, which used to leave the
 		// bottom bar stuck on Idle/Ready while the dossier chip already showed progress.
 		const existingEarly = getProfileDetail(key);
@@ -174,7 +174,7 @@ export async function POST(request: Request, context: Ctx) {
 		let autoResearch: AutoResearchStatus | { scheduled: true; status: 'queued' } | null = null;
 		let mentionFanOutPreview: Awaited<ReturnType<typeof resolveMentionsFromContent>> | null = null;
 		if (scheduleFullFlow) {
-			// Explicit Research & Fill — clear Stop latch so this run (and its mention peers) may proceed.
+			// Explicit Hydrate — clear Stop latch so this run (and its mention peers) may proceed.
 			clearResearchStopLatch();
 			const beforeBg = getProfileDetail(profileId);
 			startOllamaActivity({
@@ -183,7 +183,7 @@ export async function POST(request: Request, context: Ctx) {
 				title: beforeBg?.profile?.name
 					? `Auto-Research: ${beforeBg.profile.name}`
 					: 'Profile Auto-Research',
-				step: 'Queued — Research & Fill continues in background',
+				step: 'Queued — Hydrate continues in background',
 				stepNumber: 0,
 				totalSteps: 8,
 				targetSlug: beforeBg?.profile?.slug || null,
@@ -195,7 +195,7 @@ export async function POST(request: Request, context: Ctx) {
 				startedAt: queuedAt,
 				finishedAt: null,
 				model: null,
-				currentStep: 'Queued — Research & Fill continues in background',
+				currentStep: 'Queued — Hydrate continues in background',
 				stepNumber: 0,
 				totalSteps: 6,
 				stages: {
@@ -312,7 +312,8 @@ export async function POST(request: Request, context: Ctx) {
 							createMissing: createMissingMentions,
 							maxMentions: 15,
 							linkMentions: true,
-							runPeerResearch: true,
+							// Mentions stay linked stubs — do not auto-hydrate peers on open/Apply/R&F.
+							runPeerResearch: false,
 						});
 						console.info(
 							'[enrich] mention fan-out done',

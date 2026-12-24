@@ -17,6 +17,13 @@ import {
 	looksLikeForeignEducationName,
 	nameLooksLikeHit,
 } from '@/lib/research/profiles/freeOrgShared';
+import {
+	irsFoundationKind,
+	irsSubsectionLabel,
+	mapIrsEoBmfStatus,
+	normalizeNonprofitSearchName,
+	nteeMajorLetter,
+} from '@/lib/research/profiles/normalize';
 
 const ROOT = process.cwd();
 const BMF_DIR = path.join(ROOT, '.data/irs/eo-bmf');
@@ -45,6 +52,17 @@ export type BulkOrgHit = {
 	endDate?: string | null;
 	status?: 'active' | 'archived';
 	ein?: string;
+	/** Filing-anchored tax-exempt fields (EO BMF). */
+	irsSubsection?: string | null;
+	foundationCode?: string | null;
+	foundationKind?: 'public_charity' | 'private_foundation' | 'unknown' | null;
+	nteeMajor?: string | null;
+	nteeCode?: string | null;
+	taxExemptStatus?: 'active' | 'revoked' | 'inactive' | 'unknown' | null;
+	assetAmount?: number | null;
+	incomeAmount?: number | null;
+	revenueAmount?: number | null;
+	taxPeriod?: string | null;
 	source: 'irs-eo-bmf' | 'college-scorecard' | 'ipeds-hd';
 	evidence: Array<{ field: string; source: string; value: string; url?: string }>;
 };
@@ -58,6 +76,15 @@ type BmfRow = {
 	zip: string;
 	ruling: string;
 	status: string;
+	subsection: string;
+	foundation: string;
+	ntee: string;
+	assetAmt: string;
+	incomeAmt: string;
+	revenueAmt: string;
+	taxPeriod: string;
+	filingReq: string;
+	pfFilingReq: string;
 };
 
 let bmfByEin: Map<string, BmfRow> | null = null;
@@ -104,11 +131,6 @@ function rulingToIso(ruling: string): string | null {
 	return null;
 }
 
-/** EO STATUS 01 = unconditional exemption (active). Others often inactive/revoked variants. */
-function bmfStatusToProfile(code: string): 'active' | 'archived' {
-	return String(code || '').trim() === '01' ? 'active' : 'archived';
-}
-
 async function ensureBmfIndex(): Promise<void> {
 	if (bmfByEin) return;
 	bmfByEin = new Map();
@@ -144,6 +166,15 @@ async function ensureBmfIndex(): Promise<void> {
 				zip: String(row.ZIP || '').trim(),
 				ruling: String(row.RULING || '').trim(),
 				status: String(row.STATUS || '').trim(),
+				subsection: String(row.SUBSECTION || '').trim(),
+				foundation: String(row.FOUNDATION || '').trim(),
+				ntee: String(row.NTEE_CD || '').trim(),
+				assetAmt: String(row.ASSET_AMT || '').trim(),
+				incomeAmt: String(row.INCOME_AMT || '').trim(),
+				revenueAmt: String(row.REVENUE_AMT || '').trim(),
+				taxPeriod: String(row.TAX_PERIOD || '').trim(),
+				filingReq: String(row.FILING_REQ_CD || '').trim(),
+				pfFilingReq: String(row.PF_FILING_REQ_CD || '').trim(),
 			};
 			bmfByEin.set(ein, rec);
 			const n = normName(rec.name);
@@ -151,6 +182,13 @@ async function ensureBmfIndex(): Promise<void> {
 				const list = bmfByNormName.get(n) || [];
 				list.push(rec);
 				bmfByNormName.set(n, list);
+			}
+			// Also index The-/Foundation-stripped form for TEOS-style name search.
+			const stripped = normName(normalizeNonprofitSearchName(rec.name));
+			if (stripped.length >= 3 && stripped !== n) {
+				const list2 = bmfByNormName.get(stripped) || [];
+				list2.push(rec);
+				bmfByNormName.set(stripped, list2);
 			}
 		}
 	}
@@ -214,6 +252,11 @@ async function ensureIpedsIndex(): Promise<void> {
 	}
 }
 
+function parseAmt(raw: string): number | null {
+	const n = Number(String(raw || '').replace(/[^\d.-]/g, ''));
+	return Number.isFinite(n) && n !== 0 ? n : Number.isFinite(n) ? n : null;
+}
+
 function bmfRowToHit(rec: BmfRow): BulkOrgHit {
 	const evidence: BulkOrgHit['evidence'] = [];
 	const hit: BulkOrgHit = { source: 'irs-eo-bmf', evidence };
@@ -227,8 +270,43 @@ function bmfRowToHit(rec: BmfRow): BulkOrgHit {
 		hit.startDate = start;
 		evidence.push({ field: 'startDate', source: 'irs-eo-bmf', value: start });
 	}
-	hit.status = bmfStatusToProfile(rec.status);
-	evidence.push({ field: 'status', source: 'irs-eo-bmf', value: `${hit.status}(${rec.status})` });
+	const statusMap = mapIrsEoBmfStatus(rec.status);
+	hit.status = statusMap.profileStatus;
+	hit.taxExemptStatus = statusMap.taxExemptStatus;
+	evidence.push({
+		field: 'status',
+		source: 'irs-eo-bmf',
+		value: `${hit.status}/${hit.taxExemptStatus}(${rec.status})`,
+	});
+
+	const sub = irsSubsectionLabel(rec.subsection);
+	if (sub) {
+		hit.irsSubsection = sub;
+		evidence.push({ field: 'irsSubsection', source: 'irs-eo-bmf', value: sub });
+	}
+	if (rec.foundation) {
+		hit.foundationCode = rec.foundation;
+		hit.foundationKind = irsFoundationKind(rec.foundation);
+		evidence.push({
+			field: 'foundationCode',
+			source: 'irs-eo-bmf',
+			value: `${rec.foundation}:${hit.foundationKind}`,
+		});
+	}
+	if (rec.ntee) {
+		hit.nteeCode = rec.ntee;
+		hit.nteeMajor = nteeMajorLetter(rec.ntee);
+		if (hit.nteeMajor) {
+			evidence.push({ field: 'nteeMajor', source: 'irs-eo-bmf', value: hit.nteeMajor });
+		}
+	}
+	hit.assetAmount = parseAmt(rec.assetAmt);
+	hit.incomeAmount = parseAmt(rec.incomeAmt);
+	hit.revenueAmount = parseAmt(rec.revenueAmt);
+	hit.taxPeriod = rec.taxPeriod || null;
+	if (hit.taxPeriod) {
+		evidence.push({ field: 'taxPeriod', source: 'irs-eo-bmf', value: hit.taxPeriod });
+	}
 
 	const raw = [rec.street, rec.city && rec.state ? `${rec.city}, ${rec.state}` : rec.city || rec.state, rec.zip]
 		.filter(Boolean)
@@ -262,16 +340,25 @@ export async function lookupIrsEoBmf(input: {
 	}
 
 	const n = normName(input.name);
-	const exact = bmfByNormName.get(n);
-	if (exact?.length) return bmfRowToHit(exact[0]);
+	const stripped = normName(normalizeNonprofitSearchName(input.name));
+	for (const key of [n, stripped]) {
+		if (key.length < 3) continue;
+		const exact = bmfByNormName.get(key);
+		if (exact?.length) return bmfRowToHit(exact[0]);
+	}
 
 	// fuzzy: require nameLooksLikeHit against BMF NAME
+	const needles = [...new Set([n, stripped].filter((x) => x.length >= 3))];
 	for (const [key, rows] of bmfByNormName) {
-		if (!key.includes(n.slice(0, Math.min(8, n.length))) && !n.includes(key.slice(0, Math.min(8, key.length)))) {
-			continue;
-		}
+		const hitNeedle = needles.some(
+			(needle) =>
+				key.includes(needle.slice(0, Math.min(8, needle.length))) ||
+				needle.includes(key.slice(0, Math.min(8, key.length))),
+		);
+		if (!hitNeedle) continue;
 		for (const rec of rows) {
 			if (nameLooksLikeHit(input.name, rec.name)) return bmfRowToHit(rec);
+			if (nameLooksLikeHit(normalizeNonprofitSearchName(input.name), rec.name)) return bmfRowToHit(rec);
 		}
 	}
 	return null;

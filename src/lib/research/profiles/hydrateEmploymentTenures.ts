@@ -2,7 +2,7 @@
  * Fill missing person↔firm employment tenure starts (profile_links tenure columns)
  * via SearXNG + Ollama — newsroom/bio appointments, not only DEF 14A / BrokerCheck.
  *
- * Used as Stage 7 of auto-research / Research & Fill for firm & person cards.
+ * Used as Stage 7 of auto-research / Hydrate for firm & person cards.
  */
 import { searchWeb } from '@/lib/research/webSearch';
 import { DEFAULT_RESEARCH_MODEL, ollamaChat } from '@/lib/research/ollama';
@@ -471,7 +471,7 @@ ${input.snippets.slice(0, 10_000)}`;
 
 /**
  * Resolve and write missing employed_by tenure starts for a profile.
- * Safe to call from auto-research Stage 7 / Research & Fill.
+ * Safe to call from auto-research Stage 7 / Hydrate.
  */
 export async function hydrateEmploymentTenuresForProfile(
 	profileIdOrSlug: string,

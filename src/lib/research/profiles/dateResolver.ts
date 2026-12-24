@@ -1239,47 +1239,89 @@ export type ProPublicaOrgHit = {
 	assets?: number;
 	income?: number;
 	url: string;
+	irsSubsection?: string;
+	foundationCode?: string;
+	foundationKind?: 'public_charity' | 'private_foundation' | 'unknown';
+	nteeMajor?: string;
+	nteeCode?: string;
+	taxExemptStatus?: 'active' | 'revoked' | 'inactive' | 'unknown';
+	filingsLatest?: {
+		taxYear?: number | null;
+		form?: string | null;
+		grossReceipts?: number | null;
+		totalAssets?: number | null;
+	};
 };
 
 /**
  * Query ProPublica Nonprofit Explorer API by EIN (exact) or strict normalized organization name.
+ * Name search strips leading "The" / trailing "Foundation" (TEOS-style) while returning the legal name.
  */
 export async function lookupProPublicaByNameOrEin(
 	rawName: string,
 	existingEin?: string | null,
 ): Promise<ProPublicaOrgHit | null> {
+	const { normalizeNonprofitSearchName, irsSubsectionLabel, irsFoundationKind, nteeMajorLetter } =
+		await import('@/lib/research/profiles/normalize');
 	let digits = existingEin ? String(existingEin).replace(/\D/g, '') : '';
 	if (digits.length !== 9) {
 		const targetNorm = normalizeText(rawName).replace(/^the /, '');
 		const targetBase = stripLegalSuffixes(rawName).replace(/^the /, '');
+		const stripped = normalizeNonprofitSearchName(rawName);
+		const strippedNorm = normalizeText(stripped);
+		const strippedBase = stripLegalSuffixes(stripped);
 		if (!targetBase || targetBase.length < 4) return null;
-		const searchData = (await fetchJsonSafe(
-			`https://projects.propublica.org/nonprofits/api/v2/search.json?q=${encodeURIComponent(rawName)}`,
-			8_000,
-		)) as { organizations?: Array<Record<string, unknown>> } | null;
-		const orgs = Array.isArray(searchData?.organizations) ? searchData.organizations : [];
-		for (const o of orgs.slice(0, 8)) {
-			const on = normalizeText(String(o.name || '')).replace(/^the /, '');
-			const ob = stripLegalSuffixes(String(o.name || '')).replace(/^the /, '');
-			if (on === targetNorm || ob === targetBase) {
-				const einDigits = String(o.ein || '').replace(/\D/g, '').padStart(9, '0');
-				if (einDigits.length === 9) {
-					digits = einDigits;
-					break;
+		const queries = [rawName, stripped].filter((q, i, a) => q.trim().length >= 3 && a.indexOf(q) === i);
+		for (const q of queries) {
+			const searchData = (await fetchJsonSafe(
+				`https://projects.propublica.org/nonprofits/api/v2/search.json?q=${encodeURIComponent(q)}`,
+				8_000,
+			)) as { organizations?: Array<Record<string, unknown>> } | null;
+			const orgs = Array.isArray(searchData?.organizations) ? searchData.organizations : [];
+			for (const o of orgs.slice(0, 8)) {
+				const on = normalizeText(String(o.name || '')).replace(/^the /, '');
+				const ob = stripLegalSuffixes(String(o.name || '')).replace(/^the /, '');
+				if (
+					on === targetNorm ||
+					ob === targetBase ||
+					on === strippedNorm ||
+					ob === strippedBase
+				) {
+					const einDigits = String(o.ein || '').replace(/\D/g, '').padStart(9, '0');
+					if (einDigits.length === 9) {
+						digits = einDigits;
+						break;
+					}
 				}
 			}
+			if (digits.length === 9) break;
 		}
 	}
 	if (digits.length !== 9) return null;
 	const data = (await fetchJsonSafe(
 		`https://projects.propublica.org/nonprofits/api/v2/organizations/${digits}.json`,
 		8_000,
-	)) as { organization?: Record<string, unknown> } | null;
+	)) as {
+		organization?: Record<string, unknown>;
+		filings_with_data?: Array<Record<string, unknown>>;
+	} | null;
 	const org = data?.organization;
 	if (!org?.name) return null;
 	const rulingRaw = org.ruling_date ? String(org.ruling_date).trim() : '';
 	const rulingM = rulingRaw.match(/^(\d{4})-(\d{2})/);
 	const rulingDate = rulingM ? `${rulingM[1]}-${rulingM[2]}` : /^\d{4}/.test(rulingRaw) ? rulingRaw.slice(0, 4) : undefined;
+	const filings = Array.isArray(data?.filings_with_data) ? data!.filings_with_data! : [];
+	const latest = filings[0];
+	const formtype = latest ? Number(latest.formtype) : NaN;
+	const form =
+		formtype === 0 ? '990' : formtype === 1 ? '990-EZ' : formtype === 2 ? '990-PF' : formtype === 3 ? '990-T' : null;
+	const taxExemptStatus: ProPublicaOrgHit['taxExemptStatus'] =
+		org.revocation != null || /revok/i.test(String(org.classification || ''))
+			? 'revoked'
+			: 'active';
+	const foundationCode =
+		org.foundation_code != null ? String(org.foundation_code).trim() : undefined;
+	const nteeCode = org.ntee_code != null ? String(org.ntee_code).trim() : undefined;
 	return {
 		name: String(org.name),
 		ein: `${digits.slice(0, 2)}-${digits.slice(2)}`,
@@ -1289,5 +1331,22 @@ export async function lookupProPublicaByNameOrEin(
 		assets: typeof org.asset_amount === 'number' ? org.asset_amount : undefined,
 		income: typeof org.income_amount === 'number' ? org.income_amount : undefined,
 		url: `https://projects.propublica.org/nonprofits/organizations/${digits}`,
+		irsSubsection: irsSubsectionLabel(org.subsection_code as string | number | undefined) || undefined,
+		foundationCode,
+		foundationKind: foundationCode ? irsFoundationKind(foundationCode) : undefined,
+		nteeCode,
+		nteeMajor: nteeMajorLetter(nteeCode) || undefined,
+		taxExemptStatus,
+		filingsLatest: latest
+			? {
+					taxYear:
+						typeof latest.tax_prd_yr === 'number'
+							? latest.tax_prd_yr
+							: Number(String(latest.tax_prd || '').slice(0, 4)) || null,
+					form,
+					grossReceipts: typeof latest.totrevenue === 'number' ? latest.totrevenue : null,
+					totalAssets: typeof latest.totassetsend === 'number' ? latest.totassetsend : null,
+				}
+			: undefined,
 	};
 }

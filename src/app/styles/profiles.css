@@ -3315,12 +3315,28 @@
 }
 
 .p-sidebar__row {
+	position: relative;
 	width: 100%;
 	border: 0;
 	border-bottom: 1px solid rgba(59, 130, 246, 0.15);
 	padding: 0.625rem 0.75rem;
 	text-align: left;
 	overflow-anchor: none;
+}
+
+/* Bookmarked — amber/gold corner fold (top-right). */
+.p-sidebar__row.p-sidebar__row--bookmarked::after {
+	content: '';
+	position: absolute;
+	top: 0;
+	right: 0;
+	width: 0;
+	height: 0;
+	border-style: solid;
+	border-width: 0 14px 14px 0;
+	border-color: transparent #f59e0b transparent transparent;
+	pointer-events: none;
+	z-index: 2;
 }
 
 .p-sidebar__row:last-child {
@@ -3350,7 +3366,7 @@
 	background-color: rgba(113, 113, 122, 0.3);
 }
 
-/* Research & Fill currently processing this left-rail card (fill-all lastSlug). */
+/* Hydrate currently processing this left-rail card (fill-all lastSlug). */
 .p-sidebar__row.p-row--processing {
 	background-color: rgba(59, 130, 246, 0.4);
 	box-shadow: inset 3px 0 0 #3b82f6;
@@ -3367,7 +3383,7 @@
 	box-shadow: inset 3px 0 0 #3b82f6;
 }
 
-/* Hydration finished (Research & Fill / auto-research / fill-all) — unread until click. */
+/* Hydration finished (Hydrate / auto-research / fill-all) — unread until click. */
 .p-sidebar__row.p-row--hydrated-unread {
 	background-color: rgba(139, 92, 246, 0.38);
 	box-shadow: inset 3px 0 0 #a855f7;
@@ -4680,6 +4696,47 @@
 	margin-bottom: 0;
 	gap: 0.25rem;
 }
+
+/* street-corridor address list with descriptions */
+.overview-summary-panel__section--address-list .overview-summary-panel__address-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.55rem;
+	margin: 0.25rem 0 0;
+	padding: 0;
+	list-style: none;
+}
+.overview-summary-panel__address-item {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2rem;
+	padding: 0.55rem 0.7rem;
+	border-radius: var(--radius-md);
+	border: 1px solid var(--app-border);
+	background-color: var(--app-surface);
+}
+.overview-summary-panel__address-line {
+	font-size: var(--text-sm);
+	font-weight: 600;
+	line-height: 1.35;
+	color: var(--app-fg);
+}
+.overview-summary-panel__address-btn {
+	font-weight: 600;
+	text-align: left;
+}
+.overview-summary-panel__address-desc {
+	font-size: var(--text-xs);
+	line-height: 1.4;
+	color: var(--app-muted, var(--app-fg));
+	opacity: 0.78;
+}
+.overview-summary-panel__address-desc-btn {
+	font-weight: 500;
+	text-align: left;
+	opacity: 0.95;
+}
+
 
 .p-section-card__item {
 	border-radius: var(--radius-md);

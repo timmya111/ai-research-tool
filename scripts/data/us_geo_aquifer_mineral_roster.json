@@ -1,0 +1,118 @@
+{
+  "campaign": "us-geo-aquifer-mineral-counties-2026-12-23",
+  "description": "Counties where USGS Earth MRI / aeromagnetic belts, principal aquifers, and critical/industrial mineral districts intersect. Ownership + deed + open scientific layers (not a single federal ranking).",
+  "cascadesNote": "Oregon Cascades buried aquifer research (visual): https://www.youtube.com/watch?v=UHDhIYsRuRk",
+  "clusters": [
+    {
+      "id": "ok-arbuckle-ouachita",
+      "label": "Southern Oklahoma & Arbuckle–Ouachita Zone",
+      "geomagnetic": "Southern Oklahoma Aulacogen / Arbuckle–Ouachita transition",
+      "aquifers": ["Arbuckle-Simpson", "Antlers"],
+      "minerals": ["silica sand", "limestone/dolomite", "asphalt/bitumen", "oil", "gas", "brines"],
+      "counties": [
+        { "state": "OK", "name": "Bryan", "fips": "40013", "okcr": "bryan", "hub": "Durant" },
+        { "state": "OK", "name": "Johnston", "fips": "40069", "okcr": "johnston", "hub": "Tishomingo" },
+        { "state": "OK", "name": "Murray", "fips": "40099", "okcr": "murray", "hub": "Sulphur" },
+        { "state": "OK", "name": "Pontotoc", "fips": "40123", "okcr": "pontotoc", "hub": "Ada" }
+      ]
+    },
+    {
+      "id": "ok-wichita-soa",
+      "label": "Wichita Mountains Uplift / SOA core",
+      "geomagnetic": "Wichita Mountains Uplift — sharp magnetic/gravity highs",
+      "aquifers": ["Arbuckle Group", "Rush Springs", "alluvial"],
+      "minerals": ["granite", "gabbro", "Ti/Fe igneous", "REE alkaline intrusions"],
+      "counties": [
+        { "state": "OK", "name": "Comanche", "fips": "40031", "okcr": "comanche", "hub": "Lawton" },
+        { "state": "OK", "name": "Kiowa", "fips": "40075", "okcr": "kiowa", "hub": "Hobart" }
+      ]
+    },
+    {
+      "id": "mn-mesabi",
+      "label": "Mesabi Range / Midcontinent Rift margin",
+      "geomagnetic": "BIF aeromagnetic highs · Midcontinent Rift margin",
+      "aquifers": ["glacial drift", "Biwabik Iron Formation", "Precambrian fractured rock"],
+      "minerals": ["taconite iron", "Cu-Ni-PGM (Duluth Complex)"],
+      "counties": [
+        { "state": "MN", "name": "St. Louis", "fips": "27137", "hub": "Duluth" },
+        { "state": "MN", "name": "Itasca", "fips": "27061", "hub": "Grand Rapids" }
+      ]
+    },
+    {
+      "id": "mi-keweenaw",
+      "label": "UP Midcontinent Rift copper/iron",
+      "geomagnetic": "Keweenawan flood basalts · Midcontinent Rift",
+      "aquifers": ["Jacobsville Sandstone", "glacial sand-gravel"],
+      "minerals": ["native copper", "iron", "Ni-Cu-Co-PGM"],
+      "counties": [
+        { "state": "MI", "name": "Ontonagon", "fips": "26131", "hub": "Ontonagon" },
+        { "state": "MI", "name": "Houghton", "fips": "26061", "hub": "Houghton" },
+        { "state": "MI", "name": "Marquette", "fips": "26103", "hub": "Marquette" }
+      ]
+    },
+    {
+      "id": "tx-llano",
+      "label": "Llano Uplift & Edwards corridor",
+      "geomagnetic": "Llano Uplift Precambrian basement magnetic contrasts",
+      "aquifers": ["Edwards-Trinity", "Ellenburger-San Saba"],
+      "minerals": ["graphite", "talc", "quartz", "REE pegmatites", "iron", "dimension stone"],
+      "counties": [
+        { "state": "TX", "name": "Llano", "fips": "48299", "hub": "Llano" },
+        { "state": "TX", "name": "Mason", "fips": "48319", "hub": "Mason" },
+        { "state": "TX", "name": "Burnet", "fips": "48053", "hub": "Burnet" }
+      ]
+    },
+    {
+      "id": "se-trail-ridge",
+      "label": "Trail Ridge / Folkston heavy-mineral + Floridan",
+      "geomagnetic": "Paleoshoreline placer magnetic/radiometric signatures",
+      "aquifers": ["Floridan Aquifer System"],
+      "minerals": ["Ti", "Zr", "REE heavy-mineral sands"],
+      "counties": [
+        { "state": "GA", "name": "Charlton", "fips": "13049", "hub": "Folkston" },
+        { "state": "FL", "name": "Baker", "fips": "12003", "hub": "Macclenny" },
+        { "state": "FL", "name": "Nassau", "fips": "12089", "hub": "Fernandina Beach" },
+        { "state": "FL", "name": "Clay", "fips": "12019", "hub": "Green Cove Springs" }
+      ]
+    },
+    {
+      "id": "az-porphyry",
+      "label": "Arizona porphyry copper belt",
+      "geomagnetic": "Magmatic-arc / porphyry aeromagnetic signatures",
+      "aquifers": ["Basin and Range alluvial", "carbonate-rock"],
+      "minerals": ["Cu", "Mo", "Re", "Ag", "critical byproducts"],
+      "counties": [
+        { "state": "AZ", "name": "Pima", "fips": "04019", "hub": "Tucson" },
+        { "state": "AZ", "name": "Greenlee", "fips": "04011", "hub": "Clifton" }
+      ]
+    },
+    {
+      "id": "nm-rio-grande",
+      "label": "Albuquerque Basin / Rio Grande Rift",
+      "geomagnetic": "Rio Grande Rift magnetic sediments + volcanics (USGS rank-1 coverage)",
+      "aquifers": ["Rio Grande Aquifer System"],
+      "minerals": ["uranium", "geothermal", "industrial minerals", "volcanic base/precious metals"],
+      "counties": [
+        { "state": "NM", "name": "Bernalillo", "fips": "35001", "hub": "Albuquerque" },
+        { "state": "NM", "name": "Sandoval", "fips": "35043", "hub": "Bernalillo" }
+      ]
+    },
+    {
+      "id": "mo-st-francois",
+      "label": "St. Francois Mountains / Viburnum Trend",
+      "geomagnetic": "Precambrian rhyolite / IOA magnetic highs near Reelfoot–New Madrid flank",
+      "aquifers": ["Ozark Plateaus Aquifer System"],
+      "minerals": ["Pb", "Zn", "Cu", "Co", "Ni", "Fe", "REE/IOA"],
+      "counties": [
+        { "state": "MO", "name": "Iron", "fips": "29093", "hub": "Ironton" },
+        { "state": "MO", "name": "Reynolds", "fips": "29179", "hub": "Centerville" },
+        { "state": "MO", "name": "Washington", "fips": "29221", "hub": "Potosi" }
+      ]
+    }
+  ],
+  "guardrails": {
+    "okAssessor": "actDataScout ToS forbids bots — do not scrape RealProperty; prefer OKCR deeds + licensed/open GIS",
+    "deedImages": "Paid ROD portals remain book/page / index only unless licensed",
+    "kinship": "RequireBeforeEdge — CAD/deed co-owners ≠ invent kinship"
+  }
+}

@@ -38,6 +38,10 @@ import {
 	resolveEntityStartEndDates,
 	type ProPublicaOrgHit,
 } from '@/lib/research/profiles/dateResolver';
+import {
+	firmSuggestsTexasJurisdiction,
+	resolveForeignSubsidiaryIds,
+} from '@/lib/research/profiles/foreignSubsidiaryIds';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import {
 	formatOkOilProbeForOllama,
@@ -92,10 +96,13 @@ import {
 } from '@/lib/research/profiles/claimSanitize';
 import {
 	CHAIR_BOARD_LEADERSHIP_INSTRUCTIONS,
+	EVENT_ACTOR_GATE_PIPELINE_INSTRUCTIONS,
 	HYDRATION_GUARDRAILS_SYSTEM,
 	INVESTOR_DONOR_LEADERSHIP_INSTRUCTIONS,
 	LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS,
+	PERSON_IDENTITY_KINSHIP_PIPELINE_INSTRUCTIONS,
 } from '@/lib/research/profiles/hydrationGuardrails';
+import { evaluateEventActorGate } from '@/lib/research/profiles/eventActorGate';
 import {
 	ingestMatchedMilestone,
 	loadNotableProfilesForMatching,
@@ -173,7 +180,7 @@ const PIPELINE_CORPUS = 'auto-profile-pipeline';
 const COOLDOWN_MS = Math.max(15_000, Number(process.env.AUTO_RESEARCH_COOLDOWN_MS || 90_000));
 const MAX_CRAWL_URLS = Math.max(1, Math.min(6, Number(process.env.AUTO_RESEARCH_MAX_URLS || 4)));
 const MAX_ENTITIES = Math.max(4, Math.min(30, Number(process.env.AUTO_RESEARCH_MAX_ENTITIES || 20)));
-/** Cap parallel Research & Fill pipelines so Ollama+SQLite do not starve the Profiles UI. */
+/** Cap parallel Hydrate pipelines so Ollama+SQLite do not starve the Profiles UI. */
 const MAX_CONCURRENT_AUTO_RESEARCH = Math.max(
 	1,
 	Math.min(3, Number(process.env.AUTO_RESEARCH_MAX_CONCURRENT || 1)),
@@ -478,7 +485,7 @@ function releaseAutoResearchSlot(state: GlobalPipelineState, profileId: string):
 	state.running.delete(profileId);
 }
 
-/** One Research & Fill at a time by default — parallel pipelines + llama-server starve the UI. */
+/** One Hydrate at a time by default — parallel pipelines + llama-server starve the UI. */
 async function acquireAutoResearchSlot(profileId: string): Promise<'busy' | 'stopped' | 'ok'> {
 	const state = getGlobalState();
 	if (state.running.has(profileId)) return 'busy';
@@ -2957,7 +2964,8 @@ HISTORIC EVENT / NEWS DOSSIER FORMAT (CRITICAL):
 - "milestones": Build a detailed NEWEST-first chronology of the **current event** PLUS verified **lead-up** events (prior policies, disclosures, standards, related incidents, predecessor announcements) that explain how we got here. Prefer 6–12 milestones when the evidence supports them. Keep the culminating/current event as the newest milestone(s). Every historic_event card must be a **real dated transaction/incident** with concrete milestones — never a vague period chip ("Pre-2016", "Mid-2016") or a firm biography pasted into an event slug.
 - OVERLAP / MERGE: If the evidence describes the **same transaction or announcement** already covered by a similar historic_event (same parties + same deal window, e.g. Verizon data-center divestiture to Equinix 2016–2017), **append or densify milestones on the canonical event** rather than inventing a parallel overlapping event entity with a conflicting buyer/title. Distinct phases (announce vs close) may stay as separate cards only when dates and verbs clearly differ.
 - "entities": Extract the concrete firms, people, government agencies, nonprofits, universities, and other public entities involved or repeatedly cited, with relationType participated_in / mentioned_in / business_tie / affiliated_with as appropriate. NEVER emit timeline period labels (Pre-2016, Mid-2016, Late 2017, H1 2016, bare years) as entity names.
-- Preserve every Source / outlet URL already present; never invent sources.`
+- Preserve every Source / outlet URL already present; never invent sources.
+${EVENT_ACTOR_GATE_PIPELINE_INSTRUCTIONS}`
 			: '';
 
 	const metaForSynth = (p.metadata || {}) as Record<string, unknown>;
@@ -3017,8 +3025,11 @@ PERSON / FAMILY TREE CONNECTIONS${prioritizeObituariesSynth ? ' (OBITUARY-FIRST 
 - When evidence is an obituary, funeral notice, or "survived by" / "preceded in death" list, extract EVERY named relative as a person entity.
 - Kinship → relationType **"family_or_associate"** with role one of: **SPOUSE**, **MOTHER_OF**, **FATHER_OF**, **SON_OF**, **DAUGHTER_OF**, **BROTHER_OF**, **SISTER_OF**, **SIBLING_OF**, **GRANDPARENT_OF**, **GRANDCHILD_OF**, **AUNT_UNCLE_OF**, **NIECE_NEPHEW_OF**, **COUSIN_OF**. Put the exact obituary phrase + place in milestone.
 - Soft / unverified leads (same surname in an obit cluster without a clear kinship verb, or "pending marriage index") → relationType **"affiliated_with"** with role **"SOFT_SIBLING_LEAD"** or **"SOFT_SPOUSE_LEAD_PENDING"** — NEVER invent BROTHER_OF / SISTER_OF / SPOUSE without the kinship verb or a vital-record index.
+- Tax-roll "&" / aggregator co-listings without deed tenancy → **"business_tie"** **"CO_OWNER_WITH"** / **"CO_LOCATED_SAME_SURNAME"** / **"AGGREGATOR_RELATIVE_LEAD"** (LEAD_ONLY · RequireBeforeEdge) — never CONFIRMED SPOUSE/PARENT/SIBLING.
 - Employers / firms named for the person → **"employed_by"** (person→firm). Do not use family_or_associate for workplaces.
-- Prefer sparse accurate kin over inventing middle names, birth years, or maiden names not printed in the evidence.`
+- Prefer sparse accurate kin over inventing middle names, birth years, or maiden names not printed in the evidence.
+- When emitting a **historic_event** peer from this person card, it must pass the Event Actor-Gate (dated + primary class + hard actor + primary source) — never mint opinion/trend stubs.
+${PERSON_IDENTITY_KINSHIP_PIPELINE_INSTRUCTIONS}`
 			: p.profileType === 'firm' || p.profileType === 'nonprofit'
 				? prioritizeObituariesSynth
 					? `
@@ -3052,9 +3063,9 @@ Return STRICT JSON ONLY with this exact shape:
   ],
   "identifiers": [
     {
-      "scheme": "wikidata|irs_ein|sec_cik|finra_crd|ticker|cusip|ror|orcid|tx_sos_file|tx_taxpayer|ok_sos_file|url|source_id|lei|fdic_cert|us_rssd|nrhp|nps_unit",
-      "value": "exact ID string from the evidence (e.g. Q2106610, 12-3456789, 0000320193, US:NYSE:IT, 366651107, isin:US3666511072, sec-file:001-14443, sic:8741, nrhp:66000052, nps-unit:EDIS)",
-      "source": "short provenance note or exact URL from evidence, or null"
+      "scheme": "wikidata|irs_ein|sec_cik|parent_sec_cik|finra_crd|ticker|cusip|ror|orcid|tx_sos_file|tx_taxpayer|ok_sos_file|url|source_id|lei|fdic_cert|us_rssd|nrhp|nps_unit",
+      "value": "exact ID string from the evidence (e.g. Q2106610, 12-3456789, 0000320193, US:NYSE:IT, 366651107, isin:US3666511072, sec-file:001-14443, sic:8741, nrhp:66000052, nps-unit:EDIS, lei:5493003DTPH8AMMK4P51)",
+      "source": "short provenance note or exact URL from evidence, or null — when the ID is a parent/successor rollup say inherited_from:<parent name or CIK>"
     }
   ],
   "entities": [
@@ -3071,7 +3082,7 @@ Return STRICT JSON ONLY with this exact shape:
 }
 
 Rules:
-- Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker (prefer US:EXCHANGE:SYM), CUSIP, ISIN (source_id "isin:…"), SEC file (source_id "sec-file:…"), SIC (source_id "sic:…"), official company website URL, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". NEVER invent CRD, CIK, EIN, LEI, NMLS, CUSIP, ISIN, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
+- Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker (prefer US:EXCHANGE:SYM), CUSIP, ISIN (source_id "isin:…"), SEC file (source_id "sec-file:…"), SIC (source_id "sic:…"), official company website URL, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". DIRECT vs INHERITED: use scheme "sec_cik" / "lei" / "ticker" / jurisdiction SOS only when issued to THIS exact entity; when the only EDGAR/GLEIF hit is a parent, successor, or Exhibit 21 owner, emit scheme "parent_sec_cik" (10-digit) and put inherited_from:<name|CIK> in source — NEVER copy a parent's CIK onto the child as sec_cik. NEVER invent CRD, CIK, EIN, LEI, NMLS, CUSIP, ISIN, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
 - LOCATION & ALIAS GUARD (CRITICAL): NEVER take an entity "location" or a person's name variant from text inside audit, same-street bleed, homonym, collision, "distinct_from", identity-hygiene or rejected-collision passages — those addresses and names belong to OTHER people/parcels. NEVER emit a "low-confidence alias candidate" string (e.g. a PDF roster name) as an entity or as the subject's name. An address is the subject's own only when the subject's exact name is the owner/grantee on a county deed or CAD roll for that parcel.
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
@@ -3235,6 +3246,19 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		) {
 			continue;
 		}
+		const milestoneText = String(item?.milestone || '').replace(/\s+/g, ' ').trim().slice(0, 420);
+		const roleText = item?.role ? String(item.role).trim().slice(0, 140) : null;
+		// Actor-Gate: drop opinion / undated / classless historic_event discoveries before mint.
+		if (pType === 'historic_event') {
+			const gate = evaluateEventActorGate({
+				title: name,
+				milestone: milestoneText,
+				role: roleText,
+				parentProfileType: p.profileType,
+				parentName: p.name,
+			});
+			if (!gate.accepted) continue;
+		}
 		const key = `${pType === 'person' ? 'person' : 'org'}:${normalizeText(name)}`;
 		if (seenE.has(key)) continue;
 		seenE.add(key);
@@ -3255,10 +3279,10 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		entities.push({
 			name,
 			profileType: pType,
-			role: item?.role ? String(item.role).trim().slice(0, 140) : null,
+			role: roleText,
 			affiliation: item?.affiliation ? String(item.affiliation).trim().slice(0, 140) : null,
 			location: item?.location ? String(item.location).trim().slice(0, 120) : null,
-			milestone: String(item?.milestone || '').replace(/\s+/g, ' ').trim().slice(0, 420),
+			milestone: milestoneText,
 			relationType,
 		});
 		if (entities.length >= MAX_ENTITIES) break;
@@ -3480,7 +3504,12 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	entity: DiscoveredEntity,
 	parentDetail: ProfileDetail,
 ): Promise<{
-	action: 'updated' | 'created' | 'skipped_ambiguous' | 'skipped_missing_dates';
+	action:
+		| 'updated'
+		| 'created'
+		| 'skipped_ambiguous'
+		| 'skipped_missing_dates'
+		| 'skipped_event_actor_gate';
 	slug: string | null;
 	profileId?: string | null;
 }> {
@@ -3950,6 +3979,19 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	) {
 		return { action: 'skipped_missing_dates', slug: null };
 	}
+	if (entity.profileType === 'historic_event') {
+		const gate = evaluateEventActorGate({
+			title: entity.name,
+			milestone: entity.milestone || verifiedStartDate,
+			role: entity.role,
+			parentProfileType: parentDetail?.profile?.profileType || null,
+			parentName: parentDetail?.profile?.name || null,
+		});
+		// Legal statutes/disputes with a verified start date may pass even if class regex is sparse.
+		if (!gate.accepted && !(isLegalStatuteOrDispute && verifiedStartDate && gate.hasHardActor)) {
+			return { action: 'skipped_event_actor_gate', slug: null };
+		}
+	}
 
 	// Gather full Wikipedia article history when we only had a short intro extract so the
 	// newly created profile gets a strong top Summary + rich dated ## Timeline history view.
@@ -4153,7 +4195,7 @@ export async function runAutoProfileResearchPipeline(
 	} = {},
 ): Promise<AutoResearchStatus | null> {
 	const state = getGlobalState();
-	// Status-strip Stop latches until an explicit Research & Fill / enrich / fill-all start.
+	// Status-strip Stop latches until an explicit Hydrate / enrich / fill-all start.
 	// Prevents mention-fanout peers from starting a new hydrate after the user stopped.
 	const initialDetail = getProfileDetail(profileId);
 	// Stable id so enrich-route provisional task + pipeline updates share one strip row.
@@ -4761,14 +4803,32 @@ export async function runAutoProfileResearchPipeline(
 		const pp = await lookupProPublica(detail);
 		if (pp) status.stages.apiLookup.propublica = true;
 
+		// Foreign / subsidiary ID fallback (GLEIF LEI + parent_sec_cik) before US SOS.
+		// Jurisdiction-gated: skip TX SOS when the firm has no Texas nexus (Bahamas/offshore etc.).
+		let foreignSubId: Awaited<ReturnType<typeof resolveForeignSubsidiaryIds>> | null = null;
+		if (detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit') {
+			try {
+				foreignSubId = await resolveForeignSubsidiaryIds(profileId, {
+					legalName: detail.profile.name,
+				});
+				detail = getProfileDetail(profileId) || detail;
+			} catch {
+				foreignSubId = null;
+			}
+		}
+
 		// Query official Texas Comptroller / SOS Open Data for verified TX SOS File #, Taxpayer #, charter date, and HQ address
 		let txSosHit: Awaited<ReturnType<typeof lookupTexasComptrollerEntity>> = null;
-		if (
+		const allowTxSos =
 			detail.profile.profileType === 'firm' ||
 			detail.profile.profileType === 'nonprofit' ||
 			detail.profile.profileType === 'education' ||
 			detail.profile.profileType === 'medical_hospital'
-		) {
+			? firmSuggestsTexasJurisdiction(detail) ||
+				  detail.profile.profileType === 'education' ||
+				  detail.profile.profileType === 'medical_hospital'
+			: false;
+		if (allowTxSos) {
 			txSosHit = await lookupTexasComptrollerEntity(detail.profile.name);
 			if (txSosHit) {
 				if (txSosHit.sosFileNumber && !detail.identifiers.some((i) => i.scheme === 'tx_sos_file')) {
@@ -5713,6 +5773,8 @@ export async function runAutoProfileResearchPipeline(
 					status.stages.entitiesDiscovered.created += 1;
 					if (res.slug) status.stages.entitiesDiscovered.slugs.push(res.slug);
 					if (res.profileId) resolvedPeerIds.push(res.profileId);
+				} else if (res.action === 'skipped_event_actor_gate') {
+					/* opinion / undated / actor-less historic_event — dropped by Actor-Gate */
 				} else if (res.action === 'skipped_missing_dates') {
 					status.stages.entitiesDiscovered.skippedMissingDates =
 						(status.stages.entitiesDiscovered.skippedMissingDates || 0) + 1;
