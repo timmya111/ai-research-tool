@@ -9841,9 +9841,8 @@ function ProfileSummaryText({
 											/^(?:coordinates?|coords?|lat(?:itude)?\s*[,/&]\s*lon(?:gitude)?|lat(?:itude)?)$/i.test(
 												headerForCol,
 											);
-										const headerIsCountyState = /^(?:county(?:\s*,?\s*state)?|county\s*\/\s*state|state|location)$/i.test(
-											headerForCol,
-										);
+										const headerIsCountyState =
+											/^(?:county(?:\s*,?\s*state)?|county\s*\/\s*state|state|location)$/i.test(headerForCol);
 										// County/notes cells often stack "place<br>lat, lon" — open coords in maps popup.
 										const brParts = String(cell || '')
 											.split(/<br\s*\/?>/i)
@@ -12396,49 +12395,11 @@ export default function ProfilesClient({
 		}
 	}, []);
 
-	// Server-flagged milestone / fan-out updates → purple left-rail (top) until clicked.
-	// Only merge profiles not already restored from localStorage — reload must not regenerate the stack.
-	// Prefer `rows` (id+slug pairs): flat `keys` used to re-bump every slug when only the id was known.
-	// Mount-only: do not re-run when markHydratedUnread identity changes (was re-hitting a ~4s scan).
-	useEffect(() => {
-		let cancelled = false;
-		void (async () => {
-			try {
-				const res = await fetch('/api/profiles/left-rail-unread?limit=400', { cache: 'no-store' });
-				const data = await res.json().catch(() => null);
-				if (cancelled || !res.ok || !data?.ok) return;
-				const known = hydratedUnreadKeysRef.current;
-				const rows = Array.isArray(data.rows)
-					? (data.rows as Array<{ id?: string; slug?: string }>)
-					: [];
-				const fresh: string[] = [];
-				if (rows.length) {
-					for (const row of rows) {
-						const id = String(row?.id || '').trim();
-						const slug = String(row?.slug || '').trim();
-						if ((id && known.has(id)) || (slug && known.has(slug))) continue;
-						// One fetch key per new profile (prefer id).
-						const key = id || slug;
-						if (key) fresh.push(key);
-					}
-				} else if (Array.isArray(data.keys) && data.keys.length) {
-					// Legacy flat keys — still skip anything already known.
-					for (const k of data.keys as string[]) {
-						const key = String(k || '').trim();
-						if (key && !known.has(key)) fresh.push(key);
-					}
-				}
-				if (!fresh.length) return;
-				markHydratedUnread(fresh);
-			} catch {
-				/* non-fatal */
-			}
-		})();
-		return () => {
-			cancelled = true;
-		};
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only unread hydrate
-	}, []);
+	// Do NOT re-import /api/profiles/left-rail-unread on reload.
+	// That path called markHydratedUnread → fetchHydrationFinishedCard(bumpToTop) for every
+	// server-flagged row (hundreds), which prepended purple pins and animated the left rail.
+	// Purple after refresh comes from localStorage restore above; live hydrate/fill-all still
+	// calls markHydratedUnread during the session.
 
 	// Remember the type tab (All Profiles, People, …) across browser refresh.
 	useEffect(() => {
@@ -13036,14 +12997,14 @@ export default function ProfilesClient({
 		};
 	}, [mainView, detail?.profile?.name]);
 
-	// Re-paint detail face when returning from Alignments (detail root remounts).
+	// Re-paint detail face when the dossier root remounts (Alignments↔profile, profile switch).
 	useEffect(() => {
-		if (mainView !== 'profile') return;
+		if (mainView !== 'profile' && mainView !== 'tree') return;
 		const timer = window.setTimeout(() => {
-			applyProfileDetailFont(loadProfileDetailFontId());
+			applyProfileDetailFont(loadProfileDetailFontId(), detailScrollRef.current);
 		}, 0);
 		return () => window.clearTimeout(timer);
-	}, [mainView]);
+	}, [mainView, selectedId]);
 
 	useEffect(() => {
 		if (!selectedId || mainView !== 'profile' || profileTab !== 'timeline') return;

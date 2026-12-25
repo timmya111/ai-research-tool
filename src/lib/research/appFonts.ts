@@ -1,7 +1,10 @@
 /**
- * App UI face is fixed to Barlow (`--font-app` / `data-app-font`).
+ * App UI face is fixed to Barlow (`--font-app` / `data-app-font` on <html>).
  * The Font picker only changes the Profiles detail dossier
  * (`.profile-detail-font-root` + `research.profileDetailFont.v1`).
+ * Per-face family / --font-detail-scale / --font-detail-tracking live in
+ * `src/app/theme-tokens.css` (`.profile-detail-font-root[data-app-font=…]`).
+ * JS only sets `data-app-font` so theme-token edits stick (no inline overrides).
  * Faces are self-hosted under /fonts/ (see public/fonts + profile-fonts.css).
  */
 
@@ -19,11 +22,11 @@ export type AppFontPreset = {
 	/** mono | sans — proportional faces are the Google Fonts pack. */
 	kind: 'mono' | 'sans';
 	/**
-	 * Profiles detail optical size vs Atkinson @ 14.5px (1 = 14.5px).
-	 * Sans faces often run small — bump scale so dossier text matches.
+	 * Profiles detail optical size vs base @ 14.5px (1 = 14.5px).
+	 * Mirrored in theme-tokens.css `[data-app-font]` rules — edit CSS for live optics.
 	 */
 	detailSizeScale?: number;
-	/** Profiles detail letter-spacing (CSS length). Atkinson needs tighter tracking. */
+	/** Profiles detail letter-spacing. Mirrored in theme-tokens.css `[data-app-font]` rules. */
 	detailLetterSpacing?: string;
 };
 
@@ -249,14 +252,13 @@ function paintAppFontVars(el: HTMLElement, id: string, stack: string): void {
 	el.style.removeProperty('--font-profile-detail');
 }
 
-function paintDetailFontVars(el: HTMLElement, id: string, stack: string): void {
+function paintDetailFontVars(el: HTMLElement, id: string, _stack: string): void {
 	el.dataset.appFont = id;
-	el.style.setProperty('--font-profile-detail', stack);
-	const preset = appFontPreset(id);
-	const scale = typeof preset.detailSizeScale === 'number' && preset.detailSizeScale > 0 ? preset.detailSizeScale : 1;
-	const tracking = preset.detailLetterSpacing || '0em';
-	el.style.setProperty('--font-detail-scale', String(scale));
-	el.style.setProperty('--font-detail-tracking', tracking);
+	/* Optics (family / scale / tracking) come from theme-tokens.css [data-app-font] rules.
+	   Clear any legacy inline overrides so :root defaults + face rules stick. */
+	el.style.removeProperty('--font-profile-detail');
+	el.style.removeProperty('--font-detail-scale');
+	el.style.removeProperty('--font-detail-tracking');
 	el.style.removeProperty('--font-detail-size');
 	el.style.removeProperty('font-size');
 	el.style.removeProperty('letter-spacing');

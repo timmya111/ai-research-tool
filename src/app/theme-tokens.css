@@ -13,10 +13,10 @@ html.dark {
 	--font-mono: var(--font-app);
 	--font-sans: var(--font-app);
 
-	/* Profiles detail Font picker optics (scaled per-face via --font-detail-scale). */
+	/* Profiles detail Font picker optics (defaults). Per-face overrides below — not inline JS. */
 	--font-profile-detail: var(--font-app);
 	--font-detail-scale: 1;
-	--font-detail-tracking: 0em;
+	--font-detail-tracking: 0.04em;
 
 	/* ── Font sizes (edit here to scale typography across the app) ── */
 	--text-3xs: 9px;
@@ -225,4 +225,95 @@ html.dark {
 	--term-line-height: 1.5;
 
 	color-scheme: dark;
+}
+
+/*
+  Profiles dossier Font picker — family + optical scale per face.
+  --font-detail-tracking stays on :root so edits there stick for every face.
+  JS only sets data-app-font (no inline --font-* overrides).
+  Keep ids in sync with APP_FONT_PRESETS in src/lib/research/appFonts.ts.
+*/
+.profile-detail-font-root[data-app-font='atkinson-mono'] {
+	--font-profile-detail: 'Atkinson Hyperlegible Mono', ui-monospace, monospace;
+	--font-detail-scale: 1.0645;
+}
+.profile-detail-font-root[data-app-font='intel-one-mono'] {
+	--font-profile-detail: 'Intel One Mono', ui-monospace, monospace;
+	--font-detail-scale: 1.0945;
+}
+.profile-detail-font-root[data-app-font='fantasque-mono'] {
+	--font-profile-detail: 'Fantasque Sans Mono', ui-monospace, monospace;
+	--font-detail-scale: 1.06;
+}
+.profile-detail-font-root[data-app-font='fragment-mono'] {
+	--font-profile-detail: 'Fragment Mono', ui-monospace, monospace;
+	--font-detail-scale: 1.05;
+}
+.profile-detail-font-root[data-app-font='hermit'] {
+	--font-profile-detail: 'Hermit', ui-monospace, monospace;
+	--font-detail-scale: 1.06;
+}
+.profile-detail-font-root[data-app-font='victor-mono'] {
+	--font-profile-detail: 'Victor Mono', ui-monospace, monospace;
+	--font-detail-scale: 1.1145;
+}
+.profile-detail-font-root[data-app-font='recursive-mono'] {
+	--font-profile-detail: 'Recursive Mono Linear', ui-monospace, monospace;
+	--font-detail-scale: 1.04;
+}
+.profile-detail-font-root[data-app-font='proggy-vector'] {
+	--font-profile-detail: 'Proggy Vector', ui-monospace, monospace;
+	--font-detail-scale: 1.15;
+}
+.profile-detail-font-root[data-app-font='maven-pro'] {
+	--font-profile-detail: 'Maven Pro', system-ui, sans-serif;
+	--font-detail-scale: 1.1;
+}
+.profile-detail-font-root[data-app-font='barlow'] {
+	--font-profile-detail: 'Barlow', system-ui, sans-serif;
+	--font-detail-scale: 1.2;
+}
+.profile-detail-font-root[data-app-font='montserrat'] {
+	--font-profile-detail: 'Montserrat', system-ui, sans-serif;
+	--font-detail-scale: 1.12;
+}
+.profile-detail-font-root[data-app-font='space-grotesk'] {
+	--font-profile-detail: 'Space Grotesk', system-ui, sans-serif;
+	--font-detail-scale: 1.1645;
+}
+.profile-detail-font-root[data-app-font='titillium-web'] {
+	--font-profile-detail: 'Titillium Web', system-ui, sans-serif;
+	--font-detail-scale: 1.12;
+}
+.profile-detail-font-root[data-app-font='work-sans'] {
+	--font-profile-detail: 'Work Sans', system-ui, sans-serif;
+	--font-detail-scale: 1.08;
+}
+.profile-detail-font-root[data-app-font='cantarell'] {
+	--font-profile-detail: 'Cantarell', system-ui, sans-serif;
+	--font-detail-scale: 1.1;
+}
+.profile-detail-font-root[data-app-font='league-spartan'] {
+	--font-profile-detail: 'League Spartan', system-ui, sans-serif;
+	--font-detail-scale: 1.2045;
+}
+.profile-detail-font-root[data-app-font='recursive-sans'] {
+	--font-profile-detail: 'Recursive Sans Linear', system-ui, sans-serif;
+	--font-detail-scale: 1.08;
+}
+.profile-detail-font-root[data-app-font='mplus-1'] {
+	--font-profile-detail: 'M PLUS 1', system-ui, sans-serif;
+	--font-detail-scale: 1.08;
+}
+.profile-detail-font-root[data-app-font='chilanka'] {
+	--font-profile-detail: 'Chilanka', system-ui, sans-serif;
+	--font-detail-scale: 1.12;
+}
+.profile-detail-font-root[data-app-font='gayathri'] {
+	--font-profile-detail: 'Gayathri', system-ui, sans-serif;
+	--font-detail-scale: 1.12;
+}
+.profile-detail-font-root[data-app-font='manjari'] {
+	--font-profile-detail: 'Manjari', system-ui, sans-serif;
+	--font-detail-scale: 1.12;
 }

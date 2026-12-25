@@ -103,14 +103,17 @@
 }
 
 .summary-md__code {
-	border-radius: var(--radius-sm);
-	border: 1px solid rgba(125, 211, 252, 0.55);
-	background-color: rgba(2, 6, 23, 0.8);
-	padding: 0.0625rem 0.35rem;
-	font-family: inherit;
-	font-size: inherit;
-	color: #f0f9ff;
-	display: inline-block;
+	    border-radius: var(--radius-sm);
+    font-family: inherit;
+    font-size: inherit;
+    color: #d7dae2;
+    background-color: #020617cc;
+    /* border: 1px solid #7dd3fc8c; */
+    padding: .0625rem .35rem;
+    display: inline-block;
+    /* font-style: italic; */
+    text-shadow: 1px 1px black;
+    letter-spacing: 1px !important;
 }
 
 .summary-md__pre {
