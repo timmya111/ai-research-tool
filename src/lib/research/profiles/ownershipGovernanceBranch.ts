@@ -61,10 +61,14 @@ function peerOfLink(link: ProfileLink, focusId: string): {
 	const peerName = isOut ? link.toName : link.fromName;
 	const peerType = isOut ? link.toType : link.fromType;
 	if (!peerId || peerType !== 'person') return null;
+	// Do not invent DIRECTOR for blank role_label (auto-pipeline inverted edges
+	// otherwise land OFFICE MANAGER / staff under Board Roster as DIRECTOR).
+	const role = String(link.roleLabel || '').trim();
+	if (!role) return null;
 	return {
 		id: peerId,
 		name: String(peerName || 'Unknown').trim() || 'Unknown',
-		role: String(link.roleLabel || '').trim() || 'DIRECTOR',
+		role,
 		startDate: link.startDate ?? null,
 		endDate: link.endDate ?? null,
 	};

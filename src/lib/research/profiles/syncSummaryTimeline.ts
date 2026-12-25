@@ -1,9 +1,15 @@
 import { getProfilesDb } from '@/lib/research/profiles/db';
-import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
+import {
+	isIsoDateAfterLocalToday,
+	normalizeIsoDate,
+	sha256Key,
+} from '@/lib/research/profiles/normalize';
 import { matchSummaryDateRangeBullet } from '@/lib/research/profiles/timelineRangeNest';
 import { getProfile, upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { TimelineAngle } from '@/lib/research/profiles/types';
 import {
+	expandCompoundReelectionBulletsInSummary,
+	expandCompoundReelectionMilestone,
 	isJunkMilestoneClaim,
 	sanitizeMilestoneClaim,
 	stripThinStubPlaceholderFromSummary,
@@ -89,15 +95,103 @@ function titleFromBody(body: string): string {
 	if (dashed) {
 		return dashed[1]!.replace(/[.\s]+$/g, '').trim().slice(0, 160);
 	}
-	// First sentence; keep common abbreviations intact.
+	// First sentence; keep common abbreviations and middle initials ("Brent A. Pugh") intact.
+	// Masks are length-preserving so the cut index still lines up with `clean`.
 	const protected_ = clean
-		.replace(/\be\.g\./gi, 'eg')
-		.replace(/\bi\.e\./gi, 'ie')
-		.replace(/\bU\.S\./g, 'US')
-		.replace(/\betc\./gi, 'etc');
+		.replace(/\be\.g\./gi, 'e_g_')
+		.replace(/\bi\.e\./gi, 'i_e_')
+		.replace(/\bU\.S\./g, 'U_S_')
+		.replace(/\betc\./gi, 'etc_')
+		.replace(/\b([A-Z])\.(?=\s+[A-Z])/g, '$1_');
 	const cut = protected_.search(/\.\s+/);
 	const first = cut >= 0 ? clean.slice(0, cut) : clean;
 	return first.replace(/[.\s]+$/g, '').trim().slice(0, 160) || 'Untitled milestone';
+}
+
+/**
+ * True when a Timeline date label resolves to a calendar day/month/year strictly
+ * after local today (America/Chicago). Future deadlines must remount onto the
+ * generating event's date — they are not their own Timeline stamps.
+ */
+export function isFutureTimelineDateLabel(raw: string | null | undefined): boolean {
+	const label = stripMd(String(raw || '')).replace(/\s+/g, ' ').trim();
+	if (!label) return false;
+	const { eventDate } = parseTimelineDateLabel(label);
+	if (!eventDate) return false;
+	return isIsoDateAfterLocalToday(eventDate);
+}
+
+/**
+ * Remount (or drop) Overview ## Timeline bullets whose date is after local today.
+ * When `eventDateLabel` is provided (the historic event / article date the claim
+ * was generated from), rewrite the bullet onto that date and keep the claim text.
+ * Without a remount target, drop the future-dated bullet.
+ */
+export function remountFutureDatedTimelineBulletsInSummary(
+	summary: string,
+	eventDateLabel?: string | null,
+): {
+	summary: string;
+	changed: boolean;
+	remounted: number;
+	removed: number;
+} {
+	const src = String(summary || '');
+	if (!src.trim()) return { summary: src, changed: false, remounted: 0, removed: 0 };
+	const remountLabel = stripMd(String(eventDateLabel || ''))
+		.replace(/\s+/g, ' ')
+		.trim();
+	const canRemount = Boolean(remountLabel) && !isFutureTimelineDateLabel(remountLabel);
+	const lines = src.split(/\n/);
+	const spans = findTimelineSectionSpans(lines);
+	if (!spans.length) return { summary: src, changed: false, remounted: 0, removed: 0 };
+
+	let remounted = 0;
+	let removed = 0;
+	const out = [...lines];
+	for (let si = spans.length - 1; si >= 0; si--) {
+		const span = spans[si]!;
+		const kept: string[] = [];
+		for (let i = span.bodyStart; i < span.bodyEnd; i++) {
+			const line = out[i] || '';
+			const m = line.trim().match(BULLET_RE);
+			if (!m) {
+				kept.push(line);
+				continue;
+			}
+			const dated = matchDatedBullet(m[1]!.trim());
+			if (!dated) {
+				kept.push(line);
+				continue;
+			}
+			const dateLabel = stripMd(dated[1] || '').replace(/\s+/g, ' ').trim();
+			const claim = stripMd(dated[2] || '').replace(/\s+/g, ' ').trim();
+			if (!isFutureTimelineDateLabel(dateLabel)) {
+				kept.push(line);
+				continue;
+			}
+			if (canRemount && claim) {
+				const indent = line.match(/^\s*/)?.[0] || '';
+				kept.push(`${indent}- **${remountLabel}** — ${claim}`);
+				remounted += 1;
+			} else {
+				removed += 1;
+			}
+		}
+		out.splice(span.bodyStart, span.bodyEnd - span.bodyStart, ...kept);
+	}
+	if (!remounted && !removed) return { summary: src, changed: false, remounted: 0, removed: 0 };
+	return { summary: out.join('\n'), changed: true, remounted, removed };
+}
+
+/** @deprecated Prefer remountFutureDatedTimelineBulletsInSummary with the event date. */
+export function stripFutureDatedTimelineBulletsFromSummary(summary: string): {
+	summary: string;
+	changed: boolean;
+	removed: number;
+} {
+	const r = remountFutureDatedTimelineBulletsInSummary(summary, null);
+	return { summary: r.summary, changed: r.changed, removed: r.removed + r.remounted };
 }
 
 /** Parse a display/ISO date label into eventDate + optional endDate. */
@@ -269,6 +363,7 @@ export function parseSummaryTimelineItems(summary: string): ParsedSummaryTimelin
 			const firstText = sanitizeMilestoneClaim(firstTextRaw, 400);
 			const combinedText = sanitizeMilestoneClaim(combinedRaw, 2000);
 			if (!combinedText || isJunkMilestoneClaim(combinedText)) continue;
+			if (isFutureTimelineDateLabel(rawDateLabel)) continue;
 			const { eventDate, endDate } = parseTimelineDateLabel(rawDateLabel);
 			items.push({
 				eventDate,
@@ -957,8 +1052,12 @@ export function promoteInlineDatedClaimsToTimeline(summary: string): ReorderSumm
 
 	const bulletLines: string[] = [];
 	for (const c of best.claims) {
+		if (isFutureTimelineDateLabel(c.date)) continue;
 		const claimText = c.detail ? `${c.title} ${c.detail}`.replace(/\s+/g, ' ').trim() : c.title;
 		bulletLines.push(`- **${c.date}** — ${claimText}`);
+	}
+	if (bulletLines.length < 2) {
+		return { summary: src, changed: false, method: 'none', datedCount: 0, alreadySorted: true };
 	}
 
 	const before = src.slice(0, best.start).replace(/\s+$/, '');
@@ -1335,12 +1434,32 @@ export function normalizePastedTimelineBullets(summary: string): ReorderSummaryT
  */
 export async function ensureSummaryTimelineNewestFirst(
 	summary: string,
-	options: { useOllama?: boolean; model?: string } = {},
+	options: {
+		useOllama?: boolean;
+		model?: string;
+		personName?: string | null;
+		/** Generating historic-event / article date — remount future stamps onto this. */
+		eventDateLabel?: string | null;
+	} = {},
 ): Promise<ReorderSummaryTimelineResult> {
 	const normalized = normalizePastedTimelineBullets(summary);
-	const promoted = promoteInlineDatedClaimsToTimeline(normalized.summary);
+	const strippedFuture = remountFutureDatedTimelineBulletsInSummary(
+		normalized.summary,
+		options.eventDateLabel,
+	);
+	const expanded = expandCompoundReelectionBulletsInSummary(
+		strippedFuture.summary,
+		options.personName,
+	);
+	const promoted = promoteInlineDatedClaimsToTimeline(expanded.summary);
 	const deterministic = reorderSummaryTimelineNewestFirst(promoted.summary);
-	if (normalized.changed || promoted.changed || deterministic.changed) {
+	if (
+		normalized.changed ||
+		strippedFuture.changed ||
+		expanded.changed ||
+		promoted.changed ||
+		deterministic.changed
+	) {
 		return {
 			summary: deterministic.summary,
 			changed: true,
@@ -1350,7 +1469,12 @@ export async function ensureSummaryTimelineNewestFirst(
 				promoted.datedCount,
 				normalized.datedCount,
 			),
-			alreadySorted: deterministic.alreadySorted && !promoted.changed && !normalized.changed,
+			alreadySorted:
+				deterministic.alreadySorted &&
+				!promoted.changed &&
+				!normalized.changed &&
+				!expanded.changed &&
+				!strippedFuture.changed,
 		};
 	}
 
@@ -1368,17 +1492,19 @@ export async function ensureSummaryTimelineNewestFirst(
 export type AppendOverviewTimelineBulletResult = {
 	summary: string;
 	changed: boolean;
-	reason?: 'duplicate' | 'empty' | 'inserted' | 'created_section';
+	reason?: 'duplicate' | 'empty' | 'inserted' | 'created_section' | 'future_date';
 };
 
 /**
- * Append-only insert of one dated Overview ## Timeline bullet (newest-first).
+ * Append-only insert of one dated Overview ## Timeline bullet.
+ * Inserts at body start then reorders newest-first so older peer/event
+ * milestones land in chronological sequence (not always as the newest item).
  * Does not rewrite the lead or non-timeline sections. Skips duplicates by
  * normalized date label + claim text.
  */
 export function appendOverviewTimelineBullet(
 	summary: string,
-	input: { dateLabel: string; claim: string },
+	input: { dateLabel: string; claim: string; personName?: string | null },
 ): AppendOverviewTimelineBulletResult {
 	const dateLabel = stripMd(String(input.dateLabel || '')).replace(/\s+/g, ' ').trim();
 	const claim = sanitizeMilestoneClaim(
@@ -1389,6 +1515,31 @@ export function appendOverviewTimelineBullet(
 	);
 	if (!dateLabel || !claim || isJunkMilestoneClaim(claim)) {
 		return { summary: String(summary || ''), changed: false, reason: 'empty' };
+	}
+	// Future deadlines / effective dates are regular prose, not Timeline milestones.
+	if (isFutureTimelineDateLabel(dateLabel)) {
+		return { summary: String(summary || ''), changed: false, reason: 'future_date' };
+	}
+
+	const compound = expandCompoundReelectionMilestone({
+		dateLabel,
+		claim,
+		personName: input.personName,
+	});
+	if (compound) {
+		const first = appendOverviewTimelineBullet(summary, {
+			dateLabel: compound.primary.dateLabel,
+			claim: compound.primary.claim,
+		});
+		const second = appendOverviewTimelineBullet(first.summary, {
+			dateLabel: compound.reelect.dateLabel,
+			claim: compound.reelect.claim,
+		});
+		return {
+			summary: second.summary,
+			changed: first.changed || second.changed,
+			reason: first.changed || second.changed ? 'inserted' : second.reason || first.reason,
+		};
 	}
 
 	const bullet = `- **${dateLabel}** — ${claim}`;
@@ -1411,8 +1562,8 @@ export function appendOverviewTimelineBullet(
 			if (`${existingDate}|${existingNorm}` === normKey) {
 				return { summary: src, changed: false, reason: 'duplicate' };
 			}
-			// Same date + high claim overlap → duplicate (caller may upgrade via merge helper).
-			if (existingDate === dateLabel.toLowerCase() && claimsOverlap(existingClaim, claim)) {
+			// Same calendar window (e.g. December 10, 2026 ↔ 2026-12-10) + claim overlap → duplicate.
+			if (timelineDatesCompatible(existingDate, dateLabel) && claimsOverlap(existingClaim, claim)) {
 				return { summary: src, changed: false, reason: 'duplicate' };
 			}
 		}
@@ -1429,14 +1580,17 @@ export function appendOverviewTimelineBullet(
 		if (afterIdx < next.length && String(next[afterIdx] || '').trim() !== '') {
 			next.splice(afterIdx, 0, '');
 		}
-		return { summary: next.join('\n'), changed: true, reason: 'inserted' };
+		const joined = next.join('\n');
+		const ordered = reorderSummaryTimelineNewestFirst(joined);
+		return { summary: ordered.summary, changed: true, reason: 'inserted' };
 	}
 
 	const lead = src.trim();
 	const next = lead
 		? `${lead}\n\n## Timeline\n\n${bullet}\n`
 		: `## Timeline\n\n${bullet}\n`;
-	return { summary: next, changed: true, reason: 'created_section' };
+	const ordered = reorderSummaryTimelineNewestFirst(next);
+	return { summary: ordered.summary, changed: true, reason: 'created_section' };
 }
 
 export type MergeOverviewTimelineMilestone = {
@@ -1535,12 +1689,21 @@ function timelineDatesCompatible(a: string, b: string): boolean {
 export function mergeOverviewTimelineMilestones(
 	summary: string,
 	milestones: MergeOverviewTimelineMilestone[],
+	options: { personName?: string | null; eventDateLabel?: string | null } = {},
 ): MergeOverviewTimelineResult {
 	let nextSum = stripThinStubPlaceholderFromSummary(String(summary || ''));
-	let appended = 0;
+	const strippedFuture = remountFutureDatedTimelineBulletsInSummary(
+		nextSum,
+		options.eventDateLabel,
+	);
+	nextSum = strippedFuture.summary;
+	const preExpanded = expandCompoundReelectionBulletsInSummary(nextSum, options.personName);
+	nextSum = preExpanded.summary;
+	let appended = preExpanded.expanded;
 	let upgraded = 0;
-	let skipped = 0;
+	let skipped = strippedFuture.removed;
 
+	const expandedIncoming: MergeOverviewTimelineMilestone[] = [];
 	for (const raw of milestones) {
 		const dateLabel = stripMd(String(raw.dateLabel || '')).replace(/\s+/g, ' ').trim();
 		const claim = sanitizeMilestoneClaim(
@@ -1553,11 +1716,38 @@ export function mergeOverviewTimelineMilestones(
 			skipped += 1;
 			continue;
 		}
+		if (isFutureTimelineDateLabel(dateLabel)) {
+			skipped += 1;
+			continue;
+		}
+		const compound = expandCompoundReelectionMilestone({
+			dateLabel,
+			claim,
+			personName: options.personName,
+		});
+		if (compound) {
+			if (!isFutureTimelineDateLabel(compound.reelect.dateLabel)) {
+				expandedIncoming.push(compound.primary, compound.reelect);
+			} else {
+				expandedIncoming.push(compound.primary);
+			}
+		} else {
+			expandedIncoming.push({ dateLabel, claim });
+		}
+	}
+
+	for (const raw of expandedIncoming) {
+		const dateLabel = raw.dateLabel;
+		const claim = raw.claim;
 
 		const lines = nextSum.split(/\n/);
 		const spans = findTimelineSectionSpans(lines);
 		if (!spans.length) {
-			const created = appendOverviewTimelineBullet(nextSum, { dateLabel, claim });
+			const created = appendOverviewTimelineBullet(nextSum, {
+				dateLabel,
+				claim,
+				personName: options.personName,
+			});
 			if (created.changed) {
 				nextSum = created.summary;
 				appended += 1;
@@ -1613,7 +1803,11 @@ export function mergeOverviewTimelineMilestones(
 			continue;
 		}
 
-		const inserted = appendOverviewTimelineBullet(nextSum, { dateLabel, claim });
+		const inserted = appendOverviewTimelineBullet(nextSum, {
+			dateLabel,
+			claim,
+			personName: options.personName,
+		});
 		if (inserted.changed) {
 			nextSum = inserted.summary;
 			appended += 1;
@@ -1622,14 +1816,14 @@ export function mergeOverviewTimelineMilestones(
 		}
 	}
 
-	if (appended + upgraded > 0) {
+	if (appended + upgraded > 0 || preExpanded.changed || strippedFuture.changed) {
 		const ordered = reorderSummaryTimelineNewestFirst(nextSum);
 		if (ordered.changed) nextSum = ordered.summary;
 	}
 
 	return {
 		summary: nextSum,
-		changed: appended + upgraded > 0,
+		changed: appended + upgraded > 0 || preExpanded.changed || strippedFuture.changed,
 		appended,
 		upgraded,
 		skipped,

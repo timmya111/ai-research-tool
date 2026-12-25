@@ -57,6 +57,7 @@ import {
 } from '@/lib/research/profiles/timelineRangeNest';
 import { formatFamilyPeerRoleLabel, invertFamilyRoleForOutbound, peerRoleFromCuratedKinLabel, type PersonGender } from '@/lib/research/profiles/personGender';
 import { pickCanonicalMergeTarget as pickCanonicalMergeTargetShared } from '@/lib/research/profiles/alignmentMergeTarget';
+import { formatCategoryIdHeaderFromProfile, validateCategoryTagHygiene } from '@/lib/research/profiles/categoryIdHeader';
 import { editableIdentifierSchemesForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import type {
 	AliasKind,
@@ -64,6 +65,7 @@ import type {
 	AlignmentKind,
 	AlignmentStatus,
 	CautionTier,
+	DatePrecision,
 	EnrichProfileReport,
 	FirmOwnershipGroup,
 	FirmOwnershipGroupNode,
@@ -1462,6 +1464,8 @@ const HISTORY_FILTER = 'history';
 const BOOKMARKS_FILTER = 'bookmarks';
 const HISTORY_STORAGE_KEY = 'profiles.viewHistory.v1';
 const TYPE_FILTER_STORAGE_KEY = 'profiles.typeFilter.v1';
+/** Header search box text — survive browser refresh (same pattern as type tab). */
+const SEARCH_QUERY_STORAGE_KEY = 'profiles.searchQuery.v1';
 const HISTORY_LIMIT = 10_000;
 const TYPE_FILTER_ALLOWED = new Set<string>(['all', HISTORY_FILTER, BOOKMARKS_FILTER, 'actors', 'narratives', ...ALL_TYPES]);
 
@@ -1502,6 +1506,26 @@ function writeStoredTypeFilter(next: string) {
 	if (typeof window === 'undefined') return;
 	try {
 		window.localStorage.setItem(TYPE_FILTER_STORAGE_KEY, next);
+	} catch {
+		/* ignore quota */
+	}
+}
+
+function readStoredSearchQuery(): string {
+	if (typeof window === 'undefined') return '';
+	try {
+		return String(window.localStorage.getItem(SEARCH_QUERY_STORAGE_KEY) || '').trim();
+	} catch {
+		return '';
+	}
+}
+
+function writeStoredSearchQuery(next: string) {
+	if (typeof window === 'undefined') return;
+	try {
+		const trimmed = String(next || '').trim();
+		if (trimmed) window.localStorage.setItem(SEARCH_QUERY_STORAGE_KEY, trimmed);
+		else window.localStorage.removeItem(SEARCH_QUERY_STORAGE_KEY);
 	} catch {
 		/* ignore quota */
 	}
@@ -3770,6 +3794,116 @@ function bridgeRecencySortKey(startDate?: string | null, endDate?: string | null
 	return toNum(e);
 }
 
+function ownershipBridgeDatePrecision(raw: string | null | undefined): DatePrecision {
+	const d = String(raw || '').trim();
+	if (/^\d{4}-\d{2}-\d{2}/.test(d)) return 'day';
+	if (/^\d{4}-\d{2}/.test(d)) return 'month';
+	if (/^\d{4}/.test(d)) return 'year';
+	return 'unknown';
+}
+
+/**
+ * Ownership / Group PERSON BRIDGE tenures → Timeline tab / dossier rows.
+ * Bridge dates live on the overlay (not timeline_entries); fold them into the page rail.
+ * Only the tenure at this card's firm is folded in — target-firm tenures (sister interlocks,
+ * legacy lineage) stay in the Ownership / Group PERSON BRIDGE output, not the timeline rail.
+ */
+function ownershipBridgesToTimelineEntries(
+	bridges: OwnershipBridgePerson[],
+	profileId: string,
+): TimelineEntry[] {
+	const out: TimelineEntry[] = [];
+	const seen = new Set<string>();
+	const pushSpan = (
+		b: OwnershipBridgePerson,
+		start: string | null | undefined,
+		end: string | null | undefined,
+		title: string,
+		summary: string,
+		dedupeSuffix: string,
+	) => {
+		const s = String(start || '').trim() || null;
+		const e = String(end || '').trim() || null;
+		if (!s && !e) return;
+		const eventDate = s || e;
+		const endDate = s ? e : null;
+		const dedupeKey = `ownership-bridge:${b.person.id}:${dedupeSuffix}:${eventDate || ''}:${e || ''}`;
+		if (seen.has(dedupeKey)) return;
+		seen.add(dedupeKey);
+		const personName = formatProfileDisplayName(b.person.name);
+		const angle: TimelineAngle = b.person.crd || b.targetFirm.crd ? 'regulatory_finra' : 'corporate';
+		out.push({
+			id: dedupeKey,
+			dedupeKey,
+			profileId,
+			eventDate,
+			datePrecision: ownershipBridgeDatePrecision(eventDate),
+			endDate,
+			title,
+			summary,
+			angle,
+			entryKind: 'employment',
+			geoKey: null,
+			geoLabel: null,
+			confidence: 0.85,
+			sourceCorpus: 'ownership-bridge',
+			sourceRecordId: null,
+			linkedProfileId: b.person.id,
+			linkedProfileSlug: b.person.slug,
+			linkedProfileName: personName,
+			originProfileId: b.person.id,
+			originProfileName: personName,
+			originProfileType: 'person',
+			originProfileSlug: b.person.slug,
+			metadata: {
+				kind: 'ownership_person_bridge',
+				bridgeKind: b.bridgeKind,
+				roleAtAnchor: b.roleAtAnchor,
+				anchorFirmId: b.anchorFirmId,
+				targetFirmId: b.targetFirm.id,
+				targetIsLegacy: b.targetIsLegacy,
+			},
+			createdAt: new Date().toISOString(),
+		});
+	};
+
+	const anchorSpanKey = (b: OwnershipBridgePerson) =>
+		`${b.person.id}:${String(b.startDateAtAnchor || '').trim()}:${String(b.endDateAtAnchor || '').trim()}`;
+	const targetsByAnchorSpan = new Map<string, Set<string>>();
+	for (const b of bridges) {
+		const k = anchorSpanKey(b);
+		const set = targetsByAnchorSpan.get(k) || new Set<string>();
+		set.add(b.targetFirm.id);
+		targetsByAnchorSpan.set(k, set);
+	}
+
+	for (const b of bridges) {
+		const personName = formatProfileDisplayName(b.person.name);
+		const roleBit = ownershipBridgeRoleDisplay(b.roleAtAnchor, b.roleLabelAtAnchor);
+		const crdBit = ownershipBridgeCrdBit(b.person.crd);
+		const anchorRole = roleBit || b.roleAtAnchor || 'PERSON BRIDGE';
+		const linkedCount = targetsByAnchorSpan.get(anchorSpanKey(b))?.size || 0;
+		let bridgeBit = '';
+		if (linkedCount === 1) {
+			const targetName = formatProfileDisplayName(b.targetFirm.name);
+			bridgeBit = targetName ?
+					`⇄ ${targetName}${ownershipBridgeCrdBit(b.targetFirm.crd)} (${ownershipBridgeKindLabel(b)})`
+				:	'';
+		} else if (linkedCount > 1) {
+			bridgeBit = `⇄ ${linkedCount} linked firms (see Ownership / Group)`;
+		}
+		pushSpan(
+			b,
+			b.startDateAtAnchor,
+			b.endDateAtAnchor,
+			`${personName}${crdBit} · ${anchorRole}`,
+			['PERSON BRIDGE', bridgeBit].filter(Boolean).join(' · '),
+			'anchor',
+		);
+	}
+	return out;
+}
+
 /** Group PERSON BRIDGE leaves by person; newest target tenure first within each group. */
 function groupOwnershipBridgesByPerson(bridges: OwnershipBridgePerson[]): OwnershipBridgePerson[][] {
 	const byPerson = new Map<string, OwnershipBridgePerson[]>();
@@ -3980,13 +4114,31 @@ function isGenericAgencyListUrl(raw: string): boolean {
 /** Plain HTTP LAN origin for dossier clipboard links (Gemini / tools that cannot use https://creater.local). */
 const DOSSIER_COPY_HTTP_ORIGIN = 'http://192.168.1.146:3333';
 
-/** Share URL for profile dossier copy — always http://192.168.1.146:3333/…, never https://creater.local. */
-function profileDossierCopyPageUrl(slug: string): string {
+/** Prefer Cloudflare public tunnel base (static or quick) when ensure-cloudflare-tunnel recorded one. */
+async function resolveDossierCopyOrigin(): Promise<string> {
+	try {
+		const res = await fetch('/api/public-base', { cache: 'no-store' });
+		if (res.ok) {
+			const data = (await res.json()) as { baseUrl?: string | null };
+			const base = String(data.baseUrl || '')
+				.trim()
+				.replace(/\/$/, '');
+			if (base.startsWith('https://')) return base;
+		}
+	} catch {
+		/* LAN fallback */
+	}
+	return DOSSIER_COPY_HTTP_ORIGIN;
+}
+
+/** Share URL for profile dossier copy — public tunnel when available, else LAN http://192.168.1.146:3333 (never creater.local). */
+function profileDossierCopyPageUrl(slug: string, origin: string = DOSSIER_COPY_HTTP_ORIGIN): string {
+	const base = origin.replace(/\/$/, '') || DOSSIER_COPY_HTTP_ORIGIN;
 	if (typeof window !== 'undefined' && window.location?.pathname) {
-		return `${DOSSIER_COPY_HTTP_ORIGIN}${window.location.pathname}`;
+		return `${base}${window.location.pathname}`;
 	}
 	const pathSlug = slug.includes(':') ? slug.replace(':', '/') : slug;
-	return `${DOSSIER_COPY_HTTP_ORIGIN}/profiles/${pathSlug}`;
+	return `${base}/profiles/${pathSlug}`;
 }
 
 function dossierCopyPeerName(link: ProfileLink, focusId: string): string {
@@ -4239,7 +4391,21 @@ function formatTimelineMilestonesCopyAscii(
 	loadedEntries: TimelineEntry[] | null | undefined,
 ): string {
 	const total = Number(detail.counts?.timelineEntries || 0);
-	const pool = (loadedEntries && loadedEntries.length ? loadedEntries : detail.recentTimeline || []) as TimelineEntry[];
+	const basePool = (loadedEntries && loadedEntries.length ? loadedEntries : detail.recentTimeline || []) as TimelineEntry[];
+	const bridgePool = ownershipBridgesToTimelineEntries(detail.ownershipBridgePeople || [], detail.profile.id);
+	const seenDedupe = new Set(basePool.map((e) => String(e.dedupeKey || e.id || `${e.eventDate}|${e.title}`)));
+	const pool: TimelineEntry[] = [...basePool];
+	for (const e of bridgePool) {
+		const key = String(e.dedupeKey || e.id);
+		if (seenDedupe.has(key)) continue;
+		// Also skip when an existing employment row already covers the same person+start.
+		const peerKey = e.linkedProfileId ? `peer:${e.linkedProfileId}|${e.eventDate || ''}` : '';
+		if (peerKey && basePool.some((x) => x.linkedProfileId === e.linkedProfileId && (x.eventDate || '') === (e.eventDate || ''))) {
+			continue;
+		}
+		seenDedupe.add(key);
+		pool.push(e);
+	}
 	if (!pool.length && total <= 0) return '';
 
 	const isLand = (e: TimelineEntry) => String(e.angle || '').toLowerCase() === 'land_records';
@@ -4286,18 +4452,19 @@ function formatTimelineMilestonesCopyAscii(
 
 	const byDate = new Map<string, TimelineEntry[]>();
 	for (const e of picked) {
-		const d = String(e.eventDate || '').trim() || 'Undated';
+		const d = String(e.eventDate || '').trim() || '';
 		const list = byDate.get(d) || [];
 		list.push(e);
 		byDate.set(d, list);
 	}
 	const dates = [...byDate.keys()].sort((a, b) => {
-		if (a === 'Undated') return 1;
-		if (b === 'Undated') return -1;
+		if (!a) return 1;
+		if (!b) return -1;
 		return b.localeCompare(a);
 	});
 	for (const d of dates) {
-		lines.push(d);
+		// Dated groups keep the ISO/date header; undated claims stay timeline-formatted without an "Undated" label.
+		if (d) lines.push(d);
 		for (const e of byDate.get(d) || []) {
 			const title = String(e.title || '').trim() || '(untitled)';
 			const summary = String(e.summary || '').trim().replace(/\s+/g, ' ');
@@ -4349,6 +4516,19 @@ function buildProfileDossierCopyText(
 	];
 	const uniqueNames = dedupeProfileCopyNames(names);
 
+	const categoryIdHeader = formatCategoryIdHeaderFromProfile({
+		profileType: p.profileType,
+		slug: p.slug,
+		profileId: p.id,
+		identifiers: detail.identifiers,
+		metadata: (p.metadata || {}) as Record<string, unknown>,
+	});
+	const tagHygiene = validateCategoryTagHygiene({
+		profileType: p.profileType,
+		categoryTags: (p as { categoryTags?: string[] }).categoryTags || (p.metadata as { categoryTags?: string[] } | undefined)?.categoryTags,
+		categoryTagsExclusive: (p.metadata as { categoryTagsExclusive?: boolean } | undefined)?.categoryTagsExclusive,
+		allowFirmBridge: (p.metadata as { allowFirmBridge?: boolean } | undefined)?.allowFirmBridge,
+	});
 	const idLines: string[] = [`profile_id: ${p.id}`, `slug: ${p.slug}`];
 	const seenId = new Set(idLines.map((l) => l.toLowerCase()));
 	for (const ident of detail.identifiers || []) {
@@ -4389,6 +4569,10 @@ function buildProfileDossierCopyText(
 		'',
 		'Names',
 		...uniqueNames.map((n) => `- ${n}`),
+		'',
+		'Category IDs',
+		categoryIdHeader,
+		...(tagHygiene.ok ? [] : [`category_tag_hygiene: FAIL — ${tagHygiene.reason}`]),
 		'',
 		'IDs',
 		...idLines.map((n) => `- ${n}`),
@@ -7386,7 +7570,11 @@ function stripPronunciationGuides(text: string): string {
 }
 
 const SUMMARY_LABEL_RE = /^(?:\*\*)?([^*:\n]{1,48})(?:\*\*)?\s*:\s*(.+)$/;
-const SUMMARY_DISCLAIMER_RE = /(?:appearance in this curated|does not allege|does not imply|records public|disclaimer|appearing in .{0,40}does not)/i;
+const SUMMARY_DISCLAIMER_RE =
+	/(?:appearance in this curated|does not allege|does not imply|records public|disclaimer|appearing in .{0,40}does not)/i;
+/** Fence / collision / draft-lease quarantine disclaimers — bottom legal-style container (same font size). */
+const SUMMARY_COLLISION_DISCLAIMER_RE =
+	/^(?:\*\*)?(?:LEXICAL_COLLISION(?:_ONLY)?|PLACE_NOISE|NEGATIVE_RESEARCH|DISTINCT_CORRIDOR|DISTINCT_FROM|NO_PUBLIC_LINK|Unverified(?:\s*\([^)]*\))?|UNVERIFIED(?:_QUARANTINE)?|Draft terms(?:\s*\([^)]*\))?|Quarantine|409 token|Corpus)(?:\*\*)?\s*:/i;
 
 /** True when SUMMARY_LABEL_RE split a clock time ("Born 3" + "15 PM…") instead of a field label. */
 function isClockTimeColonSplit(label: string, value: string): boolean {
@@ -7633,6 +7821,27 @@ function historicLinksToTimelineEntries(links: HistoricEventRegionLink[], profil
 			linkedProfileName: peer.name,
 			metadata: { kind: 'historic_event_region_peer', relationType: l.relationType, roleLabel: l.roleLabel },
 			createdAt: created,
+		};
+	});
+}
+
+/** Overview summary-rail fold-in for Ownership / Group PERSON BRIDGE tenures. */
+function ownershipBridgesToSummaryTimelineEntries(bridges: OwnershipBridgePerson[]): SummaryTimelineEntry[] {
+	return ownershipBridgesToTimelineEntries(bridges, 'overview').map((e) => {
+		const tenure = formatBridgeTenure(e.eventDate, e.endDate);
+		return {
+			date: e.eventDate || 'Undated',
+			text: e.title,
+			sourceTag: 'PERSON BRIDGE',
+			linkedProfile:
+				e.linkedProfileId ?
+					{
+						id: e.linkedProfileId,
+						slug: e.linkedProfileSlug || e.linkedProfileId,
+						name: e.linkedProfileName || e.title,
+					}
+				:	null,
+			detailText: [tenure, e.summary].filter(Boolean).join(' · ') || null,
 		};
 	});
 }
@@ -8156,6 +8365,13 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 		let line = trimmedOpen;
 		if (!line || /^[-*_]{3,}$/.test(line)) continue;
 
+		// Collision / fence paragraphs → disclaimer blocks (hoisted to bottom of Overview).
+		if (SUMMARY_COLLISION_DISCLAIMER_RE.test(line)) {
+			flushCollections();
+			blocks.push({ kind: 'disclaimer', text: line.trim() });
+			continue;
+		}
+
 		let trailingDisclaimer: string | null = null;
 		const discIdx = line.search(SUMMARY_DISCLAIMER_RE);
 		if (discIdx === 0) {
@@ -8458,13 +8674,15 @@ function summaryTimelineDateLabel(date: string | null | undefined): string {
 
 /**
  * Date chip under a year section header: omit year-only labels (redundant with the
- * sticky year), and strip the trailing year from specific dates ("NOVEMBER 13, 2009"
- * → "NOVEMBER 13"). Ranges that span years keep their years.
+ * sticky year). Keep month/day and range labels with their years so span headers
+ * (e.g. "APRIL 2025 – PRESENT", "JULY 2020 – JANUARY 2024") and wrapping day chips
+ * (e.g. "FEBRUARY 5, 1975") stay unambiguous.
  */
 function summaryTimelineDateLabelInYear(date: string | null | undefined, yearBucket: string): string | null {
 	const raw = String(date || '').trim();
 	const full = summaryTimelineDateLabel(date);
-	if (!full || full === 'Undated') return full === 'Undated' ? 'Undated' : null;
+	// Never surface the literal "Undated" chip — undated claims keep timeline-rail layout without a date label.
+	if (!full || full === 'Undated') return null;
 	const year = String(yearBucket || '').trim();
 	if (!year || year === 'Undated') return full;
 
@@ -8473,38 +8691,7 @@ function summaryTimelineDateLabelInYear(date: string | null | undefined, yearBuc
 	if (fullNorm === year || fullNorm === yearUpper) return null;
 	if (/^\d{3,4}(?:\s*BCE)?$/i.test(fullNorm) && fullNorm.toUpperCase() === yearUpper) return null;
 
-	const yearNum = year.match(/^(\d{3,4})(?:\s*BCE)?$/i)?.[1];
-	if (!yearNum) return full;
-
-	const range = fullNorm.match(/^(.+?)\s*[–—]\s*(.+)$/);
-	if (range) {
-		const bounds = parseSummaryDateBounds(raw);
-		const sameYearRange = bounds?.isRange && bounds.startYear === Number(yearNum) && bounds.endYear === Number(yearNum);
-		const start = range[1]!.trim();
-		const end = range[2]!.trim();
-		if (!summaryDatePartHasMonth(start) && summaryDatePartHasMonth(end) && sameYearRange) {
-			return end.replace(new RegExp(`,?\\s+${yearNum}\\b`, 'i'), '').trim();
-		}
-		const stripYearFromPart = (part: string) => (summaryDatePartHasMonth(part) ? part.replace(new RegExp(`,?\\s+${yearNum}\\b`, 'i'), '').trim() : part);
-		return `${stripYearFromPart(start)} – ${stripYearFromPart(end)}`;
-	}
-
-	// "NOVEMBER 13, 2009" / "NOVEMBER 13, 2009" (already uppercased)
-	let stripped = fullNorm.replace(new RegExp(`,\\s*${yearNum}\\b`, 'i'), '').trim();
-	// "NOVEMBER 2009" → "NOVEMBER"
-	if (stripped === fullNorm) {
-		stripped = fullNorm.replace(new RegExp(`\\s+${yearNum}\\s*$`, 'i'), '').trim();
-	}
-	// Compact "11-13-2009" / "11-2009" fallbacks
-	if (stripped === fullNorm) {
-		stripped = fullNorm
-			.replace(new RegExp(`-${yearNum}$`), '')
-			.replace(new RegExp(`/${yearNum}$`), '')
-			.trim();
-	}
-
-	if (!stripped || /^\d{3,4}$/.test(stripped)) return null;
-	return stripped;
+	return fullNorm;
 }
 
 function summaryTimelineYearBucket(date: string | null | undefined): string {
@@ -8688,10 +8875,14 @@ function SummaryTimelineRail({
 					return (
 						<section key={`${prefix}${year}`} className='p-summary-year-sec'>
 							<div className='p-summary-year-head'>
-								<h4 className='p-summary-year-title'>{year}</h4>
+								{year !== 'Undated' ?
+									<h4 className='p-summary-year-title'>{year}</h4>
+								:	null}
 								<span className='p-summary-year-count'>
 									{yearEntries.length} {yearEntries.length === 1 ? 'entry' : 'entries'}
-									{dateGroups.length !== yearEntries.length ? ` · ${dateGroups.length} dates` : ''}
+									{year !== 'Undated' && dateGroups.length !== yearEntries.length ?
+										` · ${dateGroups.length} dates`
+									:	''}
 								</span>
 							</div>
 							<div className='p-summary-rail'>
@@ -8704,13 +8895,14 @@ function SummaryTimelineRail({
 												.map(String),
 										),
 									];
+									const dateLabel = group.label && group.label !== 'Undated' ? group.label : null;
 									return (
 										<article key={`${prefix}${year}-${group.key}`} className='p-summary-rail__item'>
 											<span aria-hidden className='p-summary-rail__dot' />
-											{group.label || sourceTags.length > 0 ?
+											{dateLabel || sourceTags.length > 0 ?
 												<div className='p-summary-rail__meta'>
-													{group.label ?
-														<span className='p-summary-rail__date'>{group.label}</span>
+													{dateLabel ?
+														<span className='p-summary-rail__date'>{dateLabel}</span>
 													:	null}
 													{sourceTags.map((tag) => (
 														<span key={tag} className='p-summary-rail__tag'>
@@ -9613,16 +9805,43 @@ function ProfileSummaryText({
 			);
 		}
 		if (block.kind === 'disclaimer') {
-			return null;
+			return (
+				<aside key={`d-${idx}`} className='overview-summary-panel__disclaimer' role='note'>
+					<SummaryMarkdown text={block.text} className='summary-md-prose' />
+				</aside>
+			);
 		}
 		return <SummaryMarkdown key={`p-${idx}`} text={block.text} className='summary-md-prose' />;
 	};
 
+	// Hoist LEXICAL_COLLISION / fence disclaimers to a bottom legal-style container.
+	const disclaimerBlocks: SummaryBlock[] = [];
+	const hoistDisclaimers = (blocks: SummaryBlock[]): SummaryBlock[] => {
+		const kept: SummaryBlock[] = [];
+		for (const b of blocks) {
+			if (b.kind === 'disclaimer') {
+				disclaimerBlocks.push(b);
+				continue;
+			}
+			if (b.kind === 'prose' && SUMMARY_COLLISION_DISCLAIMER_RE.test(String(b.text || '').trim())) {
+				disclaimerBlocks.push({ kind: 'disclaimer', text: b.text });
+				continue;
+			}
+			kept.push(b);
+		}
+		return kept;
+	};
+	const leadVisible = hoistDisclaimers(leadBlocks);
+	const sectionsVisible = sections.map((section) => ({
+		...section,
+		body: hoistDisclaimers(section.body),
+	}));
+
 	return (
 		<div className='overview-summary-panel'>
 			<div className='overview-summary-panel__stack'>
-				{leadBlocks.map((block, idx) => renderBlock(block, `lead-${idx}`))}
-				{sections.map((section, sIdx) => {
+				{leadVisible.map((block, idx) => renderBlock(block, `lead-${idx}`))}
+				{sectionsVisible.map((section, sIdx) => {
 					const title = section.heading.text;
 					const geometricsSection = isGeophysicalSectionTitle(title);
 					const landDeedsSection = /^land\s*deeds?\b/i.test(String(title || '').trim());
@@ -9657,6 +9876,11 @@ function ProfileSummaryText({
 						</div>
 					);
 				})}
+				{disclaimerBlocks.length > 0 ?
+					<div className='overview-summary-panel__disclaimers'>
+						{disclaimerBlocks.map((block, idx) => renderBlock(block, `disc-${idx}`))}
+					</div>
+				:	null}
 			</div>
 		</div>
 	);
@@ -9786,6 +10010,8 @@ export default function ProfilesClient({
 	const [query, setQuery] = useState('');
 	/** Draft text in the header search box — does not hit the API until submitted. */
 	const [queryDraft, setQueryDraft] = useState('');
+	/** False until localStorage search text is restored — avoids wiping stored q on first paint. */
+	const [searchQueryReady, setSearchQueryReady] = useState(false);
 	const [typeFilter, setTypeFilter] = useState<string>('all');
 	/** False until localStorage type tab is restored — avoids SSR/client empty-state text mismatch. */
 	const [typeFilterReady, setTypeFilterReady] = useState(false);
@@ -9947,71 +10173,73 @@ export default function ProfilesClient({
 	hydratedUnreadKeysRef.current = hydratedUnreadKeys;
 	hydrationFinishedProfilesRef.current = hydrationFinishedProfiles;
 	const inHydrationFlowRef = useRef(false);
-	const fetchHydrationFinishedCard = useCallback(async (key: string) => {
-		const idOrSlug = String(key || '').trim();
-		if (!idOrSlug) return;
-		try {
-			const res = await fetch(`/api/profiles/${encodeURIComponent(idOrSlug)}`, { cache: 'no-store' });
-			const data = await res.json().catch(() => null);
-			if (!res.ok || !data?.ok || !data.profile) return;
-			const p = data.profile as ProfileDetail['profile'];
-			const idents = Array.isArray(data.identifiers) ? data.identifiers : [];
-			const locs = Array.isArray(data.locations) ? data.locations : [];
-			const finraCrd = resolveProfileFinraCrd(p.profileType, p.metadata, idents);
-			const bestLoc =
-				locs.find((l: { role?: string }) => l.role === 'hq' || l.role === 'residence') || locs[0] || null;
-			const primaryLocation =
-				formatSidebarLocationLabel(bestLoc) || formatSidebarLocationLabel(p.primaryLocation);
-			const card: Profile = {
-				id: p.id,
-				slug: p.slug,
-				profileType: p.profileType,
-				name: p.name,
-				normalizedName: p.normalizedName,
-				status: p.status,
-				summary: String(p.summary || ''),
-				startDate: p.startDate,
-				endDate: p.endDate,
-				metadata: (p.metadata || {}) as Record<string, unknown>,
-				createdAt: p.createdAt,
-				updatedAt: p.updatedAt,
-				primaryLocation: primaryLocation ? String(primaryLocation) : null,
-				countryCodes: p.countryCodes,
-				alternateNames: p.alternateNames,
-				finraCrd: finraCrd || null,
-			};
-			setHydrationFinishedProfiles((prev) => {
-				// Existing pins: update in place (no reorder on refresh/select).
-				// Brand-new completion: prepend so purple completed stack sits at top (newest first).
-				const idx = prev.findIndex((x) => x.id === card.id || x.slug === card.slug);
-				const next =
-					idx >= 0
-						? prev.map((x, i) => (i === idx ? card : x))
-						: [card, ...prev];
-				writeHydratedUnreadStore(hydratedUnreadKeysRef.current, next);
-				return next;
-			});
-		} catch {
-			/* non-fatal */
-		}
-	}, []);
+	const fetchHydrationFinishedCard = useCallback(
+		async (key: string, opts?: { bumpToTop?: boolean }) => {
+			const idOrSlug = String(key || '').trim();
+			if (!idOrSlug) return;
+			try {
+				const res = await fetch(`/api/profiles/${encodeURIComponent(idOrSlug)}`, { cache: 'no-store' });
+				const data = await res.json().catch(() => null);
+				if (!res.ok || !data?.ok || !data.profile) return;
+				const p = data.profile as ProfileDetail['profile'];
+				const idents = Array.isArray(data.identifiers) ? data.identifiers : [];
+				const locs = Array.isArray(data.locations) ? data.locations : [];
+				const finraCrd = resolveProfileFinraCrd(p.profileType, p.metadata, idents);
+				const bestLoc =
+					locs.find((l: { role?: string }) => l.role === 'hq' || l.role === 'residence') || locs[0] || null;
+				const primaryLocation =
+					formatSidebarLocationLabel(bestLoc) || formatSidebarLocationLabel(p.primaryLocation);
+				const card: Profile = {
+					id: p.id,
+					slug: p.slug,
+					profileType: p.profileType,
+					name: p.name,
+					normalizedName: p.normalizedName,
+					status: p.status,
+					summary: String(p.summary || ''),
+					startDate: p.startDate,
+					endDate: p.endDate,
+					metadata: (p.metadata || {}) as Record<string, unknown>,
+					createdAt: p.createdAt,
+					updatedAt: p.updatedAt,
+					primaryLocation: primaryLocation ? String(primaryLocation) : null,
+					countryCodes: p.countryCodes,
+					alternateNames: p.alternateNames,
+					finraCrd: finraCrd || null,
+				};
+				const bumpToTop = opts?.bumpToTop === true;
+				setHydrationFinishedProfiles((prev) => {
+					const filtered = prev.filter((x) => x.id !== card.id && x.slug !== card.slug);
+					// Milestone / hydrate completion: always top. Prefetch for blue working: keep order if already pinned.
+					const next =
+						bumpToTop || filtered.length === prev.length
+							? [card, ...filtered]
+							: prev.map((x) => (x.id === card.id || x.slug === card.slug ? card : x));
+					writeHydratedUnreadStore(hydratedUnreadKeysRef.current, next);
+					return next;
+				});
+			} catch {
+				/* non-fatal */
+			}
+		},
+		[],
+	);
 	const markHydratedUnread = useCallback(
 		(keys: Array<string | null | undefined>) => {
 			const add = [...new Set(keys.map((k) => String(k || '').trim()).filter(Boolean))];
 			if (!add.length) return;
-			setHydratedUnreadKeys((prev) => {
-				let changed = false;
+			// Only fetch/bump keys that are newly unread — reload must not re-animate the stack.
+			const prev = hydratedUnreadKeysRef.current;
+			const fresh = add.filter((k) => !prev.has(k));
+			if (!fresh.length) return;
+			setHydratedUnreadKeys(() => {
 				const next = new Set(prev);
-				for (const k of add) {
-					if (!next.has(k)) {
-						next.add(k);
-						changed = true;
-					}
-				}
-				if (changed) writeHydratedUnreadStore(next, hydrationFinishedProfilesRef.current);
-				return changed ? next : prev;
+				for (const k of fresh) next.add(k);
+				writeHydratedUnreadStore(next, hydrationFinishedProfilesRef.current);
+				hydratedUnreadKeysRef.current = next;
+				return next;
 			});
-			for (const k of add) void fetchHydrationFinishedCard(k);
+			for (const k of fresh) void fetchHydrationFinishedCard(k, { bumpToTop: true });
 		},
 		[fetchHydrationFinishedCard],
 	);
@@ -10049,6 +10277,12 @@ export default function ProfilesClient({
 		setHydratedUnreadKeys(nextKeys);
 		// Keep hydrationFinishedProfiles order untouched; LS still stores current pin cards.
 		writeHydratedUnreadStore(nextKeys, hydrationFinishedProfilesRef.current);
+		// Clear server-side leftRailUnreadAt so refresh does not re-purple.
+		void fetch('/api/profiles/left-rail-unread', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ clear: true, keys: drop }),
+		}).catch(() => undefined);
 	}, []);
 	const prevFillAllSlugRef = useRef<string | null>(null);
 	const wasInHydrationFlowRef = useRef(false);
@@ -11387,7 +11621,8 @@ export default function ProfilesClient({
 
 	async function handleCopyProfileDossier() {
 		if (!detail) return;
-		const pageUrl = profileDossierCopyPageUrl(detail.profile.slug);
+		const copyOrigin = await resolveDossierCopyOrigin();
+		const pageUrl = profileDossierCopyPageUrl(detail.profile.slug, copyOrigin);
 		// Prefer a loaded Timeline tab dump when available; otherwise pull once so milestones land in the clipboard.
 		// Scope to the active profile — stale `timeline` from a prior card (e.g. 800 UBS deeds) must not copy here.
 		let loadedEntries =
@@ -11958,6 +12193,17 @@ export default function ProfilesClient({
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only hydrate
 	}, []);
 
+	// Restore header search text after mount (SSR always starts empty).
+	useEffect(() => {
+		const stored = readStoredSearchQuery();
+		if (stored) {
+			setQuery(stored);
+			setQueryDraft(stored);
+		}
+		setSearchQueryReady(true);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only hydrate
+	}, []);
+
 	// Restore purple “hydration finished” sidebar pins after mount (SSR-stable empty first paint).
 	useEffect(() => {
 		const { keys, cards } = readHydratedUnreadStore();
@@ -11972,11 +12218,42 @@ export default function ProfilesClient({
 		}
 	}, []);
 
+	// Server-flagged milestone / fan-out updates → purple left-rail (top) until clicked.
+	// Only merge keys not already restored from localStorage — reload must not regenerate the stack.
+	useEffect(() => {
+		let cancelled = false;
+		void (async () => {
+			try {
+				const res = await fetch('/api/profiles/left-rail-unread?limit=400', { cache: 'no-store' });
+				const data = await res.json().catch(() => null);
+				if (cancelled || !res.ok || !data?.ok || !Array.isArray(data.keys) || !data.keys.length) return;
+				const known = hydratedUnreadKeysRef.current;
+				const fresh = (data.keys as string[]).filter((k) => {
+					const key = String(k || '').trim();
+					return key && !known.has(key);
+				});
+				if (!fresh.length) return;
+				markHydratedUnread(fresh);
+			} catch {
+				/* non-fatal */
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [markHydratedUnread]);
+
 	// Remember the type tab (All Profiles, People, …) across browser refresh.
 	useEffect(() => {
 		if (!typeFilterReady) return;
 		writeStoredTypeFilter(typeFilter);
 	}, [typeFilter, typeFilterReady]);
+
+	// Remember search box text across browser refresh (clear ✕ / Home removes it).
+	useEffect(() => {
+		if (!searchQueryReady) return;
+		writeStoredSearchQuery(queryDraft || query);
+	}, [queryDraft, query, searchQueryReady]);
 
 	useEffect(() => {
 		// Scroll-append owns in-flight fetches via pagerFetchRef; skip the debounced
@@ -12611,7 +12888,9 @@ export default function ProfilesClient({
 		};
 	}, []);
 
-	// Keep left-rail blue in sync with OllamaStatusBar "{n} active" (includes slot waiters).
+	// Keep left-rail blue in sync with OllamaStatusBar "{n} active" (includes slot waiters
+	// and peer milestone fan-out relatedSlugs). Prefetch pin cards so peers not on the
+	// current directory page still show as blue working.
 	useEffect(() => {
 		const onActiveProfiles = (ev: Event) => {
 			const detail = (ev as CustomEvent<{ slugs?: string[] }>).detail;
@@ -12622,10 +12901,22 @@ export default function ProfilesClient({
 				if (prev.length === next.length && prev.every((s, i) => s === next[i])) return prev;
 				return next;
 			});
+			const known = new Set<string>();
+			for (const p of hydrationFinishedProfilesRef.current) {
+				if (p.id) known.add(p.id);
+				if (p.slug) known.add(p.slug);
+			}
+			for (const p of profilesRef.current || []) {
+				if (p.id) known.add(p.id);
+				if (p.slug) known.add(p.slug);
+			}
+			for (const k of next) {
+				if (!known.has(k)) void fetchHydrationFinishedCard(k, { bumpToTop: false });
+			}
 		};
 		window.addEventListener('ai-research-active-profiles', onActiveProfiles);
 		return () => window.removeEventListener('ai-research-active-profiles', onActiveProfiles);
-	}, []);
+	}, [fetchHydrationFinishedCard]);
 
 	// Auto-refresh while background auto-research / Timeline build is queued or running.
 	// `autoResearchWatchKey` keeps polling even after navigating to another profile.
@@ -12710,8 +13001,24 @@ export default function ProfilesClient({
 				setAutoResearchWatchKey(null);
 				const focusTarget = prof?.slug || prof?.id || key;
 				// Purple left-card until the user clicks it (auto-focus does not clear).
+				// Peer profiles that received Timeline milestone appends also count as updated → top purple.
 				if (nextStatus === 'completed' || nextStatus === 'failed' || !nextStatus) {
-					markHydratedUnread([focusTarget, prof?.slug, prof?.id, key]);
+					const peerMs = (
+						data.profile?.metadata as {
+							autoResearch?: {
+								stages?: {
+									internetCrawl?: {
+										peerMilestones?: { profileIds?: string[]; slugs?: string[] };
+									};
+								};
+							};
+						} | undefined
+					)?.autoResearch?.stages?.internetCrawl?.peerMilestones;
+					const peerKeys = [
+						...(Array.isArray(peerMs?.profileIds) ? peerMs.profileIds : []),
+						...(Array.isArray(peerMs?.slugs) ? peerMs.slugs : []),
+					];
+					markHydratedUnread([focusTarget, prof?.slug, prof?.id, key, ...peerKeys]);
 				}
 				if (stillViewing && prof) {
 					setDetail(data as ProfileDetail);
@@ -12988,6 +13295,35 @@ export default function ProfilesClient({
 		if (!detail?.profile?.id || historicEventAndRegionLinks.length === 0) return [] as TimelineEntry[];
 		return historicLinksToTimelineEntries(historicEventAndRegionLinks, detail.profile.id);
 	}, [detail?.profile?.id, historicEventAndRegionLinks]);
+
+	/** Ownership / Group PERSON BRIDGE tenures folded into Timeline tab + overview rail. */
+	const ownershipBridgeTimelineTabEntries = useMemo(() => {
+		if (!detail?.profile?.id) return [] as TimelineEntry[];
+		return ownershipBridgesToTimelineEntries(detail.ownershipBridgePeople || [], detail.profile.id);
+	}, [detail?.profile?.id, detail?.ownershipBridgePeople]);
+
+	const ownershipBridgeSummaryTimelineEntries = useMemo(() => {
+		if (!detail?.profile?.id) return [] as SummaryTimelineEntry[];
+		return ownershipBridgesToSummaryTimelineEntries(detail.ownershipBridgePeople || []);
+	}, [detail?.profile?.id, detail?.ownershipBridgePeople]);
+
+	const overviewExtraTimelineEntries = useMemo(
+		() => [...historicSummaryTimelineEntries, ...ownershipBridgeSummaryTimelineEntries],
+		[historicSummaryTimelineEntries, ownershipBridgeSummaryTimelineEntries],
+	);
+
+	const timelineTabExtraEntries = useMemo(
+		() => [...historicTimelineTabEntries, ...ownershipBridgeTimelineTabEntries],
+		[historicTimelineTabEntries, ownershipBridgeTimelineTabEntries],
+	);
+
+	const timelineDisplayCount = useMemo(() => {
+		const db =
+			timeline && detail?.profile?.id && timeline.profile?.id === detail.profile.id ?
+				Number(timeline.totalEntries || 0)
+			:	Number(detail?.counts?.timelineEntries || 0);
+		return db + ownershipBridgeTimelineTabEntries.length;
+	}, [timeline, detail?.profile?.id, detail?.counts?.timelineEntries, ownershipBridgeTimelineTabEntries.length]);
 
 	// Historic events: resolve Overview Timeline claims → event profiles (same linking as Timeline tab).
 	useEffect(() => {
@@ -15063,15 +15399,18 @@ export default function ProfilesClient({
 		}
 	}, [pendingCategorySync, detail, selectedId, typeFilterReady, typeFilter]);
 
-	// Drop Timeline / Alignments tabs when their counts are zero.
+	// Drop Timeline / Alignments tabs when their counts are zero
+	// (PERSON BRIDGE dated tenures also keep Timeline visible).
 	useEffect(() => {
 		if (!detail) return;
-		if (profileTab === 'timeline' && detail.counts.timelineEntries <= 0) {
+		const hasTimeline =
+			detail.counts.timelineEntries > 0 || ownershipBridgeTimelineTabEntries.length > 0;
+		if (profileTab === 'timeline' && !hasTimeline) {
 			setProfileTab('overview');
 		} else if (profileTab === 'alignments' && detail.counts.alignments <= 0) {
 			setProfileTab('overview');
 		}
-	}, [detail, profileTab]);
+	}, [detail, profileTab, ownershipBridgeTimelineTabEntries.length]);
 
 	// Brand → charter roll-up CTA uses a hard navigation + sessionStorage tab hint.
 	useEffect(() => {
@@ -15083,7 +15422,9 @@ export default function ProfilesClient({
 		} catch {
 			hint = null;
 		}
-		if (hint === 'timeline' && detail.counts.timelineEntries > 0) {
+		const hasTimeline =
+			detail.counts.timelineEntries > 0 || (detail.ownershipBridgePeople || []).some((b) => b.startDateAtAnchor || b.endDateAtAnchor || b.startDateAtTarget || b.endDateAtTarget);
+		if (hint === 'timeline' && hasTimeline) {
 			setProfileTab('timeline');
 		} else if (hint === 'overview') {
 			setProfileTab('overview');
@@ -17648,7 +17989,7 @@ export default function ProfilesClient({
 															/>
 														</div>
 													:	<div className='p-detail-head__summary-view'>
-															{detail.profile.summary || historicSummaryTimelineEntries.length > 0 ?
+															{detail.profile.summary || overviewExtraTimelineEntries.length > 0 ?
 																<ProfileSummaryText
 																	text={detail.profile.summary || ''}
 																	sourceDate={detail.profile.startDate}
@@ -17656,7 +17997,7 @@ export default function ProfilesClient({
 																	ensureEventTimeline={detail.profile.profileType === 'historic_event'}
 																	eventLinks={detail.profile.profileType === 'historic_event' ? overviewEventLinks : null}
 																	relatedProfileLinks={overviewRelatedProfileLinks}
-																	extraTimelineEntries={historicSummaryTimelineEntries}
+																	extraTimelineEntries={overviewExtraTimelineEntries}
 																	onOpenProfile={jumpToProfile}
 																/>
 															:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
@@ -17779,8 +18120,8 @@ export default function ProfilesClient({
 													},
 													{
 														id: 'timeline' as const,
-														label: `Timeline (${(timeline && timeline.profile.id === detail.profile.id ? timeline.totalEntries : detail.counts.timelineEntries).toLocaleString()})`,
-														show: detail.counts.timelineEntries > 0,
+														label: `Timeline (${timelineDisplayCount.toLocaleString()})`,
+														show: timelineDisplayCount > 0,
 													},
 													{
 														id: 'alignments' as const,
@@ -20575,12 +20916,12 @@ export default function ProfilesClient({
 										{/* TAB 2: Timeline (year sections) */}
 										{profileTab === 'timeline' ?
 											<div className='p-overview-stack'>
-												{loadingTimeline && historicTimelineTabEntries.length === 0 ?
+												{loadingTimeline && timelineTabExtraEntries.length === 0 ?
 													<p className='p-muted-note'>Loading timeline…</p>
-												: timeline || historicTimelineTabEntries.length > 0 ?
+												: timeline || timelineTabExtraEntries.length > 0 ?
 													<>
 														{loadingTimeline ?
-															<p className='p-muted-note'>Loading full timeline… showing linked events, regions, and structures meanwhile.</p>
+															<p className='p-muted-note'>Loading full timeline… showing linked events, regions, structures, and PERSON BRIDGE tenures meanwhile.</p>
 														:	null}
 														{(() => {
 																// Never render another profile's cached timeline (route-change leak).
@@ -20603,7 +20944,7 @@ export default function ProfilesClient({
 																	}
 																}
 																const peerExtras: TimelineEntry[] = [];
-																for (const e of historicTimelineTabEntries) {
+																for (const e of timelineTabExtraEntries) {
 																	const titleKey = `${e.eventDate || ''}|${String(e.title || '')
 																		.toLowerCase()
 																		.replace(/[^a-z0-9]+/g, ' ')
@@ -20698,10 +21039,14 @@ export default function ProfilesClient({
 																				return (
 																					<section key={`${prefix}${year}`} className='p-summary-year-sec'>
 																						<div className='p-tl-year-head'>
-																							<h3 className='p-tl-year-title'>{year}</h3>
+																							{year !== 'Undated' ?
+																								<h3 className='p-tl-year-title'>{year}</h3>
+																							:	null}
 																							<span className='p-summary-year-count'>
 																								{yearEntries.length} {yearEntries.length === 1 ? 'entry' : 'entries'}
-																								{dateGroups.length !== yearEntries.length ? ` · ${dateGroups.length} dates` : ''}
+																								{year !== 'Undated' && dateGroups.length !== yearEntries.length ?
+																									` · ${dateGroups.length} dates`
+																								:	''}
 																							</span>
 																						</div>
 																						<div className='p-tl-rail'>
@@ -20715,14 +21060,17 @@ export default function ProfilesClient({
 																									.filter(Boolean)
 																									.filter((u, i, arr) => arr.indexOf(u) === i);
 																								const multiEntryGroup = group.entries.length > 1;
-																								const showMeta = Boolean(group.label) || (!multiEntryGroup && (geos.length > 0 || urls.length > 0));
+																								const dateLabel =
+																									group.label && group.label !== 'Undated' ? group.label : null;
+																								const showMeta =
+																									Boolean(dateLabel) || (!multiEntryGroup && (geos.length > 0 || urls.length > 0));
 																								return (
 																									<article key={`${prefix}${year}-${group.key}`} className='p-summary-rail__item'>
 																										<span aria-hidden className='p-tl-dot' />
 																										{showMeta ?
 																											<div className='p-summary-rail__meta'>
-																												{group.label ?
-																													<span className='p-summary-rail__date'>{group.label}</span>
+																												{dateLabel ?
+																													<span className='p-summary-rail__date'>{dateLabel}</span>
 																												:	null}
 																												{!multiEntryGroup ?
 																													geos.map((geo) => (

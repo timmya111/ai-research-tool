@@ -27,6 +27,46 @@ export function stripNestedOverviewMarkup(text: string): string {
 	return t.replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * Gemini / external paste sometimes rewrites wiki-style `[Label](/profiles/type/slug)`
+ * into Google search URLs with `q=/profiles/...`. Restore relative internal paths.
+ */
+export function restoreInternalProfileMarkdownLinks(text: string): string {
+	let t = String(text || '');
+	if (!t) return t;
+	// [Label](https://www.google.com/search?q=/profiles/firm/foo) → [Label](/profiles/firm/foo)
+	t = t.replace(
+		/\[([^\]]+)\]\(https?:\/\/(?:www\.)?google\.com\/search\?q=((?:%2F|\/)profiles(?:%2F|\/)[^)\s]+)\)/gi,
+		(_m, label: string, q: string) => {
+			let path = String(q || '');
+			try {
+				path = decodeURIComponent(path);
+			} catch {
+				/* keep raw */
+			}
+			path = path.replace(/^\/+/, '/');
+			if (!path.startsWith('/profiles/')) path = `/profiles/${path.replace(/^profiles\/?/, '')}`;
+			return `[${label}](${path})`;
+		},
+	);
+	// Bare https://www.google.com/search?q=/profiles/... (no markdown wrapper)
+	t = t.replace(
+		/https?:\/\/(?:www\.)?google\.com\/search\?q=((?:%2F|\/)profiles(?:%2F|\/)[^\s)\]"']+)/gi,
+		(_m, q: string) => {
+			let path = String(q || '');
+			try {
+				path = decodeURIComponent(path);
+			} catch {
+				/* keep raw */
+			}
+			path = path.replace(/^\/+/, '/');
+			if (!path.startsWith('/profiles/')) path = `/profiles/${path.replace(/^profiles\/?/, '')}`;
+			return path;
+		},
+	);
+	return t;
+}
+
 export function isContaminatedClaim(text: string): boolean {
 	return CONTAMINATION_RE.test(String(text || ''));
 }
@@ -100,8 +140,98 @@ export function stripEmptyTimelineHeadingFromSummary(summary: string): string {
 	return src.replace(/\n{3,}/g, '\n\n').trim() + (src.trim() ? '\n' : '');
 }
 
+/** Decode common HTML entities left in scraped news quotes. */
+export function decodeHtmlEntities(text: string): string {
+	return String(text || '')
+		.replace(/&nbsp;/gi, ' ')
+		.replace(/&amp;/gi, '&')
+		.replace(/&quot;/gi, '"')
+		.replace(/&apos;/gi, "'")
+		.replace(/&#39;/g, "'")
+		.replace(/&lt;/gi, '<')
+		.replace(/&gt;/gi, '>')
+		.replace(/&rsquo;/gi, '\u2019')
+		.replace(/&lsquo;/gi, '\u2018')
+		.replace(/&rdquo;/gi, '\u201D')
+		.replace(/&ldquo;/gi, '\u201C')
+		.replace(/&hellip;/gi, '…')
+		.replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+			try {
+				return String.fromCodePoint(Number.parseInt(h, 16));
+			} catch {
+				return '';
+			}
+		})
+		.replace(/&#(\d+);/g, (_, n) => {
+			try {
+				return String.fromCodePoint(Number(n));
+			} catch {
+				return '';
+			}
+		});
+}
+
+const MONTH_NAME =
+	'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+
+/**
+ * Strip date echoes that duplicate the Overview bullet's bold date label
+ * ("2026 On November 3, 2026,", "In February 2026,", "In 2019,").
+ */
+export function stripRedundantDatePrefixFromClaim(text: string): string {
+	let t = String(text || '').replace(/\s+/g, ' ').trim();
+	if (!t) return t;
+	const before = t;
+	// "2026 On November 3, 2026," / "On November 3, 2026,"
+	t = t.replace(
+		new RegExp(
+			`^(?:(?:1[6-9]|20)\\d{2}\\s+)?(?:On\\s+)?${MONTH_NAME}\\.?\\s+\\d{1,2},?\\s+(?:1[6-9]|20)\\d{2},?\\s+`,
+			'i',
+		),
+		'',
+	);
+	// "In February 2026," / "In Feb 2026,"
+	t = t.replace(new RegExp(`^In\\s+${MONTH_NAME}\\.?\\s+(?:1[6-9]|20)\\d{2},?\\s+`, 'i'), '');
+	// "In 2019," / "In 2019 "
+	t = t.replace(/^In\s+(?:1[6-9]|20)\d{2},?\s+/i, '');
+	// Bare "2026 On " leftover
+	t = t.replace(/^(?:1[6-9]|20)\d{2}\s+On\s+/i, '');
+	// Section title jammed into claim: "Fairfax County Board of Supervisors In 2019,"
+	t = t.replace(
+		new RegExp(
+			`^[A-Z][^.!?]{2,60}?\\s+In\\s+(?:${MONTH_NAME}\\.?\\s+)?(?:1[6-9]|20)\\d{2},?\\s+`,
+			'i',
+		),
+		'',
+	);
+	t = t.replace(/\s+/g, ' ').trim();
+	if (t && t !== before) {
+		t = t.replace(/^[a-z]/, (c) => c.toUpperCase());
+	}
+	return t;
+}
+
+/** Collapse "from Virginia, Virginia" / repeated trailing place tokens in taglines. */
+export function dedupeRepeatedPlaceInProse(text: string): string {
+	let t = String(text || '');
+	// Exact repeated phrase after comma: "Virginia, Virginia" / "New York, New York" (keep NYC intentional? skip 2-word cities by requiring same token)
+	t = t.replace(/\b([A-Z][A-Za-z.]{1,40}),\s+\1\b/g, '$1');
+	return t;
+}
+
+/** Prefer en-dash year ranges so Overview lead year-linkifiers do not split "2009 to 2019". */
+export function normalizeYearRangesInProse(text: string): string {
+	let t = String(text || '');
+	t = t.replace(
+		/\b[Ff]rom\s+((?:1[6-9]|20)\d{2})\s+to\s+((?:1[6-9]|20)\d{2}|[Pp]resent)\b/g,
+		'$1–$2',
+	);
+	t = t.replace(/\b((?:1[6-9]|20)\d{2})\s+to\s+((?:1[6-9]|20)\d{2})\b/g, '$1–$2');
+	return t;
+}
+
 export function isJunkMilestoneClaim(text: string): boolean {
-	const t = stripNestedOverviewMarkup(text);
+	const t = stripNestedOverviewMarkup(decodeHtmlEntities(text));
 	if (t.length < 12) return true;
 	if (isContaminatedClaim(text) && t.length < 24) return true;
 	if (/Affidavit|OKCR filing|Instrument:\s*I-\d|Screenshot/i.test(t)) return true;
@@ -113,6 +243,34 @@ export function isJunkMilestoneClaim(text: string): boolean {
 	if (/Send\s+along\s+your\s+tips/i.test(t)) return true;
 	if (/tell\s+your\s+friends\s+to\s+subscribe/i.test(t)) return true;
 	if (/\b@\w+\.(?:com|org|net)\b/i.test(t) && /(?:tips|feedback|subscribe|song\s+recommendations)/i.test(t)) {
+		return true;
+	}
+	// Raw HTML entities that survived decode → scraped quote dump, not a claim.
+	if (/&(?:[a-z]+|#\d+|#x[0-9a-f]+);/i.test(String(text || ''))) return true;
+	// Truncated mid-quote / mid-clause news paste (no terminal punctuation, ends mid-thought).
+	if (
+		t.length >= 160 &&
+		/[“"‘']/.test(t) &&
+		!/[.!?…]"?\s*$/.test(t) &&
+		/\b(?:said|says|stated|according to)\b/i.test(t)
+	) {
+		return true;
+	}
+	// Wikipedia-style bio dump used as a Timeline bullet (esp. birth rows).
+	if (
+		t.length >= 140 &&
+		/\(born\b/i.test(t) &&
+		/\bis an (?:American |British |Canadian )?(?:politician|business(?:man|woman)|actor|actress|attorney|lawyer)\b/i.test(
+			t,
+		)
+	) {
+		return true;
+	}
+	if (
+		t.length >= 180 &&
+		/\bis an (?:American |British |Canadian )?(?:politician|business(?:man|woman)|actor|actress)\b/i.test(t) &&
+		/\b(?:serving as|previously served|member of the)\b/i.test(t)
+	) {
 		return true;
 	}
 	return false;
@@ -134,10 +292,12 @@ export function extractLeadOnlyForEvidence(summary: string, maxLen = 4000): stri
 }
 
 export function sanitizeLeadText(text: string, fallbackName: string): string {
-	let t = stripNestedOverviewMarkup(text);
+	let t = stripNestedOverviewMarkup(decodeHtmlEntities(text));
 	// Drop trailing ", null." fragments left after JSON nulls were stringified.
 	t = t.replace(/,\s*null\.?/gi, '.').replace(/\s{2,}/g, ' ').trim();
 	t = t.replace(/\.\s*\./g, '.').trim();
+	t = normalizeYearRangesInProse(t);
+	t = dedupeRepeatedPlaceInProse(t);
 	if (
 		!t ||
 		isScheduleARoleLead(t) ||
@@ -152,8 +312,128 @@ export function sanitizeLeadText(text: string, fallbackName: string): string {
 }
 
 export function sanitizeMilestoneClaim(text: string, maxLen = 500): string {
-	let t = stripNestedOverviewMarkup(text);
+	let t = stripNestedOverviewMarkup(decodeHtmlEntities(text));
 	t = t.replace(/,\s*null\.?/gi, '.').replace(/\s{2,}/g, ' ').trim();
+	t = stripRedundantDatePrefixFromClaim(t);
+	t = dedupeRepeatedPlaceInProse(t);
 	if (!t || isJunkMilestoneClaim(t)) return '';
 	return t.slice(0, maxLen);
+}
+
+export type TimelineMilestoneParts = { dateLabel: string; claim: string };
+
+export type ExpandedCompoundReelection = {
+	primary: TimelineMilestoneParts;
+	reelect: TimelineMilestoneParts;
+};
+
+/** Last name token for claim prose (drops Jr/Sr/II…). */
+export function personSurnameForClaim(personName: string | null | undefined): string {
+	const parts = String(personName || '')
+		.replace(/,/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+	const skip = /^(?:jr\.?|sr\.?|ii|iii|iv|v|esq\.?)$/i;
+	while (parts.length && skip.test(parts[parts.length - 1]!)) parts.pop();
+	return parts.length ? parts[parts.length - 1]! : '';
+}
+
+const COMPOUND_REELECT_TAIL_RE =
+	/[;,]?\s+re-?elected\s+in\s+((?:1[6-9]|20)\d{2})\.?$/i;
+
+/**
+ * Split "Elected to X …; re-elected in 2023" into a primary bullet + a dated
+ * re-election milestone. Prefers the person's surname in the re-elect claim.
+ */
+export function expandCompoundReelectionMilestone(input: {
+	dateLabel: string;
+	claim: string;
+	personName?: string | null;
+}): ExpandedCompoundReelection | null {
+	const dateLabel = String(input.dateLabel || '').replace(/\s+/g, ' ').trim();
+	let claim = String(input.claim || '').replace(/\s+/g, ' ').trim();
+	if (!dateLabel || !claim) return null;
+
+	const m = claim.match(COMPOUND_REELECT_TAIL_RE);
+	if (!m) return null;
+	const reelectYear = m[1]!;
+	// Avoid splitting when the primary date already is the re-elect year.
+	if (dateLabel.replace(/\s+/g, '') === reelectYear) return null;
+
+	let primaryClaim = claim.slice(0, m.index).replace(/[;,\s]+$/g, '').trim();
+	if (!primaryClaim || primaryClaim.length < 12) return null;
+	if (!/[.!?]$/.test(primaryClaim)) primaryClaim = `${primaryClaim}.`;
+
+	const surname = personSurnameForClaim(input.personName);
+	const officeMatch = primaryClaim.match(
+		/^(?:Was\s+|Were\s+)?(?:[Ee]lected|[Ww]on(?:\s+the)?(?:\s+(?:special\s+)?election)?|[Aa]ppointed|[Nn]amed|[Ss]elected)\s+(?:as\s+)?(.+?)(?=\s*,\s*(?:succeeding|defeating|replacing|following|after|over)\b|[.;]|$)/,
+	);
+	let office = (officeMatch?.[1] || '').replace(/[;,\s]+$/g, '').trim();
+	// Drop a trailing "succeeding …" clause if the lookahead missed.
+	office = office.replace(/,?\s+(?:succeeding|defeating|replacing|following|after|over)\b.*$/i, '').trim();
+
+	let reelectClaim = '';
+	if (surname && office) {
+		reelectClaim = `${surname} re-elected ${office}`;
+	} else if (surname) {
+		reelectClaim = `${surname} re-elected`;
+	} else if (office) {
+		reelectClaim = `Re-elected ${office}`;
+	} else {
+		reelectClaim = 'Re-elected';
+	}
+	reelectClaim = reelectClaim.replace(/\s+/g, ' ').trim();
+	if (!/\.$/.test(reelectClaim)) reelectClaim = `${reelectClaim}.`;
+
+	return {
+		primary: { dateLabel, claim: primaryClaim },
+		reelect: { dateLabel: reelectYear, claim: reelectClaim },
+	};
+}
+
+const DATED_BULLET_LINE_RE =
+	/^([-*•]\s+)(?:\*\*)?((?:(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?(?:\s*[–—-]\s*(?:(?:1[6-9]|20)\d{2}(?:-\d{2}(?:-\d{2})?)?|present|Present))?|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(?:\d{1,2},?\s+)?(?:1[6-9]|20)\d{2}))(?:\*\*)?\s*[—–:\-]\s*(.+)$/i;
+
+/**
+ * Walk Overview ## Timeline bullets and split trailing "; re-elected in YYYY"
+ * clauses into their own dated milestones (surname when personName is known).
+ */
+export function expandCompoundReelectionBulletsInSummary(
+	summary: string,
+	personName?: string | null,
+): { summary: string; changed: boolean; expanded: number } {
+	const src = String(summary || '');
+	// Gate without `$` — the tail regex is for a single claim; summary has trailing sections.
+	if (!src.trim() || !/[;,]?\s+re-?elected\s+in\s+(?:1[6-9]|20)\d{2}/i.test(src)) {
+		return { summary: src, changed: false, expanded: 0 };
+	}
+
+	const lines = src.split(/\n/);
+	const out: string[] = [];
+	let expanded = 0;
+
+	for (const line of lines) {
+		const trimmed = line.trim();
+		const bm = trimmed.match(DATED_BULLET_LINE_RE);
+		if (!bm) {
+			out.push(line);
+			continue;
+		}
+		const prefix = bm[1]!;
+		const dateLabel = bm[2]!.replace(/\*\*/g, '').trim();
+		const claim = bm[3]!.replace(/\s+/g, ' ').trim();
+		const split = expandCompoundReelectionMilestone({ dateLabel, claim, personName });
+		if (!split) {
+			out.push(line);
+			continue;
+		}
+		const indent = line.match(/^\s*/)?.[0] || '';
+		out.push(`${indent}${prefix}**${split.primary.dateLabel}** — ${split.primary.claim}`);
+		out.push(`${indent}${prefix}**${split.reelect.dateLabel}** — ${split.reelect.claim}`);
+		expanded += 1;
+	}
+
+	if (!expanded) return { summary: src, changed: false, expanded: 0 };
+	return { summary: out.join('\n'), changed: true, expanded };
 }

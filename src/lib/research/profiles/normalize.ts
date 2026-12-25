@@ -1055,6 +1055,15 @@ function toTitleCaseSegment(seg: string): string {
 		'UK',
 		'DC',
 		'NYC',
+		// Texas / US highway designators (avoid "Fm 236" / "Ih 35")
+		'FM',
+		'IH',
+		'SH',
+		'RR',
+		'CR',
+		'US',
+		'TX',
+		'OK',
 		// Australian states / territories
 		'NSW',
 		'VIC',
@@ -2997,6 +3006,30 @@ export function isIsoDateAfterLocalToday(
 		return date > today.slice(0, 7);
 	}
 	return date > today;
+}
+
+/**
+ * True when the ISO-ish date is at least `years` calendar years before local today
+ * (America/Chicago by default). Year-only uses Jan 1; month-only uses the 1st.
+ * Used to treat older historic_event cards as chronologies that may split dates.
+ */
+export function isIsoDateAtLeastYearsBeforeToday(
+	raw: string | null | undefined,
+	years: number = 1,
+	timeZone: string = PROFILE_CALENDAR_TZ,
+	at: Date = new Date(),
+): boolean {
+	const { date, precision } = normalizeIsoDate(raw);
+	if (!date || !(years > 0)) return false;
+	const today = localCalendarDateIso(timeZone, at);
+	const [ty, tm, td] = today.split('-').map((x) => Number(x));
+	if (!ty || !tm || !td) return false;
+	const cutoff = `${ty - years}-${String(tm).padStart(2, '0')}-${String(td).padStart(2, '0')}`;
+	const eventDay =
+		precision === 'year' ? `${date}-01-01`
+		: precision === 'month' ? `${date}-01`
+		: date;
+	return eventDay <= cutoff;
 }
 
 /**

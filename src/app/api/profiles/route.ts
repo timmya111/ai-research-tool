@@ -31,6 +31,7 @@ import {
 	upsertProfile,
 } from '@/lib/research/profiles/store';
 import { formatHistoricEventSummaryToTimeline } from '@/lib/research/profiles/historicEventTimeline';
+import { fanOutHistoricEventToRelatedProfiles } from '@/lib/research/profiles/appendMatchedMilestones';
 import {
 	ensureSummaryTimelineNewestFirst,
 	syncSummaryTimelineToEntries,
@@ -446,7 +447,10 @@ export async function POST(request: Request) {
 			body.syncTimelineFromSummary === 'false';
 		if (!syncDisabled && profile.summary.trim()) {
 			let summaryForSync = profile.summary;
-			const reorder = await ensureSummaryTimelineNewestFirst(summaryForSync, { useOllama: false });
+			const reorder = await ensureSummaryTimelineNewestFirst(summaryForSync, {
+				useOllama: false,
+				eventDateLabel: profile.startDate,
+			});
 			if (reorder.changed && reorder.summary !== summaryForSync) {
 				const rewritten = updateProfileFields(profile.id, { summary: reorder.summary });
 				if (rewritten) {
@@ -472,6 +476,24 @@ export async function POST(request: Request) {
 					timelineSyncedCount: timelineSync.upsertedOwn,
 				};
 				profile = updateProfileFields(profile.id, { metadata: nextMeta }) || profile;
+			}
+		}
+
+		// Milestone peer fan-out only when a new historic_event is created (once).
+		if (effectiveType === 'historic_event' && profile?.id) {
+			const meta = (profile.metadata || {}) as Record<string, unknown>;
+			const alreadyFanned =
+				typeof meta.milestoneFanOutAt === 'string' && String(meta.milestoneFanOutAt).trim().length > 0;
+			if (!alreadyFanned) {
+				try {
+					fanOutHistoricEventToRelatedProfiles(profile.id);
+				} catch {
+					/* best-effort */
+				}
+				profile =
+					updateProfileFields(profile.id, {
+						metadata: { milestoneFanOutAt: new Date().toISOString() },
+					}) || profile;
 			}
 		}
 

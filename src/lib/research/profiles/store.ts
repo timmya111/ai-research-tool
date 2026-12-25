@@ -30,7 +30,12 @@ import {
 } from '@/lib/research/profiles/edgeWeights';
 import { linkFirmOwnershipForProfile } from '@/lib/research/profiles/firmOwnershipLink';
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
+import {
+	isLinkedInProfileUrl,
+	wouldViolateSingleLinkedIn,
+} from '@/lib/research/profiles/linkedInProfileGuard';
 import { preferLandRecordsSummary } from '@/lib/research/profiles/deedDenseSummary';
+import { restoreInternalProfileMarkdownLinks } from '@/lib/research/profiles/claimSanitize';
 import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
 import { listEntityValuationsForProfile } from '@/lib/research/profiles/entityValuations';
@@ -1868,7 +1873,10 @@ export function updateProfileFields(
 			nextStatus = current.status;
 		}
 	}
-	const nextSummary = patch.summary !== undefined ? String(patch.summary).trim() : current.summary;
+	const nextSummary =
+		patch.summary !== undefined
+			? restoreInternalProfileMarkdownLinks(String(patch.summary).trim())
+			: current.summary;
 	const nextStart =
 		patch.startDate !== undefined
 			? patch.startDate
@@ -2638,6 +2646,44 @@ export function addIdentifier(
 				}
 				return { ok: true, skipped: true, scheme };
 			}
+		}
+	}
+
+	// GLOBAL: at most one LinkedIn profile URL (people /in or org company|school|showcase) per card.
+	if (schemeLower === 'url' && isLinkedInProfileUrl(cleanValue)) {
+		let metaForLi: Record<string, unknown> = {};
+		try {
+			metaForLi = JSON.parse(String(profileRow.metadata_json || '{}') || '{}') as Record<
+				string,
+				unknown
+			>;
+		} catch {
+			metaForLi = {};
+		}
+		const existingUrls = (
+			db
+				.prepare(
+					`SELECT value FROM profile_identifiers WHERE profile_id = ? AND lower(scheme) = 'url'`,
+				)
+				.all(input.profileId) as Array<{ value: string }>
+		).map((r) => String(r.value || ''));
+		const blockedUrls = Array.isArray(metaForLi.blockedLinkedInUrls)
+			? (metaForLi.blockedLinkedInUrls as unknown[]).map((u) => String(u || ''))
+			: [];
+		const blockedHandles = Array.isArray(metaForLi.rejectLinkedInHandles)
+			? (metaForLi.rejectLinkedInHandles as unknown[]).map((h) => String(h || ''))
+			: [];
+		const gate = wouldViolateSingleLinkedIn(cleanValue, existingUrls, {
+			blockedUrls,
+			blockedHandles,
+		});
+		if (gate.violate) {
+			return {
+				ok: true,
+				skipped: true,
+				scheme,
+				error: gate.reason || 'single_linkedin_per_profile',
+			};
 		}
 	}
 
@@ -4462,13 +4508,17 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		prof.primaryLocation =
 			r.primary_location != null ? normalizeLocationRecord({ raw: String(r.primary_location) }).raw : null;
 		const tagSet = new Set<ProfileType>();
-		if (typeof r.linked_categories === 'string' && r.linked_categories.trim()) {
+		const exclusiveTags = prof.metadata.categoryTagsExclusive === true;
+		// Honor categoryTagsExclusive on list cards too (detail path already does) —
+		// otherwise person/structure stubs still paint Firm/Historic Event from peers.
+		if (!exclusiveTags && typeof r.linked_categories === 'string' && r.linked_categories.trim()) {
 			for (const c of r.linked_categories.split(',')) {
 				const t = c.trim() as ProfileType;
 				if (PROFILE_TYPES.includes(t) && t !== 'person') tagSet.add(t);
 			}
 		}
 		if (Array.isArray(prof.metadata.categoryTags)) {
+			if (exclusiveTags) tagSet.clear();
 			for (const c of prof.metadata.categoryTags) {
 				const t = String(c) as ProfileType;
 				if (PROFILE_TYPES.includes(t) && t !== 'person') tagSet.add(t);
@@ -5068,6 +5118,15 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			) {
 				continue;
 			}
+			// Passive / disclosed equity float is Connected Profiles / ownership — never Employment History.
+			if (
+				(l.relationType === 'business_tie' || l.relationType === 'affiliated_with') &&
+				/\b(?:SHAREHOLDER_OF|INSTITUTIONAL_SHAREHOLDER|PASSIVE_13[FG]|PASSIVE_SHAREHOLDER|FORMER_MAJOR_SHAREHOLDER|FORMER_CONTROLLING_SHAREHOLDER|BENEFICIAL_OWNER|STRATEGIC_MINORITY_INVESTOR|SCHEDULE_A_SHAREHOLDER|SCHEDULE_13[DG]|MAJOR_SHAREHOLDER|STATE_MAJORITY_SHAREHOLDER)\b/i.test(
+					roleStr,
+				)
+			) {
+				continue;
+			}
 			// Civic / nonprofit chapter officer & volunteer roles (NFB, church, etc.) — not paid Employment History.
 			if (l.relationType === 'affiliated_with') {
 				const civicOfficer =
@@ -5084,6 +5143,13 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			if (
 				l.relationType === 'affiliated_with' &&
 				/\bREGISTERED_AGENT\b/i.test(roleStr)
+			) {
+				continue;
+			}
+			// LEXICAL / quarantine fences stay on Connected Profiles — never Employment History.
+			if (
+				(l.relationType === 'business_tie' || l.relationType === 'affiliated_with') &&
+				/\bLEXICAL_COLLISION(?:_ONLY)?\b|\bNO_PUBLIC_LINK\b/i.test(`${roleStr} ${noteStr}`)
 			) {
 				continue;
 			}
@@ -5696,6 +5762,7 @@ function buildOwnershipGroup(
        FROM profile_links pl
        JOIN profiles fp ON fp.id = pl.from_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.to_profile_id = ?
+         AND COALESCE(pl.status, '') NOT IN ('archived', 'superseded', 'rejected')
        ORDER BY
          CASE WHEN pl.end_date IS NULL OR pl.end_date = '' THEN 0 ELSE 1 END,
          pl.confidence DESC,
@@ -5715,6 +5782,7 @@ function buildOwnershipGroup(
        WHERE pl.relation_type IN ('affiliated_with', 'business_tie')
          AND pl.to_profile_id = ?
          AND pl.role_label LIKE 'INDEXED_IN%'
+         AND COALESCE(pl.status, '') NOT IN ('archived', 'superseded', 'rejected')
        ORDER BY
          CASE WHEN pl.end_date IS NULL OR pl.end_date = '' THEN 0 ELSE 1 END,
          pl.confidence DESC,
@@ -5737,12 +5805,16 @@ function buildOwnershipGroup(
        FROM profile_links pl
        JOIN profiles tp ON tp.id = pl.to_profile_id
        WHERE pl.relation_type = 'owned_by' AND pl.from_profile_id = ?
+         AND COALESCE(pl.status, '') NOT IN ('archived', 'superseded', 'rejected')
        ORDER BY
          CASE WHEN pl.end_date IS NULL OR pl.end_date = '' THEN 0 ELSE 1 END,
          pl.confidence DESC,
          tp.name ASC`,
 			)
 			.all(fromId) as Array<Record<string, unknown>>;
+
+	/** PE / fund sponsor edges are not corporate parents — do not climb through them. */
+	const isPeSponsorRole = (role: unknown) => /\bPE_SPONSOR\b/i.test(String(role || ''));
 
 	const siblingPriority = (r: Record<string, unknown>): number => {
 		const role = String(r.role_label || '');
@@ -5894,6 +5966,8 @@ function buildOwnershipGroup(
 	const ownershipFocusIsDbaBrand = Boolean(dbaOfRow);
 
 	// Climb owned_by parents to the ultimate root (prefer current / non-ended links).
+	// Skip PE_SPONSOR parents — fund sleeves are not corporate holding roots (e.g. Constellis
+	// stays under itself, not Apollo → Verizon Media / AOL / Global Management).
 	/** Climb entries are parents; childRoleLabel is the focused-side child's owned_by role toward that parent. */
 	const ancestorPath: Array<{
 		id: string;
@@ -5908,7 +5982,9 @@ function buildOwnershipGroup(
 		const climbSeen = new Set<string>([cur]);
 		for (let i = 0; i < 12; i++) {
 			const parents = loadCurrentParents(cur).filter(
-				(p) => p.link_end_date == null || String(p.link_end_date) === '',
+				(p) =>
+					(p.link_end_date == null || String(p.link_end_date) === '') &&
+					!isPeSponsorRole(p.role_label),
 			);
 			if (!parents.length) break;
 			const pick = parents[0]!;

@@ -221,3 +221,48 @@ for p in 3333 8765 8888 8188 11434; do echo -n ":$p "; curl -sS -o /dev/null -w 
 # GPU / eGPU
 nvidia-smi --query-gpu=name,uuid,memory.total,memory.used --format=csv
 ```
+
+---
+
+## Timeline paste format (example · firm / alt manager)
+
+Use this shape when pasting firm chronology for Overview `## Timeline` + `timeline_entries` cures. Newest-first. One dated bullet per event. Soft peers and portfolio notes stay **outside** the Timeline (or as clearly labeled soft observations).
+
+```markdown
+# Apollo Global Management
+
+**Apollo Global Management** is a global alternative asset manager. Approximate **~1,550+ disclosed legal entities** when fund vehicles and portfolio holding LLCs are tallied (tier-5 contender alongside KKR and Comcast on legal-entity counts). Focus: private credit, retirement services, and alternative asset management across layered fund and portfolio entities.
+
+## Timeline
+
+- **2026-08-21** — Texas Comptroller/SOS Charter Update for APOLLO MANAGEMENT HOLDINGS, L.P.: APOLLO MANAGEMENT HOLDINGS, L.P. received a charter dated 2026-08-21 from the Texas Secretary of State, with SOS File 0806760342 and Taxpayer ID 32051237546.
+- **2026-01** — Apollo exits majority ownership of AOL Inc. and Yahoo: Apollo sold its majority stake in AOL Inc. to Bending Spoons and exited the Yahoo brand (formerly Verizon Media) acquired in September 2021.
+- **2025-09-02** — Apollo acquires Bridge Investment Group Holdings Inc. for ~$1.5B: Apollo Global Management acquired Bridge Investment Group Holdings Inc., a wholly owned corporate subsidiary on Apollo's balance sheet, for approximately $1.5 billion in stock as of September 2, 2025.
+- **2024-06** — PEI 300 rank #29: Apollo Global Management ranked 29th in Private Equity International's PEI 300 among the world's largest private equity firms.
+- **2022-01** — Athene Holding Ltd. becomes wholly owned subsidiary: Apollo completed the Athene combination, making Athene Holding Ltd. a wholly owned corporate subsidiary focused on retirement services and insurance.
+- **2021-09** — Apollo acquires ~90% of Verizon Media (later Yahoo).
+- **2021** — Leon Black resigns as CEO amid misconduct allegations (co-founder; Epstein payment disclosures).
+- **2016** — Apollo-led funds acquire Constellis (PE sponsor buyout; Blackwater/Xe/Academi + Triple Canopy lineage). Soft portfolio note — fund vehicle control, not necessarily permanent OpCo equity on Apollo Inc. balance sheet.
+- **1992** — Lion Advisors replaced by Ares Management after arrangement to manage Credit Lyonnais high-yield portfolio.
+- **1990** — Apollo Advisors founded (Leon Black, Josh Harris, Marc Rowan, Michael Gross) after Drexel Burnham Lambert collapse; formation / start date on record for Apollo Global Management, Inc.
+
+### Sources
+- Profile timeline entries / dated records
+- Timeline synthesized YYYY-MM-DD
+
+## Blackstone RE peer context
+Illustrative **Multi-strategy alt (RE / Athene capital adjacency)** · type: Direct alternative peer.
+
+**Focus:** Private equity, credit, and real assets; insurance-adjacent capital.
+
+Soft peer of **Blackstone Real Estate** / **Blackstone Inc.** — not an equity affiliate.
+
+### Portfolio note (security)
+Led a **2016** buyout of **Constellis**. Constellis later completed a **September 2024** recapitalization.
+```
+
+### Encoding notes
+- Lead prose first (no `#` H1 required on live summary); then `## Timeline` newest-first: `- **DATE** — claim`
+- Prefer ISO-ish dates (`YYYY-MM-DD` / `YYYY-MM` / `YYYY`) over prose months when curing into `timeline_entries.event_date`
+- Soft peers, collision fences, and portfolio security notes: keep out of confirmed ownership edges; use `affiliated_with` / observation rows or summary side-sections
+- Person cards: same Timeline bullet shape; employment mirrors stay on Employment History unless `skipEmploymentSpanSync`

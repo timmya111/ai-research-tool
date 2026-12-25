@@ -52,6 +52,10 @@ import {
 import { verifyPersonIdentityWithOllama } from '@/lib/research/profiles/ollamaIdentityVerify';
 import { messageParsesAsJsonObject, ollamaChatCached } from '@/lib/research/profiles/ollamaCallCache';
 import {
+	capToSingleLinkedInProfileUrl,
+	isLinkedInProfileUrl,
+} from '@/lib/research/profiles/linkedInProfileGuard';
+import {
 	classifyOrgType,
 	isCareOfOrRollHeaderAlias,
 	looksLikeCalendarDateName,
@@ -447,7 +451,13 @@ export type AutoResearchStatus = {
 			milestonesAdded: number;
 			agentFallbackUsed: boolean;
 			/** Peer entity Timeline appends/proposes from extracted milestones (Stage 5 fan-out). */
-			peerMilestones?: { writes: number; cap: number };
+			peerMilestones?: {
+				writes: number;
+				cap: number;
+				/** Profiles that received an Overview/rail milestone append (not merely proposed). */
+				profileIds?: string[];
+				slugs?: string[];
+			};
 		};
 		entitiesDiscovered: {
 			extracted: number;
@@ -3923,6 +3933,7 @@ PERSON / FAMILY TREE CONNECTIONS${prioritizeObituariesSynth ? ' (FAMILY-LINE VER
 - LinkedIn employers / titles → **"employed_by"**; LinkedIn schools → **"affiliated_with"** education. Do not invent kinship from LinkedIn alone.
 - Prefer FamilySearch / Find a Grave / USGenWeb / NARA / census / deed / vital **source documents** over unsourced tree edges. Prefer sparse accurate kin over inventing middle names, birth years, or maiden names not printed in the evidence.
 - When emitting a **historic_event** peer from this person card, it must pass the Event Actor-Gate (dated + primary class + hard actor + primary source) — never mint opinion/trend stubs.
+- SINGLE LINKEDIN PER PROFILE (GLOBAL): At most **one** LinkedIn profile URL on this card (identifiers + ## Sources). Never list two different people's \`linkedin.com/in/…\` URLs together. Extra LinkedIn search hits are collisions — omit them.
 - MULTI-MATCH BARE STUB: If the material describes ≥2 distinct people sharing this name (different employers/metros/professions, or an unrelated obituary kin) and no secondary anchor ties one of them to THIS card — do **not** mash them. lead = short bare stub; notes name the **firms/employers** of the other hits; entities[] = []; Sources/identifiers: at most **one** LinkedIn people-profile URL (never two people's LinkedIns on one card); do not mint twin candidate profiles.
 ${PERSON_IDENTITY_KINSHIP_PIPELINE_INSTRUCTIONS}`
 			: p.profileType === 'firm' || p.profileType === 'nonprofit'
@@ -5079,9 +5090,16 @@ async function matchUpdateOrCreateDiscoveredEntity(
 				.join(' ')
 				.trim()
 		: '';
+	const roleRaw = String(entity.role || '').trim();
+	const locRaw = String(entity.location || '').trim();
+	// Avoid "Democrat from Virginia, Virginia" when role already names the place.
+	const locAlreadyInRole =
+		Boolean(locRaw) &&
+		Boolean(roleRaw) &&
+		roleRaw.toLowerCase().includes(locRaw.toLowerCase());
 	const roleContext =
 		entity.role || entity.affiliation || entity.location
-			? `${entity.name}${entity.role ? ` — ${entity.role}` : ''}${entity.affiliation ? ` (${entity.affiliation})` : ''}${entity.location ? `, ${entity.location}` : ''}.`
+			? `${entity.name}${roleRaw ? ` — ${roleRaw}` : ''}${entity.affiliation ? ` (${entity.affiliation})` : ''}${locRaw && !locAlreadyInRole ? `, ${locRaw}` : ''}.`
 			: '';
 	const lead = leadSentences
 		? roleContext && !leadSentences.toLowerCase().includes((entity.role || '').toLowerCase().slice(0, 20))
@@ -5093,8 +5111,8 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	const seenBullet = new Set<string>();
 	const pushBullet = (dateRaw: string | null | undefined, textRaw: string) => {
 		const d = dateRaw ? normalizeIsoDate(dateRaw).date || dateRaw : 'Undated';
-		const t = String(textRaw || '').replace(/\s+/g, ' ').trim();
-		if (!t) return;
+		const t = sanitizeMilestoneClaim(String(textRaw || '').replace(/\s+/g, ' ').trim(), 400);
+		if (!t || isJunkMilestoneClaim(t)) return;
 		const key = `${d.slice(0, 7)}|${normalizeText(t).slice(0, 45)}`;
 		if (seenBullet.has(key)) return;
 		seenBullet.add(key);
@@ -6927,22 +6945,42 @@ export async function runAutoProfileResearchPipeline(
 			if (finraCrdForSources && detail.profile.profileType === 'person') {
 				srcUrlCandidates.unshift(`https://brokercheck.finra.org/individual/summary/${finraCrdForSources}`);
 			}
-			const srcUrls = [
-				...new Set(
-					srcUrlCandidates.filter((u) => {
-						if (!u) return false;
-						if (detail.profile.profileType === 'person' && isNoiseCrawlUrl(u, detail.profile.name)) {
-							return false;
-						}
-						if (!(finraCrdForSources && detail.profile.profileType === 'person')) return true;
-						if (u.includes(finraCrdForSources)) return true;
-						if (/brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(u)) return false;
-						// Drop clearly unrelated advisor profile pages
-						if (/financial-advisors\/advisor\//i.test(u) && !textMentionsPerson(u, detail.profile.name)) return false;
-						return true;
-					}),
-				),
-			].slice(0, 6);
+			const metaForSources = (detail.profile.metadata || {}) as Record<string, unknown>;
+			const existingLinkedInPrefer =
+				detail.identifiers.find((i) => i.scheme === 'url' && isLinkedInProfileUrl(i.value))?.value ||
+				null;
+			const srcUrls = capToSingleLinkedInProfileUrl(
+				[
+					...new Set(
+						srcUrlCandidates.filter((u) => {
+							if (!u) return false;
+							if (detail.profile.profileType === 'person' && isNoiseCrawlUrl(u, detail.profile.name)) {
+								return false;
+							}
+							if (!(finraCrdForSources && detail.profile.profileType === 'person')) return true;
+							if (u.includes(finraCrdForSources)) return true;
+							if (/brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(u)) return false;
+							// Drop clearly unrelated advisor profile pages
+							if (
+								/financial-advisors\/advisor\//i.test(u) &&
+								!textMentionsPerson(u, detail.profile.name)
+							) {
+								return false;
+							}
+							return true;
+						}),
+					),
+				],
+				{
+					preferUrl: existingLinkedInPrefer,
+					blockedUrls: Array.isArray(metaForSources.blockedLinkedInUrls)
+						? (metaForSources.blockedLinkedInUrls as unknown[]).map((x) => String(x || ''))
+						: [],
+					blockedHandles: Array.isArray(metaForSources.rejectLinkedInHandles)
+						? (metaForSources.rejectLinkedInHandles as unknown[]).map((x) => String(x || ''))
+						: [],
+				},
+			).slice(0, 6);
 
 			const nextSummaryLines: string[] = [leadText];
 			const timelineBullets = [...tlLines];
@@ -6980,7 +7018,10 @@ export async function runAutoProfileResearchPipeline(
 				nextSummaryLines.push('', '## Sources', ...srcUrls.map((u) => `- ${u}`));
 			}
 			const nextRaw = stripEmptyTimelineHeadingFromSummary(`${nextSummaryLines.join('\n').trim()}\n`);
-			const reordered = await ensureSummaryTimelineNewestFirst(nextRaw, { useOllama: false });
+			const reordered = await ensureSummaryTimelineNewestFirst(nextRaw, {
+				useOllama: false,
+				personName: latestBeforeUpgrade?.name || detail?.profile?.name,
+			});
 			const finalSummary = stripEmptyTimelineHeadingFromSummary(reordered.summary);
 			updateProfileFields(profileId, {
 				summary: finalSummary,
@@ -7024,7 +7065,9 @@ export async function runAutoProfileResearchPipeline(
 					return { dateLabel: String(m.date || '').trim(), claim: clean };
 				})
 				.filter((item): item is { dateLabel: string; claim: string } => Boolean(item));
-			const merged = mergeOverviewTimelineMilestones(currentSum, mergeItems);
+			const merged = mergeOverviewTimelineMilestones(currentSum, mergeItems, {
+				personName: latestBeforeUpgrade?.name || detail?.profile?.name,
+			});
 			const cleanedMerged = stripThinStubPlaceholderFromSummary(merged.summary);
 			const stubLeadStripped = cleanedMerged !== String(latestBeforeUpgrade?.summary || '');
 			if (merged.changed || stubLeadStripped) {
@@ -7131,13 +7174,18 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
-		// 6b. Append subject milestones onto strongly matched peer entity Timelines
-		// (high → auto-append rail+Overview; medium → proposed queue). Cap fan-out.
+		// 6b. Peer Timeline fan-out — only for NEW historic_event profiles (once).
+		// Re-hydrates / page reloads / person-firm enrich must not re-check or re-purple peers.
 		try {
-			const peerAppendCap = Math.max(
-				0,
-				Number(process.env.AUTO_RESEARCH_PEER_MILESTONE_CAP || 20),
-			);
+			const subjectMeta = (detail.profile.metadata || {}) as Record<string, unknown>;
+			const alreadyFanned =
+				typeof subjectMeta.milestoneFanOutAt === 'string' &&
+				String(subjectMeta.milestoneFanOutAt).trim().length > 0;
+			const isNewHistoricEvent =
+				detail.profile.profileType === 'historic_event' && !alreadyFanned;
+			const peerAppendCap = isNewHistoricEvent
+				? Math.max(0, Number(process.env.AUTO_RESEARCH_PEER_MILESTONE_CAP || 20))
+				: 0;
 			if (peerAppendCap > 0 && extracted.milestones.length > 0) {
 				const notable = loadNotableProfilesForMatching(1500);
 				const byId = new Map(notable.map((n) => [n.id, n]));
@@ -7157,6 +7205,9 @@ export async function runAutoProfileResearchPipeline(
 				}
 				const peerPool = [...byId.values()].filter((n) => n.id !== profileId);
 				let peerWrites = 0;
+				const peerAppendedIds: string[] = [];
+				const peerAppendedSlugs: string[] = [];
+				const peerAppendedSeen = new Set<string>();
 				for (const m of extracted.milestones) {
 					if (peerWrites >= peerAppendCap) break;
 					const hay = `${m.title}\n${m.summary}\n${m.date}`;
@@ -7181,12 +7232,43 @@ export async function runAutoProfileResearchPipeline(
 						if (disposition.action === 'appended' || disposition.action === 'proposed') {
 							peerWrites += 1;
 						}
+						// Left-rail blue→purple: only real Overview/rail appends count as profile updates.
+						if (disposition.action === 'appended') {
+							const pid = String(match.profile.id || '').trim();
+							const pslug = String(match.profile.slug || '').trim();
+							const seenKey = pid || pslug;
+							if (seenKey && !peerAppendedSeen.has(seenKey)) {
+								peerAppendedSeen.add(seenKey);
+								if (pid) peerAppendedIds.push(pid);
+								if (pslug) peerAppendedSlugs.push(pslug);
+								try {
+									updateOllamaActivity(activityId, {
+										relatedSlugs: peerAppendedSlugs.slice(0, 40),
+										step: `Timeline milestone → ${match.profile.name || pslug}`.slice(0, 160),
+									});
+								} catch {
+									/* non-fatal */
+								}
+							}
+						}
 					}
 				}
 				status.stages.internetCrawl.peerMilestones = {
 					writes: peerWrites,
 					cap: peerAppendCap,
+					profileIds: peerAppendedIds,
+					slugs: peerAppendedSlugs,
 				};
+				// Mark once so later hydrates / reloads do not re-fan or re-purple peers.
+				if (isNewHistoricEvent) {
+					updateProfileFields(profileId, {
+						metadata: { milestoneFanOutAt: new Date().toISOString() },
+					});
+				}
+			} else if (isNewHistoricEvent) {
+				updateProfileFields(profileId, {
+					metadata: { milestoneFanOutAt: new Date().toISOString() },
+				});
 			}
 		} catch {
 			/* peer append is best-effort */

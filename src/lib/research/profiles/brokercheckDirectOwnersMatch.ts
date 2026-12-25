@@ -8,6 +8,15 @@ export function normalizeBrokercheckOwnerName(name: string): string {
 		.replace(/(INCORPORATED|INC|LLC|LLP|CORPORATION|CORP|COMPANY|CO|LTD|LP|PLC)$/g, '');
 }
 
+/** Strip BrokerCheck "…, ESTATE OF" / "ESTATE OF …" wrappers to the underlying person name. */
+export function stripBrokercheckEstateOfWrapper(name: string): string {
+	return String(name || '')
+		.trim()
+		.replace(/\s*,\s*ESTATE\s+OF\s*$/i, '')
+		.replace(/^ESTATE\s+OF\s+/i, '')
+		.trim();
+}
+
 /** BrokerCheck often uses "LAST, FIRST MIDDLE"; peers use "FIRST MIDDLE LAST". */
 function flipLastFirstCommaName(name: string): string | null {
 	const raw = String(name || '').trim();
@@ -20,11 +29,20 @@ function flipLastFirstCommaName(name: string): string | null {
  * True when a Form BD Schedule A `legalName` looks like a person in BrokerCheck
  * `LAST, FIRST [MIDDLE]` order (often with no Individual CRD). Entity owners such as
  * `FOO HOLDINGS, INC.` / trusts stay false so they still name-match firm peers only.
+ * `CORNISH, GARY, ESTATE OF` / `ESTATE OF GARY CORNISH` count as person-shaped.
  */
 export function looksLikeBrokercheckPersonOwnerName(name: string): boolean {
 	const raw = String(name || '').trim();
-	const m = raw.match(/^([^,]+),\s*(.+)$/);
-	if (!m) return false;
+	const estateStripped = stripBrokercheckEstateOfWrapper(raw);
+	const candidate = estateStripped !== raw ? estateStripped : raw;
+	const m = candidate.match(/^([^,]+),\s*(.+)$/);
+	if (!m) {
+		// "ESTATE OF FIRST LAST" after strip → "FIRST LAST" (no comma) — still person-shaped
+		if (estateStripped !== raw && /^[A-Za-z][A-Za-z.'\-]*(?:\s+[A-Za-z][A-Za-z.'\-]*){1,4}$/.test(candidate)) {
+			return true;
+		}
+		return false;
+	}
 	const last = m[1].trim();
 	const rest = m[2].trim();
 	if (!last || !rest) return false;
@@ -32,7 +50,7 @@ export function looksLikeBrokercheckPersonOwnerName(name: string): boolean {
 	if (/^(INC|LLC|LLP|CORP|LTD|LP|PLC|CO|COMPANY|N\.?A\.?)\.?$/i.test(rest)) return false;
 	if (
 		/\b(INC|LLC|LLP|CORP|LTD|LP|PLC|TRUST|HOLDINGS|FUND|COMPANY|BANK|N\.A\.|NATIONAL ASSOCIATION)\b/i.test(
-			raw,
+			candidate,
 		)
 	)
 		return false;
@@ -43,8 +61,12 @@ export function looksLikeBrokercheckPersonOwnerName(name: string): boolean {
 export function brokercheckOwnerNamesMatch(a: string, b: string): boolean {
 	const variants = (name: string) => {
 		const out = [name];
-		const flipped = flipLastFirstCommaName(name);
-		if (flipped) out.push(flipped);
+		const stripped = stripBrokercheckEstateOfWrapper(name);
+		if (stripped && stripped !== name) out.push(stripped);
+		for (const base of [...out]) {
+			const flipped = flipLastFirstCommaName(base);
+			if (flipped) out.push(flipped);
+		}
 		return out;
 	};
 	for (const left of variants(a)) {

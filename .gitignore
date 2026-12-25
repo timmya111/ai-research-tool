@@ -101,3 +101,11 @@ scripts/data/linkedin-roster-merged-2026-12-23.json
 scripts/data/okcr-geo-aquifer-mineral-ok.json
 scripts/data/okcr-military-uap-geo-corridor-ok.json
 scripts/data/us_geo_aquifer_mineral_roster.json
+.env.example
+scripts/run-cloudflare-gemini-tunnel.sh
+scripts/ensure-cloudflare-tunnel.sh
+scripts/ensure-dev-stack.sh
+docs/cloudflare-tunnel-gemini.md
+docs/gemini-category-id-header.md
+scripts/ensure-dev-stack.sh
+.env.example

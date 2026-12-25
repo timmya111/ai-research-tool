@@ -21,6 +21,10 @@ import {
 	upsertAlignmentCandidate,
 	upsertTimelineEntry,
 } from '@/lib/research/profiles/store';
+import {
+	formatCategoryIdHeader,
+	resolveProfileCategory,
+} from '@/lib/research/profiles/categoryIdHeader';
 import { collectStrongAnchors } from '@/lib/research/profiles/strongIdentityAnchors';
 import type { ProfileDetail } from '@/lib/research/profiles/types';
 import type {
@@ -683,7 +687,41 @@ function anchorCardPrompt(card: IdFirstAnchorCard): string {
 		.map(([k, v]) => `${k}=${v}`);
 	for (const o of card.ids.other.slice(0, 8)) idLines.push(`${o.scheme}=${o.value}`);
 	const idMap = buildIdentifiersMap(card);
+	const categoryHeader = formatCategoryIdHeader({
+		category: resolveProfileCategory(card.entityType),
+		slug: card.slug,
+		profile_id: card.profileId,
+		source_ids: [
+			card.ids.secBd ? (String(card.ids.secBd).startsWith('8-') ? `sec-bd:${card.ids.secBd}` : `sec-bd:${card.ids.secBd}`) : '',
+			card.ids.lei ? `lei:${card.ids.lei}` : '',
+			...card.ids.other
+				.filter((o) => String(o.scheme || '').toLowerCase() === 'source_id')
+				.map((o) => String(o.value || '').trim())
+				.filter(Boolean),
+		].filter(Boolean),
+		ids: {
+			wikidata_qid: card.ids.wikidataQid || undefined,
+			finra_crd: card.ids.finraCrd || undefined,
+			lei: card.ids.lei || undefined,
+			sec_bd: card.ids.secBd || undefined,
+			tx_sos_file: card.ids.txSos || undefined,
+			tx_taxpayer: card.ids.txTaxpayer || undefined,
+			sam_uei: card.ids.other.find((o) => /^us-sam-uei:/i.test(o.value))?.value?.replace(/^us-sam-uei:/i, ''),
+			cage: card.ids.other.find((o) => /^cage:/i.test(o.value))?.value?.replace(/^cage:/i, ''),
+			ticker: undefined,
+			parcel_or_facility_id:
+				card.ids.nrhpRefs?.[0]
+					? `nrhp:${card.ids.nrhpRefs[0]}`
+					: card.ids.npsUnitCode
+						? `nps-unit:${card.ids.npsUnitCode}`
+						: undefined,
+			agency_code: undefined,
+			institution_code: undefined,
+			registry_or_agency_code: undefined,
+		},
+	});
 	return [
+		`Category IDs: ${categoryHeader}`,
 		`entity_id: ${card.profileId}`,
 		`entity_slug: ${card.slug}`,
 		`canonical_name: ${card.canonicalName}`,
@@ -715,7 +753,7 @@ export async function extractFindingsForBucket(args: {
 	const idMap = buildIdentifiersMap(card);
 	const system = `You extract ONLY facts that belong to the Anchor Card entity.
 Return strict JSON matching the schema.
-ALWAYS-INCLUDE-IDS: top-level and every finding MUST include entity_slug and a full identifiers object with keys entity_slug, us_finra_crd, us_sec_bd, us_sec_ia, us_sec_cik, us_nmls, us_ein, lei, tx_sos, tx_taxpayer, ok_ml, wikidata_qid, us_nrhp, nps_unit_code. Copy known Anchor Card IDs; set unknown keys to null. NEVER invent or guess CRD, CIK, NMLS, EIN, LEI, Wikidata Q-IDs, NRHP refs, or NPS unit codes.
+ALWAYS-INCLUDE-IDS: Echo the Category IDs header (slug · profile_id · source_id · category registry keys). Top-level and every finding MUST include entity_slug and a full identifiers object with keys entity_slug, us_finra_crd, us_sec_bd, us_sec_ia, us_sec_cik, us_nmls, us_ein, lei, tx_sos, tx_taxpayer, ok_ml, wikidata_qid, us_nrhp, nps_unit_code. Copy known Anchor Card IDs; set unknown keys to null. NEVER invent or guess CRD, CIK, NMLS, EIN, LEI, Wikidata Q-IDs, NRHP refs, or NPS unit codes. Reject the extract if entity_slug or entity_id is missing.
 Every finding MUST include evidence_quote (copied from a snippet) and source_record_id (instrument/docket/SEC release/file number/NRHP ref when present in the snippet, else null).
 For category "identifier", ALWAYS set payload.scheme and payload.value (scheme one of: finra_crd, sec_bd, sec_ia, sec_cik, nmls, irs_ein, tx_sos, tx_taxpayer, wikidata, nrhp, nps_unit, source_id). Only copy values visible in snippets.
 For category "location", set payload.rawAddress. For category "officer", set payload.peerName (and peerSlug when known).

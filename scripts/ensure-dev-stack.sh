@@ -14,7 +14,7 @@ if [[ "${SKIP_DEV_STACK_ENSURE:-0}" == "1" ]]; then
   exit 0
 fi
 
-log "ensuring sidecars (kiwix, searxng, comfyui, caddy)…"
+log "ensuring sidecars (kiwix, searxng, comfyui, caddy, cloudflare-tunnel)…"
 
 pids=()
 names=()
@@ -35,6 +35,8 @@ run_one kiwix "$ROOT/scripts/ensure-kiwix-serve.sh"
 run_one searxng "$ROOT/scripts/ensure-searxng.sh"
 run_one comfyui "$ROOT/scripts/ensure-comfyui.sh"
 run_one caddy "$ROOT/scripts/ensure-caddy-lan-https.sh"
+# Public Gemini/external tunnel (quick = rotating trycloudflare; token = static hostname)
+run_one cloudflare-tunnel "$ROOT/scripts/ensure-cloudflare-tunnel.sh"
 
 ec=0
 for i in "${!pids[@]}"; do

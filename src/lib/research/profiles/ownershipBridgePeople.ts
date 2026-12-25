@@ -81,6 +81,7 @@ function classifyBridgeRole(roleLabel: string | null | undefined): string {
 	}
 	// Strip "(as Verizon CEO)"-style parentheticals so role text is not misclassified as CEO/CHAIR.
 	const uCore = u.replace(/\([^)]*\bas\b[^)]*\)/gi, ' ');
+	if (/\bFAMILY[_\s-]?PRINCIPAL\b/.test(uCore)) return 'FAMILY_PRINCIPAL';
 	if (/\bFOUNDER(?:_OF)?\b|\bCO-FOUNDER\b|\bFOUNDING\b/.test(uCore)) return 'FOUNDER';
 	if (/\bSPONSOR(?:_OF)?\b/.test(uCore)) return 'SPONSOR';
 	if (/\bMANAGING[_\s-]?MEMBER(?:_OF)?\b/.test(uCore)) return 'MANAGING_MEMBER';
@@ -373,6 +374,7 @@ FROM profile_links pl
 JOIN profiles f ON f.id = pl.to_profile_id AND f.profile_type = 'firm'
 WHERE pl.from_profile_id = ?
   AND pl.relation_type IN ('employed_by', 'affiliated_with', 'family_or_associate')
+  AND lower(coalesce(pl.status, '')) NOT IN ('archived', 'rejected')
 UNION ALL
 SELECT
   f.id AS firm_id,
@@ -391,6 +393,7 @@ FROM profile_links pl
 JOIN profiles f ON f.id = pl.from_profile_id AND f.profile_type = 'firm'
 WHERE pl.to_profile_id = ?
   AND pl.relation_type IN ('affiliated_with', 'family_or_associate')
+  AND lower(coalesce(pl.status, '')) NOT IN ('archived', 'rejected')
 			`,
 		)
 		.all(personId, personId) as Array<{
@@ -549,12 +552,14 @@ SELECT DISTINCT person_id FROM (
   JOIN profiles pp ON pp.id = pl.from_profile_id AND pp.profile_type = 'person'
   WHERE pl.to_profile_id IN (${ph})
     AND pl.relation_type IN ('employed_by', 'affiliated_with', 'family_or_associate')
+    AND lower(coalesce(pl.status, '')) NOT IN ('archived', 'rejected')
   UNION
   SELECT pl.to_profile_id AS person_id
   FROM profile_links pl
   JOIN profiles pp ON pp.id = pl.to_profile_id AND pp.profile_type = 'person'
   WHERE pl.from_profile_id IN (${ph})
     AND pl.relation_type IN ('affiliated_with', 'family_or_associate')
+    AND lower(coalesce(pl.status, '')) NOT IN ('archived', 'rejected')
 )
 			`,
 		)

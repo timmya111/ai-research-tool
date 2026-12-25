@@ -496,8 +496,17 @@ export async function PATCH(request: Request, context: Ctx) {
 
 		/** Sync Overview ## Timeline dated bullets → Timeline tab (+ linked historic_event mirrors). */
 		const syncFlag = body.syncTimelineFromSummary;
+		const metaSyncOff =
+			(updated.metadata as { syncTimelineFromSummary?: unknown } | undefined)?.syncTimelineFromSummary === false ||
+			(updated.metadata as { syncTimelineFromSummary?: unknown } | undefined)?.syncTimelineFromSummary === 0 ||
+			(updated.metadata as { syncTimelineFromSummary?: unknown } | undefined)?.syncTimelineFromSummary === '0' ||
+			(updated.metadata as { syncTimelineFromSummary?: unknown } | undefined)?.syncTimelineFromSummary === 'false';
 		const syncDisabled =
-			syncFlag === false || syncFlag === 0 || syncFlag === '0' || syncFlag === 'false';
+			syncFlag === false ||
+			syncFlag === 0 ||
+			syncFlag === '0' ||
+			syncFlag === 'false' ||
+			(metaSyncOff && syncFlag !== true && syncFlag !== 1 && syncFlag !== '1' && syncFlag !== 'true');
 		const syncForced =
 			syncFlag === true || syncFlag === 1 || syncFlag === '1' || syncFlag === 'true';
 		const ollamaReorderFlag = body.ollamaReorderTimeline;

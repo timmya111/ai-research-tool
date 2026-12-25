@@ -4,12 +4,21 @@
  * medium-confidence matches go to timeline_milestone_candidates for triage.
  */
 import { getProfilesDb } from '@/lib/research/profiles/db';
-import { normalizeIsoDate, normalizeText, sha256Key } from '@/lib/research/profiles/normalize';
+import {
+	isIsoDateAfterLocalToday,
+	normalizeIsoDate,
+	normalizeText,
+	sha256Key,
+} from '@/lib/research/profiles/normalize';
 import {
 	appendOverviewTimelineBullet,
 	parseTimelineDateLabel,
 	syncSummaryTimelineToEntries,
 } from '@/lib/research/profiles/syncSummaryTimeline';
+import {
+	isJunkMilestoneClaim,
+	sanitizeMilestoneClaim,
+} from '@/lib/research/profiles/claimSanitize';
 import {
 	getProfile,
 	getProfileDetail,
@@ -568,12 +577,35 @@ export function appendMilestoneToProfile(
 	const profile = getProfile(profileId);
 	if (!profile) return { ok: false, profileId, skipped: 'no_profile' };
 
-	const resolved = resolveEventDate(evidence);
+	let resolved = resolveEventDate(evidence);
 	if (!resolved.eventDate) return { ok: false, profileId, skipped: 'no_date' };
+	// Future deadlines remount onto the generating historic event's date.
+	if (isIsoDateAfterLocalToday(resolved.eventDate)) {
+		const heId = evidence.historicEventProfileId ? String(evidence.historicEventProfileId) : '';
+		const he = heId ? getProfile(heId) : null;
+		const heDate = he?.startDate ? normalizeIsoDate(String(he.startDate)).date : null;
+		if (heDate && !isIsoDateAfterLocalToday(heDate)) {
+			resolved = {
+				eventDate: heDate,
+				datePrecision: (normalizeIsoDate(heDate).precision as DatePrecision) || 'day',
+				dateLabel: heDate,
+			};
+		} else {
+			return { ok: false, profileId, skipped: 'future_date' };
+		}
+	}
 
-	const title = String(evidence.title || '').trim().slice(0, 400) || 'Untitled milestone';
-	const summary = String(evidence.summary || '').trim().slice(0, 2000);
-	const dateLabel = resolved.dateLabel || formatDateLabel(resolved.eventDate, resolved.datePrecision);
+	const rawTitle = String(evidence.title || '').trim().slice(0, 400) || 'Untitled milestone';
+	const title = sanitizeMilestoneClaim(rawTitle, 400);
+	if (!title || isJunkMilestoneClaim(title)) {
+		return { ok: false, profileId, skipped: 'junk_claim' };
+	}
+	const summary = sanitizeMilestoneClaim(String(evidence.summary || '').trim(), 2000) || title;
+	// Prefer ISO-style Overview labels so Dec 10, 2026 and 2026-12-10 dedupe together.
+	const dateLabel =
+		formatDateLabel(resolved.eventDate, resolved.datePrecision) ||
+		resolved.dateLabel ||
+		String(evidence.dateLabel || '').trim();
 	const corpus = String(evidence.sourceCorpus || 'matched-milestone').trim() || 'matched-milestone';
 
 	const timelineEntryId = upsertTimelineEntry({
@@ -601,19 +633,31 @@ export function appendMilestoneToProfile(
 		const appended = appendOverviewTimelineBullet(profile.summary || '', {
 			dateLabel,
 			claim: title,
+			personName: profile.name,
 		});
 		if (appended.changed) {
 			updateProfileFields(
 				profile.id,
-				{ summary: appended.summary },
+				{
+					summary: appended.summary,
+					// Left-rail purple until the user opens the card (new Overview bullet only).
+					metadata: { leftRailUnreadAt: new Date().toISOString() },
+				},
 				undefined,
 				{ sourceCorpus: corpus, sourceRecordId: evidence.sourceRecordId || null },
 			);
 			overviewChanged = true;
 			syncSummaryTimelineToEntries(profile.id, { mirrorToRelated: false });
-		} else if (appended.reason === 'duplicate') {
-			// Rail upsert still happened; overview already had it.
 		}
+		// Duplicates must not re-purple on reload / re-fan-out.
+	} else if (timelineEntryId) {
+		// Rail-only append still counts as an update for the purple left-rail pin.
+		updateProfileFields(
+			profile.id,
+			{ metadata: { leftRailUnreadAt: new Date().toISOString() } },
+			undefined,
+			{ sourceCorpus: corpus, sourceRecordId: evidence.sourceRecordId || null },
+		);
 	}
 
 	let linkId: string | undefined;
@@ -878,9 +922,24 @@ export function ingestMatchedMilestone(
 	evidence: MilestoneEvidence,
 	match: ScoredProfileMatch,
 ): IngestMilestoneDisposition {
-	const resolved = resolveEventDate(evidence);
+	let resolved = resolveEventDate(evidence);
 	if (!resolved.eventDate) {
 		return { action: 'skipped', reason: 'no_parseable_date', match };
+	}
+	// New-event fan-out: future deadline text stamps with the event's own date.
+	if (isIsoDateAfterLocalToday(resolved.eventDate)) {
+		const heId = evidence.historicEventProfileId ? String(evidence.historicEventProfileId) : '';
+		const he = heId ? getProfile(heId) : null;
+		const heDate = he?.startDate ? normalizeIsoDate(String(he.startDate)).date : null;
+		if (heDate && !isIsoDateAfterLocalToday(heDate)) {
+			resolved = {
+				eventDate: heDate,
+				datePrecision: (normalizeIsoDate(heDate).precision as DatePrecision) || 'day',
+				dateLabel: heDate,
+			};
+		} else {
+			return { action: 'skipped', reason: 'future_date', match };
+		}
 	}
 
 	let confidence = match.confidence;

@@ -2,6 +2,10 @@
  * Plain-text / Markdown serialization of a profile detail for LLM URL readers
  * (Gemini, etc.) that do not execute the client SPA.
  */
+import {
+	formatCategoryIdHeaderBlock,
+	validateCategoryTagHygiene,
+} from '@/lib/research/profiles/categoryIdHeader';
 import type { ProfileDetail } from '@/lib/research/profiles/types';
 
 function clean(s: unknown): string {
@@ -20,6 +24,26 @@ export function formatProfileDetailMarkdown(detail: ProfileDetail, opts?: { cano
 			.replace(/:/g, '/')}`;
 
 	lines.push(`# ${p.name}`);
+	lines.push('');
+	lines.push(
+		formatCategoryIdHeaderBlock({
+			profileType: p.profileType,
+			slug: p.slug,
+			profileId: p.id,
+			identifiers: detail.identifiers,
+			metadata: (p.metadata || {}) as Record<string, unknown>,
+		}),
+	);
+	const tagCheck = validateCategoryTagHygiene({
+		profileType: p.profileType,
+		categoryTags: (p as { categoryTags?: string[] }).categoryTags || (p.metadata as { categoryTags?: string[] } | undefined)?.categoryTags,
+		categoryTagsExclusive: (p.metadata as { categoryTagsExclusive?: boolean } | undefined)?.categoryTagsExclusive,
+		allowFirmBridge: (p.metadata as { allowFirmBridge?: boolean } | undefined)?.allowFirmBridge,
+	});
+	if (!tagCheck.ok) {
+		lines.push('');
+		lines.push(`- **category_tag_hygiene:** FAIL — ${tagCheck.reason}`);
+	}
 	lines.push('');
 	lines.push(`- **slug:** \`${p.slug}\``);
 	lines.push(`- **type:** ${p.profileType}`);

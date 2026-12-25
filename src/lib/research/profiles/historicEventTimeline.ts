@@ -13,10 +13,12 @@
  * - Extracts distinct calendar milestones embedded in prose (full dates, Month DD, Month YYYY,
  *   Season YYYY, explicit historical years like "in 2021" / "charged in 2019", relative
  *   "two months later" follow-ups, and multi-date clauses like "in December 2022 and later ... in December 2024").
- * - Ignores future-horizon clauses ("until at least December 2028", "expiration in 2029") so
- *   future deadlines stay anchored to the announcement/action date rather than creating future dates.
- * - Never promotes a sourced date after local calendar today (America/Chicago) into inferredStartDate;
- *   future effective/deadline dates may still appear as timeline milestones.
+ * - Recent events (< 1 year old): ignores future-horizon clauses ("until …", "by 2029", "not later
+ *   than …") so deadlines stay stamped with the article/event date rather than a future bucket.
+ * - Older historic events (≥ 1 year old): breaks distinct calendar dates out into their own Timeline
+ *   milestones for readability (still never stamps a date after local today).
+ * - Never promotes a sourced date after local calendar today (America/Chicago) into inferredStartDate
+ *   or Timeline milestones; still-future deadlines remount onto the generating event date.
  * - Preserves precision without fabricating days (Month YYYY stays "December 2024", YYYY stays "2021").
  * - Groups current-date article beats into readable paragraph/quote milestones under the content date.
  * - Orders milestones newest → oldest (preserving narrative reading order within the same date).
@@ -25,7 +27,13 @@
 import {
 	clampStartDateNotAfterToday,
 	isIsoDateAfterLocalToday,
+	isIsoDateAtLeastYearsBeforeToday,
 } from '@/lib/research/profiles/normalize';
+import {
+	isJunkMilestoneClaim,
+	sanitizeLeadText,
+	sanitizeMilestoneClaim,
+} from '@/lib/research/profiles/claimSanitize';
 
 const MONTHS = [
 	'January',
@@ -97,7 +105,7 @@ const DATED_BULLET_LINE_RE =
 	/^(?:\*\*)?(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+(?:1[6-9]|20)\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(?:1[6-9]|20)\d{2}|(?:Spring|Summer|Fall|Autumn|Winter)\s+(?:1[6-9]|20)\d{2}|(?:1[6-9]|20)\d{2}-\d{2}-\d{2}|\d{2}-\d{2}-(?:1[6-9]|20)\d{2}|(?:1[6-9]|20)\d{2}-\d{2}|\d{2}-(?:1[6-9]|20)\d{2}|(?:(?:Late|Early|Mid)(?:-|\s+))?(?:1[6-9]|20)\d{2}s?(?:\s*[–—-]\s*(?:(?:1[6-9]|20)\d{2}s?|present|Present))?|(?:1[6-9]|20)\d{2}\+)(?:\*\*)?\s*[—–:\-]\s*\S/i;
 
 const FUTURE_HORIZON_PREFIX_RE =
-	/\b(?:until(?:\s+at\s+least)?|through(?:\s+at\s+least)?|by(?:\s+the\s+end\s+of)?|before|expir(?:e|es|ing|ation)\s+(?:in|on|by)|scheduled\s+(?:for|to\s+\w+\s+in)|set\s+(?:for|to\s+\w+\s+in)|planned\s+for|expected\s+(?:in|by|to\s+\w+\s+in)|runs?\s+(?:until|through)|lasting\s+(?:until|through)|projected\s+(?:for|by|in)|target(?:ed|ing)?\s+(?:for|in)|slated\s+for|no\s+later\s+than)\s*$/i;
+	/\b(?:until(?:\s+at\s+least)?|through(?:\s+at\s+least)?|by(?:\s+the\s+end\s+of)?|before|expir(?:e|es|ing|ation)\s+(?:in|on|by)|scheduled\s+(?:for|to\s+\w+\s+in)|set\s+(?:for|to\s+\w+\s+in)|planned\s+for|expected\s+(?:in|by|to\s+\w+\s+in)|runs?\s+(?:until|through)|lasting\s+(?:until|through)|projected\s+(?:for|by|in)|target(?:ed|ing)?\s+(?:for|in)|slated\s+for|no(?:t)?\s+later\s+than)\s*$/i;
 
 const JUNK_LINE_RE =
 	/^(?:advertisement|sponsored(?:\s+content)?|subscribe(?:\s+to)?|sign\s*up|newsletter|share\s+this|related\s+(?:articles?|stories|posts)|you\s+may\s+also\s+like|recommended|cookie\s+policy|accept\s+cookies|follow\s+us|leave\s+a\s+comment|comments?\s*$|tags?\s*:|tagged\s+with\s*:|categories?\s*:|posted\s+in\s*:|click\s+here|read\s+more\s*$|continue\s+reading|trending|popular\s+stories|from\s+our\s+partners|promo(?:ted)?\s+content|this\s+audio\s+is\s+auto-generated\.|see\s+also:|editor['’]s\s+note:|permission\s+granted\s+by\b|courtesy\s+of\b|image\s+courtesy\b|photo(?:\s+credit)?\s*:|credit\s*:|published\s+[A-Z][a-z]+\.?\s+\d{1,2},?\s+\d{4}|updated\s+[A-Z][a-z]+\.?\s+\d{1,2},?\s+\d{4}|dive\s+insight:?|senior\s+reporter\b|staff\s+reporter\b|if\s+you\s+would\s+like\s+to\s+contact\s+this\s+reporter\b|this\s+website\s+is\s+not\s+intended\s+for\s+users\b|all\s+rights\s+reserved\b|copyright\b|©\s*\d{4}\b)/i;
@@ -621,16 +629,38 @@ function splitSentences(text: string): string[] {
 	return raw;
 }
 
-function isFutureHorizon(text: string, matchIndex: number, candSortKey: number, refSortKey: number): boolean {
+/**
+ * True when the generating event is old enough that embedded calendar dates
+ * should split into their own Timeline milestones (readability for historic cards).
+ */
+function isHistoricAgedRef(ref: ReturnType<typeof parseRefDate>): boolean {
+	const raw = ref.iso || (ref.year != null ? String(ref.year) : null);
+	return isIsoDateAtLeastYearsBeforeToday(raw, 1);
+}
+
+function isFutureHorizon(
+	text: string,
+	matchIndex: number,
+	candSortKey: number,
+	refSortKey: number,
+	opts?: { allowHistoricDateSplit?: boolean; candIso?: string | null },
+): boolean {
 	if (refSortKey <= 0 || candSortKey <= refSortKey) return false;
+	// Older historic events: keep distinct past dates as their own milestones.
+	if (
+		opts?.allowHistoricDateSplit &&
+		opts.candIso &&
+		!isIsoDateAfterLocalToday(opts.candIso)
+	) {
+		return false;
+	}
 	const before = text.slice(Math.max(0, matchIndex - 42), matchIndex);
 	if (FUTURE_HORIZON_PREFIX_RE.test(before)) return true;
 	// Also guard bare future year targets like "by 2029", "in 2028" when ref is earlier year and sentence uses future modal
 	if (/\b(?:will|would|expected|projected|planned|scheduled|slated|aims?\s+to|target)\b/i.test(before)) {
 		return true;
 	}
-	// "effective January 1, 2027" / "effective as of 2027" — keep as timeline milestone when ref exists,
-	// but treat as future-horizon when choosing anchors relative to an earlier announcement date.
+	// "effective January 1, 2027" / "effective as of 2027" — on recent events, fold into article date.
 	if (/\beffective(?:\s+(?:on|as\s+of))?\s*$/i.test(before)) {
 		return true;
 	}
@@ -698,9 +728,24 @@ function findDateHitsInSentence(
 	const occupied: Array<[number, number]> = [];
 	const overlaps = (start: number, end: number) =>
 		occupied.some(([a, b]) => start < b && end > a);
+	const allowHistoricDateSplit = isHistoricAgedRef(ref);
 	const pushHit = (start: number, end: number, parsed: ParsedMilestoneDate, specificity: number) => {
 		if (overlaps(start, end)) return;
-		if (isFutureHorizon(sentence, start, parsed.sortKey, ref.sortKey)) return;
+		// Never stamp a date after local today — remount happens at event-date level.
+		// Still occupy the span so weaker "Month Day" (no year) patterns cannot rebind it.
+		if (parsed.iso && isIsoDateAfterLocalToday(parsed.iso)) {
+			occupied.push([start, end]);
+			return;
+		}
+		if (
+			isFutureHorizon(sentence, start, parsed.sortKey, ref.sortKey, {
+				allowHistoricDateSplit,
+				candIso: parsed.iso,
+			})
+		) {
+			occupied.push([start, end]);
+			return;
+		}
 		occupied.push([start, end]);
 		hits.push({ ...parsed, index: start, endIndex: end, specificity });
 	};
@@ -1069,7 +1114,9 @@ export function formatHistoricEventSummaryToTimeline(
 			isAnchorDate: hits.length > 0,
 			order: 0,
 		};
-		const singleClaim = toScannableMilestoneText(milestone.text).text;
+		const singleClaim =
+			sanitizeMilestoneClaim(toScannableMilestoneText(milestone.text).text, 400) ||
+			toScannableMilestoneText(milestone.text).text;
 		const outLines = ['## Timeline', `- **${milestone.dateLabel}** — ${singleClaim}${feedSuffix}`];
 		if (preservedSections.length) outLines.push('', ...preservedSections);
 		else if (extractedSources.length || options.sourceUrl) {
@@ -1208,14 +1255,25 @@ export function formatHistoricEventSummaryToTimeline(
 		const scannable = toScannableMilestoneText(rawText);
 		const key = normKey(scannable.text);
 		if (!key || seenText.has(key)) continue;
+		// Future calendar dates are regular content, not dated Timeline anchors.
+		let date = entry.date;
+		let isAnchorDate = entry.isAnchorDate;
+		if (date.iso && isIsoDateAfterLocalToday(date.iso)) {
+			if (defaultDate.iso && !isIsoDateAfterLocalToday(defaultDate.iso)) {
+				date = defaultDate;
+				isAnchorDate = false;
+			} else {
+				continue;
+			}
+		}
 		seenText.add(key);
 		allMilestones.push({
-			iso: entry.date.iso,
-			dateLabel: entry.date.label,
-			sortKey: entry.date.sortKey,
-			precision: entry.date.precision,
+			iso: date.iso,
+			dateLabel: date.label,
+			sortKey: date.sortKey,
+			precision: date.precision,
 			text: scannable.text,
-			isAnchorDate: entry.isAnchorDate,
+			isAnchorDate,
 			order: entry.order,
 		});
 	}
@@ -1267,14 +1325,19 @@ export function formatHistoricEventSummaryToTimeline(
 		return a.order - b.order;
 	});
 
-	const timelineLines = selected.map((m) => {
-		const claim = toScannableMilestoneText(m.text).text;
-		return `- **${m.dateLabel}** — ${claim}${feedSuffix}`;
-	});
+	const timelineLines = selected
+		.map((m) => {
+			const raw = toScannableMilestoneText(m.text).text;
+			const claim = sanitizeMilestoneClaim(raw, 400);
+			if (!claim || isJunkMilestoneClaim(claim)) return null;
+			return `- **${m.dateLabel}** — ${claim}${feedSuffix}`;
+		})
+		.filter((line): line is string => Boolean(line));
 
 	const outLines: string[] = [];
-	if (lead && (selected.length > 1 || normKey(lead) !== normKey(selected[0]!.text))) {
-		outLines.push(lead, '');
+	const cleanLead = lead ? sanitizeLeadText(lead, '') : '';
+	if (cleanLead && (selected.length > 1 || normKey(cleanLead) !== normKey(selected[0]!.text))) {
+		outLines.push(cleanLead, '');
 	}
 	outLines.push('## Timeline', ...timelineLines);
 

@@ -1562,6 +1562,32 @@
 	color: rgba(94, 234, 212, 0.85);
 }
 
+/* LEXICAL_COLLISION_ONLY / Unverified / Draft terms / Quarantine / 409 token / Corpus — bottom legal-style containers. */
+.overview-summary-panel__disclaimers {
+	margin-top: 0.85rem;
+	padding-top: 0.75rem;
+	border-top: 1px solid rgba(148, 163, 184, 0.22);
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+
+.overview-summary-panel__disclaimer {
+	margin: 0;
+	padding: 0.7rem 0.8rem;
+	border: 1px solid rgba(148, 163, 184, 0.28);
+	border-left: 3px solid rgba(148, 163, 184, 0.55);
+	border-radius: 2px;
+	background: rgba(15, 23, 42, 0.55);
+	color: rgba(226, 232, 240, 0.82);
+}
+
+.overview-summary-panel__disclaimer .summary-md__p,
+.overview-summary-panel__disclaimer .summary-md-prose {
+	color: rgba(226, 232, 240, 0.82);
+	margin: 0;
+}
+
 .overview-summary-panel__table-wrap {
 	overflow-x: auto;
 	border-radius: var(--radius-sm);

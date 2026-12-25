@@ -484,6 +484,7 @@ export function ensureCrdBaselineTimeline(
 		const merged = mergeOverviewTimelineMilestones(
 			summary,
 			milestones.map((m) => ({ dateLabel: m.date, claim: m.text.slice(0, 400) })),
+			{ personName: profile.name },
 		);
 		updateProfileFields(
 			profileId,

@@ -1296,6 +1296,25 @@ function loadMatchingKnowledgeDeedsForTimeline(
 ): TimelineEntry[] {
 	if (profile.profileType === 'historic_event' || profile.profileType === 'region' || profile.profileType === 'structure') return [];
 
+	// Curated foreign / elite cards: surname-only OKCR hits (e.g. COAST DAVID ROWLAND vs
+	// UK financier David John Rowland) must not pollute the chronological spine.
+	try {
+		const metaRow = pdb
+			.prepare(`SELECT metadata_json FROM profiles WHERE id = ?`)
+			.get(profile.id) as { metadata_json?: string } | undefined;
+		const meta = JSON.parse(String(metaRow?.metadata_json || '{}')) as Record<string, unknown>;
+		if (
+			meta.okcrDeedMatchSkip === true ||
+			meta.skipLandRecordsNameMatch === true ||
+			meta.geographicFence === 'GG' ||
+			meta.residence === 'Guernsey'
+		) {
+			return [];
+		}
+	} catch {
+		/* ignore meta parse */
+	}
+
 	const aliasRows = pdb
 		.prepare(
 			`SELECT alias, alias_kind FROM profile_aliases

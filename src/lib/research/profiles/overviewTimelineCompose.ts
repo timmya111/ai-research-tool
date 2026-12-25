@@ -287,8 +287,14 @@ export function ensureOverviewTimelineCompose(
 	}
 
 	const landOnly = milestones.every((m) => m.land);
-	const lead = extractLead(summary, profile.name);
-	const bullets = milestones.map((m) => `- **${m.date}** — ${m.text}`);
+	const lead = sanitizeLeadText(extractLead(summary, profile.name), profile.name);
+	const bullets = milestones
+		.map((m) => {
+			const claim = sanitizeMilestoneClaim(String(m.text || ''), 400);
+			if (!claim || isJunkMilestoneClaim(claim)) return null;
+			return `- **${m.date}** — ${claim}`;
+		})
+		.filter((line): line is string => Boolean(line));
 	const sources = landOnly
 		? ['County deed / land-record corpora', `Timeline synthesized ${new Date().toISOString().slice(0, 10)}`]
 		: ['Profile timeline entries / dated records', `Timeline synthesized ${new Date().toISOString().slice(0, 10)}`];
