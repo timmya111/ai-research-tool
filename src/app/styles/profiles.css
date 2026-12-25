@@ -1508,6 +1508,7 @@
 	margin-top: 0.5rem;
 	width: 100%;
 	min-width: 0;
+	display: flow-root;
 	border-radius: var(--radius-lg);
 	border: 1px solid rgba(255, 255, 255, 0.15);
 	background-color: var(--app-summary-panel);
@@ -1516,10 +1517,81 @@
 	color: var(--app-fg);
 }
 
+/*
+ * Identity thumb floats top-right inside `.overview-summary-panel__stack` so it
+ * respects the panel padding, leaves no forced gap below short lead text, and
+ * lets long summary text wrap full-width past the bottom of the image.
+ */
+.p-detail-head__summary-view {
+	position: relative;
+	display: flow-root;
+	--identity-thumb-size: 5.5rem;
+	--identity-thumb-gap: 0.85rem;
+}
+
+.overview-summary-panel__identity-thumb-link {
+	float: right;
+	margin: 0 0 0.5rem var(--identity-thumb-gap);
+	display: block;
+	width: var(--identity-thumb-size);
+	height: var(--identity-thumb-size);
+	line-height: 0;
+	border-radius: 6px;
+	overflow: hidden;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.overview-summary-panel__identity-thumb-link:focus-visible {
+	outline: 2px solid var(--app-accent, #f59e0b);
+	outline-offset: 2px;
+}
+
+.overview-summary-panel__identity-thumb {
+	float: right;
+	margin: 0 0 0.5rem var(--identity-thumb-gap);
+	width: var(--identity-thumb-size);
+	height: var(--identity-thumb-size);
+	object-fit: cover;
+	border-radius: 6px;
+	border: 1px solid rgba(255, 255, 255, 0.22);
+	background: rgba(0, 0, 0, 0.25);
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.overview-summary-panel__identity-thumb-link .overview-summary-panel__identity-thumb {
+	float: none;
+	margin: 0;
+	width: 100%;
+	height: 100%;
+	display: block;
+	box-shadow: none;
+}
+
+.overview-summary-panel__identity-thumb--logo {
+	object-fit: contain;
+	background: rgba(255, 255, 255, 0.08);
+	padding: 4px;
+}
+
 .overview-summary-panel__stack {
-	display: flex;
-	flex-direction: column;
-	gap: 0.75rem;
+	display: block;
+}
+
+.overview-summary-panel__stack > .overview-summary-panel__flow + *,
+.overview-summary-panel__stack > .overview-summary-panel__section + *,
+.overview-summary-panel__stack > .overview-summary-panel__disclaimers {
+	margin-top: 0.75rem;
+}
+
+.overview-summary-panel__flow {
+	display: block;
+	min-width: 0;
+}
+
+@media (max-width: 640px) {
+	.p-detail-head__summary-view {
+		--identity-thumb-size: 4.5rem;
+	}
 }
 
 .overview-summary-panel__h2 {
@@ -1527,6 +1599,7 @@
 	border-bottom: 1px solid var(--app-border-subtle);
 	padding-bottom: 0.25rem;
 	text-transform: uppercase;
+	overflow: hidden;
 }
 
 .overview-summary-panel__h3 {
@@ -1812,9 +1885,11 @@
 }
 
 .overview-summary-panel__section {
-	display: flex;
-	flex-direction: column;
-	gap: 0.75rem;
+	display: block;
+}
+
+.overview-summary-panel__section > * + * {
+	margin-top: 0.75rem;
 }
 
 .overview-summary-panel__details {
@@ -4028,6 +4103,7 @@
 }
 .p-detail-head__summary-view {
 	margin-top: 0;
+	/* position/vars for identity thumb live with the Overview thumb CSS block above */
 }
 .p-detail-head__summary-empty {
 	margin: 0;

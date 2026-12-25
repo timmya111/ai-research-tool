@@ -9383,8 +9383,124 @@ function ensureHistoricEventTimelineBlocks(blocks: SummaryBlock[], opts: { sourc
 }
 
 /** All profile summaries: prose paragraphs mixed with Timeline-tab rail styling for dated sections. */
+/** Lazy Wikidata/Wikipedia face/logo — absolute in `.p-detail-head__summary-view`. */
+function OverviewIdentityThumb({
+	profileId,
+	profileType,
+	onResolved,
+}: {
+	profileId: string;
+	profileType?: string | null;
+	onResolved?: (ready: boolean) => void;
+}) {
+	const [thumb, setThumb] = useState<{
+		imageUrl: string;
+		sourceUrl: string | null;
+		source: string | null;
+	} | null>(null);
+
+	useEffect(() => {
+		const key = String(profileId || '').trim();
+		if (!key) {
+			setThumb(null);
+			onResolved?.(false);
+			return;
+		}
+		let cancelled = false;
+		setThumb(null);
+		onResolved?.(false);
+		void (async () => {
+			try {
+				const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/identity-thumbnail`, {
+					cache: 'no-store',
+				});
+				const data = await res.json().catch(() => null);
+				if (cancelled) return;
+				if (!res.ok || !data?.ok || data.status !== 'ok' || !data.imageUrl) {
+					onResolved?.(false);
+					return;
+				}
+				setThumb({
+					imageUrl: String(data.imageUrl),
+					sourceUrl: data.sourceUrl ? String(data.sourceUrl) : null,
+					source: data.source ? String(data.source) : null,
+				});
+				onResolved?.(true);
+			} catch {
+				if (!cancelled) onResolved?.(false);
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [profileId, onResolved]);
+
+	if (!thumb?.imageUrl) return null;
+	const isLogo = profileType != null && profileType !== 'person';
+	const img = (
+		// eslint-disable-next-line @next/next/no-img-element
+		<img
+			src={thumb.imageUrl}
+			alt=''
+			loading='lazy'
+			className={[
+				'overview-summary-panel__identity-thumb',
+				isLogo ? 'overview-summary-panel__identity-thumb--logo' : '',
+			]
+				.filter(Boolean)
+				.join(' ')}
+			title={thumb.source ? `Identity image (${thumb.source})` : 'Identity image'}
+		/>
+	);
+	if (thumb.sourceUrl) {
+		return (
+			<a
+				href={thumb.sourceUrl}
+				target='_blank'
+				rel='noreferrer'
+				className='overview-summary-panel__identity-thumb-link'
+				title={thumb.sourceUrl}>
+				{img}
+			</a>
+		);
+	}
+	return img;
+}
+
+/** Summary view shell: hosts absolute identity thumb; flags wrap-sizer when ready. */
+function DetailSummaryView({
+	profileId,
+	profileType,
+	children,
+}: {
+	profileId: string;
+	profileType?: string | null;
+	children: ReactNode;
+}) {
+	const [thumbReady, setThumbReady] = useState(false);
+	const onResolved = useCallback((ready: boolean) => {
+		setThumbReady(ready);
+	}, []);
+	useEffect(() => {
+		setThumbReady(false);
+	}, [profileId]);
+	return (
+		<div
+			className={[
+				'p-detail-head__summary-view',
+				thumbReady ? 'p-detail-head__summary-view--with-identity-thumb' : '',
+			]
+				.filter(Boolean)
+				.join(' ')}>
+			<OverviewIdentityThumb profileId={profileId} profileType={profileType} onResolved={onResolved} />
+			{children}
+		</div>
+	);
+}
+
 function ProfileSummaryText({
 	text,
+	identityThumb = null,
 	sourceDate = null,
 	eventTitle = null,
 	ensureEventTimeline = false,
@@ -9394,6 +9510,7 @@ function ProfileSummaryText({
 	onOpenProfile = null,
 }: {
 	text: string;
+	identityThumb?: ReactNode;
 	sourceDate?: string | null;
 	eventTitle?: string | null;
 	ensureEventTimeline?: boolean;
@@ -9840,7 +9957,12 @@ function ProfileSummaryText({
 	return (
 		<div className='overview-summary-panel'>
 			<div className='overview-summary-panel__stack'>
-				{leadVisible.map((block, idx) => renderBlock(block, `lead-${idx}`))}
+				{identityThumb}
+				{leadVisible.length > 0 ?
+					<div className='overview-summary-panel__flow'>
+						{leadVisible.map((block, idx) => renderBlock(block, `lead-${idx}`))}
+					</div>
+				:	null}
 				{sectionsVisible.map((section, sIdx) => {
 					const title = section.heading.text;
 					const geometricsSection = isGeophysicalSectionTitle(title);
@@ -17989,9 +18111,15 @@ export default function ProfilesClient({
 															/>
 														</div>
 													:	<div className='p-detail-head__summary-view'>
-															{detail.profile.summary || overviewExtraTimelineEntries.length > 0 ?
-																<ProfileSummaryText
-																	text={detail.profile.summary || ''}
+														{detail.profile.summary || overviewExtraTimelineEntries.length > 0 ?
+															<ProfileSummaryText
+																text={detail.profile.summary || ''}
+																identityThumb={
+																	<OverviewIdentityThumb
+																		profileId={detail.profile.id}
+																		profileType={detail.profile.profileType}
+																	/>
+																}
 																	sourceDate={detail.profile.startDate}
 																	eventTitle={detail.profile.name}
 																	ensureEventTimeline={detail.profile.profileType === 'historic_event'}
@@ -18000,8 +18128,15 @@ export default function ProfilesClient({
 																	extraTimelineEntries={overviewExtraTimelineEntries}
 																	onOpenProfile={jumpToProfile}
 																/>
-															:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
-														</div>
+														:	<>
+																<OverviewIdentityThumb
+																	profileId={detail.profile.id}
+																	profileType={detail.profile.profileType}
+																/>
+																<p className='p-detail-head__summary-empty'>No summary yet.</p>
+															</>
+														}
+													</div>
 													}
 												</div>
 											</div>
