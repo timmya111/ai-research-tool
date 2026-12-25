@@ -33,6 +33,10 @@ notes.txt
 # Served land-geometry / CAD / OTSA / BIA GeoJSON mirrors (regenerate locally; keep out of git)
 public/geo/
 
+# Self-hosted UI font binaries (rsync onto techno public/fonts; keep out of git)
+/public/fonts/**
+!/public/fonts/README.md
+
 # Local Grok memory mirror (topics / archive / sqlite) — keep on disk, out of git
 grok-memory-*/
 grok-memory-ai-research-tool/
@@ -97,15 +101,3 @@ scripts/STATUS_*.md
 # Ephemeral densify/cure handoff notes (session scratch — keep on disk, out of git/IDE)
 docs/handoff-*.md
 **/handoff-*.md
-scripts/data/linkedin-roster-merged-2026-12-23.json
-scripts/data/okcr-geo-aquifer-mineral-ok.json
-scripts/data/okcr-military-uap-geo-corridor-ok.json
-scripts/data/us_geo_aquifer_mineral_roster.json
-.env.example
-scripts/run-cloudflare-gemini-tunnel.sh
-scripts/ensure-cloudflare-tunnel.sh
-scripts/ensure-dev-stack.sh
-docs/cloudflare-tunnel-gemini.md
-docs/gemini-category-id-header.md
-scripts/ensure-dev-stack.sh
-.env.example

@@ -1,20 +1,23 @@
-# App UI fonts (self-hosted)
+# App UI fonts (self-hosted on techno)
 
-**On-disk home (source of truth):**  
-`~/.local/share/fonts/ai-research-tool/`
+**Live serve path:** `public/fonts/<Family>/…` under the ai-research-tool tree on techno
+(`/home/techno/Dev/webDev/ai-research-tool/public/fonts/`). Next serves these as `/fonts/...`.
 
-`public/fonts/<Family>` are **symlinks** into that directory so Next can still serve `/fonts/...` while desktop apps see the same files via fontconfig (`fc-cache`).
-
-Faces are registered in `src/app/profile-fonts.css` and listed in `src/lib/research/appFonts.ts` (Profiles detail Font select). **Plus Jakarta Sans is excluded** from the picker.
-
-Preference keys:
-- App-wide: `localStorage.research.appFont.v2` (default SUSE Mono)
-- Profiles detail: `localStorage.research.profileDetailFont.v1`
-
-After adding folders under `~/.local/share/fonts/ai-research-tool/`:
+Font files are **real directories on techno** (not symlinks to another host’s
+`~/.local/share/fonts`). Sync from a workstation font cache with:
 
 ```bash
-ln -sfn ~/.local/share/fonts/ai-research-tool/<Family> public/fonts/<Family>
-fc-cache -fv ~/.local/share/fonts/ai-research-tool
-# then add @font-face + APP_FONT_PRESETS entry
+rsync -a --exclude SUSE_Mono/ --exclude Plus_Jakarta_Sans/ --exclude noto/ \
+  ~/.local/share/fonts/ai-research-tool/ \
+  techno:/home/techno/Dev/webDev/ai-research-tool/public/fonts/
 ```
+
+Faces are registered in `src/app/profile-fonts.css` and listed in
+`src/lib/research/appFonts.ts`.
+
+- **Main app face (fixed):** Barlow (`--font-app` / `data-app-font="barlow"`)
+- **Profiles dossier face (picker):** `localStorage.research.profileDetailFont.v1`
+  (default Atkinson Hyperlegible Mono; chrome + left list stay on Barlow)
+
+Preference keys:
+- Profiles detail: `localStorage.research.profileDetailFont.v1`
