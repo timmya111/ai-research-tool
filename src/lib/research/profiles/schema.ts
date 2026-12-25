@@ -178,6 +178,11 @@ CREATE INDEX IF NOT EXISTS idx_profiles_status ON profiles(status);
 CREATE INDEX IF NOT EXISTS idx_profiles_updated_name ON profiles(updated_at DESC, name ASC);
 CREATE INDEX IF NOT EXISTS idx_profiles_type_updated_name ON profiles(profile_type, updated_at DESC, name ASC);
 CREATE INDEX IF NOT EXISTS idx_profiles_status_updated_name ON profiles(status, updated_at DESC, name ASC);
+/* Left-rail purple unread — partial expr index; query must NOT add status IN (…) or SQLite prefers idx_profiles_status (~4s scan). */
+CREATE INDEX IF NOT EXISTS idx_profiles_left_rail_unread
+  ON profiles (json_extract(metadata_json, '$.leftRailUnreadAt') DESC)
+  WHERE json_extract(metadata_json, '$.leftRailUnreadAt') IS NOT NULL
+    AND length(trim(coalesce(json_extract(metadata_json, '$.leftRailUnreadAt'), ''))) > 0;
 CREATE INDEX IF NOT EXISTS idx_aliases_norm ON profile_aliases(normalized_alias);
 CREATE INDEX IF NOT EXISTS idx_aliases_profile ON profile_aliases(profile_id);
 CREATE INDEX IF NOT EXISTS idx_ident_scheme_val ON profile_identifiers(scheme, normalized_value);

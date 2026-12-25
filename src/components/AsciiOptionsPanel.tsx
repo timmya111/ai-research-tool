@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import AppFontPicker from '@/components/AppFontPicker';
 import {
 	CHAT_FONT_PRESETS,
 	type ChatFontSelection,
@@ -330,10 +329,6 @@ export default function AsciiOptionsPanel(props: AsciiOptionsPanelProps) {
 						onFocusItem={() => focusItem('ragAuto')}
 					/>
 				</div>
-			</div>
-			<div className="ascii-options__group ascii-options__group--bordered">
-				<p className="ascii-options__heading">app ui font</p>
-				<AppFontPicker variant="panel" />
 			</div>
 			<div className="ascii-options__group ascii-options__group--bordered">
 				<p className="ascii-options__heading">chat font</p>

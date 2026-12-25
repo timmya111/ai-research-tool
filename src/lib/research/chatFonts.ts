@@ -18,20 +18,20 @@ export type ChatFontPreset = {
 export const CHAT_FONT_PRESETS: readonly ChatFontPreset[] = [
 	{
 		id: 'atkinson-mono',
-		label: 'Atkinson Hyperlegible Mono (app)',
+		label: 'Atkinson Hyperlegible Mono',
 		family: '"Atkinson Hyperlegible Mono"',
+		weight: 400,
+	},
+	{
+		id: 'barlow',
+		label: 'Barlow (app UI face)',
+		family: '"Barlow"',
 		weight: 400,
 	},
 	{
 		id: 'intel-one-mono',
 		label: 'Intel One Mono',
 		family: '"Intel One Mono"',
-		weight: 400,
-	},
-	{
-		id: 'suse-mono',
-		label: 'SUSE Mono',
-		family: '"SUSE Mono"',
 		weight: 400,
 	},
 	{
@@ -82,7 +82,7 @@ export const CHAT_FONT_PRESETS: readonly ChatFontPreset[] = [
 	},
 ] as const;
 
-export const DEFAULT_CHAT_FONT_ID = 'suse-mono';
+export const DEFAULT_CHAT_FONT_ID = 'atkinson-mono';
 /** Soft amber for your prompts — distinct from assistant teal/gray. */
 export const DEFAULT_CHAT_USER_COLOR = '#f0b27a';
 

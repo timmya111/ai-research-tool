@@ -14,13 +14,6 @@
 	font-display: swap;
 }
 @font-face {
-	font-family: 'SUSE Mono';
-	src: url('/fonts/SUSE_Mono/SUSEMono-VariableFont_wght.ttf') format('truetype');
-	font-weight: 100 800;
-	font-style: normal;
-	font-display: swap;
-}
-@font-face {
 	font-family: 'Fantasque Sans Mono';
 	src: url('/fonts/FantasqueSansMono-Normal/OTF/FantasqueSansMono-Regular.otf') format('opentype');
 	font-weight: 400;
@@ -73,6 +66,27 @@
 	font-family: 'Barlow';
 	src: url('/fonts/Barlow/Barlow-Regular.ttf') format('truetype');
 	font-weight: 400;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Barlow';
+	src: url('/fonts/Barlow/Barlow-Medium.ttf') format('truetype');
+	font-weight: 500;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Barlow';
+	src: url('/fonts/Barlow/Barlow-SemiBold.ttf') format('truetype');
+	font-weight: 600;
+	font-style: normal;
+	font-display: swap;
+}
+@font-face {
+	font-family: 'Barlow';
+	src: url('/fonts/Barlow/Barlow-Bold.ttf') format('truetype');
+	font-weight: 700;
 	font-style: normal;
 	font-display: swap;
 }

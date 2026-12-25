@@ -1550,10 +1550,21 @@ html.chat-popup {
 }
 
 html.chat-popup body.chat-popup {
+	position: relative;
 	height: 100%;
 	min-height: 0;
 	overflow: hidden;
 	overscroll-behavior: none;
+}
+
+html.chat-popup body.chat-popup::after {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: 10000;
+	box-sizing: border-box;
+	pointer-events: none;
+	border: 2px solid #420f1f;
 }
 
 .chat-popup-scroll {

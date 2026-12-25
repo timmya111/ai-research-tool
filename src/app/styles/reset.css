@@ -26,8 +26,6 @@ body {
 	color: var(--app-fg);
 	font-family: var(--font-app);
 	font-variant-numeric: tabular-nums;
-	outline: 1px solid #266726c2;
-    outline-offset: -1px;
 }
 
 h1,
@@ -100,6 +98,36 @@ table {
 
 [hidden] {
 	display: none !important;
+}
+
+/* Thin, dark scrollbars (Firefox + WebKit/Chromium) */
+* {
+	scrollbar-width: thin;
+	scrollbar-color: var(--app-scrollbar-thumb) var(--app-scrollbar-track);
+}
+
+*::-webkit-scrollbar {
+	width: var(--app-scrollbar-size);
+	height: var(--app-scrollbar-size);
+}
+
+*::-webkit-scrollbar-track {
+	background: var(--app-scrollbar-track);
+}
+
+*::-webkit-scrollbar-thumb {
+	background-color: var(--app-scrollbar-thumb);
+	border-radius: var(--radius-full);
+	border: 1px solid transparent;
+	background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+	background-color: var(--app-scrollbar-thumb-hover);
+}
+
+*::-webkit-scrollbar-corner {
+	background: transparent;
 }
 
 @keyframes app-spin {

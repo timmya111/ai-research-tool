@@ -1,13 +1,13 @@
 /**
- * App-wide UI font preference (localStorage + CSS --font-app / data-app-font).
- * Profiles page Font select uses a separate key and only paints the detail dossier
- * (`.profile-detail-font-root`), leaving chrome + left list on the document face.
- * Faces are self-hosted under /fonts/ (see public/fonts + globals.css @font-face).
+ * App UI face is fixed to Barlow (`--font-app` / `data-app-font`).
+ * The Font picker only changes the Profiles detail dossier
+ * (`.profile-detail-font-root` + `research.profileDetailFont.v1`).
+ * Faces are self-hosted under /fonts/ (see public/fonts + profile-fonts.css).
  */
 
-/** v2 — default face is SUSE Mono (v1 often stored Atkinson). */
+/** @deprecated App face is fixed to Barlow; key retained for old clients only. */
 export const APP_FONT_LS_KEY = 'research.appFont.v2';
-/** Profiles detail-panel face (independent of document / Dashboard app font). */
+/** Profiles detail-panel face (independent of document / chrome / left list). */
 export const PROFILE_DETAIL_FONT_LS_KEY = 'research.profileDetailFont.v1';
 export const PROFILE_DETAIL_FONT_ROOT_SELECTOR = '.profile-detail-font-root';
 
@@ -45,14 +45,6 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		family: '"Intel One Mono"',
 		kind: 'mono',
 		detailSizeScale: 1.0945,
-		detailLetterSpacing: '-0.02em',
-	},
-	{
-		id: 'suse-mono',
-		label: 'SUSE Mono',
-		family: '"SUSE Mono"',
-		kind: 'mono',
-		detailSizeScale: 1.0523,
 		detailLetterSpacing: '-0.02em',
 	},
 	{
@@ -209,28 +201,24 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 	},
 ] as const;
 
-export const DEFAULT_APP_FONT_ID = 'suse-mono';
+/** Fixed main-app face (chrome, left list, Dashboard, chat shell). */
+export const DEFAULT_APP_FONT_ID = 'barlow';
+/** Default Profiles dossier face until the picker overrides it. */
+export const DEFAULT_PROFILE_DETAIL_FONT_ID = 'atkinson-mono';
 
 export function isAppFontId(id: string): boolean {
 	return APP_FONT_PRESETS.some((p) => p.id === id);
 }
 
+/** Always Barlow — app face is not user-selectable. */
 export function loadAppFontId(): string {
-	if (typeof window === 'undefined') return DEFAULT_APP_FONT_ID;
-	try {
-		const raw = window.localStorage.getItem(APP_FONT_LS_KEY);
-		if (raw && isAppFontId(raw)) return raw;
-	} catch {
-		/* ignore */
-	}
 	return DEFAULT_APP_FONT_ID;
 }
 
-export function saveAppFontId(id: string): void {
+export function saveAppFontId(_id: string): void {
 	if (typeof window === 'undefined') return;
-	const next = isAppFontId(id) ? id : DEFAULT_APP_FONT_ID;
 	try {
-		window.localStorage.setItem(APP_FONT_LS_KEY, next);
+		window.localStorage.setItem(APP_FONT_LS_KEY, DEFAULT_APP_FONT_ID);
 	} catch {
 		/* ignore */
 	}
@@ -251,48 +239,52 @@ export function appFontPreset(id: string): AppFontPreset {
 	);
 }
 
-function paintFontVars(el: HTMLElement, id: string, stack: string, opts?: { detailOptics?: boolean }): void {
+function paintAppFontVars(el: HTMLElement, id: string, stack: string): void {
 	el.dataset.appFont = id;
 	el.style.setProperty('--font-app', stack);
 	el.style.setProperty('--font-mono', stack);
 	el.style.setProperty('--font-sans', stack);
 	el.style.setProperty('--font-summary', stack);
-	el.style.setProperty('--font-profile-detail', stack);
-	if (opts?.detailOptics) {
-		const preset = appFontPreset(id);
-		const scale = typeof preset.detailSizeScale === 'number' && preset.detailSizeScale > 0 ? preset.detailSizeScale : 1;
-		const tracking = preset.detailLetterSpacing || '0em';
-		el.style.setProperty('--font-detail-scale', String(scale));
-		el.style.setProperty('--font-detail-tracking', tracking);
-		el.style.removeProperty('--font-detail-size');
-		el.style.removeProperty('font-size');
-		el.style.removeProperty('letter-spacing');
-	}
+	/* Profile dossier owns --font-profile-detail on `.profile-detail-font-root`. */
+	el.style.removeProperty('--font-profile-detail');
 }
 
-/** Apply selection to documentElement (CSS vars + data attribute). */
-export function applyAppFont(id: string): void {
+function paintDetailFontVars(el: HTMLElement, id: string, stack: string): void {
+	el.dataset.appFont = id;
+	el.style.setProperty('--font-profile-detail', stack);
+	const preset = appFontPreset(id);
+	const scale = typeof preset.detailSizeScale === 'number' && preset.detailSizeScale > 0 ? preset.detailSizeScale : 1;
+	const tracking = preset.detailLetterSpacing || '0em';
+	el.style.setProperty('--font-detail-scale', String(scale));
+	el.style.setProperty('--font-detail-tracking', tracking);
+	el.style.removeProperty('--font-detail-size');
+	el.style.removeProperty('font-size');
+	el.style.removeProperty('letter-spacing');
+}
+
+/** Paint fixed Barlow on documentElement (CSS vars + data attribute). */
+export function applyAppFont(_id?: string): void {
 	if (typeof document === 'undefined') return;
-	const next = isAppFontId(id) ? id : DEFAULT_APP_FONT_ID;
+	const next = DEFAULT_APP_FONT_ID;
 	const stack = appFontStack(next);
-	paintFontVars(document.documentElement, next, stack);
+	paintAppFontVars(document.documentElement, next, stack);
 	saveAppFontId(next);
 }
 
 export function loadProfileDetailFontId(): string {
-	if (typeof window === 'undefined') return DEFAULT_APP_FONT_ID;
+	if (typeof window === 'undefined') return DEFAULT_PROFILE_DETAIL_FONT_ID;
 	try {
 		const raw = window.localStorage.getItem(PROFILE_DETAIL_FONT_LS_KEY);
 		if (raw && isAppFontId(raw)) return raw;
 	} catch {
 		/* ignore */
 	}
-	return DEFAULT_APP_FONT_ID;
+	return DEFAULT_PROFILE_DETAIL_FONT_ID;
 }
 
 export function saveProfileDetailFontId(id: string): void {
 	if (typeof window === 'undefined') return;
-	const next = isAppFontId(id) ? id : DEFAULT_APP_FONT_ID;
+	const next = isAppFontId(id) ? id : DEFAULT_PROFILE_DETAIL_FONT_ID;
 	try {
 		window.localStorage.setItem(PROFILE_DETAIL_FONT_LS_KEY, next);
 	} catch {
@@ -302,28 +294,27 @@ export function saveProfileDetailFontId(id: string): void {
 
 /**
  * Apply font only to the Profiles detail dossier root.
- * Does not change documentElement (chrome, left list, other routes stay on app face).
+ * Does not change documentElement (chrome, left list, other routes stay on Barlow).
  */
 export function applyProfileDetailFont(id: string, rootEl?: HTMLElement | null): void {
 	if (typeof document === 'undefined') return;
-	const next = isAppFontId(id) ? id : DEFAULT_APP_FONT_ID;
+	const next = isAppFontId(id) ? id : DEFAULT_PROFILE_DETAIL_FONT_ID;
 	const stack = appFontStack(next);
 	const el =
 		rootEl ||
 		(document.querySelector(PROFILE_DETAIL_FONT_ROOT_SELECTOR) as HTMLElement | null);
-	if (el) paintFontVars(el, next, stack, { detailOptics: true });
+	if (el) paintDetailFontVars(el, next, stack);
 	saveProfileDetailFontId(next);
 }
 
 /**
- * @deprecated Prefer `applyAppFont(loadAppFontId())` from `instrumentation-client.ts`.
+ * @deprecated Prefer `applyAppFont()` from `instrumentation-client.ts`.
  * Kept for any callers that still need a stringified boot snippet.
  */
 export function appFontInitScript(): string {
-	const key = APP_FONT_LS_KEY;
 	const def = DEFAULT_APP_FONT_ID;
-	const presetsJson = JSON.stringify(
-		Object.fromEntries(APP_FONT_PRESETS.map((p) => [p.id, { family: p.family, kind: p.kind }])),
-	);
-	return `(function(){try{var k=${JSON.stringify(key)};var def=${JSON.stringify(def)};var P=${presetsJson};var id=localStorage.getItem(k);if(!P[id])id=def;var p=P[id];var fb=p.kind==='sans'?'system-ui, sans-serif':'ui-monospace, monospace';var stack=p.family+', '+fb;var r=document.documentElement;r.dataset.appFont=id;r.style.setProperty('--font-app',stack);r.style.setProperty('--font-mono',stack);r.style.setProperty('--font-sans',stack);}catch(e){}})();`;
+	const preset = APP_FONT_PRESETS.find((p) => p.id === def)!;
+	const fb = preset.kind === 'sans' ? 'system-ui, sans-serif' : 'ui-monospace, monospace';
+	const stack = `${preset.family}, ${fb}`;
+	return `(function(){try{var id=${JSON.stringify(def)};var stack=${JSON.stringify(stack)};var r=document.documentElement;r.dataset.appFont=id;r.style.setProperty('--font-app',stack);r.style.setProperty('--font-mono',stack);r.style.setProperty('--font-sans',stack);r.style.removeProperty('--font-profile-detail');}catch(e){}})();`;
 }

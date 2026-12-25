@@ -368,6 +368,19 @@ export async function POST(request: Request) {
 			].slice(0, onlyCap);
 			const isSelectionScope = onlySlugs.length > 0 && !isHistoryScope;
 			const singleSelectionOnly = isSelectionScope && onlySlugs.length === 1;
+			// Category Hydrate All → thin+concrete (name + address/firm/assoc/id).
+			// Selection / History keep seed lists; opt out with thinConcreteFirst:false.
+			const thinConcreteFirst =
+				body.thinConcreteFirst === false || body.thinConcrete === false
+					? false
+					: body.thinConcreteFirst === true ||
+						body.thinConcrete === true ||
+						(!isSelectionScope && !isHistoryScope && body.legacyPriority !== true);
+			if (thinConcreteFirst) extra.push('--thin-concrete-first');
+			else if (!isSelectionScope && !isHistoryScope) extra.push('--no-thin-concrete-first');
+			if (body.thinConcreteSummaryMax != null && Number.isFinite(Number(body.thinConcreteSummaryMax))) {
+				extra.push(`--thin-concrete-summary-max=${Number(body.thinConcreteSummaryMax)}`);
+			}
 			// Explicit false wins: a single selected card must not crawl-connect peers.
 			const crawlConnectExplicitOff =
 				body.allowCrawlConnect === false || body.crawlConnect === false;
@@ -386,7 +399,8 @@ export async function POST(request: Request) {
 				body.obituaryFamily === true ||
 				isHistoryScope ||
 				isSelectionScope ||
-				isPersonScope;
+				isPersonScope ||
+				thinConcreteFirst;
 			if (allowCrawlConnect) extra.push('--allow-crawl-connect');
 			if (prioritizeObituaries) extra.push('--prioritize-obituaries');
 			const crawlMaxRaw =
@@ -467,11 +481,14 @@ export async function POST(request: Request) {
 					onlyCount: onlySlugs.length,
 					allowCrawlConnect,
 					prioritizeObituaries,
+					thinConcreteFirst,
 					scopeLabel: isHistoryScope
 						? `History (${onlySlugs.length})`
 						: onlySlugs.length
 							? `Selected (${onlySlugs.length})`
-							: undefined,
+							: thinConcreteFirst
+								? `${typeArg || 'all'} · thin+concrete`
+								: undefined,
 					...statusPayload(),
 					running: true,
 				},

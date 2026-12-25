@@ -15,9 +15,12 @@ export type IdentityThumbnailSource = 'wikidata' | 'wikipedia';
 export type IdentityThumbnailRecord = {
 	status: 'ok' | 'none' | 'skipped';
 	imageUrl: string | null;
+	/** Full-window popup URL (Commons/Wikipedia larger image / original). */
+	largeImageUrl: string | null;
 	sourceUrl: string | null;
 	source: IdentityThumbnailSource | null;
 	fileName: string | null;
+	commonsFile: string | null;
 	qid: string | null;
 	pageTitle: string | null;
 	resolvedAt: string;
@@ -28,6 +31,8 @@ const UA = 'ai-research-tool/1.0 (local research; identity-thumbnail)';
 const NONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const OK_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 const THUMB_WIDTH = 320;
+/** Popup / lightbox size — Wikipedia/Commons “larger image”. */
+const LARGE_IMAGE_WIDTH = 1920;
 
 function absoluteUrl(url: string): string | null {
 	const u = String(url || '').trim();
@@ -60,12 +65,14 @@ export function readIdentityThumbnail(
 	return {
 		status,
 		imageUrl: o.imageUrl != null ? String(o.imageUrl) : null,
+		largeImageUrl: o.largeImageUrl != null ? String(o.largeImageUrl) : null,
 		sourceUrl: o.sourceUrl != null ? String(o.sourceUrl) : null,
 		source:
 			o.source === 'wikidata' || o.source === 'wikipedia'
 				? o.source
 				: null,
 		fileName: o.fileName != null ? String(o.fileName) : null,
+		commonsFile: o.commonsFile != null ? String(o.commonsFile) : null,
 		qid: o.qid != null ? String(o.qid) : null,
 		pageTitle: o.pageTitle != null ? String(o.pageTitle) : null,
 		resolvedAt: String(o.resolvedAt || ''),
@@ -78,7 +85,8 @@ function cacheFresh(rec: IdentityThumbnailRecord, refresh: boolean): boolean {
 	const at = Date.parse(rec.resolvedAt);
 	if (!Number.isFinite(at)) return false;
 	const age = Date.now() - at;
-	if (rec.status === 'ok') return age < OK_TTL_MS && Boolean(rec.imageUrl);
+	// Re-resolve when older caches lack Wikipedia/Commons larger-image URL for popups.
+	if (rec.status === 'ok') return age < OK_TTL_MS && Boolean(rec.imageUrl) && Boolean(rec.largeImageUrl);
 	if (rec.status === 'none' || rec.status === 'skipped') return age < NONE_TTL_MS;
 	return false;
 }
@@ -168,35 +176,56 @@ type CommonsImageInfo = {
 	height?: number;
 };
 
-async function commonsFileThumb(fileName: string): Promise<{
+async function commonsFileImages(fileName: string): Promise<{
 	imageUrl: string;
+	largeImageUrl: string;
 	sourceUrl: string;
 	mime: string | null;
+	commonsFile: string;
 } | null> {
-	const title = fileName.startsWith('File:') ? fileName : `File:${fileName}`;
-	const api = new URL('https://commons.wikimedia.org/w/api.php');
-	api.searchParams.set('action', 'query');
-	api.searchParams.set('format', 'json');
-	api.searchParams.set('titles', title);
-	api.searchParams.set('prop', 'imageinfo');
-	api.searchParams.set('iiprop', 'url|mime|size');
-	api.searchParams.set('iiurlwidth', String(THUMB_WIDTH));
+	const bare = fileName.replace(/^File:/i, '').trim();
+	const title = `File:${bare}`;
+	const fetchWidth = async (width: number) => {
+		const api = new URL('https://commons.wikimedia.org/w/api.php');
+		api.searchParams.set('action', 'query');
+		api.searchParams.set('format', 'json');
+		api.searchParams.set('titles', title);
+		api.searchParams.set('prop', 'imageinfo');
+		api.searchParams.set('iiprop', 'url|mime|size');
+		api.searchParams.set('iiurlwidth', String(width));
+		const data = await fetchJson<{
+			query?: { pages?: Record<string, { missing?: boolean; imageinfo?: CommonsImageInfo[] }> };
+		}>(api.toString());
+		const page = Object.values(data?.query?.pages || {})[0];
+		if (!page || page.missing) return null;
+		const info = page.imageinfo?.[0];
+		if (!info) return null;
+		const mime = info.mime ? String(info.mime) : null;
+		if (mime && !mime.startsWith('image/')) return null;
+		return {
+			thumb: absoluteUrl(info.thumburl || info.url || ''),
+			original: absoluteUrl(info.url || ''),
+			sourceUrl:
+				absoluteUrl(info.descriptionurl || '') ||
+				`https://commons.wikimedia.org/wiki/${encodeURIComponent(title)}`,
+			mime,
+		};
+	};
 
-	const data = await fetchJson<{
-		query?: { pages?: Record<string, { missing?: boolean; imageinfo?: CommonsImageInfo[] }> };
-	}>(api.toString());
-	const page = Object.values(data?.query?.pages || {})[0];
-	if (!page || page.missing) return null;
-	const info = page.imageinfo?.[0];
-	if (!info) return null;
-	const imageUrl = absoluteUrl(info.thumburl || info.url || '');
-	if (!imageUrl) return null;
-	const mime = info.mime ? String(info.mime) : null;
-	if (mime && !mime.startsWith('image/')) return null;
+	const small = await fetchWidth(THUMB_WIDTH);
+	if (!small?.thumb) return null;
+	const large = await fetchWidth(LARGE_IMAGE_WIDTH);
+	// Prefer Commons original (Wikipedia "larger image"), then 1920px thumb.
+	const largeImageUrl =
+		small.original ||
+		large?.thumb ||
+		`https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(bare)}`;
 	return {
-		imageUrl,
-		sourceUrl: absoluteUrl(info.descriptionurl || '') || `https://commons.wikimedia.org/wiki/${encodeURIComponent(title)}`,
-		mime,
+		imageUrl: small.thumb,
+		largeImageUrl: largeImageUrl || small.thumb,
+		sourceUrl: small.sourceUrl,
+		mime: small.mime,
+		commonsFile: bare,
 	};
 }
 
@@ -263,6 +292,7 @@ async function wikipediaTitleToQid(title: string): Promise<{ qid: string; pageTi
 
 async function wikipediaPageImage(title: string): Promise<{
 	imageUrl: string;
+	largeImageUrl: string;
 	sourceUrl: string;
 	pageTitle: string;
 	mime: string | null;
@@ -297,8 +327,10 @@ async function wikipediaPageImage(title: string): Promise<{
 	if (!page || page.missing) return null;
 	const imageUrl = absoluteUrl(page.thumbnail?.source || page.original?.source || '');
 	if (!imageUrl) return null;
+	const largeImageUrl = absoluteUrl(page.original?.source || page.thumbnail?.source || '') || imageUrl;
 	return {
 		imageUrl,
+		largeImageUrl,
 		sourceUrl: page.fullurl || `https://en.wikipedia.org/wiki/${encodeURIComponent(t.replace(/ /g, '_'))}`,
 		pageTitle: String(page.title || t),
 		mime: null,
@@ -339,9 +371,11 @@ function skippedRecord(reason: string, keys: { qid: string | null; wikiTitle: st
 	return {
 		status: 'skipped',
 		imageUrl: null,
+		largeImageUrl: null,
 		sourceUrl: null,
 		source: null,
 		fileName: null,
+		commonsFile: null,
 		qid: keys.qid,
 		pageTitle: keys.wikiTitle,
 		resolvedAt: new Date().toISOString(),
@@ -353,9 +387,11 @@ function noneRecord(reason: string, keys: { qid: string | null; wikiTitle: strin
 	return {
 		status: 'none',
 		imageUrl: null,
+		largeImageUrl: null,
 		sourceUrl: null,
 		source: null,
 		fileName: null,
+		commonsFile: null,
 		qid: keys.qid,
 		pageTitle: keys.wikiTitle,
 		resolvedAt: new Date().toISOString(),
@@ -409,8 +445,10 @@ export async function resolveIdentityThumbnail(
 	}
 
 	let remoteUrl: string | null = null;
+	let largeImageUrl: string | null = null;
 	let sourceUrl: string | null = null;
 	let source: IdentityThumbnailSource | null = null;
+	let commonsFile: string | null = null;
 	let pageTitle: string | null = elig.wikiTitle;
 	let mime: string | null = null;
 	let qid = elig.qid;
@@ -445,12 +483,14 @@ export async function resolveIdentityThumbnail(
 		const wd = await wikidataP18(qid);
 		if (wd?.enwikiTitle && !pageTitle) pageTitle = wd.enwikiTitle;
 		if (wd?.fileName) {
-			const commons = await commonsFileThumb(wd.fileName);
+			const commons = await commonsFileImages(wd.fileName);
 			if (commons) {
 				remoteUrl = commons.imageUrl;
+				largeImageUrl = commons.largeImageUrl;
 				sourceUrl = commons.sourceUrl || wd.wikidataUrl;
 				source = 'wikidata';
 				mime = commons.mime;
+				commonsFile = commons.commonsFile;
 			}
 		}
 	}
@@ -461,6 +501,7 @@ export async function resolveIdentityThumbnail(
 			const wiki = await wikipediaPageImage(title);
 			if (wiki) {
 				remoteUrl = wiki.imageUrl;
+				largeImageUrl = wiki.largeImageUrl;
 				sourceUrl = wiki.sourceUrl;
 				source = 'wikipedia';
 				pageTitle = wiki.pageTitle;
@@ -492,9 +533,11 @@ export async function resolveIdentityThumbnail(
 	const rec: IdentityThumbnailRecord = {
 		status: 'ok',
 		imageUrl: local?.publicUrl || remoteUrl,
+		largeImageUrl: largeImageUrl || remoteUrl,
 		sourceUrl,
 		source,
 		fileName: local?.fileName || null,
+		commonsFile,
 		qid,
 		pageTitle,
 		resolvedAt: new Date().toISOString(),

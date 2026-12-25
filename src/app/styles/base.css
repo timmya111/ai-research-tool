@@ -529,12 +529,23 @@
 }
 
 .maps-popup {
+	position: relative;
 	display: flex;
 	height: 100dvh;
 	flex-direction: column;
 	overflow: hidden;
 	background-color: var(--app-bg);
 	color: var(--app-fg);
+}
+
+.maps-popup::after {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: 10000;
+	box-sizing: border-box;
+	pointer-events: none;
+	border: 2px solid #420f1f;
 }
 
 .maps-popup__header {
@@ -578,14 +589,125 @@
 	border: 0;
 }
 
+/* ── Identity image popup (same-origin shell like maps-popup) ── */
+.image-popup-fallback {
+	display: flex;
+	min-height: 100dvh;
+	align-items: center;
+	justify-content: center;
+	background-color: var(--app-bg);
+	padding: 1.5rem;
+	font-size: var(--text-base);
+	color: var(--app-fg);
+}
+
+.image-popup-fallback__text {
+	margin: 0;
+	opacity: 0.8;
+}
+
+.image-popup {
+	position: relative;
+	display: flex;
+	height: 100dvh;
+	flex-direction: column;
+	overflow: hidden;
+	background-color: #0c0c0c;
+	color: var(--app-fg);
+}
+
+.image-popup:not(.image-popup--fill)::after {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: 10000;
+	box-sizing: border-box;
+	pointer-events: none;
+	border: 2px solid #420f1f;
+}
+
+html:has(.image-popup--fill),
+body:has(.image-popup--fill) {
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+	background-color: #000;
+}
+
+.image-popup--fill {
+	position: fixed;
+	inset: 0;
+	box-sizing: border-box;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+	background-color: #000;
+	box-shadow: none; /* edge drawn by ::after over the cover image */
+}
+
+.image-popup--fill::after {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: 10000;
+	box-sizing: border-box;
+	pointer-events: none;
+	border: 2px solid #420f1f;
+}
+
+.image-popup__img {
+	max-width: 100%;
+	max-height: 100%;
+	object-fit: contain;
+	border-radius: 4px;
+	box-shadow: 0 2px 16px rgba(0, 0, 0, 0.55);
+}
+
+.image-popup__img--fill {
+	position: absolute;
+	inset: 0;
+	box-sizing: border-box;
+	display: block;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	max-width: 100%;
+	max-height: 100%;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	/* Fit large Wikipedia/Commons images inside the fixed Maps-sized window. */
+	object-fit: contain;
+	object-position: center center;
+	box-shadow: none;
+	background-color: #000;
+}
+
 /* ── Land outline map (Leaflet + /geo GeoJSON) ── */
 .land-map {
+	position: relative;
 	display: flex;
 	height: 100dvh;
 	flex-direction: column;
 	overflow: hidden;
 	background-color: var(--app-bg);
 	color: var(--app-fg);
+}
+
+.land-map::after {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: 10000;
+	box-sizing: border-box;
+	pointer-events: none;
+	border: 2px solid #420f1f;
 }
 
 .land-map__header {

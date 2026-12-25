@@ -6,10 +6,19 @@ import { getProfile } from '@/lib/research/profiles/store';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
+type UnreadRow = { id: string; slug: string };
+type UnreadCache = { at: number; keys: string[]; rows: UnreadRow[]; count: number };
+let unreadCache: UnreadCache | null = null;
+const UNREAD_CACHE_MS = 5_000;
+
 /**
  * Profiles marked for left-rail purple (milestone / hydrate unread).
- * GET → { keys: string[] } (id + slug)
+ * GET → { keys: string[], rows: { id, slug }[] }
  * POST { clear: true, keys: string[] } → clear leftRailUnreadAt on those profiles
+ *
+ * Uses idx_profiles_left_rail_unread. Do not add `status IN (...)` to the SELECT —
+ * that makes SQLite prefer idx_profiles_status and full-scan json_extract (~4s on 1M+ rows).
+ * Clients should prefer `rows` so id/slug pairs are not double-counted as "fresh" on reload.
  */
 export async function GET(request: Request) {
 	const blocked = rejectUnlessLocalKnowledge(request);
@@ -17,6 +26,19 @@ export async function GET(request: Request) {
 
 	const url = new URL(request.url);
 	const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 200)));
+	const now = Date.now();
+	if (unreadCache && now - unreadCache.at < UNREAD_CACHE_MS) {
+		return NextResponse.json(
+			{
+				ok: true,
+				keys: unreadCache.keys,
+				rows: unreadCache.rows,
+				count: unreadCache.count,
+				cached: true,
+			},
+			{ headers: { 'Cache-Control': 'no-store' } },
+		);
+	}
 
 	try {
 		const db = getProfilesDb();
@@ -26,19 +48,18 @@ export async function GET(request: Request) {
 				`
 			SELECT id, slug
 			FROM profiles
-			WHERE status IN ('active','pinned')
-			  AND json_type(metadata_json, '$.leftRailUnreadAt') IS NOT NULL
-			  AND json_type(metadata_json, '$.leftRailUnreadAt') != 'null'
+			WHERE json_extract(metadata_json, '$.leftRailUnreadAt') IS NOT NULL
 			  AND length(trim(coalesce(json_extract(metadata_json, '$.leftRailUnreadAt'), ''))) > 0
 			ORDER BY json_extract(metadata_json, '$.leftRailUnreadAt') DESC
 			LIMIT ?
 			`,
 			)
-			.all(limit) as Array<{ id: string; slug: string }>;
+			.all(limit) as UnreadRow[];
 
 		const keys = [...new Set(rows.flatMap((r) => [r.id, r.slug].filter(Boolean)))];
+		unreadCache = { at: now, keys, rows, count: rows.length };
 		return NextResponse.json(
-			{ ok: true, keys, count: rows.length },
+			{ ok: true, keys, rows, count: rows.length },
 			{ headers: { 'Cache-Control': 'no-store' } },
 		);
 	} catch (error: unknown) {
@@ -85,6 +106,8 @@ export async function POST(request: Request) {
 		clearStmt.run(now, p.id);
 		cleared += 1;
 	}
+
+	unreadCache = null;
 
 	return NextResponse.json(
 		{ ok: true, cleared },

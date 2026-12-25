@@ -1508,7 +1508,6 @@
 	margin-top: 0.5rem;
 	width: 100%;
 	min-width: 0;
-	display: flow-root;
 	border-radius: var(--radius-lg);
 	border: 1px solid rgba(255, 255, 255, 0.15);
 	background-color: var(--app-summary-panel);
@@ -1518,27 +1517,58 @@
 }
 
 /*
- * Identity thumb floats top-right inside `.overview-summary-panel__stack` so it
- * respects the panel padding, leaves no forced gap below short lead text, and
- * lets long summary text wrap full-width past the bottom of the image.
+ * Identity thumb: always absolute (top-right). Inset lead text with padding-right —
+ * do NOT use a floated height sizer (that forced a tall empty band under a short
+ * first line before Timeline).
  */
-.p-detail-head__summary-view {
-	position: relative;
-	display: flow-root;
+.p-detail-head__summary-view,
+.overview-summary-panel {
 	--identity-thumb-size: 5.5rem;
 	--identity-thumb-gap: 0.85rem;
+	position: relative;
 }
 
 .overview-summary-panel__identity-thumb-link {
-	float: right;
-	margin: 0 0 0.5rem var(--identity-thumb-gap);
+	position: absolute;
+	top: 0;
+	right: 0;
+	z-index: 2;
 	display: block;
 	width: var(--identity-thumb-size);
 	height: var(--identity-thumb-size);
 	line-height: 0;
+	margin: 0;
+	float: none;
 	border-radius: 6px;
 	overflow: hidden;
 	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+	cursor: zoom-in;
+}
+
+/* Lead / first section clear the absolute thumb without expanding block height */
+.p-detail-head__summary-view--with-identity-thumb .overview-summary-panel__flow,
+.p-detail-head__summary-view--with-identity-thumb
+	.overview-summary-panel__stack
+	> .overview-summary-panel__section:first-of-type,
+.overview-summary-panel:has(.overview-summary-panel__identity-thumb-link) .overview-summary-panel__flow,
+.overview-summary-panel:has(.overview-summary-panel__identity-thumb-link)
+	.overview-summary-panel__stack
+	> .overview-summary-panel__section:first-of-type {
+	padding-right: calc(var(--identity-thumb-size) + var(--identity-thumb-gap));
+}
+
+/* In-stack mount: keep absolute to the panel (not relative/float in the stack) */
+.overview-summary-panel__stack:has(> .overview-summary-panel__identity-thumb-link) {
+	display: block;
+	position: relative;
+}
+
+.overview-summary-panel__stack > .overview-summary-panel__identity-thumb-link {
+	position: absolute;
+	top: 0;
+	right: 0;
+	float: none;
+	margin: 0;
 }
 
 .overview-summary-panel__identity-thumb-link:focus-visible {
@@ -1547,8 +1577,10 @@
 }
 
 .overview-summary-panel__identity-thumb {
-	float: right;
-	margin: 0 0 0.5rem var(--identity-thumb-gap);
+	position: absolute;
+	top: 0;
+	right: 0;
+	z-index: 2;
 	width: var(--identity-thumb-size);
 	height: var(--identity-thumb-size);
 	object-fit: cover;
@@ -1559,8 +1591,7 @@
 }
 
 .overview-summary-panel__identity-thumb-link .overview-summary-panel__identity-thumb {
-	float: none;
-	margin: 0;
+	position: static;
 	width: 100%;
 	height: 100%;
 	display: block;
@@ -1574,13 +1605,9 @@
 }
 
 .overview-summary-panel__stack {
-	display: block;
-}
-
-.overview-summary-panel__stack > .overview-summary-panel__flow + *,
-.overview-summary-panel__stack > .overview-summary-panel__section + *,
-.overview-summary-panel__stack > .overview-summary-panel__disclaimers {
-	margin-top: 0.75rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
 }
 
 .overview-summary-panel__flow {
@@ -1588,8 +1615,15 @@
 	min-width: 0;
 }
 
+.overview-summary-panel__flow::after {
+	content: '';
+	display: table;
+	clear: both;
+}
+
 @media (max-width: 640px) {
-	.p-detail-head__summary-view {
+	.p-detail-head__summary-view,
+	.overview-summary-panel {
 		--identity-thumb-size: 4.5rem;
 	}
 }
@@ -1599,7 +1633,6 @@
 	border-bottom: 1px solid var(--app-border-subtle);
 	padding-bottom: 0.25rem;
 	text-transform: uppercase;
-	overflow: hidden;
 }
 
 .overview-summary-panel__h3 {
@@ -1885,11 +1918,9 @@
 }
 
 .overview-summary-panel__section {
-	display: block;
-}
-
-.overview-summary-panel__section > * + * {
-	margin-top: 0.75rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
 }
 
 .overview-summary-panel__details {
@@ -2406,8 +2437,20 @@
 
 /* ── Reusable Profiles workspace primitives ── */
 .p-shell {
+	position: relative;
 	height: 100dvh;
 	overflow: hidden;
+}
+
+/* Fixed viewport frame — border (not inset shadow) so top/bottom stay visible */
+.p-shell::after {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: 10000;
+	box-sizing: border-box;
+	pointer-events: none;
+	border: 2px solid #420f1f;
 }
 
 .p-main {
@@ -2609,6 +2652,15 @@
 .p-chrome-btn--active {
 	border-color: var(--app-accent);
 	background-color: var(--app-accent);
+	color: var(--app-accent-fg);
+}
+
+/* Keep accent fill + dark icon on hover — default chrome hover would swap to
+   dark control bg and leave accent-fg, inverting contrast while the menu is open. */
+.top-chrome-icon-btn.p-chrome-btn--active:hover:not(:disabled),
+.top-chrome-btn.p-chrome-btn--active:hover:not(:disabled) {
+	border-color: var(--app-accent-border-strong);
+	background-color: var(--app-accent-rail-2);
 	color: var(--app-accent-fg);
 }
 
@@ -3425,19 +3477,18 @@
 	overflow-anchor: none;
 }
 
-/* Bookmarked — amber/gold corner fold (top-right). */
+/* Bookmarked — stylized gold corner fold (vector + 1px outline). */
 .p-sidebar__row.p-sidebar__row--bookmarked::after {
 	content: '';
 	position: absolute;
 	top: 0;
 	right: 0;
-	width: 0;
-	height: 0;
-	border-style: solid;
-	border-width: 0 14px 14px 0;
-	border-color: transparent #f59e0b transparent transparent;
+	width: 16px;
+	height: 16px;
 	pointer-events: none;
 	z-index: 2;
+	background: no-repeat top right / 16px 16px
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M15.5.5v15L.5.5h15z' fill='%23fbbf24' stroke='%2378350f' stroke-width='1' stroke-linejoin='round'/%3E%3Cpath d='M15.5.5 8.2 7.8' stroke='%23b45309' stroke-width='1' stroke-linecap='round' opacity='.55'/%3E%3Cpath d='M11.2 1.2c1.4.4 2.6 1.4 3.1 2.8' stroke='%23fef3c7' stroke-width='1' stroke-linecap='round' opacity='.7'/%3E%3C/svg%3E");
 }
 
 .p-sidebar__row:last-child {
@@ -3741,7 +3792,7 @@
 
 .p-detail-head__title-name {
 	display: inline-flex;
-	align-items: flex-start;
+	align-items: baseline;
 	gap: 0.5rem;
 }
 
@@ -7680,4 +7731,48 @@
 		width: 100%;
 		max-height: 16rem;
 	}
+}
+
+
+/* Linked region peers — compact tags (not Connected Profiles cards) */
+.p-region-tags {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.45rem 0.55rem;
+	margin: 0 0 0.75rem;
+	padding: 0.45rem 0.55rem;
+	border: 1px solid var(--app-border-subtle, rgba(255, 255, 255, 0.12));
+	border-radius: var(--radius-md, 8px);
+	background: rgba(255, 255, 255, 0.03);
+}
+.p-region-tags__label {
+	font-size: 0.72rem;
+	font-weight: 650;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--app-muted, rgba(255, 255, 255, 0.55));
+	margin-right: 0.15rem;
+}
+.p-region-tags__list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.35rem;
+	min-width: 0;
+}
+.p-region-tag {
+	display: inline-flex;
+	align-items: center;
+	padding: 0.15rem 0.55rem;
+	border-radius: 999px;
+	border: 1px solid rgba(96, 165, 250, 0.35);
+	background: rgba(96, 165, 250, 0.12);
+	color: #bfdbfe;
+	font-size: 0.82rem;
+	line-height: 1.35;
+	cursor: pointer;
+}
+.p-region-tag:hover {
+	border-color: rgba(147, 197, 253, 0.55);
+	background: rgba(96, 165, 250, 0.2);
 }

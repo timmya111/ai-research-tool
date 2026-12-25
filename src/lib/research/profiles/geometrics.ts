@@ -195,13 +195,14 @@ export function formatGeometricsNotesCell(site: GeometricsSite): string {
 }
 
 /**
- * Canonical oil/hydro chart style (user · 2026-12-23):
- * one table — Well / Site Name | County, State (coords stacked) | Notes / Verification.
+ * Canonical oil/hydro chart style (user · 2026-12-25):
+ * one table — Well | Location (county + coords stacked) | Verification.
+ * Avoid "/" in headers — slash-phonetic stripping used to collapse them to "Well Verification".
  * No Metric|Value blocks, no standalone Coordinates/Precision columns.
  */
 export function formatGeometricsUnifiedMarkdownTable(sites: GeometricsSite[]): string {
 	const lines = [
-		'| Well / Site Name | County, State | Notes / Verification |',
+		'| Well | Location | Verification |',
 		'| --- | --- | --- |',
 		...sites.map((site) => {
 			const label = String(site.anchor.label || site.anchor.id || 'Site')

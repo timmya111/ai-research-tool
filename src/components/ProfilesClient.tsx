@@ -4131,14 +4131,15 @@ async function resolveDossierCopyOrigin(): Promise<string> {
 	return DOSSIER_COPY_HTTP_ORIGIN;
 }
 
-/** Share URL for profile dossier copy — public tunnel when available, else LAN http://192.168.1.146:3333 (never creater.local). */
+/** Gemini-fetchable share URL: tunnel (or LAN) + /api/profiles/{url-encoded type:slug}.
+ * HTML /profiles/… is a JS shell — cloud Gemini cannot read the dossier from it.
+ * Never creater.local. Example: https://….trycloudflare.com/api/profiles/person%3Adavid-roland-bishop
+ */
 function profileDossierCopyPageUrl(slug: string, origin: string = DOSSIER_COPY_HTTP_ORIGIN): string {
 	const base = origin.replace(/\/$/, '') || DOSSIER_COPY_HTTP_ORIGIN;
-	if (typeof window !== 'undefined' && window.location?.pathname) {
-		return `${base}${window.location.pathname}`;
-	}
-	const pathSlug = slug.includes(':') ? slug.replace(':', '/') : slug;
-	return `${base}/profiles/${pathSlug}`;
+	const raw = String(slug || '').trim();
+	if (!raw) return `${base}/api/profiles`;
+	return `${base}/api/profiles/${encodeURIComponent(raw)}`;
 }
 
 function dossierCopyPeerName(link: ProfileLink, focusId: string): string {
@@ -7544,7 +7545,14 @@ function stripPronunciationGuides(text: string): string {
 		urls.push(url);
 		return token;
 	});
-	let out = masked
+	// Mask markdown pipe-table rows — slash phonetics must not eat "Well / … / Verification" headers.
+	const tables: string[] = [];
+	const maskedTables = masked.replace(/^\|.*\|$/gm, (row) => {
+		const token = `__TABLE_PH${tables.length}__`;
+		tables.push(row);
+		return token;
+	});
+	let out = maskedTables
 		// Labels only — do not drop the whole parenthetical (birth dates live there too).
 		.replace(/\b(?:pronounced|pronunciation|IPA)\s*[:–—-]?\s*/gi, '')
 		// Slash phonetics after space/paren only (keeps owner/design/utility path-style phrases).
@@ -7560,6 +7568,9 @@ function stripPronunciationGuides(text: string): string {
 		.replace(/[^\S\n]+([,.;:])/g, '$1')
 		.replace(/[^\S\n]+\n/g, '\n')
 		.trim();
+	for (let i = 0; i < tables.length; i++) {
+		out = out.replace(`__TABLE_PH${i}__`, tables[i]);
+	}
 	for (let i = 0; i < urls.length; i++) {
 		out = out.replace(`__URL_PH${i}__`, urls[i]);
 	}
@@ -9383,6 +9394,55 @@ function ensureHistoricEventTimelineBlocks(blocks: SummaryBlock[], opts: { sourc
 }
 
 /** All profile summaries: prose paragraphs mixed with Timeline-tab rail styling for dated sections. */
+/** Build Wikipedia/Commons larger-image URL for the full-window popup. */
+function wikiLargerImageUrl(opts: {
+	largeImageUrl?: string | null;
+	sourceUrl?: string | null;
+	commonsFile?: string | null;
+}): string | null {
+	const direct = String(opts.largeImageUrl || '').trim();
+	if (direct) return direct;
+	const fileFromMeta = String(opts.commonsFile || '').trim();
+	if (fileFromMeta) {
+		// Special:FilePath without width → original / Wikipedia "larger image"
+		return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(fileFromMeta)}`;
+	}
+	const src = String(opts.sourceUrl || '').trim();
+	const m = src.match(/\/wiki\/File:([^?#]+)/i);
+	if (m?.[1]) {
+		const file = decodeURIComponent(m[1].replace(/_/g, ' '));
+		return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}`;
+	}
+	return null;
+}
+
+/** Open Wikipedia larger image in the same named-window popup chrome as address Maps. */
+function openIdentityImagePopup(opts: {
+	imageUrl: string;
+	largeImageUrl?: string | null;
+	sourceUrl?: string | null;
+	commonsFile?: string | null;
+	title?: string | null;
+}): void {
+	const large =
+		wikiLargerImageUrl({
+			largeImageUrl: opts.largeImageUrl,
+			sourceUrl: opts.sourceUrl,
+			commonsFile: opts.commonsFile,
+		}) || String(opts.imageUrl || '').trim();
+	if (!large) return;
+	const params = new URLSearchParams();
+	params.set('src', large);
+	const title = String(opts.title || '').trim();
+	if (title) params.set('title', title);
+	openAppPopup(`/image-popup?${params.toString()}`, 'identity-image-popup', {
+		// Same chrome size as Google Maps popup — large images scale inside (contain).
+		width: 1100,
+		height: 800,
+		scrollbars: false,
+	});
+}
+
 /** Lazy Wikidata/Wikipedia face/logo — absolute in `.p-detail-head__summary-view`. */
 function OverviewIdentityThumb({
 	profileId,
@@ -9395,8 +9455,10 @@ function OverviewIdentityThumb({
 }) {
 	const [thumb, setThumb] = useState<{
 		imageUrl: string;
+		largeImageUrl: string | null;
 		sourceUrl: string | null;
 		source: string | null;
+		commonsFile: string | null;
 	} | null>(null);
 
 	useEffect(() => {
@@ -9422,8 +9484,10 @@ function OverviewIdentityThumb({
 				}
 				setThumb({
 					imageUrl: String(data.imageUrl),
+					largeImageUrl: data.largeImageUrl ? String(data.largeImageUrl) : null,
 					sourceUrl: data.sourceUrl ? String(data.sourceUrl) : null,
 					source: data.source ? String(data.source) : null,
+					commonsFile: data.commonsFile ? String(data.commonsFile) : null,
 				});
 				onResolved?.(true);
 			} catch {
@@ -9437,6 +9501,7 @@ function OverviewIdentityThumb({
 
 	if (!thumb?.imageUrl) return null;
 	const isLogo = profileType != null && profileType !== 'person';
+	const label = thumb.source ? `Identity image (${thumb.source})` : 'Identity image';
 	const img = (
 		// eslint-disable-next-line @next/next/no-img-element
 		<img
@@ -9449,22 +9514,30 @@ function OverviewIdentityThumb({
 			]
 				.filter(Boolean)
 				.join(' ')}
-			title={thumb.source ? `Identity image (${thumb.source})` : 'Identity image'}
+			title={`${label} — click for larger image`}
 		/>
 	);
-	if (thumb.sourceUrl) {
-		return (
-			<a
-				href={thumb.sourceUrl}
-				target='_blank'
-				rel='noreferrer'
-				className='overview-summary-panel__identity-thumb-link'
-				title={thumb.sourceUrl}>
-				{img}
-			</a>
-		);
-	}
-	return img;
+	return (
+		<a
+			href={thumb.sourceUrl || thumb.imageUrl}
+			target='_blank'
+			rel='noreferrer'
+			className='overview-summary-panel__identity-thumb-link'
+			title={`${label} — opens larger Wikipedia image (⌘/Ctrl-click for source)`}
+			onClick={(event) => {
+				if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+				event.preventDefault();
+				openIdentityImagePopup({
+					imageUrl: thumb.imageUrl,
+					largeImageUrl: thumb.largeImageUrl,
+					sourceUrl: thumb.sourceUrl,
+					commonsFile: thumb.commonsFile,
+					title: label,
+				});
+			}}>
+			{img}
+		</a>
+	);
 }
 
 /** Summary view shell: hosts absolute identity thumb; flags wrap-sizer when ready. */
@@ -9500,7 +9573,6 @@ function DetailSummaryView({
 
 function ProfileSummaryText({
 	text,
-	identityThumb = null,
 	sourceDate = null,
 	eventTitle = null,
 	ensureEventTimeline = false,
@@ -9510,7 +9582,6 @@ function ProfileSummaryText({
 	onOpenProfile = null,
 }: {
 	text: string;
-	identityThumb?: ReactNode;
 	sourceDate?: string | null;
 	eventTitle?: string | null;
 	ensureEventTimeline?: boolean;
@@ -9723,6 +9794,7 @@ function ProfileSummaryText({
 			const isGeometricsTable =
 				Boolean(opts?.geometricsSection) ||
 				/^(?:metric|theme|geology|magnetic|aquifer|minerals?|lidar|wmm)$/i.test(h0) ||
+				/^(?:well(?:\s*\/\s*site\s*name)?|site(?:\s*name)?)$/i.test(h0) ||
 				/well\s*\/\s*site\s*name/i.test(h0);
 			const headerBlob = block.headers.map((h) => String(h || '').replace(/\*\*|__|\*|`/g, '')).join(' ');
 			const isLandDeedBatchTable =
@@ -9769,7 +9841,7 @@ function ProfileSummaryText({
 											/^(?:coordinates?|coords?|lat(?:itude)?\s*[,/&]\s*lon(?:gitude)?|lat(?:itude)?)$/i.test(
 												headerForCol,
 											);
-										const headerIsCountyState = /^(?:county(?:\s*,?\s*state)?|county\s*\/\s*state|state)$/i.test(
+										const headerIsCountyState = /^(?:county(?:\s*,?\s*state)?|county\s*\/\s*state|state|location)$/i.test(
 											headerForCol,
 										);
 										// County/notes cells often stack "place<br>lat, lon" — open coords in maps popup.
@@ -9957,7 +10029,6 @@ function ProfileSummaryText({
 	return (
 		<div className='overview-summary-panel'>
 			<div className='overview-summary-panel__stack'>
-				{identityThumb}
 				{leadVisible.length > 0 ?
 					<div className='overview-summary-panel__flow'>
 						{leadVisible.map((block, idx) => renderBlock(block, `lead-${idx}`))}
@@ -11743,25 +11814,9 @@ export default function ProfilesClient({
 
 	async function handleCopyProfileDossier() {
 		if (!detail) return;
-		const copyOrigin = await resolveDossierCopyOrigin();
-		const pageUrl = profileDossierCopyPageUrl(detail.profile.slug, copyOrigin);
-		// Prefer a loaded Timeline tab dump when available; otherwise pull once so milestones land in the clipboard.
-		// Scope to the active profile — stale `timeline` from a prior card (e.g. 800 UBS deeds) must not copy here.
-		let loadedEntries =
-			timeline && timeline.profile?.id === detail.profile.id ? timeline.entries || null : null;
-		if (!loadedEntries?.length && detail.counts.timelineEntries > 0) {
-			try {
-				const tl = await loadTimeline(detail.profile.id || detail.profile.slug, {
-					includeLinkedEvents: detail.profile.profileType === 'historic_event',
-				});
-				if (tl?.entries?.length && tl.profile?.id === detail.profile.id) loadedEntries = tl.entries;
-			} catch {
-				/* best effort — fall back to recentTimeline inside builder */
-			}
-		}
-		const text = buildProfileDossierCopyText(detail, pageUrl, { timelineEntries: loadedEntries });
+		// Gemini / external paste: copy the same JSON payload the page loads from /api/profiles/{slug}
+		// (not the tunnel URL — cloud fetchers often cannot reach trycloudflare).
 		const markCopied = () => {
-			// Clear first so rapid re-clicks restart the highlight animation.
 			setProfileDossierCopied(false);
 			window.requestAnimationFrame(() => {
 				setProfileDossierCopied(true);
@@ -11770,53 +11825,54 @@ export default function ProfilesClient({
 				}, 1200);
 			});
 		};
-		const downloadFallback = (reason: string) => {
-			try {
-				const slugBit = String(detail.profile.slug || detail.profile.id || 'profile')
-					.replace(/[^a-zA-Z0-9:_-]+/g, '-')
-					.slice(0, 80);
-				const filename = `${slugBit}-dossier.txt`;
-				const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-				const href = URL.createObjectURL(blob);
-				const a = document.createElement('a');
-				a.href = href;
-				a.download = filename;
-				document.body.appendChild(a);
-				a.click();
-				document.body.removeChild(a);
-				URL.revokeObjectURL(href);
-				setBanner(`Downloaded ${filename} (${reason}).`);
-			} catch (e: unknown) {
-				setError(e instanceof Error ? e.message : 'Dossier download failed');
+		const writeClipboard = (text: string) => {
+			const fallbackCopy = () => {
+				const ta = document.createElement('textarea');
+				ta.value = text;
+				ta.setAttribute('readonly', '');
+				ta.style.position = 'fixed';
+				ta.style.left = '-9999px';
+				document.body.appendChild(ta);
+				ta.select();
+				try {
+					const ok = document.execCommand('copy');
+					if (!ok) throw new Error('Clipboard copy failed');
+				} catch (e: unknown) {
+					setError(e instanceof Error ? e.message : 'JSON copy failed');
+				} finally {
+					document.body.removeChild(ta);
+				}
+			};
+			if (navigator.clipboard?.writeText) {
+				void navigator.clipboard.writeText(text).catch(() => fallbackCopy());
+			} else {
+				fallbackCopy();
 			}
 		};
-		markCopied();
-		// Very large dossiers can exceed clipboard quotas — download instead.
-		if (text.length > 900_000) {
-			downloadFallback('clipboard size limit');
-			return;
-		}
-		const fallbackCopy = () => {
-			const ta = document.createElement('textarea');
-			ta.value = text;
-			ta.setAttribute('readonly', '');
-			ta.style.position = 'fixed';
-			ta.style.left = '-9999px';
-			document.body.appendChild(ta);
-			ta.select();
+		try {
+			const key = detail.profile.slug || detail.profile.id;
+			const res = await fetch(`/api/profiles/${encodeURIComponent(key)}`, { cache: 'no-store' });
+			const data = await res.json();
+			if (!res.ok || !data?.ok) throw new Error(data?.error || `Failed (${res.status})`);
+			// Prefer full timeline already loaded on the page when present.
+			const payload =
+				timeline?.entries?.length ?
+					{ ...data, recentTimeline: data.recentTimeline, timeline: timeline }
+				:	data;
+			writeClipboard(JSON.stringify(payload, null, 2));
+			markCopied();
+		} catch (e: unknown) {
+			// Fall back to in-memory page detail (same shape the Overview uses).
 			try {
-				const ok = document.execCommand('copy');
-				if (!ok) throw new Error('Clipboard copy failed');
-			} catch (e: unknown) {
-				downloadFallback(e instanceof Error ? e.message : 'clipboard copy failed');
-			} finally {
-				document.body.removeChild(ta);
+				const fallback =
+					timeline?.entries?.length ?
+						{ ok: true, ...detail, timeline }
+					:	{ ok: true, ...detail };
+				writeClipboard(JSON.stringify(fallback, null, 2));
+				markCopied();
+			} catch (e2: unknown) {
+				setError(e2 instanceof Error ? e2.message : e instanceof Error ? e.message : 'JSON copy failed');
 			}
-		};
-		if (navigator.clipboard?.writeText) {
-			void navigator.clipboard.writeText(text).catch(() => fallbackCopy());
-		} else {
-			fallbackCopy();
 		}
 	}
 
@@ -12341,19 +12397,37 @@ export default function ProfilesClient({
 	}, []);
 
 	// Server-flagged milestone / fan-out updates → purple left-rail (top) until clicked.
-	// Only merge keys not already restored from localStorage — reload must not regenerate the stack.
+	// Only merge profiles not already restored from localStorage — reload must not regenerate the stack.
+	// Prefer `rows` (id+slug pairs): flat `keys` used to re-bump every slug when only the id was known.
+	// Mount-only: do not re-run when markHydratedUnread identity changes (was re-hitting a ~4s scan).
 	useEffect(() => {
 		let cancelled = false;
 		void (async () => {
 			try {
 				const res = await fetch('/api/profiles/left-rail-unread?limit=400', { cache: 'no-store' });
 				const data = await res.json().catch(() => null);
-				if (cancelled || !res.ok || !data?.ok || !Array.isArray(data.keys) || !data.keys.length) return;
+				if (cancelled || !res.ok || !data?.ok) return;
 				const known = hydratedUnreadKeysRef.current;
-				const fresh = (data.keys as string[]).filter((k) => {
-					const key = String(k || '').trim();
-					return key && !known.has(key);
-				});
+				const rows = Array.isArray(data.rows)
+					? (data.rows as Array<{ id?: string; slug?: string }>)
+					: [];
+				const fresh: string[] = [];
+				if (rows.length) {
+					for (const row of rows) {
+						const id = String(row?.id || '').trim();
+						const slug = String(row?.slug || '').trim();
+						if ((id && known.has(id)) || (slug && known.has(slug))) continue;
+						// One fetch key per new profile (prefer id).
+						const key = id || slug;
+						if (key) fresh.push(key);
+					}
+				} else if (Array.isArray(data.keys) && data.keys.length) {
+					// Legacy flat keys — still skip anything already known.
+					for (const k of data.keys as string[]) {
+						const key = String(k || '').trim();
+						if (key && !known.has(key)) fresh.push(key);
+					}
+				}
 				if (!fresh.length) return;
 				markHydratedUnread(fresh);
 			} catch {
@@ -12363,7 +12437,8 @@ export default function ProfilesClient({
 		return () => {
 			cancelled = true;
 		};
-	}, [markHydratedUnread]);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only unread hydrate
+	}, []);
 
 	// Remember the type tab (All Profiles, People, …) across browser refresh.
 	useEffect(() => {
@@ -13689,7 +13764,9 @@ export default function ProfilesClient({
 		researchStopHoldRef.current = false;
 		setResearchFillAllStarting(true);
 		setError(null);
-		const scope = researchFillScopeFromTypeFilter(typeFilter);
+		const tabScope = researchFillScopeFromTypeFilter(typeFilter);
+		// Gear "Hydrate All" always runs the full all-profiles thin+concrete flow.
+		// Only History tab (no selection) and explicit multi-select keep special scopes.
 		const explicitOnly = [
 			...new Set(
 				(opts?.onlySlugs || [])
@@ -13697,28 +13774,30 @@ export default function ProfilesClient({
 					.filter((k) => Boolean(k) && k.length < 240),
 			),
 		].slice(0, 500);
-		const historySeed =
-			!explicitOnly.length && scope.type === 'history'
-				? [
-						...new Set(
-							viewHistoryRef.current
-								.flatMap((e) => [e.slug, e.id].filter(Boolean) as string[])
-								.map((k) => String(k || '').trim())
-								.filter((k) => Boolean(k) && k.length < 240),
-						),
-					].slice(0, 2000)
-				: [];
+		const isHistoryTab = !explicitOnly.length && tabScope.type === 'history';
+		const historySeed = isHistoryTab
+			? [
+					...new Set(
+						viewHistoryRef.current
+							.flatMap((e) => [e.slug, e.id].filter(Boolean) as string[])
+							.map((k) => String(k || '').trim())
+							.filter((k) => Boolean(k) && k.length < 240),
+					),
+				].slice(0, 2000)
+			: [];
 		const onlySlugs = explicitOnly.length ? explicitOnly : historySeed;
-		const isHistoryFill = scope.type === 'history' && !explicitOnly.length;
+		const isHistoryFill = isHistoryTab;
 		const isSelectionFill = explicitOnly.length > 0;
-		// One selected card = that profile only (no peer crawl-connect). Multi-select / History / People tab may grow soft family peers.
+		const isHydrateAll = !isHistoryFill && !isSelectionFill;
+		const scope = isHydrateAll
+			? { type: 'all', label: 'All Profiles' }
+			: isHistoryFill
+				? { type: 'history', label: 'History' }
+				: { type: 'selection', label: 'Selected' };
+		// One selected card = that profile only (no peer crawl-connect). Multi-select / History may grow soft family peers.
 		const singleSelectionOnly = isSelectionFill && onlySlugs.length === 1;
-		const wantsDeepPersonFamily =
-			isHistoryFill ||
-			isSelectionFill ||
-			scope.type === 'person' ||
-			scope.type === 'people';
-		const wantsCrawlConnect = wantsDeepPersonFamily && !singleSelectionOnly;
+		const wantsDeepPersonFamily = isHistoryFill || isSelectionFill || isHydrateAll;
+		const wantsCrawlConnect = wantsDeepPersonFamily && !singleSelectionOnly && !isHydrateAll;
 		// Purple completed cards (persisted until click) — skip on category/history fills.
 		const excludeSlugs =
 			explicitOnly.length > 0
@@ -13743,18 +13822,17 @@ export default function ProfilesClient({
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					action: 'start',
-					type: explicitOnly.length ? 'selection' : scope.type,
+					type: isSelectionFill ? 'selection' : isHistoryFill ? 'history' : 'all',
+					thinConcreteFirst: isHydrateAll ? true : undefined,
 					excludeSlugs,
 					...(onlySlugs.length ? { onlySlugs, seedSlugs: onlySlugs } : {}),
-					...(wantsDeepPersonFamily
+					prioritizeObituaries: true,
+					...(wantsCrawlConnect
 						? {
-								prioritizeObituaries: true,
-								allowCrawlConnect: wantsCrawlConnect,
-								...(wantsCrawlConnect && isSelectionFill && !isHistoryFill
-									? { crawlConnectMax: 80 }
-									: {}),
+								allowCrawlConnect: true,
+								...(isSelectionFill && !isHistoryFill ? { crawlConnectMax: 80 } : {}),
 							}
-						: {}),
+						: { allowCrawlConnect: false }),
 				}),
 			});
 			const data = await res.json().catch(() => null);
@@ -13775,8 +13853,8 @@ export default function ProfilesClient({
 							: onlyN > 1
 								? `Hydrate started for ${onlyN} selected profiles — obituaries/funerals/deeds/PDFs + slow family crawl-connect, then stops. Stop early from the Ollama strip.`
 							: excludedN > 0
-								? `Hydrate started for ${scope.label} — newest → oldest; skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'} until you click them. Stop anytime from the Ollama strip.`
-								: `Hydrate started for ${scope.label} — newest → oldest in this category only. Stop anytime from the Ollama strip.`,
+								? `Hydrate All started — thin+concrete across all profiles (address / firm / association / ID); skipping ${excludedN} purple completed card${excludedN === 1 ? '' : 's'}. Stop anytime from the Ollama strip.`
+								: `Hydrate All started — thin profiles with a concrete hook (address, employer, org link, or strong ID); max hydrate APIs across all types. Name-only stubs skipped. Stop anytime from the Ollama strip.`,
 			);
 		} catch (e: unknown) {
 			setError(e instanceof Error ? e.message : String(e));
@@ -16006,7 +16084,7 @@ export default function ProfilesClient({
 										title={
 											typeFilter === HISTORY_FILTER
 												? 'Hydrate the browser History list (newest views first), crawl-connect related profiles, prioritize obituary family searches. Non-blocking; stop from the Ollama strip.'
-												: `Hydrate the current category (${researchFillScopeFromTypeFilter(typeFilter).label}) newest → oldest, staying in this tab only. Non-blocking; stop from the Ollama strip.`
+												: 'Hydrate All — thin profiles across every type that already have a concrete hook (full address, employer/firm, org association, or strong ID). Max enrich + auto-research + legal/deeds. Name-only stubs skipped. Independent of the current tab. Stop from the Ollama strip.'
 										}
 										onClick={() => {
 											setShowChromeMenu(false);
@@ -16014,10 +16092,14 @@ export default function ProfilesClient({
 										}}
 										className={`${TOP_CHROME_BTN} p-chrome-menu__item`}>
 										{researchFillAllRunning
-											? `Hydrate ${researchFillScopeFromTypeFilter(typeFilter).label} (running…)`
+											? typeFilter === HISTORY_FILTER
+												? 'Hydrate History (running…)'
+												: 'Hydrate All (running…)'
 											: researchFillAllStarting
 												? 'Starting Hydrate…'
-												: `Hydrate ${researchFillScopeFromTypeFilter(typeFilter).label}`}
+												: typeFilter === HISTORY_FILTER
+													? 'Hydrate History'
+													: 'Hydrate All'}
 									</button>
 										<div className='p-chrome-menu__font'>
 											<AppFontPicker variant='panel' scope='profile-detail' className='p-chrome-menu__font-picker' />
@@ -17275,10 +17357,10 @@ export default function ProfilesClient({
 														onClick={() => void handleCopyProfileDossier()}
 														title={
 															profileDossierCopied ?
-																'Copied full profile dossier'
-															:	'Copy full profile dossier: URL, names, IDs, locations, summary, Ownership / Family, leadership, connected profiles, and timeline milestones'
+																'Copied profile JSON'
+															:	'Copy full profile page JSON (same payload as /api/profiles/… — paste into Gemini)'
 														}
-														aria-label={profileDossierCopied ? 'Copied full profile dossier' : 'Copy full profile dossier'}
+														aria-label={profileDossierCopied ? 'Copied profile JSON' : 'Copy full profile page JSON for Gemini'}
 														className={`p-btn p-detail-head__icon-btn ${profileDossierCopied ? 'p-detail-head__icon-btn--copied' : ''}`.trim()}>
 														<svg
 															className='icon-sm'
@@ -18110,16 +18192,12 @@ export default function ProfilesClient({
 																className='p-input p-detail-head__summary-textarea'
 															/>
 														</div>
-													:	<div className='p-detail-head__summary-view'>
-														{detail.profile.summary || overviewExtraTimelineEntries.length > 0 ?
-															<ProfileSummaryText
-																text={detail.profile.summary || ''}
-																identityThumb={
-																	<OverviewIdentityThumb
-																		profileId={detail.profile.id}
-																		profileType={detail.profile.profileType}
-																	/>
-																}
+													:	<DetailSummaryView
+															profileId={detail.profile.id}
+															profileType={detail.profile.profileType}>
+															{detail.profile.summary || overviewExtraTimelineEntries.length > 0 ?
+																<ProfileSummaryText
+																	text={detail.profile.summary || ''}
 																	sourceDate={detail.profile.startDate}
 																	eventTitle={detail.profile.name}
 																	ensureEventTimeline={detail.profile.profileType === 'historic_event'}
@@ -18128,15 +18206,8 @@ export default function ProfilesClient({
 																	extraTimelineEntries={overviewExtraTimelineEntries}
 																	onOpenProfile={jumpToProfile}
 																/>
-														:	<>
-																<OverviewIdentityThumb
-																	profileId={detail.profile.id}
-																	profileType={detail.profile.profileType}
-																/>
-																<p className='p-detail-head__summary-empty'>No summary yet.</p>
-															</>
-														}
-													</div>
+															:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
+														</DetailSummaryView>
 													}
 												</div>
 											</div>

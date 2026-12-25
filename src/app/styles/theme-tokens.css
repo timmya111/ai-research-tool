@@ -8,7 +8,7 @@
 :root,
 html.dark {
 	/* ── Font families ── */
-	--font-app: 'SUSE Mono', ui-monospace, monospace;
+	--font-app: 'Barlow', system-ui, sans-serif;
 	--font-summary: 'Noto Sans Mono', ui-monospace, monospace;
 	--font-mono: var(--font-app);
 	--font-sans: var(--font-app);
@@ -84,6 +84,12 @@ html.dark {
 	--app-chat-assistant: rgba(238, 242, 255, 0.07);
 	--app-ask-bar-bg: rgba(6, 11, 26, 0.96);
 	--app-ask-bar-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45);
+
+	/* ── Scrollbars (thin + dark) ── */
+	--app-scrollbar-size: 6px;
+	--app-scrollbar-track: rgba(4, 7, 15, 0.35);
+	--app-scrollbar-thumb: #1a2235;
+	--app-scrollbar-thumb-hover: #121827;
 
 	/* ── Controls (shared fill used by buttons / inputs / chips) ── */
 	--app-control-bg: lab(5 4.06 -17.11 / 0.55);

@@ -29,8 +29,8 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-	/** Keep in sync with `--app-bg` in `theme-tokens.css`. */
-	themeColor: '#050a1c',
+	/** Keep in sync with web app manifest `theme_color`. */
+	themeColor: '#420f1f',
 	colorScheme: 'dark',
 };
 
@@ -46,7 +46,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
 			lang="en"
 			suppressHydrationWarning
 			className="dark"
-			data-app-font="suse-mono"
+			data-app-font="barlow"
 		>
 			<body>
 				{children}

@@ -1,0 +1,15 @@
+{
+  "description": "OKCR year-desc (newest→1975) for Southern Plains / Ouachita–Arkoma military–UAP–geo corridor. Queue AFTER bryan-area historic finishes — single FlareSolverr Chrome owner. Skip sites already covered by bryan-area list where overlapping.",
+  "fromYear": 2026,
+  "toYear": 1975,
+  "dependsOn": "okcr_bryan_area_historic_1975",
+  "counties": [
+    { "site": "pittsburg", "name": "Pittsburg County", "hub": "McAlester", "fips": "40121", "clusterId": "ok-ouachita-arkoma", "note": "McAlester AAP / Arkoma gas" },
+    { "site": "leflore", "name": "Le Flore County", "hub": "Poteau", "fips": "40079", "clusterId": "ok-ouachita-arkoma", "okcrOption": "LeFlore", "note": "Spiro Mounds / Ouachita" },
+    { "site": "mccurtain", "name": "McCurtain County", "hub": "Idabel", "fips": "40089", "clusterId": "ok-ouachita-arkoma" },
+    { "site": "latimer", "name": "Latimer County", "hub": "Wilburton", "fips": "40077", "clusterId": "ok-ouachita-arkoma" },
+    { "site": "comanche", "name": "Comanche County", "hub": "Lawton", "fips": "40031", "clusterId": "ok-wichita-soa", "note": "Fort Sill — also in geo-aquifer list; year-desc fills historic gaps" },
+    { "site": "kiowa", "name": "Kiowa County", "hub": "Hobart", "fips": "40075", "clusterId": "ok-wichita-soa" },
+    { "site": "haskell", "name": "Haskell County", "hub": "Stigler", "fips": "40061", "clusterId": "ok-ouachita-arkoma", "note": "Arkoma fringe between Pittsburg and Le Flore" }
+  ]
+}
