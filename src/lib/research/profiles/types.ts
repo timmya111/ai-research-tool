@@ -295,6 +295,17 @@ export type IdentityEvaluation = {
 	missingValidationHint: string | null;
 };
 
+export type EnrichProcessStepStatus = 'ok' | 'held' | 'skip' | 'miss' | 'error' | 'queued';
+
+export type EnrichProcessStep = {
+	step: number;
+	source: string;
+	label: string;
+	status: EnrichProcessStepStatus;
+	detail?: string;
+	ms?: number;
+};
+
 export type EnrichSourceOutcome = {
 	source:
 		| 'wikipedia_local'
@@ -306,7 +317,8 @@ export type EnrichSourceOutcome = {
 		| 'legal_docs_ocr'
 		| 'internet_crawl'
 		| 'entity_discovery'
-		| 'bryan_ucc';
+		| 'bryan_ucc'
+		| 'web_search';
 	status: 'merged' | 'name_only_note' | 'skipped' | 'not_found' | 'error';
 	candidateTitle?: string;
 	candidateUrl?: string | null;
@@ -342,6 +354,8 @@ export type EnrichProfileReport = {
 		notes: number;
 	};
 	outcomes: EnrichSourceOutcome[];
+	/** Ordered terminal-style process log derived from outcomes (and web_search seed detail). */
+	steps?: EnrichProcessStep[];
 	durationMs: number;
 };
 

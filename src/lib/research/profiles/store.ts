@@ -76,6 +76,7 @@ function isNewsRssHistoricProfile(
 import {
 	buildSafeFtsQuery,
 	buildStrictFtsQuery,
+	extractFinraCrdFromSearchQuery,
 	deduplicateLocations,
 	formatCompactCityStateLocation,
 	formatPersonNameFirstLast,
@@ -4417,43 +4418,86 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 
 	/** When set, list total can use a cheap FTS count instead of scanning the full candidate UNION. */
 	let searchFtsForTotal: string | null = null;
+	/** Exact CRD pin from `Name :: CRD# N` / `CRD# N` / bare digits — searched across all finra_crd rows. */
+	let searchCrdExact: string | null = null;
 	if (q) {
-		const fts = buildStrictFtsQuery(q) || buildSafeFtsQuery(q);
-		const normQ = normalizeText(q);
-		const compactQ = q.toLowerCase().replace(/\s+/g, '');
-		if (fts && normQ) {
-			searchFtsForTotal = fts;
-			// Cap FTS candidates via bm25 — unbounded MATCH on common tokens (e.g. "dallas")
-			// can return 30k–40k rowids and force a multi-second ranked sort.
-			const FTS_CANDIDATE_CAP = 800;
-			const unionParts: string[] = [
-				`SELECT rowid FROM (
-					SELECT rowid FROM profiles_fts
-					WHERE profiles_fts MATCH ?
-					ORDER BY bm25(profiles_fts)
-					LIMIT ${FTS_CANDIDATE_CAP}
-				)`,
-			];
-			const unionParams: string[] = [fts];
+		const crdHint = extractFinraCrdFromSearchQuery(q);
+		if (crdHint?.crd) searchCrdExact = crdHint.crd;
+		const unionParts: string[] = [];
+		const unionParams: string[] = [];
+		// Explicit CRD pins (`Name :: CRD# N`, `CRD# N`) search identifiers/metadata only —
+		// do not mix name FTS (avoids Wrong Name / Clarke vs Clark noise).
+		if (searchCrdExact && crdHint?.explicit) {
 			unionParts.push(
-				`SELECT rowid FROM profiles WHERE normalized_name >= ? AND normalized_name < ?`,
+				`SELECT p4.rowid FROM profile_identifiers pi4
+         JOIN profiles p4 ON p4.id = pi4.profile_id
+         WHERE pi4.scheme = 'finra_crd'
+           AND (pi4.value = ? OR pi4.normalized_value = ?)`,
 			);
-			unionParams.push(normQ, prefixUpperBound(normQ));
+			unionParams.push(searchCrdExact, searchCrdExact);
 			unionParts.push(
-				`SELECT p2.rowid FROM profile_aliases pa JOIN profiles p2 ON p2.id = pa.profile_id WHERE pa.normalized_alias >= ? AND pa.normalized_alias < ?`,
+				`SELECT rowid FROM profiles
+         WHERE CAST(json_extract(metadata_json, '$.finraCrd') AS TEXT) = ?`,
 			);
-			unionParams.push(normQ, prefixUpperBound(normQ));
-			if (compactQ) {
+			unionParams.push(searchCrdExact);
+		} else {
+			const textQ = q;
+			const fts = buildStrictFtsQuery(textQ) || buildSafeFtsQuery(textQ);
+			const normQ = normalizeText(textQ);
+			const compactQ = textQ.toLowerCase().replace(/\s+/g, '');
+			if (fts && normQ) {
+				searchFtsForTotal = fts;
+				// Cap FTS candidates via bm25 — unbounded MATCH on common tokens (e.g. "dallas")
+				// can return 30k–40k rowids and force a multi-second ranked sort.
+				const FTS_CANDIDATE_CAP = 800;
 				unionParts.push(
-					`SELECT p3.rowid FROM profile_identifiers pi JOIN profiles p3 ON p3.id = pi.profile_id WHERE pi.normalized_value >= ? AND pi.normalized_value < ?`,
+					`SELECT rowid FROM (
+						SELECT rowid FROM profiles_fts
+						WHERE profiles_fts MATCH ?
+						ORDER BY bm25(profiles_fts)
+						LIMIT ${FTS_CANDIDATE_CAP}
+					)`,
 				);
-				unionParams.push(compactQ, prefixUpperBound(compactQ));
+				unionParams.push(fts);
+				unionParts.push(
+					`SELECT rowid FROM profiles WHERE normalized_name >= ? AND normalized_name < ?`,
+				);
+				unionParams.push(normQ, prefixUpperBound(normQ));
+				unionParts.push(
+					`SELECT p2.rowid FROM profile_aliases pa JOIN profiles p2 ON p2.id = pa.profile_id WHERE pa.normalized_alias >= ? AND pa.normalized_alias < ?`,
+				);
+				unionParams.push(normQ, prefixUpperBound(normQ));
+				if (compactQ) {
+					unionParts.push(
+						`SELECT p3.rowid FROM profile_identifiers pi JOIN profiles p3 ON p3.id = pi.profile_id WHERE pi.normalized_value >= ? AND pi.normalized_value < ?`,
+					);
+					unionParams.push(compactQ, prefixUpperBound(compactQ));
+				}
+			} else if (normQ) {
+				unionParts.push(
+					`SELECT rowid FROM profiles WHERE normalized_name >= ? AND normalized_name < ?`,
+				);
+				unionParams.push(normQ, prefixUpperBound(normQ));
 			}
+			// Bare digits (non-explicit) still exact-match CRDs in addition to FTS/prefix.
+			if (searchCrdExact) {
+				unionParts.push(
+					`SELECT p4.rowid FROM profile_identifiers pi4
+           JOIN profiles p4 ON p4.id = pi4.profile_id
+           WHERE pi4.scheme = 'finra_crd'
+             AND (pi4.value = ? OR pi4.normalized_value = ?)`,
+				);
+				unionParams.push(searchCrdExact, searchCrdExact);
+				unionParts.push(
+					`SELECT rowid FROM profiles
+           WHERE CAST(json_extract(metadata_json, '$.finraCrd') AS TEXT) = ?`,
+				);
+				unionParams.push(searchCrdExact);
+			}
+		}
+		if (unionParts.length > 0) {
 			where.push(`p.rowid IN (${unionParts.join(' UNION ')})`);
 			params.push(...unionParams);
-		} else if (normQ) {
-			where.push(`(p.normalized_name >= ? AND p.normalized_name < ?)`);
-			params.push(normQ, prefixUpperBound(normQ));
 		}
 	}
 
@@ -4498,8 +4542,10 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			total = Number(totalRow?.c || 0);
 			cMap.set(cKey, { total, expiresAt: Date.now() + 60_000 });
 		}
-	} else if (searchFtsForTotal) {
+	} else if (searchFtsForTotal && !searchCrdExact) {
 		// Fast path: FTS hit count (~ms) instead of COUNT over the status-filtered UNION.
+		// Skip when a CRD pin is present — exact CRD holders may sit outside the FTS candidate set
+		// (e.g. `Wrong Name :: CRD# 2396536`).
 		const gFts = globalThis as typeof globalThis & {
 			__researchFtsCountCache?: Map<string, { total: number; expiresAt: number }>;
 		};
@@ -4531,35 +4577,52 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 	if (q) {
 		// Closest name matches first (exact → prefix → contains). Prefer primary name over
 		// alias; among prefix/contains hits, shorter names rank closer. Recency is secondary.
-		const normQ = normalizeText(q);
+		// Exact FINRA CRD pins (`Name :: CRD# N`) rank above name matches.
+		const rankCrd = searchCrdExact || '';
+		const crdHintForRank = extractFinraCrdFromSearchQuery(q);
+		const nameForRank =
+			crdHintForRank?.namePart?.trim() ||
+			(crdHintForRank?.explicit ? '' : q);
+		const normQ = normalizeText(nameForRank || q);
 		const like = `%${normQ}%`;
 		const prefix = `${normQ}%`;
 		orderSql = `CASE
-             WHEN p.normalized_name = ? THEN 0
+             WHEN ? != '' AND EXISTS (
+               SELECT 1 FROM profile_identifiers pi
+               WHERE pi.profile_id = p.id AND pi.scheme = 'finra_crd'
+                 AND (pi.value = ? OR pi.normalized_value = ?)
+             ) THEN 0
+             WHEN ? != '' AND CAST(json_extract(p.metadata_json, '$.finraCrd') AS TEXT) = ? THEN 0
+             WHEN p.normalized_name = ? THEN 1
              WHEN EXISTS (
                SELECT 1 FROM profile_aliases pa
                WHERE pa.profile_id = p.id AND pa.normalized_alias = ?
-             ) THEN 1
-             WHEN p.normalized_name LIKE ? THEN 2
+             ) THEN 2
+             WHEN p.normalized_name LIKE ? THEN 3
              WHEN EXISTS (
                SELECT 1 FROM profile_aliases pa
                WHERE pa.profile_id = p.id AND pa.normalized_alias LIKE ?
-             ) THEN 3
-             WHEN p.normalized_name LIKE ? THEN 4
+             ) THEN 4
+             WHEN p.normalized_name LIKE ? THEN 5
              WHEN EXISTS (
                SELECT 1 FROM profile_aliases pa
                WHERE pa.profile_id = p.id AND pa.normalized_alias LIKE ?
-             ) THEN 5
-             WHEN lower(p.slug) LIKE ? THEN 6
+             ) THEN 6
+             WHEN lower(p.slug) LIKE ? THEN 7
              WHEN EXISTS (
                SELECT 1 FROM profile_identifiers pi
                WHERE pi.profile_id = p.id AND pi.normalized_value LIKE ?
-             ) THEN 7
-             ELSE 8
+             ) THEN 8
+             ELSE 9
            END ASC,
            length(p.normalized_name) ASC,
            p.name ASC`;
 		orderParams.push(
+			rankCrd,
+			rankCrd,
+			rankCrd,
+			rankCrd,
+			rankCrd,
 			normQ,
 			normQ,
 			prefix,
@@ -4567,7 +4630,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			like,
 			like,
 			like,
-			`%${q.toLowerCase().replace(/\s+/g, '')}%`,
+			`%${(nameForRank || q).toLowerCase().replace(/\s+/g, '')}%`,
 		);
 	} else if (
 		filter.profileType === 'historic_event' ||

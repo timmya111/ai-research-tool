@@ -33,7 +33,13 @@ import { searchWeb, type WebSearchHit } from '@/lib/research/webSearch';
 
 const SNIPPET_CAP = 380;
 const MAX_TOOL_ITERATIONS = 4;
-const PAGE_TEXT_CAP = 6_000;
+/** Denser page text for extract (was 6k; hydrate was starving on thin SearX snippets). */
+const PAGE_TEXT_CAP = 12_000;
+/** Parallel page scrape even when searxOnly (Blewish-style; skips Ollama tool loop). */
+const SEARX_ONLY_PAGE_FETCHES = Math.max(
+	0,
+	Math.min(8, Number(process.env.FAMILY_HISTORY_PAGE_FETCHES || 5)),
+);
 
 export const FAMILY_HISTORY_OUTPUT_SCHEMA = {
 	type: 'object',
@@ -662,11 +668,18 @@ export async function runFamilyHistoryResearch(
 	const fetchedPages: string[] = [];
 
 	try {
-		// ── Phase 2a: deterministic 5-bucket SearXNG ─────────────────────────
+		// ── Phase 2a: deterministic 5-bucket SearXNG (parallel) ──────────────
 		if (jobId) updateStagingJob(jobId, { step: 'bucket_search', metrics: { phase: 'buckets' } });
 		const planned = buildBucketQueries(seed);
-		for (const q of planned) {
-			const hits = await runSearx(q.query);
+		const bucketSettled = await Promise.allSettled(
+			planned.map(async (q) => {
+				const hits = await runSearx(q.query);
+				return { q, hits };
+			}),
+		);
+		for (const s of bucketSettled) {
+			if (s.status !== 'fulfilled') continue;
+			const { q, hits } = s.value;
 			bucketHits.push({
 				bucket: q.bucket,
 				query: q.query,
@@ -687,6 +700,54 @@ export async function runFamilyHistoryResearch(
 					httpStatus: 200,
 					durationMs: null,
 				});
+			}
+		}
+
+		// ── Phase 2a′: parallel top-URL scrape when searxOnly ────────────────
+		// Blewish pattern: denser page text without the slow Ollama tool loop.
+		// Skip when full tool loop is on — that path fetches via fetch_page_text.
+		if (options.searxOnly !== false && SEARX_ONLY_PAGE_FETCHES > 0) {
+			const seenFetch = new Set<string>();
+			const topUrls: string[] = [];
+			for (const b of bucketHits) {
+				for (const h of b.hits) {
+					const u = String(h.url || '').trim();
+					if (!u || seenFetch.has(u)) continue;
+					seenFetch.add(u);
+					topUrls.push(u);
+					if (topUrls.length >= SEARX_ONLY_PAGE_FETCHES) break;
+				}
+				if (topUrls.length >= SEARX_ONLY_PAGE_FETCHES) break;
+			}
+			if (topUrls.length) {
+				if (jobId) updateStagingJob(jobId, { step: 'page_fetch', metrics: { phase: 'pages' } });
+				const pageSettled = await Promise.allSettled(topUrls.map((u) => runFetchPage(u)));
+				for (let i = 0; i < pageSettled.length; i++) {
+					const s = pageSettled[i];
+					const url = topUrls[i];
+					if (s.status !== 'fulfilled' || !s.value.ok || !s.value.text) {
+						toolTrace.push({
+							tool: 'fetch_page_text',
+							args: { url },
+							ok: false,
+						});
+						continue;
+					}
+					const text = s.value.text;
+					fetchedPages.push(`URL: ${s.value.url || url}\n${text.slice(0, PAGE_TEXT_CAP)}`);
+					toolTrace.push({ tool: 'fetch_page_text', args: { url }, ok: true });
+					if (jobId) {
+						logFetchAttempt({
+							jobId,
+							profileId: seed.subjectId,
+							provider: 'fetch_url',
+							url,
+							ok: true,
+							httpStatus: 200,
+							durationMs: null,
+						});
+					}
+				}
 			}
 		}
 

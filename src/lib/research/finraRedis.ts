@@ -9,6 +9,11 @@
  *   finra:firm:{crd} | sec:firm:{crd}     — firm identity / scopes
  *   finra:individual:{crd} | sec:individual:{crd} — **canonical dated employment** on the person
  *   firm-connections:firm:{crd} — living firm-side person index (updated over time; incomplete OK)
+ *   people_static:{crd} | firms_static:{crd} — non-live CRDs scraped from live detail pages
+ *     (Form BD NotInScope owners; employment firms with no BrokerCheck/IAPD shell)
+ *   people_static:assoc:{crd} | firms_static:assoc:{crd} — association edges
+ *   firms_static:connections:{crd} — static owner roster for a (live or static) firm
+ *   non-live-crds:{individual|firm}:{crd} — canvas-compatible mirror of static shells
  *
  * Values may be plain JSON or brotli `br:<base64>` (canvas redisCache.compressPayload).
  */
@@ -237,12 +242,22 @@ function mergeIndividualDetails(
 		'registeredStates',
 		'registeredWithStates',
 		'exams',
+		'stateExamCategory',
+		'principalExamCategory',
+		'productExamCategory',
 		'disclosures',
 		'iaDisclosures',
 	] as const) {
 		const a = Array.isArray(detail[key]) ? (detail[key] as unknown[]) : [];
 		const b = secDetail && Array.isArray(secDetail[key]) ? (secDetail[key] as unknown[]) : [];
 		if (!a.length && b.length) detail[key] = b;
+	}
+	// Prefer richer examsCount / registrationCount from either side.
+	for (const key of ['examsCount', 'registrationCount'] as const) {
+		const a = asRecord(detail[key]);
+		const b = secDetail ? asRecord(secDetail[key]) : null;
+		if ((!a || !Object.keys(a).length) && b) detail[key] = b;
+		else if (a && b) detail[key] = { ...b, ...a };
 	}
 	const bi = asRecord(detail.basicInformation) || {};
 	detail.hasFinraData = Boolean(finraDetail && (bi.bcScope || detail.currentEmployments || detail.previousEmployments));
@@ -416,7 +431,21 @@ export async function getMergedFirmFromRedis(firmCrd: string): Promise<FinraRedi
 	const finraKey = `finra:firm:${id}`;
 	const secKey = `sec:firm:${id}`;
 	const [finraRaw, secRaw] = await Promise.all([redisGetJson(finraKey), redisGetJson(secKey)]);
-	if (!finraRaw && !secRaw) return null;
+	if (!finraRaw && !secRaw) {
+		const staticDetail = await getFirmsStaticFromRedis(id);
+		if (!staticDetail) return null;
+		return {
+			found: true,
+			firmId: id,
+			source: 'redis',
+			redisKeys: { finra: `firms_static:${id}`, sec: `firms_static:${id}` },
+			hasFinraData: false,
+			hasSecData: false,
+			sources: { finra: { found: false }, sec: { found: false } },
+			merged: staticDetail,
+			finraNode: staticDetail,
+		};
+	}
 
 	const finraDetail = parseDetailPayload(finraRaw, 'content');
 	const secDetail = parseDetailPayload(secRaw, 'iacontent');
@@ -447,9 +476,9 @@ export type FinraLiveFirmDetailResult = {
 };
 
 /**
- * Live BrokerCheck + AdviserInfo by-id firm detail when Redis / visualizer miss
- * (inventory stubs). Used so CRD firm headers can show ACTIVE / INACTIVE /
- * TERMINATED / BARRED like person cards with synced scopes.
+ * Live BrokerCheck + AdviserInfo by-id firm detail when Redis misses.
+ * Used so CRD firm headers can show ACTIVE / INACTIVE / TERMINATED / BARRED.
+ * Does **not** call the finra-sec-data-visualizer-canvas Vercel API.
  */
 export async function fetchLiveMergedFirmDetail(firmCrd: string): Promise<FinraLiveFirmDetailResult | null> {
 	const id = String(firmCrd || '').replace(/\D/g, '');
@@ -495,6 +524,69 @@ export async function fetchLiveMergedFirmDetail(firmCrd: string): Promise<FinraL
 	};
 }
 
+export type FinraLiveIndividualDetailResult = {
+	found: boolean;
+	crd: string;
+	source: 'live';
+	hasFinraData: boolean;
+	hasSecData: boolean;
+	merged: Record<string, unknown> | null;
+	sourceUrl: string;
+};
+
+/**
+ * Live BrokerCheck + AdviserInfo by-id individual detail when Redis misses.
+ * Primary HTTP data path for person CRD hydration — replaces the Vercel
+ * finra-sec-data-visualizer-canvas `/api/finra/merged/individual/{crd}` fallback.
+ */
+export async function fetchLiveMergedIndividualDetail(
+	crd: string,
+): Promise<FinraLiveIndividualDetailResult | null> {
+	const id = String(crd || '').replace(/\D/g, '');
+	if (!/^\d{4,10}$/.test(id)) return null;
+	const headers = {
+		Accept: 'application/json',
+		'User-Agent': 'ai-research-tool/finra-live-individual-detail',
+	};
+	const [finraRes, secRes] = await Promise.allSettled([
+		fetch(FINRA_SEC_LIVE_VALIDATE_URLS.individualFinra(id), {
+			headers,
+			cache: 'no-store',
+			signal: AbortSignal.timeout(20000),
+		}).then((r) => (r.ok ? r.json() : null)),
+		fetch(FINRA_SEC_LIVE_VALIDATE_URLS.individualSec(id), {
+			headers,
+			cache: 'no-store',
+			signal: AbortSignal.timeout(20000),
+		}).then((r) => (r.ok ? r.json() : null)),
+	]);
+	const finraDetail = finraRes.status === 'fulfilled' ? parseDetailPayload(finraRes.value, 'content') : null;
+	const secDetail = secRes.status === 'fulfilled' ? parseDetailPayload(secRes.value, 'iacontent') : null;
+	const merged = mergeIndividualDetails(finraDetail, secDetail);
+	const bi = asRecord(merged?.basicInformation) || {};
+	const found = Boolean(bi && (bi.firstName || bi.lastName || bi.bcScope || bi.iaScope));
+	if (!found || !merged) {
+		return {
+			found: false,
+			crd: id,
+			source: 'live',
+			hasFinraData: false,
+			hasSecData: false,
+			merged: null,
+			sourceUrl: FINRA_SEC_LIVE_VALIDATE_URLS.individualFinra(id),
+		};
+	}
+	return {
+		found: true,
+		crd: id,
+		source: 'live',
+		hasFinraData: Boolean(merged.hasFinraData),
+		hasSecData: Boolean(merged.hasSecData),
+		merged,
+		sourceUrl: `live:${FINRA_SEC_LIVE_VALIDATE_URLS.individualFinra(id)}+${FINRA_SEC_LIVE_VALIDATE_URLS.individualSec(id)}`,
+	};
+}
+
 export async function getMergedIndividualFromRedis(crd: string): Promise<FinraRedisIndividualResult | null> {
 	const id = String(crd || '').replace(/\D/g, '');
 	if (!/^\d{4,10}$/.test(id)) return null;
@@ -503,7 +595,20 @@ export async function getMergedIndividualFromRedis(crd: string): Promise<FinraRe
 	const finraKey = `finra:individual:${id}`;
 	const secKey = `sec:individual:${id}`;
 	const [finraRaw, secRaw] = await Promise.all([redisGetJson(finraKey), redisGetJson(secKey)]);
-	if (!finraRaw && !secRaw) return null;
+	if (!finraRaw && !secRaw) {
+		const staticDetail = await getPeopleStaticFromRedis(id);
+		if (!staticDetail) return null;
+		return {
+			found: true,
+			crd: id,
+			source: 'redis',
+			redisKeys: { finra: `people_static:${id}`, sec: `people_static:${id}` },
+			hasFinraData: false,
+			hasSecData: false,
+			sources: { finra: { found: false }, sec: { found: false } },
+			merged: staticDetail,
+		};
+	}
 
 	const finraDetail = parseDetailPayload(finraRaw, 'content');
 	const secDetail = parseDetailPayload(secRaw, 'iacontent');
@@ -520,6 +625,30 @@ export async function getMergedIndividualFromRedis(crd: string): Promise<FinraRe
 		sources: { finra: { found: Boolean(finraDetail) }, sec: { found: Boolean(secDetail) } },
 		merged,
 	};
+}
+
+/** Non-live person CRD shell (`people_static:{crd}` / `non-live-crds:individual:{crd}`). */
+export async function getPeopleStaticFromRedis(crd: string): Promise<Record<string, unknown> | null> {
+	const id = String(crd || '').replace(/\D/g, '');
+	if (!/^\d{4,10}$/.test(id)) return null;
+	const raw =
+		(await redisGetJson(`people_static:${id}`)) ||
+		(await redisGetJson(`non-live-crds:individual:${id}`));
+	const rec = asRecord(raw);
+	if (!rec) return null;
+	if (rec.basicInformation) return rec;
+	const orphan = asRecord(rec.orphan);
+	if (orphan) return rec;
+	return rec;
+}
+
+/** Non-live firm CRD shell (`firms_static:{crd}` / `non-live-crds:firm:{crd}`). */
+export async function getFirmsStaticFromRedis(crd: string): Promise<Record<string, unknown> | null> {
+	const id = String(crd || '').replace(/\D/g, '');
+	if (!/^\d{4,10}$/.test(id)) return null;
+	const raw =
+		(await redisGetJson(`firms_static:${id}`)) || (await redisGetJson(`non-live-crds:firm:${id}`));
+	return asRecord(raw);
 }
 
 export type FinraRedisConnectionsResult = {

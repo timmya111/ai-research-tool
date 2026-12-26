@@ -3155,6 +3155,45 @@ export function formatIrsEin(value: string | null | undefined): string {
 }
 
 const FTS_STOPWORDS = new Set(["in", "of", "the", "and", "for", "to", "at", "by", "on", "or", "an", "as", "is", "de", "la", "le", "el"]);
+
+/**
+ * Parse profiles search strings that pin a FINRA/SEC CRD, e.g.
+ * `Timothy Duane Wilcox :: CRD# 2396536`, `CRD# 2396536`, `CRD 2396536`, or bare `2396536`.
+ * When present, listProfiles exact-matches across all finra_crd identifiers + metadata.finraCrd.
+ */
+export type ProfilesSearchCrdHint = {
+	crd: string;
+	/** True when the query used an explicit CRD# / `:: CRD#` form (not bare digits alone). */
+	explicit: boolean;
+	/** Name text before `::` when using `Name :: CRD# N` form. */
+	namePart: string | null;
+};
+
+export function extractFinraCrdFromSearchQuery(query: string): ProfilesSearchCrdHint | null {
+	const raw = String(query || '').trim();
+	if (!raw) return null;
+
+	// Prefer `Name :: CRD# 1234567` / `Name :: 1234567` / `Name :: CRD 1234567`
+	const dblColon = raw.match(/^(.*?)\s*::\s*(?:CRD\s*[#:]?\s*)?(\d{1,10})\s*$/i);
+	if (dblColon?.[2]) {
+		const namePart = String(dblColon[1] || '').trim();
+		return { crd: dblColon[2], explicit: true, namePart: namePart || null };
+	}
+
+	// `CRD# 1234567` / `CRD #1234567` / `CRD: 1234567` anywhere in the string
+	const labeled = raw.match(/(?:^|[^\dA-Za-z])CRD\s*[#:]?\s*(\d{1,10})(?!\d)/i);
+	if (labeled?.[1]) {
+		return { crd: labeled[1], explicit: true, namePart: null };
+	}
+
+	// Bare CRD digits only
+	if (/^\d{1,10}$/.test(raw)) {
+		return { crd: raw, explicit: false, namePart: null };
+	}
+
+	return null;
+}
+
 export function buildStrictFtsQuery(query: string): string {
 	const rawTokens = String(query || "")
 		.replace(/["'*^(){}[\]:]/g, " ")

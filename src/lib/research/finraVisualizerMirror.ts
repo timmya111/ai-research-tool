@@ -5,6 +5,7 @@ import { crdRegistrationLead, resolveCrdSourcePresence } from '@/lib/research/cr
 import { finraApiUrl } from '@/lib/research/finraApp';
 import {
 	fetchLiveMergedFirmDetail,
+	fetchLiveMergedIndividualDetail,
 	getFirmConnectionsFromRedis,
 	getMergedFirmFromRedis,
 	getMergedIndividualFromRedis,
@@ -112,37 +113,25 @@ function sha256(val: unknown): string {
 }
 
 /**
- * HTTP fallback when local Redis (and live BrokerCheck/IAPD) miss.
- * Visualizer merged endpoints expose hasFinraData / hasSecData so FINRA-only
- * and SEC-only CRDs capture consistently (Redis on techno is often sparse;
- * live AdviserInfo/BrokerCheck frequently 403 from LAN hosts).
+ * HTTP fallback when local Redis misses: merge live BrokerCheck + SEC AdviserInfo.
+ * The finra-sec-data-visualizer-canvas Vercel `/api/finra/merged/*` path is **disconnected** —
+ * do not call it for data. UI deep-links may still use `finraApiUrl` / `getFinraAppOrigin`.
  */
-async function fetchVisualizerMergedDetail(
+async function fetchLiveMergedDetail(
 	kind: 'firm' | 'individual',
 	crd: string,
 ): Promise<{ found: boolean; payload: Record<string, unknown> | null; sourceUrl: string } | null> {
 	const clean = String(crd || '').replace(/\D/g, '');
 	if (!clean) return null;
-	const sourceUrl = finraApiUrl(`/api/finra/merged/${kind}/${clean}`);
 	try {
-		const res = await fetch(sourceUrl, {
-			headers: { Accept: 'application/json', 'User-Agent': 'ai-research-tool/finra-visualizer-fallback' },
-			cache: 'no-store',
-			signal: AbortSignal.timeout(20000),
-		});
-		if (!res.ok) return { found: false, payload: null, sourceUrl };
-		const raw = (await res.json()) as Record<string, unknown>;
-		if (raw?.found === false) return { found: false, payload: null, sourceUrl };
-		const payload =
-			(raw.merged as Record<string, unknown> | undefined) ||
-			(raw.finraNode as Record<string, unknown> | undefined) ||
-			(raw.basicInformation ? raw : null);
-		if (!payload || typeof payload !== 'object') return { found: false, payload: null, sourceUrl };
-		if (raw.hasFinraData === true || raw.hasFinraData === false) payload.hasFinraData = raw.hasFinraData;
-		if (raw.hasSecData === true || raw.hasSecData === false) payload.hasSecData = raw.hasSecData;
-		const bi = (payload.basicInformation || {}) as Record<string, unknown>;
-		const found = Boolean(bi && (bi.firmName || bi.firstName || bi.lastName || bi.bcScope || bi.iaScope));
-		return { found, payload: found ? payload : null, sourceUrl };
+		if (kind === 'individual') {
+			const live = await fetchLiveMergedIndividualDetail(clean);
+			if (!live) return null;
+			return { found: live.found, payload: live.merged, sourceUrl: live.sourceUrl };
+		}
+		const live = await fetchLiveMergedFirmDetail(clean);
+		if (!live) return null;
+		return { found: live.found, payload: live.merged, sourceUrl: live.sourceUrl };
 	} catch {
 		return null;
 	}
@@ -398,7 +387,7 @@ export async function getCachedOrFetchVisualizerIndividual(
 		return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
 	}
 
-	// Redis first; Vercel merged individual when Redis misses (FINRA-only / SEC-only).
+	// Redis first; live BrokerCheck + AdviserInfo when Redis misses (no Vercel visualizer).
 	let nodePayload: Record<string, unknown> | null = null;
 	let sourceUrl = `redis:finra|sec:individual:${clean}`;
 	let foundFlag = false;
@@ -409,11 +398,11 @@ export async function getCachedOrFetchVisualizerIndividual(
 		foundFlag = fromRedis.found;
 		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
 	} else {
-		const fromViz = await fetchVisualizerMergedDetail('individual', clean);
-		if (fromViz?.found && fromViz.payload) {
-			nodePayload = fromViz.payload;
+		const fromLive = await fetchLiveMergedDetail('individual', clean);
+		if (fromLive?.found && fromLive.payload) {
+			nodePayload = fromLive.payload;
 			foundFlag = true;
-			sourceUrl = fromViz.sourceUrl;
+			sourceUrl = fromLive.sourceUrl;
 		} else if (prior) {
 			return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
 		} else {
@@ -510,7 +499,7 @@ export async function ingestIndividualFromVisualizer(
 	opts?: { forceRefresh?: boolean; profileIdOverride?: string | null },
 ): Promise<IngestVisualizerIndividualResult> {
 	const clean = String(crd || '').replace(/\D/g, '');
-	const sourceUrl = finraApiUrl(`/api/finra/individual/${clean}`);
+	const uiDeepLink = finraApiUrl(`/individual/${clean}`);
 	if (!clean) {
 		return {
 			crd: clean,
@@ -524,13 +513,15 @@ export async function ingestIndividualFromVisualizer(
 			previousCount: 0,
 			linksUpdated: 0,
 			locationsAdded: 0,
-			sourceUrl,
+			sourceUrl: uiDeepLink,
 		};
 	}
 
 	const { snapshot, fromCache, changed } = await getCachedOrFetchVisualizerIndividual(clean, {
 		forceRefresh: opts?.forceRefresh,
 	});
+	// Real data path is Redis or live BrokerCheck+IAPD (never Vercel /api/finra/merged).
+	const sourceUrl = snapshot?.sourceUrl || `redis:finra|sec:individual:${clean}`;
 
 	if (!snapshot || !snapshot.found || !snapshot.payload) {
 		return {
@@ -1091,24 +1082,16 @@ export async function getCachedOrFetchVisualizerFirmDetail(
 		foundFlag = fromRedis.found;
 		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
 	} else {
-		// Redis miss: live BrokerCheck + AdviserInfo, then Vercel merged firm
-		// (covers SEC-only / FINRA-only when live APIs 403 and Redis is sparse).
+		// Redis miss: live BrokerCheck + AdviserInfo only (Vercel visualizer disconnected).
 		const live = await fetchLiveMergedFirmDetail(clean);
 		if (live?.found && live.merged) {
 			node = live.merged;
 			foundFlag = true;
 			sourceUrl = live.sourceUrl;
+		} else if (prior) {
+			return { snapshot: prior, fromCache: true, changed: false };
 		} else {
-			const fromViz = await fetchVisualizerMergedDetail('firm', clean);
-			if (fromViz?.found && fromViz.payload) {
-				node = fromViz.payload;
-				foundFlag = true;
-				sourceUrl = fromViz.sourceUrl;
-			} else if (prior) {
-				return { snapshot: prior, fromCache: true, changed: false };
-			} else {
-				return { snapshot: null, fromCache: false, changed: false };
-			}
+			return { snapshot: null, fromCache: false, changed: false };
 		}
 	}
 
@@ -1641,7 +1624,8 @@ export async function ingestFirmDetailsFromVisualizer(
 }
 
 /**
- * Daily read-only change-check against https://finra-sec-data-visualizer-canvas.vercel.app.
+ * Daily read-only change-check via Redis + live BrokerCheck/AdviserInfo
+ * (`ingestIndividualFromVisualizer` / firm Redis connections). Vercel visualizer HTTP is disconnected.
  * Respects a 24-hour TTL per entity and only writes to SQLite + change_log.jsonl when changes are detected.
  */
 export async function runDailyFinraChangeCheck(opts?: {

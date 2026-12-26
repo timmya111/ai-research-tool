@@ -101,3 +101,24 @@ scripts/STATUS_*.md
 # Ephemeral densify/cure handoff notes (session scratch — keep on disk, out of git/IDE)
 docs/handoff-*.md
 **/handoff-*.md
+scripts/data/canadian_american_roster_2026-12-26.json
+scripts/data/czech_american_roster_2026-12-26.json
+scripts/data/danish_american_roster_2026-12-26.json
+scripts/data/entries_clean.json
+scripts/data/focus_roster.json
+scripts/data/fort-wright-ky-veterans.json
+scripts/data/gdi-metis-veterans-2018.json
+scripts/data/hong_kong_american_roster_2026-12-26.json
+scripts/data/jewish_puerto_rico_roster_2026-12-26.json
+scripts/data/navy-flag-roster-nov-2024-officers.json
+scripts/data/rn-navy-directory-2019-officers.json
+scripts/data/romanian_american_roster_2026-12-26.json
+scripts/data/russian_american_arts_sciences_roster_2026-12-26.json
+scripts/data/singaporean_american_roster_2026-12-26.json
+scripts/data/south_african_american_roster_2026-12-26.json
+scripts/data/strict_matches.json
+scripts/data/swiss_american_roster_2026-12-26.json
+scripts/data/syrian_jewish_us_communities_roster_2026-12-26.json
+scripts/data/usni-flag-list-may-2012-officers.json
+scripts/data/welsh_american_roster_2026-12-26.json
+scripts/data/yugoslav_american_roster_2026-12-26.json

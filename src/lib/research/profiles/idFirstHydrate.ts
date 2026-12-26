@@ -14,6 +14,13 @@ import path from 'node:path';
 
 import { assistantMessageText, DEFAULT_RESEARCH_MODEL, ollamaChat } from '@/lib/research/ollama';
 import { searchWeb } from '@/lib/research/webSearch';
+import { runResearchTool } from '@/lib/research/tools';
+import {
+	finishStagingJob,
+	putStagingBlob,
+	enqueuePromote,
+	startStagingJob,
+} from '@/lib/research/profiles/stagingDb';
 import {
 	addIdentifier,
 	addLocation,
@@ -629,23 +636,32 @@ async function runSearxQueries(
 	queries: IdFirstSearchQuery[],
 	searxLimit: number,
 ): Promise<IdFirstRawHit[]> {
+	const preferHosts = [
+		'sec.gov',
+		'finra.org',
+		'brokercheck.finra.org',
+		'adviserinfo.sec.gov',
+		'courtlistener.com',
+		'oscn.net',
+		'cfpb.gov',
+		'fdic.gov',
+	];
+	/** Parallel bucket queries — Stage-1 fast discovery (was serial). */
+	const settled = await Promise.allSettled(
+		queries.map(async (q) => {
+			const res = await searchWeb({
+				query: q.q,
+				limit: searxLimit,
+				categories: categoriesForBucket(q.bucket),
+				preferHosts,
+			});
+			return { q, res };
+		}),
+	);
 	const hits: IdFirstRawHit[] = [];
-	for (const q of queries) {
-		const res = await searchWeb({
-			query: q.q,
-			limit: searxLimit,
-			categories: categoriesForBucket(q.bucket),
-			preferHosts: [
-				'sec.gov',
-				'finra.org',
-				'brokercheck.finra.org',
-				'adviserinfo.sec.gov',
-				'courtlistener.com',
-				'oscn.net',
-				'cfpb.gov',
-				'fdic.gov',
-			],
-		});
+	for (const s of settled) {
+		if (s.status !== 'fulfilled') continue;
+		const { q, res } = s.value;
 		if (!res.ok) continue;
 		for (const h of res.hits || []) {
 			hits.push({
@@ -665,11 +681,15 @@ function packSnippetsForOllama(hits: IdFirstScoredHit[], maxChars = 5500): strin
 	const lines: string[] = [];
 	let used = 0;
 	for (const h of hits) {
+		const pageBody = String((h as IdFirstScoredHit & { pageText?: string }).pageText || '').trim();
+		const evidence = pageBody
+			? `page: ${pageBody.slice(0, 2_400)}`
+			: `snippet: ${h.snippet.slice(0, 500)}`;
 		const block = [
 			`[${h.bucket} score=${h.score} reasons=${h.reasons.join(',')}]`,
 			`title: ${h.title}`,
 			`url: ${h.url}`,
-			`snippet: ${h.snippet.slice(0, 500)}`,
+			evidence,
 			h.outOfStateDeedCandidate ? 'flag: out_of_state_deed_candidate' : '',
 		]
 			.filter(Boolean)
@@ -1179,6 +1199,9 @@ export async function runIdFirstHydrate(
 	const dryRun = options.dryRun !== false; // default true
 	const commitConfirmed = options.commitConfirmed === true;
 	const stageProbable = options.stageProbable !== false;
+	const seedOnly = options.seedOnly === true;
+	const deepFetchPages = options.deepFetchPages === true && !seedOnly;
+	const deepFetchLimit = Math.max(1, Math.min(12, options.deepFetchLimit ?? 6));
 	const minScore = options.minScore ?? 25;
 	const maxHitsPerBucket = options.maxHitsPerBucket ?? 8;
 	const searxLimit = options.searxLimit ?? 8;
@@ -1220,7 +1243,121 @@ export async function runIdFirstHydrate(
 
 	const rawHits = await runSearxQueries(queries, searxLimit);
 	const scored = rawHits.map((h) => scoreHit(h, anchor));
-	const passed = filterScoredHits(scored, { minScore, maxPerBucket: maxHitsPerBucket });
+	let passed = filterScoredHits(scored, { minScore, maxPerBucket: maxHitsPerBucket });
+
+	// Persist Stage-1 seeds into staging (loose coupling queue) even on seedOnly.
+	let stagingJobId: string | null = null;
+	try {
+		stagingJobId = startStagingJob({
+			kind: seedOnly ? 'two_speed_seed' : 'id_first_hydrate',
+			profileId: anchor.profileId,
+			entitySlug: anchor.slug,
+			step: seedOnly ? 'fast_discovery' : 'deep_extract',
+			metrics: {
+				seedOnly,
+				rawHits: rawHits.length,
+				passed: passed.length,
+				minScore,
+			},
+		});
+		putStagingBlob({
+			jobId: stagingJobId,
+			profileId: anchor.profileId,
+			kind: 'id_first_seeds',
+			contentType: 'application/json',
+			body: JSON.stringify({
+				schema: 'two-speed-entity-seeds-v1',
+				slug: anchor.slug,
+				anchor: {
+					name: anchor.canonicalName,
+					entityType: anchor.entityType,
+					city: anchor.city,
+					state: anchor.state,
+					zip: anchor.zip,
+					streets: anchor.streetAddresses,
+					ids: anchor.ids,
+				},
+				queries,
+				seeds: passed.map((h) => ({
+					entity_name: anchor.canonicalName,
+					bucket: h.bucket,
+					title: h.title,
+					source_url: h.url,
+					snippet: h.snippet,
+					score: h.score,
+					reasons: h.reasons,
+				})),
+			}),
+			meta: { seedOnly, count: passed.length },
+		});
+		enqueuePromote({
+			jobId: stagingJobId,
+			profileId: anchor.profileId,
+			entitySlug: anchor.slug,
+			payloadKind: 'id_first_seed_batch',
+			payload: {
+				seedOnly,
+				seedCount: passed.length,
+				topUrls: passed.slice(0, 12).map((h) => h.url),
+			},
+		});
+	} catch {
+		stagingJobId = null;
+	}
+
+	if (seedOnly) {
+		if (stagingJobId) {
+			finishStagingJob(stagingJobId, {
+				status: 'completed',
+				step: 'fast_discovery_done',
+				metrics: { seedCount: passed.length, durationMs: Date.now() - t0 },
+			});
+		}
+		return {
+			ok: true,
+			profileId: anchor.profileId,
+			slug: anchor.slug,
+			anchor,
+			queries,
+			rawHitCount: rawHits.length,
+			scored: scored.filter((s) => !s.rejected).sort((a, b) => b.score - a.score).slice(0, 40),
+			passedToOllama: 0,
+			extracts: [],
+			actions: [],
+			committed: [],
+			quarantined: [],
+			dryRun,
+			durationMs: Date.now() - t0,
+		};
+	}
+
+	if (deepFetchPages && passed.length) {
+		const targets = passed.slice(0, deepFetchLimit);
+		const fetched = await Promise.allSettled(
+			targets.map(async (h) => {
+				const ran = await runResearchTool('fetch_url', {
+					url: h.url,
+					maxChars: 8_000,
+					maxPdfs: 0,
+					downloadPdfs: false,
+				});
+				const r = (ran.result || {}) as Record<string, unknown>;
+				const text = String(r.text || r.body || '')
+					.replace(/\s+/g, ' ')
+					.trim();
+				return { url: h.url, text };
+			}),
+		);
+		const byUrl = new Map<string, string>();
+		for (const s of fetched) {
+			if (s.status !== 'fulfilled' || !s.value.text || s.value.text.length < 80) continue;
+			byUrl.set(s.value.url, s.value.text);
+		}
+		passed = passed.map((h) => {
+			const pageText = byUrl.get(h.url);
+			return pageText ? { ...h, pageText } : h;
+		});
+	}
 
 	const extracts: IdFirstExtractResult[] = [];
 	const byBucket = new Map<IdFirstBucketId, IdFirstScoredHit[]>();
@@ -1252,6 +1389,19 @@ export async function runIdFirstHydrate(
 		stageProbable,
 		quarantineDir: resolveQuarantineDir(),
 	});
+
+	if (stagingJobId) {
+		finishStagingJob(stagingJobId, {
+			status: 'completed',
+			step: 'deep_extract_done',
+			metrics: {
+				passed: passed.length,
+				extracts: extracts.length,
+				committed: committed.length,
+				durationMs: Date.now() - t0,
+			},
+		});
+	}
 
 	return {
 		ok: true,

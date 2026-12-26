@@ -15,12 +15,16 @@ import {
 import { resolveEntityStartEndDates } from '@/lib/research/profiles/dateResolver';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
 import {
+	runSeedPipeline,
+	seedInputFromProfileDetail,
+} from '@/lib/research/profiles/runSeedPipeline';
+import {
 	addIdentifier,
 	getProfileDetail,
 	touchProfilesForUserAction,
 	updateProfileFields,
 } from '@/lib/research/profiles/store';
-import type { EnrichSourceOutcome } from '@/lib/research/profiles/types';
+import type { EnrichProcessStep, EnrichSourceOutcome } from '@/lib/research/profiles/types';
 import {
 	clearResearchStopLatch,
 	startOllamaActivity,
@@ -43,6 +47,48 @@ function emptyOutcomeCounts(): EnrichSourceOutcome['countsAdded'] {
 		notes: 0,
 	};
 }
+
+
+const ENRICH_STEP_LABELS: Record<string, string> = {
+	wikipedia_local: 'Local Wikipedia (ZIM)',
+	brokercheck: 'FINRA BrokerCheck',
+	knowledge_sqlite: 'Local knowledge SQLite',
+	free_org_enrich: 'Free org address/date',
+	holdco_activity_rollup: 'HoldCo activity rollup',
+	date_resolver: 'Start/end date resolver',
+	legal_docs_ocr: 'Court / CFPB / OSCN OCR',
+	internet_crawl: 'Internet crawl / auto-research',
+	entity_discovery: 'Entity discovery',
+	bryan_ucc: 'Bryan UCC',
+	web_search: 'Web search (SearX seed)',
+};
+
+function outcomeToStepStatus(status: EnrichSourceOutcome['status']): EnrichProcessStep['status'] {
+	if (status === 'merged') return 'ok';
+	if (status === 'name_only_note') return 'held';
+	if (status === 'skipped') return 'skip';
+	if (status === 'error') return 'error';
+	// not_found — treat scheduled-background notes as queued when note says so
+	return 'miss';
+}
+
+function buildEnrichProcessSteps(outcomes: EnrichSourceOutcome[]): EnrichProcessStep[] {
+	return outcomes.map((o, idx) => {
+		const note = String(o.note || '');
+		const queued =
+			o.status === 'not_found' &&
+			/scheduled|queued|background/i.test(note);
+		const detailParts = [o.candidateTitle, o.note].filter(Boolean).map(String);
+		return {
+			step: idx + 1,
+			source: o.source,
+			label: ENRICH_STEP_LABELS[o.source] || o.source.replace(/_/g, ' '),
+			status: queued ? 'queued' : outcomeToStepStatus(o.status),
+			detail: detailParts.length ? detailParts.join(' — ') : undefined,
+		};
+	});
+}
+
 
 export async function POST(request: Request, context: Ctx) {
 	const blocked = rejectUnlessLocalKnowledge(request);
@@ -149,6 +195,53 @@ export async function POST(request: Request, context: Ctx) {
 				countsAdded: emptyOutcomeCounts(),
 				note: e instanceof Error ? e.message : String(e),
 			});
+		}
+
+
+		// Stage 2b: Dual-mode SearX seed web search (no Ollama) — same pipeline as /web-search
+		const includeWebSearch = body.includeWebSearch !== false;
+		if (includeWebSearch) {
+			try {
+				const curWs = getProfileDetail(profileId);
+				if (curWs?.profile?.id) {
+					const seedInput = seedInputFromProfileDetail(curWs);
+					const seed = await runSeedPipeline(seedInput, {
+						profileId,
+						slug: curWs.profile.slug,
+						persistStaging: true,
+						maxPdfScrapes: 3,
+					});
+					const topBits = (seed.bannerTopScored || [])
+						.slice(0, 3)
+						.map((h) => `[${h.score}] ${(h.title || h.url || '').slice(0, 40)}`)
+						.join(' · ');
+					const edgesN = Array.isArray(seed.extractedGraphEdges) ? seed.extractedGraphEdges.length : 0;
+					const scoredN = seed.bannerTopScored?.length || 0;
+					const status: EnrichSourceOutcome['status'] =
+						!seed.ok ? 'error'
+						: scoredN > 0 || edgesN > 0 ? 'merged'
+						: 'not_found';
+					report.outcomes.push({
+						source: 'web_search',
+						status,
+						candidateTitle: curWs.profile.name,
+						fieldsUpdated: [],
+						countsAdded: emptyOutcomeCounts(),
+						note: seed.ok
+							? `Seed · ${seed.detectedMode} · ${seed.queriesExecuted}q · ${seed.rawHitCount} raw → ${scoredN} scored · ${edgesN} LEAD edges · ${seed.durationMs}ms${topBits ? ` — ${topBits}` : ''}`
+							: seed.error || 'Web search seed failed',
+					});
+					if (status === 'merged') report.validatedSources += 1;
+				}
+			} catch (e: unknown) {
+				report.outcomes.push({
+					source: 'web_search',
+					status: 'error',
+					fieldsUpdated: [],
+					countsAdded: emptyOutcomeCounts(),
+					note: e instanceof Error ? e.message : String(e),
+				});
+			}
 		}
 
 		// Stage 3–6: Auto-research (Timeline / milestones / entities) + legal docs run in
@@ -388,6 +481,7 @@ export async function POST(request: Request, context: Ctx) {
 
 		report.fieldsUpdated = [...fieldsSet];
 		report.durationMs = Date.now() - t0;
+		report.steps = buildEnrichProcessSteps(report.outcomes);
 
 		touchProfilesForUserAction([profileId]);
 		const detail = getProfileDetail(profileId);

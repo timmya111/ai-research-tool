@@ -108,6 +108,8 @@ export type IdFirstScoredHit = IdFirstRawHit & {
 	outOfStateDeedCandidate: boolean;
 	rejected?: boolean;
 	rejectReason?: string;
+	/** Optional denser body from Stage-3 deep fetch (Crawl4AI-style). */
+	pageText?: string;
 };
 
 export type IdFirstFinding = {
@@ -195,4 +197,16 @@ export type IdFirstHydrateOptions = {
 	skipBuckets?: IdFirstBucketId[];
 	/** Only run these buckets. */
 	onlyBuckets?: IdFirstBucketId[];
+	/**
+	 * Stage-1 only: SearX + score + stage seeds — no Ollama extract.
+	 * Use with two-speed hydrate (fast discovery → deep extract).
+	 */
+	seedOnly?: boolean;
+	/**
+	 * Before Ollama extract, parallel-fetch top scored page bodies (denser than snippets).
+	 * Default false in seedOnly; two-speed deep stage sets true.
+	 */
+	deepFetchPages?: boolean;
+	/** Cap parallel deep page fetches (default 6). */
+	deepFetchLimit?: number;
 };

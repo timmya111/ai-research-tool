@@ -63,8 +63,9 @@ export async function POST(request: Request) {
 		const individualCrd = normalizeCrd(body.individualCrd);
 
 		// Firm CRD sync (dashboard/firm/{crd}) — keep separate from individual person CRDs.
-		// Always pulls FINRA+SEC from /api/finra/merged/firm/{crd}. With includeConnections,
-		// also mirrors /api/finra/firm/{crd}/connections into registered_at person links.
+		// Pulls FINRA BrokerCheck + SEC AdviserInfo live (Redis miss → fetchLiveMergedFirmDetail).
+		// Vercel visualizer `/api/finra/merged/*` is disconnected. With includeConnections,
+		// also enriches registered_at person links from firm roster sources.
 		if (firmCrd) {
 			if (individualCrd && individualCrd === firmCrd) {
 				return NextResponse.json(

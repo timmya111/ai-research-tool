@@ -1,8 +1,8 @@
 /**
- * FINRA SEC visualizer origin for dashboard / canvas UI links, and as the
- * HTTP data fallback in `finraVisualizerMirror` when local Redis and live
- * BrokerCheck/AdviserInfo miss (SEC-only / FINRA-only CRDs).
- * Preferred data path remains Redis via `finraRedis.ts`.
+ * FINRA SEC visualizer origin for **UI deep-links only** (dashboard / canvas).
+ * Profile data paths must use Redis (`finraRedis.ts`) or live BrokerCheck +
+ * SEC AdviserInfo (`fetchLiveMergedIndividualDetail` / `fetchLiveMergedFirmDetail`) —
+ * do **not** call the Vercel `/api/finra/merged/*` endpoints for hydration.
  * Override origin with NEXT_PUBLIC_FINRA_APP_ORIGIN.
  */
 export const DEFAULT_FINRA_APP_ORIGIN = 'https://finra-sec-data-visualizer-canvas.vercel.app';

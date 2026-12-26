@@ -1,7 +1,13 @@
 /**
  * Live web search via local SearXNG JSON API (default http://127.0.0.1:8888).
+ * Falls back to Ollama cloud web_search when SearX is empty/down and OLLAMA_API_KEY is set
+ * (https://docs.ollama.com/capabilities/web-search).
  * Returns ranked titles/URLs/snippets for the agent to fetch_url.
  */
+import {
+	ollamaCloudWebEnabled,
+	ollamaWebSearch,
+} from '@/lib/research/ollamaWeb';
 export type WebSearchArgs = {
 	query?: string;
 	limit?: number;
@@ -92,6 +98,8 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 	edgeCaseQuery?: string;
 	error?: string;
 	hint?: string;
+	/** searxng | ollama_cloud — which backend produced the hits. */
+	provider?: string;
 }> {
 	const query = String(args.query || '').trim();
 	const origin = searxOrigin();
@@ -159,6 +167,8 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 			fetched = await fetchSearx(null);
 		}
 		if (!fetched.ok) {
+			const cloud = await tryOllamaCloudSearch(query, limit, preferHosts);
+			if (cloud) return cloud;
 			return {
 				ok: false,
 				query,
@@ -168,8 +178,8 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 				error: fetched.error || `SearXNG HTTP ${fetched.status}`,
 				hint:
 					fetched.status === 403 || fetched.status === 429
-						? 'SearXNG blocked or rate-limited the request.'
-						: `Ensure SearXNG is running at ${origin} with JSON format enabled (docker: searxng on :8888).`,
+						? 'SearXNG blocked or rate-limited the request. Set OLLAMA_API_KEY for cloud web_search fallback.'
+						: `Ensure SearXNG is running at ${origin} with JSON format enabled (docker: searxng on :8888). Or set OLLAMA_API_KEY for ollama.com web_search.`,
 			};
 		}
 		const text = fetched.text;
@@ -243,9 +253,15 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 		const wikipediaHits = hits.length - nonWikipediaHits;
 		const edgeCaseQuery = edgeCaseWebQuery(query);
 
+		if (hits.length === 0) {
+			const cloud = await tryOllamaCloudSearch(query, limit, preferHosts);
+			if (cloud) return cloud;
+		}
+
 		let hint: string;
 		if (hits.length === 0) {
-			hint = 'No web hits. Try a narrower query, or fetch_url on a known public URL.';
+			hint =
+				'No web hits. Try a narrower query, fetch_url on a known public URL, or set OLLAMA_API_KEY for ollama.com web_search fallback.';
 		} else if (nonWikipediaHits === 0) {
 			hint = `Every hit is Wikipedia or a mirror. Do not answer from that alone. Call web_search again with edgeCaseQuery (${edgeCaseQuery}) and fetch_url a non-Wikipedia page (.gov, .edu, official organization, news, or a primary document). Look for exceptions, disputed dates, name changes, and boundary conditions.`;
 		} else {
@@ -262,10 +278,13 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 			nonWikipediaHits,
 			edgeCaseQuery,
 			hint,
+			provider: 'searxng',
 		};
 	} catch (err: unknown) {
 		const message = err instanceof Error ? err.message : String(err);
 		const aborted = /abort/i.test(message);
+		const cloud = await tryOllamaCloudSearch(query, limit, preferHosts);
+		if (cloud) return cloud;
 		return {
 			ok: false,
 			query,
@@ -273,7 +292,53 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 			returned: 0,
 			hits: [],
 			error: aborted ? 'SearXNG request timed out' : message,
-			hint: `Start SearXNG: docker start searxng (port 8888). Settings live under .data/searxng/settings.yml.`,
+			hint: `Start SearXNG: docker start searxng (port 8888). Settings live under .data/searxng/settings.yml. Or set OLLAMA_API_KEY for ollama.com web_search.`,
 		};
 	}
+}
+
+async function tryOllamaCloudSearch(
+	query: string,
+	limit: number,
+	preferHosts: string[],
+): Promise<{
+	ok: boolean;
+	query: string;
+	origin: string;
+	returned: number;
+	hits: WebSearchHit[];
+	wikipediaHits?: number;
+	nonWikipediaHits?: number;
+	edgeCaseQuery?: string;
+	hint?: string;
+	provider: string;
+} | null> {
+	if (!ollamaCloudWebEnabled()) return null;
+	const cloud = await ollamaWebSearch(query, Math.min(10, limit));
+	if (!cloud.ok || !cloud.hits.length) return null;
+	const mapped: Array<WebSearchHit & { _rank: number }> = cloud.hits.map((h) => ({
+		title: h.title,
+		url: h.url,
+		snippet: h.content.slice(0, 600),
+		engine: 'ollama_cloud',
+		score: null,
+		_rank: rankBoost(h.url, preferHosts) + Math.min(4, Math.floor(h.content.length / 400)),
+	}));
+	mapped.sort((a, b) => b._rank - a._rank);
+	const hits: WebSearchHit[] = mapped.slice(0, limit).map(({ _rank: _r, ...h }) => h);
+	const nonWikipediaHits = hits.filter((h) => !isWikipediaFamilyHost(h.url)).length;
+	const wikipediaHits = hits.length - nonWikipediaHits;
+	const edgeCaseQuery = edgeCaseWebQuery(query);
+	return {
+		ok: true,
+		query,
+		origin: 'https://ollama.com/api/web_search',
+		returned: hits.length,
+		hits,
+		wikipediaHits,
+		nonWikipediaHits,
+		edgeCaseQuery,
+		hint: `Hits from Ollama cloud web_search (SearXNG empty/unavailable). fetch_url denser pages; Ollama web_fetch fills Cloudflare walls when OLLAMA_API_KEY is set.`,
+		provider: 'ollama_cloud',
+	};
 }

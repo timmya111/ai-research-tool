@@ -2,6 +2,13 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readability } from '@mozilla/readability';
+import { JSDOM } from 'jsdom';
+import {
+	looksLikeBlockedOrEmptyPage,
+	ollamaCloudWebEnabled,
+	ollamaWebFetch,
+} from '@/lib/research/ollamaWeb';
 import { createBryanFilingChart, createLogo } from '@/lib/research/charts';
 import { inspectCanvasSnapshot, type CanvasSnapshot } from '@/lib/research/canvasSnapshot';
 import { lookupBrokercheckIndividual } from '@/lib/research/brokercheckLookup';
@@ -876,7 +883,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 		function: {
 			name: 'web_search',
 			description:
-				'Live web search via local SearXNG (default http://127.0.0.1:8888). Use when local knowledge is empty or off-topic, or when the user asks for current/online sources. Wikipedia hits are orientation only. fetch_url at least one non-Wikipedia page (.gov, .edu, official org, news, or primary document), then search again with the returned edgeCaseQuery for exceptions, disputes, and boundary conditions. Cite both kinds of source.',
+				'Live web search via local SearXNG (default http://127.0.0.1:8888), with Ollama cloud web_search fallback when SearX is empty/down and OLLAMA_API_KEY is set. Use when local knowledge is empty or off-topic, or when the user asks for current/online sources. Wikipedia hits are orientation only. fetch_url at least one non-Wikipedia page (.gov, .edu, official org, news, or primary document), then search again with the returned edgeCaseQuery for exceptions, disputes, and boundary conditions. Cite both kinds of source.',
 			parameters: {
 				type: 'object',
 				properties: {
@@ -1207,21 +1214,97 @@ function isFetchUrlAllowed(url: URL): { ok: true } | { ok: false; error: string 
 	};
 }
 
-function htmlToReadableText(html: string): string {
-	return html
-		.replace(/<script[\s\S]*?<\/script>/gi, ' ')
-		.replace(/<style[\s\S]*?<\/style>/gi, ' ')
-		.replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-		.replace(/<!--[\s\S]*?-->/g, ' ')
-		.replace(/<[^>]+>/g, ' ')
+function decodeBasicEntities(text: string): string {
+	return text
 		.replace(/&nbsp;/gi, ' ')
 		.replace(/&amp;/gi, '&')
 		.replace(/&lt;/gi, '<')
 		.replace(/&gt;/gi, '>')
 		.replace(/&quot;/gi, '"')
 		.replace(/&#39;/gi, "'")
-		.replace(/\s+/g, ' ')
-		.trim();
+		.replace(/&#x27;/gi, "'")
+		.replace(/&#(\d+);/g, (_, n) => {
+			const code = Number(n);
+			return Number.isFinite(code) && code > 0 && code < 0x110000
+				? String.fromCodePoint(code)
+				: '';
+		});
+}
+
+function stripTagsToText(html: string): string {
+	return decodeBasicEntities(
+		html
+			.replace(/<script[\s\S]*?<\/script>/gi, ' ')
+			.replace(/<style[\s\S]*?<\/style>/gi, ' ')
+			.replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+			.replace(/<!--[\s\S]*?-->/g, ' ')
+			.replace(/<(?:nav|footer|header|aside|form|svg|iframe)[\s\S]*?<\/(?:nav|footer|header|aside|form|svg|iframe)>/gi, ' ')
+			.replace(/<[^>]+>/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim(),
+	);
+}
+
+function extractHtmlTitle(html: string): string {
+	const og = html.match(
+		/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i,
+	) || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
+	if (og?.[1]) return decodeBasicEntities(og[1]).trim();
+	const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+	if (title?.[1]) return decodeBasicEntities(title[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+	const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+	if (h1?.[1]) return decodeBasicEntities(h1[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+	return '';
+}
+
+/**
+ * Blewish-style main/article-first extract, with Mozilla Readability when available.
+ * Prefer dense article prose over chrome; fall back to whole-document strip.
+ */
+function htmlToReadableText(html: string, pageUrl?: string): { text: string; title: string; method: string } {
+	const title = extractHtmlTitle(html);
+	// 1) @mozilla/readability + jsdom (deps already in package.json)
+	try {
+		const dom = new JSDOM(html, { url: pageUrl || 'https://local.invalid/' });
+		const article = new Readability(dom.window.document).parse();
+		const readable = String(article?.textContent || '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (readable.length >= 120) {
+			return {
+				text: readable,
+				title: String(article?.title || title || '').trim() || title,
+				method: 'readability',
+			};
+		}
+	} catch {
+		/* fall through to Blewish main/article extract */
+	}
+
+	// 2) Blewish: prefer <main> / <article> / .content, then <p> join
+	const regionMatch =
+		html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i) ||
+		html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i) ||
+		html.match(/<div\b[^>]*class=["'][^"']*\b(?:content|post-content|entry-content|article-body|mw-parser-output)\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+	if (regionMatch?.[1] || regionMatch?.[0]) {
+		const regionHtml = regionMatch[1] || regionMatch[0];
+		const paras = [...regionHtml.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+			.map((m) => stripTagsToText(m[1] || ''))
+			.filter((t) => t.length >= 40);
+		const joined = (paras.length ? paras.join(' ') : stripTagsToText(regionHtml)).replace(/\s+/g, ' ').trim();
+		if (joined.length >= 80) {
+			return { text: joined, title, method: 'main_article' };
+		}
+	}
+
+	const allParas = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+		.map((m) => stripTagsToText(m[1] || ''))
+		.filter((t) => t.length >= 40);
+	if (allParas.length >= 2) {
+		return { text: allParas.join(' ').replace(/\s+/g, ' ').trim(), title, method: 'paragraphs' };
+	}
+
+	return { text: stripTagsToText(html), title, method: 'strip' };
 }
 
 function truncateChars(text: string, maxChars: number): { text: string; truncated: boolean } {
@@ -1456,6 +1539,8 @@ async function fetchUrlForResearch(
 
 		let kind: 'json' | 'text' | 'html' = 'text';
 		let body: unknown = rawText;
+		let pageTitle = '';
+		let extractMethod: string | undefined;
 		const looksJson = contentType.includes('json') || /^\s*[{[]/.test(rawText);
 		if (looksJson) {
 			try {
@@ -1467,7 +1552,33 @@ async function fetchUrlForResearch(
 			}
 		} else if (contentType.includes('html') || /^\s*</.test(rawText)) {
 			kind = 'html';
-			body = htmlToReadableText(rawText);
+			const extracted = htmlToReadableText(rawText, got.finalUrl);
+			body = extracted.text;
+			pageTitle = extracted.title;
+			extractMethod = extracted.method;
+		}
+
+		// Ollama cloud web_fetch when local HTML is a bot wall / empty (FindAGrave CF, WikiTree JS).
+		let cloudFetchUsed = false;
+		let cloudLinks: string[] = [];
+		if (
+			ollamaCloudWebEnabled() &&
+			(kind === 'html' || !got.ok) &&
+			looksLikeBlockedOrEmptyPage({
+				status: got.status,
+				title: pageTitle,
+				text: typeof body === 'string' ? body : '',
+			})
+		) {
+			const cloud = await ollamaWebFetch(got.finalUrl || parsed.href);
+			if (cloud.ok && cloud.content.length >= 80) {
+				kind = 'html';
+				body = cloud.content;
+				pageTitle = cloud.title || pageTitle;
+				extractMethod = 'ollama_web_fetch';
+				cloudFetchUsed = true;
+				cloudLinks = cloud.links;
+			}
 		}
 
 		const serialized = typeof body === 'string' ? body : JSON.stringify(body, null, 2);
@@ -1485,31 +1596,39 @@ async function fetchUrlForResearch(
 		const pageName = safeFetchedName(got.finalUrl, kind === 'html' ? '.html' : '.txt');
 		const pagePath = path.join(FETCHED_ROOT, 'pages', pageName);
 		try {
-			fs.writeFileSync(pagePath, kind === 'html' ? got.buf : Buffer.from(serialized, 'utf8'));
+			fs.writeFileSync(
+				pagePath,
+				kind === 'html' && !cloudFetchUsed ? got.buf : Buffer.from(serialized, 'utf8'),
+			);
 		} catch {
 			/* non-fatal */
 		}
 
-		const discoveredPdfs = kind === 'html' ? discoverPdfLinks(rawText, got.finalUrl) : [];
+		const discoveredPdfs = kind === 'html' && !cloudFetchUsed ? discoverPdfLinks(rawText, got.finalUrl) : [];
 		const pdfDownloads: Record<string, unknown>[] = [];
 		if (kind === 'html' && downloadPdfs && maxPdfs > 0) {
-			for (const pdfUrl of discoveredPdfs.slice(0, maxPdfs)) {
-				try {
-					pdfDownloads.push(await saveAndExtractPdf(pdfUrl, Math.min(maxChars, 16_000)));
-				} catch (e: unknown) {
+			const pdfTargets = discoveredPdfs.slice(0, maxPdfs);
+			const settled = await Promise.allSettled(
+				pdfTargets.map((pdfUrl) => saveAndExtractPdf(pdfUrl, Math.min(maxChars, 16_000))),
+			);
+			for (let i = 0; i < settled.length; i++) {
+				const s = settled[i];
+				if (s.status === 'fulfilled') {
+					pdfDownloads.push(s.value);
+				} else {
 					pdfDownloads.push({
 						ok: false,
-						url: pdfUrl,
-						error: e instanceof Error ? e.message : String(e),
+						url: pdfTargets[i],
+						error: s.reason instanceof Error ? s.reason.message : String(s.reason),
 					});
 				}
 			}
 		}
 
 		return {
-			ok: got.ok,
+			ok: got.ok || cloudFetchUsed,
 			result: {
-				ok: got.ok,
+				ok: got.ok || cloudFetchUsed,
 				status: got.status,
 				contentType: contentType || null,
 				kind,
@@ -1517,13 +1636,20 @@ async function fetchUrlForResearch(
 				finalUrl: got.finalUrl,
 				byteLength: got.buf.length,
 				truncated: truncated || byteTruncated,
+				title: pageTitle || null,
+				extractMethod: extractMethod || null,
+				provider: cloudFetchUsed ? 'ollama_web_fetch' : 'direct',
+				/** Alias for hydrate crawl consumers that look for `.text`. */
+				text: typeof returnedBody === 'string' ? returnedBody : undefined,
 				body: returnedBody,
 				savedPagePath: path.relative(process.cwd(), pagePath),
 				discoveredPdfCount: discoveredPdfs.length,
 				discoveredPdfs: discoveredPdfs.slice(0, 20),
+				cloudLinks: cloudLinks.length ? cloudLinks.slice(0, 20) : undefined,
 				pdfDownloads,
-				hint:
-					truncated || byteTruncated
+				hint: cloudFetchUsed
+					? 'Page filled via Ollama cloud web_fetch (local fetch was blocked or empty).'
+					: truncated || byteTruncated
 						? 'Body truncated for model context; PDFs (if any) are saved under .data/fetched/pdfs/.'
 						: pdfDownloads.length
 							? 'Page text plus downloaded PDF excerpts. Full PDFs saved under .data/fetched/pdfs/.'
@@ -1536,6 +1662,39 @@ async function fetchUrlForResearch(
 		const err = e as { name?: string; message?: string };
 		const message =
 			err?.name === 'AbortError' ? `timeout after ${FETCH_URL_TIMEOUT_MS}ms` : err?.message || String(e);
+		// Last-chance cloud fetch when direct GET throws (TLS / abort / connect).
+		if (ollamaCloudWebEnabled()) {
+			try {
+				const cloud = await ollamaWebFetch(parsed.href);
+				if (cloud.ok && cloud.content.length >= 80) {
+					const { text, truncated } = truncateChars(cloud.content, maxChars);
+					return {
+						ok: true,
+						result: {
+							ok: true,
+							status: cloud.status || 200,
+							contentType: 'text/html',
+							kind: 'html',
+							requestedUrl: parsed.href,
+							finalUrl: parsed.href,
+							truncated,
+							title: cloud.title || null,
+							extractMethod: 'ollama_web_fetch',
+							provider: 'ollama_web_fetch',
+							text,
+							body: text,
+							cloudLinks: cloud.links.slice(0, 20),
+							pdfDownloads: [],
+							discoveredPdfCount: 0,
+							discoveredPdfs: [],
+							hint: `Direct fetch failed (${message}); filled via Ollama cloud web_fetch.`,
+						},
+					};
+				}
+			} catch {
+				/* fall through */
+			}
+		}
 		return { ok: false, result: { error: message, url: parsed.href } };
 	}
 }

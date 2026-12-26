@@ -105,8 +105,10 @@ import {
 } from '@/lib/research/profiles/claimSanitize';
 import {
 	CHAIR_BOARD_LEADERSHIP_INSTRUCTIONS,
+	DENSE_TIMELINE_HYDRATE_INSTRUCTIONS,
 	detectPersonMultiMatchMashup,
 	EVENT_ACTOR_GATE_PIPELINE_INSTRUCTIONS,
+	FAST_TIMELINE_SCAN_INSTRUCTIONS,
 	HYDRATION_GUARDRAILS_SYSTEM,
 	INVESTOR_DONOR_LEADERSHIP_INSTRUCTIONS,
 	LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS,
@@ -146,6 +148,10 @@ import {
 import { resolveIdentifierSchemeForProfileType } from '@/lib/research/profiles/identifierSchemePolicy';
 import { hydrateEmploymentTenuresForProfile } from '@/lib/research/profiles/hydrateEmploymentTenures';
 import { hydrateEntityValuationsForProfile } from '@/lib/research/profiles/entityValuations';
+import {
+	envTwoSpeedOnHydrate,
+	runTwoSpeedEntityProfile,
+} from '@/lib/research/profiles/twoSpeedEntityProfile';
 import {
 	finishStagingJob,
 	isStagingJobCancelRequested,
@@ -196,7 +202,24 @@ import { searchWeb, type WebSearchHit } from '@/lib/research/webSearch';
 const UA = 'AI-Research-Tool/1.0 (local research; +http://localhost:3333)';
 const PIPELINE_CORPUS = 'auto-profile-pipeline';
 const COOLDOWN_MS = Math.max(15_000, Number(process.env.AUTO_RESEARCH_COOLDOWN_MS || 90_000));
-const MAX_CRAWL_URLS = Math.max(1, Math.min(6, Number(process.env.AUTO_RESEARCH_MAX_URLS || 4)));
+const MAX_CRAWL_URLS = Math.max(1, Math.min(8, Number(process.env.AUTO_RESEARCH_MAX_URLS || 6)));
+/** Per-URL excerpt budget fed into hydrate synthesis (was hard-capped at 2400). */
+const CRAWL_EXCERPT_CHARS = Math.max(
+	2_400,
+	Math.min(16_000, Number(process.env.AUTO_RESEARCH_CRAWL_EXCERPT_CHARS || 7_200)),
+);
+const CRAWL_BODY_CHARS = Math.max(
+	1_800,
+	Math.min(12_000, Number(process.env.AUTO_RESEARCH_CRAWL_BODY_CHARS || 5_400)),
+);
+const CRAWL_PDF_CHARS = Math.max(
+	900,
+	Math.min(4_000, Number(process.env.AUTO_RESEARCH_CRAWL_PDF_CHARS || 1_800)),
+);
+const CRAWL_FETCH_MAX_CHARS = Math.max(
+	8_000,
+	Math.min(32_000, Number(process.env.AUTO_RESEARCH_CRAWL_FETCH_CHARS || 16_000)),
+);
 const MAX_ENTITIES = Math.max(4, Math.min(30, Number(process.env.AUTO_RESEARCH_MAX_ENTITIES || 20)));
 /** Cap parallel Research & Fill pipelines so Ollama+SQLite do not starve the Profiles UI. */
 const MAX_CONCURRENT_AUTO_RESEARCH = Math.max(
@@ -495,6 +518,17 @@ export type AutoResearchStatus = {
 			leads: number;
 			edges: number;
 			promoteIds: number;
+			durationMs: number;
+			error?: string | null;
+		};
+		/** Two-speed ID profile: fast SearX seeds → deep fetch + Ollama JSON (temp 0). */
+		twoSpeed?: {
+			ran: boolean;
+			ok: boolean;
+			stage: 'seed' | 'deep' | 'both' | 'skipped';
+			seedCount: number;
+			deepPassed: number;
+			committed: number;
 			durationMs: number;
 			error?: string | null;
 		};
@@ -1057,6 +1091,66 @@ function extractStrongIdsAndAddressesFromSummary(detail: ProfileDetail): void {
 			sourceCorpus: PIPELINE_CORPUS,
 		});
 		if (++addedLocs >= 3) break;
+	}
+
+	// 3b. Person residence city/state from obituary / lead prose ("of Bridgewater, Massachusetts")
+	// when no street+ZIP was present — hydrate previously left Locations empty despite city in summary.
+	if (isPerson && addedLocs === 0) {
+		const stateFullAlt = Object.values(US_STATE_FULL_NAMES).join('|');
+		const residenceRe = new RegExp(
+			String.raw`\b(?:of|in|from|resided(?:\s+in)?|lived\s+in|resident\s+of)\s+([A-Z][A-Za-z.'’-]+(?:\s+[A-Z][A-Za-z.'’-]+){0,2}),\s*(${stateFullAlt}|[A-Z]{2})\b`,
+			'g',
+		);
+		const blocklist = new Set(
+			[
+				'america',
+				'congress',
+				'representatives',
+				'senate',
+				'counsel',
+				'record',
+				'age',
+				'heart',
+				'cancer',
+				'peace',
+				'note',
+				'interest',
+			].map((s) => s.toLowerCase()),
+		);
+		const prose = summaryWithoutFencedProse(sum);
+		for (const m of prose.matchAll(residenceRe)) {
+			const city = String(m[1] || '')
+				.replace(/\s+/g, ' ')
+				.trim();
+			const stateRaw = String(m[2] || '').trim();
+			if (!city || city.length < 2 || blocklist.has(city.toLowerCase())) continue;
+			if (/^(the|a|an|his|her|their|our|late|beloved)$/i.test(city)) continue;
+			const { abbrev, full } = expandUsStateName(stateRaw);
+			if (!abbrev || abbrev.length !== 2) continue;
+			const raw = `${city}, ${abbrev}`;
+			const norm = normalizeText(raw);
+			if (!norm || existingLocNorms.has(norm)) continue;
+			const alreadyCity = detail.locations.some(
+				(l) =>
+					normalizeText(l.city || '') === normalizeText(city) &&
+					normalizeText(l.state || '') === normalizeText(abbrev),
+			);
+			if (alreadyCity) continue;
+			existingLocNorms.add(norm);
+			addLocation({
+				profileId: pid,
+				raw,
+				city,
+				state: abbrev,
+				country: 'US',
+				role: 'associated',
+				confirmed: false,
+				sourceCorpus: PIPELINE_CORPUS,
+			});
+			addedLocs += 1;
+			if (addedLocs >= 2) break;
+			void full;
+		}
 	}
 }
 
@@ -2353,9 +2447,24 @@ async function crawlInternetForProfile(
 	const isPerson = detail.profile.profileType === 'person';
 	const isOrgWithPeople =
 		detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit';
+	const metaQ = (detail.profile.metadata || {}) as Record<string, unknown>;
+	const wikiUrlHint = [
+		metaQ.wikipediaUrl,
+		metaQ.wikidata_qid,
+		metaQ.wikidataQid,
+		...(detail.identifiers || []).map((i) =>
+			i.scheme === 'wikidata' || i.scheme === 'url' ? `${i.scheme}:${i.value}` : '',
+		),
+	]
+		.map((v) => String(v || '').trim())
+		.filter(Boolean);
+	const hasStrongWikiSpine =
+		isPerson &&
+		(wikiUrlHint.some((v) => /wikidata|wikipedia\.org|Q\d+/i.test(v)) ||
+			Boolean(metaQ.wikipediaTitle) ||
+			Boolean(metaQ.wikipediaArticleId));
 	// Curated Step-4 query seeds (staging audits) — exact quoted name + domain cues first.
 	{
-		const metaQ = (detail.profile.metadata || {}) as Record<string, unknown>;
 		const seeds = Array.isArray(metaQ.step4QuerySeeds) ? metaQ.step4QuerySeeds : [];
 		for (const raw of seeds.slice(0, 8)) {
 			const q = String(raw || '')
@@ -2365,35 +2474,45 @@ async function crawlInternetForProfile(
 			queries.push({ q, preferKind: 'website' });
 		}
 	}
-	// Obituary / funeral / memorial / family-event hunt first for people (default ON)
+	// FAST SCAN: when Wikipedia / Wikidata is already on the card, pull official + wiki
+	// spine BEFORE the long obituary/genealogy OR-stack (avoids long undirected waits).
+	if (isPerson && hasStrongWikiSpine) {
+		const officeHint = String(metaQ.office || metaQ.officeTitle || metaQ.tribe || '').trim();
+		const deathY = String(metaQ.deathDate || detail.profile.endDate || '')
+			.trim()
+			.slice(0, 4);
+		const wikiTitle = String(metaQ.wikipediaTitle || name).trim();
+		queries.push(
+			{
+				q: `"${wikiTitle.replace(/"/g, '')}" site:wikipedia.org`,
+				preferKind: 'website',
+			},
+			{
+				q: `${quoted}${officeHint ? ` "${officeHint.replace(/"/g, '')}"` : ''} (biography OR "principal chief" OR "hall of fame" OR obituary)${deathY ? ` ${deathY}` : ''}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${quoted} (official OR government OR tribe OR "press release" OR "hall of fame") ${[cityHint, stateFull].filter(Boolean).slice(0, 2).join(' ')}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+		);
+	}
+	// Obituary / funeral / memorial / family-event hunt for people (default ON)
 	// and for firm-connected people. Also prefer PDFs (obit programs, genealogy scans).
+	// When a Wikipedia spine already exists, keep only a short high-yield obit subset.
 	if (isPerson && prioritizeObituaries) {
 		const naturalAlts = altNameVariants.filter((v) => !v.includes(',')).slice(0, 2);
 		const nameTerms = [quoted, ...naturalAlts.map((v) => `"${v.replace(/"/g, '')}"`)];
 		const nameGroup = nameTerms.length > 1 ? `(${nameTerms.join(' OR ')})` : nameTerms[0]!;
 		const geoSoft = [cityHint, countyHint, stateFull || stateAbbrev].filter(Boolean).slice(0, 2).join(' ');
+		// Core high-yield obit/memorial queries (always).
 		queries.push(
 			{
 				q: `${nameGroup} (obituary OR "survived by" OR "preceded in death" OR funeral OR "passed away" OR "in loving memory") ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				q: `${nameGroup} ("funeral notice" OR "funeral services" OR "funeral home" OR visitation OR "memorial service" OR "celebration of life" OR "arrangements by") ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				// Funeral invites / programs often name the wider family — pull those co-names as identity clues.
-				q: `${nameGroup} ("funeral invitation" OR "funeral invite" OR "funeral program" OR "order of service" OR "in lieu of flowers" OR guestbook OR "guest book" OR pallbearer OR "survived by" OR "preceded in death") ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				q: `${nameGroup} (wife OR husband OR son OR daughter OR brother OR sister OR mother OR father OR spouse OR nephew OR niece OR grandchild OR "son-in-law" OR "daughter-in-law") (obituary OR funeral OR "funeral invitation" OR "survived by") ${geoSoft}`
 					.replace(/\s+/g, ' ')
 					.trim(),
 				preferKind: 'website',
@@ -2404,63 +2523,88 @@ async function crawlInternetForProfile(
 					.trim(),
 				preferKind: 'website',
 			},
-			{
-				q: `${nameGroup} (LinkedIn OR site:linkedin.com/in) ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				q: `${nameGroup} (wedding OR marriage OR anniversary OR reunion OR "family reunion" OR engagement OR "birth announcement" OR "golden anniversary") ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				q: `${nameGroup} (obituary OR funeral OR genealogy OR "survived by" OR probate) filetype:pdf ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'pdf',
-			},
-			// Tier 1 — primary legal / household kinship (census, vital, deeds, NARA)
-			{
-				q: `${nameGroup} ("1950 census" OR "1940 census" OR "1930 census" OR "federal census" OR "household" OR "head of household") ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				q: `${nameGroup} (marriage OR "marriage license" OR "marriage certificate" OR "vital records" OR probate OR will OR heirship OR "warranty deed" OR "husband and wife" OR JTROS) ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				q: `${nameGroup} (site:archives.gov OR "national archives" OR naturalization OR "passenger list" OR "draft registration" OR SSDI) ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			// Tier 2 — genealogy indexes / memorials (verify before hard kinship)
-			{
-				q: `${nameGroup} (site:familysearch.org OR FamilySearch OR "Find a Grave" OR site:findagrave.com OR BillionGraves OR site:billiongraves.com) ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				q: `${nameGroup} (USGenWeb OR site:usgenweb.org OR "city directory" OR CyndisList OR site:cyndislist.com) ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
-			{
-				q: `${nameGroup} (Ancestry OR site:ancestry.com OR MyHeritage OR site:myheritage.com OR Findmypast OR site:findmypast.com) ${geoSoft}`
-					.replace(/\s+/g, ' ')
-					.trim(),
-				preferKind: 'website',
-			},
 		);
+		// Deep genealogy / LinkedIn / wedding OR-stack only when no Wikipedia spine —
+		// otherwise these burn crawl budget without improving the biographical Timeline.
+		if (!hasStrongWikiSpine) {
+			queries.push(
+				{
+					q: `${nameGroup} ("funeral notice" OR "funeral services" OR "funeral home" OR visitation OR "memorial service" OR "celebration of life" OR "arrangements by") ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					// Funeral invites / programs often name the wider family — pull those co-names as identity clues.
+					q: `${nameGroup} ("funeral invitation" OR "funeral invite" OR "funeral program" OR "order of service" OR "in lieu of flowers" OR guestbook OR "guest book" OR pallbearer OR "survived by" OR "preceded in death") ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${nameGroup} (wife OR husband OR son OR daughter OR brother OR sister OR mother OR father OR spouse OR nephew OR niece OR grandchild OR "son-in-law" OR "daughter-in-law") (obituary OR funeral OR "funeral invitation" OR "survived by") ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${nameGroup} (LinkedIn OR site:linkedin.com/in) ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${nameGroup} (wedding OR marriage OR anniversary OR reunion OR "family reunion" OR engagement OR "birth announcement" OR "golden anniversary") ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${nameGroup} (obituary OR funeral OR genealogy OR "survived by" OR probate) filetype:pdf ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'pdf',
+				},
+				// Tier 1 — primary legal / household kinship (census, vital, deeds, NARA)
+				{
+					q: `${nameGroup} ("1950 census" OR "1940 census" OR "1930 census" OR "federal census" OR "household" OR "head of household") ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${nameGroup} (marriage OR "marriage license" OR "marriage certificate" OR "vital records" OR probate OR will OR heirship OR "warranty deed" OR "husband and wife" OR JTROS) ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${nameGroup} (site:archives.gov OR "national archives" OR naturalization OR "passenger list" OR "draft registration" OR SSDI) ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				// Tier 2 — genealogy indexes / memorials (verify before hard kinship)
+				{
+					q: `${nameGroup} (site:familysearch.org OR FamilySearch OR "Find a Grave" OR site:findagrave.com OR BillionGraves OR site:billiongraves.com) ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${nameGroup} (USGenWeb OR site:usgenweb.org OR "city directory" OR CyndisList OR site:cyndislist.com) ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${nameGroup} (Ancestry OR site:ancestry.com OR MyHeritage OR site:myheritage.com OR Findmypast OR site:findmypast.com) ${geoSoft}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+			);
+		}
 		// Progressive fallback (Tier B/D): First+Last without middle; street-only; county probate.
 		const tokens = name.split(/\s+/).filter(Boolean);
 		const shortName =
@@ -2904,11 +3048,16 @@ async function crawlInternetForProfile(
 	let totalPdfs = 0;
 	let totalDataLayers = 0;
 
-	for (const item of picked) {
+	/** Blewish-style parallel page scrape (was serial await in a for-loop). */
+	const crawlOne = async (
+		item: { hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' },
+		maxPdfs = 2,
+	): Promise<CrawledResource | null> => {
 		try {
 			const fetched = await runResearchTool('fetch_url', {
 				url: item.hit.url,
-				maxPdfs: 2,
+				maxChars: CRAWL_FETCH_MAX_CHARS,
+				maxPdfs,
 			});
 			const payload = (fetched.result || {}) as Record<string, unknown>;
 			const contentType = String(payload.contentType || '');
@@ -2922,7 +3071,7 @@ async function crawlInternetForProfile(
 				? (payload.pdfDownloads as Array<Record<string, unknown>>)
 				: [];
 			const pdfExcerpts = pdfDownloads
-				.map((d) => String(d.textPreview || d.text || '').trim())
+				.map((d) => String(d.textPreview || d.excerpt || d.text || '').trim())
 				.filter((t) => t.length >= 40)
 				.slice(0, 2);
 
@@ -2930,10 +3079,13 @@ async function crawlInternetForProfile(
 			const bodyText = String(payload.text || payload.body || payload.preview || item.hit.snippet || '')
 				.replace(/\s+/g, ' ')
 				.trim();
-			const combinedExcerpt = [bodyText.slice(0, 1800), ...pdfExcerpts.map((p) => `[PDF] ${p.slice(0, 900)}`)]
+			const combinedExcerpt = [
+				bodyText.slice(0, CRAWL_BODY_CHARS),
+				...pdfExcerpts.map((p) => `[PDF] ${p.slice(0, CRAWL_PDF_CHARS)}`),
+			]
 				.filter(Boolean)
 				.join('\n')
-				.slice(0, 2400);
+				.slice(0, CRAWL_EXCERPT_CHARS);
 			const pageTitle = String(payload.title || item.hit.title || item.hit.url);
 
 			const identityOk =
@@ -2945,15 +3097,13 @@ async function crawlInternetForProfile(
 				identityOk &&
 				isRelevantPersonDeedContent(item.hit.url, pageTitle, combinedExcerpt)
 			) {
-				totalPdfs += pdfCount;
-				if (isDataLayer) totalDataLayers += 1;
-				resources.push({
+				return {
 					url: item.hit.url,
 					title: pageTitle,
 					kind: isPdf ? 'pdf' : isDataLayer ? 'data_layer' : 'website',
 					excerpt: combinedExcerpt,
 					pdfsExtracted: pdfCount,
-				});
+				};
 			}
 		} catch {
 			if (
@@ -2961,15 +3111,25 @@ async function crawlInternetForProfile(
 				hitMatchesIdentity(item.hit.url, item.hit.title || '', item.hit.snippet) &&
 				isRelevantPersonDeedContent(item.hit.url, item.hit.title || '', item.hit.snippet)
 			) {
-				resources.push({
+				return {
 					url: item.hit.url,
 					title: item.hit.title,
 					kind: item.kind,
 					excerpt: item.hit.snippet,
 					pdfsExtracted: 0,
-				});
+				};
 			}
 		}
+		return null;
+	};
+
+	const crawlSettled = await Promise.allSettled(picked.map((item) => crawlOne(item, 2)));
+	for (const s of crawlSettled) {
+		if (s.status !== 'fulfilled' || !s.value) continue;
+		const r = s.value;
+		totalPdfs += r.pdfsExtracted || 0;
+		if (r.kind === 'data_layer') totalDataLayers += 1;
+		resources.push(r);
 	}
 
 	// Second pass: if crawl text revealed a new strict ID / address, deepen on it — but only
@@ -3104,32 +3264,14 @@ async function crawlInternetForProfile(
 		await ingestSearchHits(deepenMore.map((d) => ({ q: d.q, preferKind: d.preferKind })));
 		if (candidateUrls.length > beforeCandidates) {
 			const extra = candidateUrls.filter((c) => !picked.includes(c)).slice(0, MAX_CRAWL_URLS - picked.length);
-			for (const item of extra) {
-				picked.push(item);
-				try {
-					const fetched = await runResearchTool('fetch_url', { url: item.hit.url, maxPdfs: 1 });
-					const payload = (fetched.result || {}) as Record<string, unknown>;
-					const bodyText = String(payload.text || payload.body || payload.preview || item.hit.snippet || '')
-						.replace(/\s+/g, ' ')
-						.trim()
-						.slice(0, 2400);
-					const pageTitle = String(payload.title || item.hit.title || item.hit.url);
-					if (
-						bodyText.length >= 60 &&
-						hitMatchesIdentity(item.hit.url, pageTitle, bodyText) &&
-						isRelevantPersonDeedContent(item.hit.url, pageTitle, bodyText)
-					) {
-						resources.push({
-							url: item.hit.url,
-							title: pageTitle,
-							kind: item.kind,
-							excerpt: bodyText,
-							pdfsExtracted: 0,
-						});
-					}
-				} catch {
-					/* non-fatal */
-				}
+			for (const item of extra) picked.push(item);
+			const extraSettled = await Promise.allSettled(extra.map((item) => crawlOne(item, 1)));
+			for (const s of extraSettled) {
+				if (s.status !== 'fulfilled' || !s.value) continue;
+				const r = s.value;
+				totalPdfs += r.pdfsExtracted || 0;
+				if (r.kind === 'data_layer') totalDataLayers += 1;
+				resources.push(r);
 			}
 		}
 	}
@@ -4006,6 +4148,8 @@ ${LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS}${ambiguousLenderInstructions}`
 	const personFamilyInstructions =
 		p.profileType === 'person'
 			? `
+${DENSE_TIMELINE_HYDRATE_INSTRUCTIONS}
+${FAST_TIMELINE_SCAN_INSTRUCTIONS}
 PERSON / FAMILY TREE CONNECTIONS${prioritizeObituariesSynth ? ' (FAMILY-LINE VERIFICATION STACK)' : ''}:
 - Extract every named relative / spouse / employer / school grounded in the evidence. Cite the exact phrase + place in milestone.
 - FUNERAL INVITE / PROGRAM SWEEP: When evidence is a funeral invitation, funeral program, visitation card, memorial notice, or obituary — capture **all** other named family members (spouse, children, siblings, parents, in-laws, grandchildren, "survived by" / "preceded in death" lists, kin-labeled pallbearers). Those co-names are identity clues; do **not** stop at the seed name alone.
@@ -4076,7 +4220,8 @@ Rules:
 - Identifiers (FIRST-CLASS): emit every verified registry / authority ID present in the evidence — Wikidata Q-IDs, IRS EIN, SEC CIK, FINRA CRD, ticker (prefer US:EXCHANGE:SYM), CUSIP, ISIN (source_id "isin:…"), SEC file (source_id "sec-file:…"), SIC (source_id "sic:…"), official company website URL, ROR, ORCID, TX SOS / taxpayer, OK SOS, LEI, FDIC CERT, RSSD, NRHP reference numbers, NPS unit/park codes, official Wikipedia/Wikidata/NPS URLs. Prefer scheme "wikidata" with value "Q########" for historic craft firms, people, landmarks, and non-US entities when that is the strong ID. For historic structures / NPS sites emit scheme "nrhp" (value digits, e.g. 66000052) and/or "nps_unit" (value park code, e.g. EDIS) — or scheme "source_id" with values "nrhp:########" / "nps-unit:CODE". DIRECT vs INHERITED: use scheme "sec_cik" / "lei" / "ticker" / jurisdiction SOS only when issued to THIS exact entity; when the only EDGAR/GLEIF hit is a parent, successor, or Exhibit 21 owner, emit scheme "parent_sec_cik" (10-digit) and put inherited_from:<name|CIK> in source — NEVER copy a parent's CIK onto the child as sec_cik. NEVER invent CRD, CIK, EIN, LEI, NMLS, CUSIP, ISIN, NRHP, NPS, or any commercial filer ID. If the evidence has no modern US commercial IDs (common for 19th-century / dissolved firms / residences), return an empty identifiers array or only the Wikidata/NRHP/NPS/URL rows that are explicitly present — do NOT pad with null placeholders.
 - LOCATION & ALIAS GUARD (CRITICAL): NEVER take an entity "location" or a person's name variant from text inside audit, same-street bleed, homonym, collision, "distinct_from", identity-hygiene or rejected-collision passages — those addresses and names belong to OTHER people/parcels. NEVER emit a "low-confidence alias candidate" string (e.g. a PDF roster name) as an entity or as the subject's name. An address is the subject's own only when the subject's exact name is the owner/grantee on a county deed or CAD roll for that parcel.
 - ADDRESS DEDUPE (CRITICAL): For the same building/parcel, keep ONE address — prefer the longer / more complete form (full street type + city + state + ZIP) over a truncated twin. NEVER emit duplicated street suffixes ("Drive Drive", "Street Street", "Ave Ave"). When evidence shows both "7229 Baxtershire Drive, Dallas, TX 75230" and a garbled/truncated twin, keep only the longer clean form.
-- Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
+- Milestones: extract dated milestones sorted NEWEST first. For person cards with Wikipedia / official bio / obituary evidence prefer 8–24 concrete biographical milestones (birth, education, career, elections, awards, family, resignation, death); otherwise 1–12. For firms keep 4–12 corporate rollups. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
+- PERSON LEAD: when the evidence supports a notable biography, write a 4–8 sentence lead (plain prose, no H1). Thin / ambiguous stubs stay 2–3 sentences.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
 - Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named durable built works (as "structure", e.g. Denison Dam, Red River Bridge, Empire State Building, Dallas City Hall) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). STRICT IDS ON ENTITIES: when evidence shows a peer's FINRA CRD, SEC CIK, IRS EIN, or Wikidata Q-ID, emit entities[].identifiers[{scheme,value}] so the pipeline can match the local profile before minting a twin. STRUCTURE RULE (CRITICAL): mint structure ONLY for a named bridge/dam/lock/tower/courthouse/stadium/hotel/museum/plant/landmark **building** or similar city capital asset that does not degrade into a bare house situs. NEVER mint structure (or any profile) from a bare street address / residential parcel / "123 Main St, City, ST ZIP" — keep those as profile_locations on the person/firm, not as structure cards. Thin or not-yet-known person/firm cards must NOT spawn address structure twins. NEVER extract calendar/timeline date labels or period chips as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976", "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016", "Q3 2017", "2016–2017") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
@@ -4097,12 +4242,26 @@ ${evidenceBundle.slice(0, 16_000)}`;
 		{ role: 'user' as const, content: prompt },
 	];
 
-	// Firms need denser JSON (milestones + ownership entities); keep extract sampling
+	// Firms + notable person bios need denser JSON; keep extract sampling for thin stubs
 	// but do not cap predict at 2048 or trees/timelines get truncated mid-JSON.
-	const synthOptionMode = p.profileType === 'firm' || p.profileType === 'nonprofit' ? 'synthesis' : 'extract';
+	const personHasWikiSpine =
+		p.profileType === 'person' &&
+		(Boolean((p.metadata as Record<string, unknown> | undefined)?.wikipediaUrl) ||
+			Boolean((p.metadata as Record<string, unknown> | undefined)?.wikidata_qid) ||
+			Boolean((p.metadata as Record<string, unknown> | undefined)?.wikidataQid) ||
+			Boolean((p.metadata as Record<string, unknown> | undefined)?.wikipediaTitle) ||
+			(detail.identifiers || []).some(
+				(i) =>
+					i.scheme === 'wikidata' ||
+					(i.scheme === 'url' && /wikipedia\.org|wikidata\.org/i.test(String(i.value || ''))),
+			));
+	const synthOptionMode =
+		p.profileType === 'firm' || p.profileType === 'nonprofit' || personHasWikiSpine
+			? 'synthesis'
+			: 'extract';
 	const synthOllamaOptions =
 		synthOptionMode === 'synthesis'
-			? { temperature: 0.2, num_predict: -1, repeat_penalty: 1.08, min_p: 0.05 }
+			? { temperature: 0.25, num_predict: -1, repeat_penalty: 1.08, min_p: 0.05 }
 			: undefined;
 
 	let message: Awaited<ReturnType<typeof ollamaChat>>['message'];
@@ -5267,7 +5426,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		pushBullet(eventDate || verifiedStartDate, entity.milestone);
 	}
 	if (fullWikiExtract) {
-		for (const m of extractHistoricalTimelineBullets(fullWikiExtract, 10)) {
+		for (const m of extractHistoricalTimelineBullets(fullWikiExtract, 22)) {
 			pushBullet(m.date, m.text);
 		}
 	}
@@ -5294,7 +5453,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		return b.date.localeCompare(a.date);
 	});
 
-	const bullets = timelineItems.slice(0, 14).map((b) => `- **${b.date}** — ${b.text}`);
+	const bullets = timelineItems.slice(0, 24).map((b) => `- **${b.date}** — ${b.text}`);
 	const summaryLines = [
 		lead,
 		'',
@@ -6298,6 +6457,90 @@ export async function runAutoProfileResearchPipeline(
 				},
 			],
 		});
+
+		// 3c. Two-speed entity profiling (fast seeds → deep Ollama JSON) before broad crawl.
+		// Decouples SearX discovery from LLM extract (Crawl4AI / ScrapeGraph pattern on local stack).
+		const twoSpeedMeta = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const skipTwoSpeed =
+			twoSpeedMeta.twoSpeedHold === true ||
+			twoSpeedMeta.step4CrawlHold === true ||
+			(twoSpeedMeta.highNameCollisionRisk === true && twoSpeedMeta.thinStub === true);
+		if (envTwoSpeedOnHydrate() && !skipTwoSpeed) {
+			// Hydrate default = seed (seconds). Set AUTO_RESEARCH_TWO_SPEED_STAGE=both|deep for Ollama merge.
+			const stageRaw = String(process.env.AUTO_RESEARCH_TWO_SPEED_STAGE || 'seed')
+				.trim()
+				.toLowerCase();
+			const twoSpeedStage: 'seed' | 'deep' | 'both' =
+				stageRaw === 'both' ? 'both' : stageRaw === 'deep' ? 'deep' : 'seed';
+			setStep(
+				3,
+				twoSpeedStage === 'seed'
+					? 'Two-speed Stage 1 · fast ID/address seeds (no Ollama)'
+					: 'Two-speed · fast seeds + deep fetch/Ollama JSON',
+				autoModel,
+			);
+			try {
+				const ts = await runTwoSpeedEntityProfile(detail.profile.slug || profileId, {
+					stage: twoSpeedStage,
+					model: autoModel,
+					dryRun: false,
+					commitConfirmed: true,
+					deepFetchLimit: Math.max(
+						2,
+						Math.min(8, Number(process.env.AUTO_RESEARCH_TWO_SPEED_FETCH || 5) || 5),
+					),
+				});
+				status.stages.twoSpeed = {
+					ran: true,
+					ok: ts.ok,
+					stage: ts.stage,
+					seedCount: ts.seed?.scored?.length || 0,
+					deepPassed: ts.deep?.passedToOllama || 0,
+					committed: ts.deep?.committed?.length || 0,
+					durationMs: ts.durationMs,
+					error: ts.error || null,
+				};
+				emitFanOut({
+					summary: `Two-speed profile · seeds=${status.stages.twoSpeed.seedCount} deep=${status.stages.twoSpeed.deepPassed} committed=${status.stages.twoSpeed.committed}`,
+					provider: 'two_speed',
+					status: ts.ok ? 'ok' : 'error',
+					roleChip: 'two-speed',
+					toolCalls: [
+						{
+							tool: 'runTwoSpeedEntityProfile',
+							provider: 'id_first',
+							ok: ts.ok,
+							cache: 'miss',
+							rows: status.stages.twoSpeed.seedCount,
+							durationMs: ts.durationMs,
+						},
+					],
+				});
+				detail = getProfileDetail(profileId) || detail;
+			} catch (e: unknown) {
+				status.stages.twoSpeed = {
+					ran: true,
+					ok: false,
+					stage: twoSpeedStage,
+					seedCount: 0,
+					deepPassed: 0,
+					committed: 0,
+					durationMs: 0,
+					error: e instanceof Error ? e.message : String(e),
+				};
+			}
+		} else {
+			status.stages.twoSpeed = {
+				ran: false,
+				ok: true,
+				stage: 'skipped',
+				seedCount: 0,
+				deepPassed: 0,
+				committed: 0,
+				durationMs: 0,
+				error: skipTwoSpeed ? 'skipped_collision_or_hold' : 'disabled',
+			};
+		}
 
 		// 4. Stage 3 — New Internet Crawl for websites, PDFs, and data layers (person/deed-aware when applicable)
 		// Runs AFTER Sources & Identifiers so SearXNG can combine name + FDIC/RSSD/LEI/CRD/…

@@ -36,7 +36,9 @@ export const HYDRATION_GUARDRAILS_SYSTEM = [
 	'EXCHANGE / LISTING ≠ EQUITY PARENT: Stock exchanges, listing venues, and TXSE-style market nodes are never owned_by parents of public issuers. A majority sponsor interest in an exchange (e.g. Energy Transfer → TXSE) is business_tie MAJORITY_OWNER / SPONSOR — never invert so the exchange parents the MLP/issuer.',
 	'OWNED_BY DIRECTION: always child → owned_by → parent (OpCo/MLP → HoldCo/public parent). Never emit parent → owned_by → child with role "parent".',
 	'TIMELINE DEDUPE: Prefer one milestone/corporate row per year/claim; drop truncated observation/general twins of the same Wikipedia sentence. Do not emit undated ownership stubs when the parent edge already lives on Connected Profiles / Ownership.',
-	'TIMELINE AUTO-HYDRATE HORIZON (2026-12-26): Do NOT automatically hydrate or re-emit firm/person timeline milestones dated year 2000 through current — forward capture owns modern org years; leave them unless the user manually adds content. Bias automatic firm/person encyclopedia densify to pre-2000 gaps (foundings, early M&A, legacy press, pre-digital). Soft exception: missing identity pins (formation, ERA/registration effective, Schedule A title-acquired) may still be set once. CARVE-OUT — deliberate historic_event encyclopedia campaigns (great world-history / money / war / coup / royalty-elite / military / science themes) MAY mint and densify historic_event cards dated 2000 through current−2 months when explicitly curated or corpus-tagged (e.g. great-world-history-*); do not treat that campaign as forbidden auto-news spam.',
+	'TIMELINE SHAPE: Lead prose (no H1) then ## Timeline newest-first with ISO dates (**YYYY-MM-DD** — claim; YYYY-MM / YYYY if coarser). Prefer concrete events. Soft peers go in a short Connections note — never as ownership. No YouTube. No null CRD/CIK/EIN dumps.',
+	'TIMELINE AUTO-HYDRATE HORIZON (2026-12-26): Do NOT automatically hydrate or re-emit firm news/org-spam milestones dated year 2000 through current — forward capture owns modern org years; leave them unless the user manually adds content. Bias automatic firm encyclopedia densify to pre-2000 gaps (foundings, early M&A, legacy press, pre-digital). Soft exception: missing identity pins (formation, ERA/registration effective, Schedule A title-acquired) may still be set once. PERSON BIOGRAPHICAL SPINE CARVE-OUT: birth, education, marriage, office tenures, elections, awards, resignation, and death MAY be emitted even when ≥2000 when Wikipedia/official bio/obituary evidence states them. CARVE-OUT — deliberate historic_event encyclopedia campaigns (great world-history / money / war / coup / royalty-elite / military / science themes) MAY mint and densify historic_event cards dated 2000 through current−2 months when explicitly curated or corpus-tagged (e.g. great-world-history-*); do not treat that campaign as forbidden auto-news spam.',
+	'FAST TIMELINE SCAN: When Wikidata QID / Wikipedia URL / official bio is already on the card, search those first — do not open with a long undirected obituary/genealogy crawl. Cap tool/search rounds; after 3–5 high-yield sources (wiki + official + 1–2 contemporary), synthesize. Prefer directed queries (title + office + death year) over shotgun OR-stacks.',
 	'HERITAGE VS LIVE CHARTER: When a public MLP/HoldCo reuses a historic brand (e.g. Sunoco LP vs Sunoco, Inc. 1886–2012), say so in the lead — do not treat 19th-century founding milestones as the MLP’s own Delaware charter date.',
 	'PERSON LIFECYCLE: When birth and death dates are known, set endDate to the death day and mark deceased/archived — never leave a dead individual status=active. Category Tags on person cards must not inherit Firm from founding/org edges (prefer categoryTagsExclusive).',
 	'CATEGORY IDS HEADER: Every profile/entity audit or validation response MUST open with a Category IDs line: slug · profile_id · source_id (namespaced sec-bd:*/lei:*/us-sam-uei:* or none_on_file) · category registry keys (person: wikidata_qid, finra_crd; firm: sam_uei, cage, lei, finra_crd, sec_bd, tx_sos_file, tx_taxpayer, ticker, wikidata_qid; structure: parcel_or_facility_id, wikidata_qid; historic_event/government/education: registry_or_agency_code or agency_code/institution_code + wikidata_qid). Reject the pass if slug or profile_id is missing. Never put Firm category tags on person/structure without an explicit bridge.',
@@ -55,6 +57,36 @@ export const HYDRATION_GUARDRAILS_SYSTEM = [
 	'NBI / NID STRUCTURE HYGIENE: FHWA NBI bridges/culverts and USACE NID dams are structure:* with categoryTags Structure + categoryTagsExclusive (never inherit Firm/Government from agency index edges). Keep NBI/NID owner-code labels as-is (County/Town Highway Agency, Private ownerNames) — do not invent municipal department names. Spec grammar: singular when count is 1 ("1 main span", "1 lane"). Dated ADT (yearAdt) is a traffic count — never conflate with NBIS/NID inspection dates. Timeline rail uses entryKind milestone for build/rebuild/inspection rows. USACE NID indexing is affiliated_with INDEXED_IN (not business_tie). Privately owned dams are not Government. Prefer "near A or B" over slash place-lists. Do not bury person vital records inside structure-year rows.',
 	'GOVERNMENT / AGENCY LANE: government:* = statutory bodies (executive depts, regulators, legislatures/courts, military branches/commands, public-health & food/ag agencies, special districts, IGOs) — always set agencyType + jurisdictionLevel. IDs: agency_code (FR/USASpending/DoD/HHS/USDA), SAM UEI/CAGE when present, FIPS/ISO 3166, UIC/DoDAAC for units, ROR for gov labs, Wikidata. NEVER mint forts/AFBs/arsenals/VA campuses/quarantine stations as government — those are structure:* or medical_hospital:* linked via ADMINISTERS/OPERATES. Defense primes stay firm:* (CONTRACTS_WITH). Reorgs use SUCCEEDED_BY/ABSORBED_INTO with dates — never overwrite lineage. Quasi-gov (FINRA, Fed, port/turnpike authorities) stay government — never auto-merge into firm/nonprofit. Never invent agency codes.',
 ].join(' ');
+
+/**
+ * Dense dated Overview timeline contract for person / notable-figure hydrate
+ * (Research & Fill Step-5 synthesis + chat hydrate). Prefer Wikipedia → official
+ * bio → contemporary news/obit → local knowledge → SearXNG (verify).
+ */
+export const DENSE_TIMELINE_HYDRATE_INSTRUCTIONS = `
+DENSE TIMELINE HYDRATE (person / notable figure — ornith local stack):
+- Lead: 4–8 sentence prose summary naming the subject (no H1). Thin stubs may stay 2–3 sentences.
+- Then emit milestones for Overview ## Timeline (newest-first). Prefer ISO dates:
+  **YYYY-MM-DD** when known; **YYYY-MM** / **YYYY** when the source is coarser. Never invent a day.
+- Target 12–24 bullets for notable figures with Wikipedia / official bio / obituary evidence; 4–12 when sources are thin. One claim per milestone. Prefer concrete events (birth, education, employment, elections, appointments, board seats, awards, family milestones, civic ties, resignation, death) over vague ranges.
+- Do not invent dates or edges. Mark uncertainty in the summary text if needed.
+- Ownership / employment entities only when verified. Soft peers and name collisions → short Connections notes[], not owned_by.
+- No YouTube links. Do not list null CRD / CIK / EIN / NMLS / LEI placeholders.
+- Source preference: (1) local Wikipedia / Kiwix (+ known Wikidata QID), (2) official entity / government bio, (3) contemporary news / obituaries, (4) knowledge.sqlite / county records when relevant, (5) SearXNG — verify before including.
+`.trim();
+
+/**
+ * Directed scan + early-stop habits so dense timelines do not burn max tool rounds
+ * on undirected genealogy/obituary OR-stacks when a Wikipedia spine already exists.
+ */
+export const FAST_TIMELINE_SCAN_INSTRUCTIONS = `
+FAST TIMELINE SCAN (avoid long hydration waits):
+1) Identity first: if Wikidata QID, Wikipedia URL, or official bio is already on the card / evidence, pull that article BEFORE open-web OR-stacks.
+2) Directed queries only: name + office/title + death/birth year (or tribe/firm). Skip shotgun "obituary OR funeral OR genealogy OR LinkedIn OR wedding…" piles when the spine is already known.
+3) Budget: aim for 3–5 high-yield sources then synthesize. Do not spend all tool rounds on low-yield family-tree crawls unless kinship is the explicit goal.
+4) Early stop: once birth, career spine (key offices), and death/resignation (if applicable) are dated from verified sources, write the Timeline — do not keep searching for marginal filler.
+5) Tool force (chat): use search_wikipedia / web_search / get_profile_timeline before writing; do not answer from model memory alone. Prefer temperature 0.2–0.4; uncapped or high num_predict so the bullet list is not truncated.
+`.trim();
 
 /**
  * Gated 5-stage person identity + kinship pipeline (deeds/probate → living descendants).

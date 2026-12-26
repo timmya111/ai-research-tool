@@ -10435,6 +10435,8 @@ export default function ProfilesClient({
 	const [researchFillAllRunning, setResearchFillAllRunning] = useState(false);
 	const [researchFillAllCurrentSlug, setResearchFillAllCurrentSlug] = useState<string | null>(null);
 	const [enriching, setEnriching] = useState(false);
+	/** Test button: external SearX / two-speed web search (bypasses curated skip). */
+	const [webSearching, setWebSearching] = useState(false);
 	/**
 	 * Profile id/slug the in-flight single Hydrate POST targets.
 	 * Must NOT follow selectedId — navigating away mid-hydrate used to paint the newly
@@ -15578,6 +15580,186 @@ export default function ProfilesClient({
 		}
 	}
 
+
+	async function handleWebSearchProfile() {
+		if (!selectedId || webSearching) return;
+		const key = selectedId;
+		setWebSearching(true);
+		setError(null);
+		setBanner(null);
+		try {
+			window.dispatchEvent(new CustomEvent('ai-research-activity-refresh'));
+		} catch {
+			/* ignore */
+		}
+		try {
+			const res = await fetch(`/api/profiles/${encodeURIComponent(key)}/web-search`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ stage: 'seed', commit: false, densifyOverview: true }),
+			});
+			const data = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				error?: string;
+				durationMs?: number;
+				detectedMode?: string;
+				densifyOverview?: boolean;
+				densify?: {
+					status?: string;
+					summaryUpgraded?: boolean;
+					milestonesAdded?: number;
+					queriesRun?: number;
+					urlsCrawled?: number;
+					currentStep?: string;
+					error?: string | null;
+				} | null;
+				seedInput?: { secondaryTarget?: string; geo?: string; addressState?: string };
+				seed?: {
+					rawHitCount?: number;
+					scoredCount?: number;
+					queriesExecuted?: number;
+					edges?: unknown[];
+					top?: Array<{ score: number; title: string; url: string; bucket: string }>;
+					queries?: Array<{ bucket?: string; q: string }>;
+				} | null;
+			} | null;
+			if (!res.ok || !data?.ok) {
+				throw new Error(data?.error || `Web search failed (${res.status})`);
+			}
+			const rawN = data.seed?.rawHitCount ?? 0;
+			const scoredN = data.seed?.scoredCount ?? 0;
+			const top = (data.seed?.top || []).slice(0, 3);
+			const qn = data.seed?.queriesExecuted ?? data.seed?.queries?.length ?? 0;
+			const edgesN = Array.isArray(data.seed?.edges) ? data.seed!.edges!.length : 0;
+			const mode = data.detectedMode || 'auto';
+			const topBits = top
+				.map((h) => `[${h.score}] ${(h.title || h.url || '').slice(0, 48)}`)
+				.join(' · ');
+			const note = `Seed · ${mode} · ${qn}q · ${rawN} raw → ${scoredN} scored · ${edgesN} LEAD edges · ${data.durationMs ?? 0}ms${
+				topBits ? ` — ${topBits}` : ''
+			}`;
+			const wsStatus = scoredN > 0 || edgesN > 0 ? 'merged' : 'not_found';
+			const emptyCounts = {
+				aliases: 0,
+				identifiers: 0,
+				locations: 0,
+				employments: 0,
+				links: 0,
+				timelineEntries: 0,
+				notes: 0,
+			};
+			const querySteps = (data.seed?.queries || []).slice(0, 12).map((q, i) => ({
+				step: i + 2,
+				source: 'web_search',
+				label: `Query ${i + 1}`,
+				status: 'ok' as const,
+				detail: q.q,
+			}));
+			const steps = [
+				{
+					step: 1,
+					source: 'web_search',
+					label: 'Web search (SearX seed)',
+					status: (wsStatus === 'merged' ? 'ok' : 'miss') as 'ok' | 'miss',
+					detail: note,
+					ms: data.durationMs,
+				},
+				...querySteps,
+				...(top.length
+					? top.map((h, i) => ({
+							step: querySteps.length + 2 + i,
+							source: 'web_search',
+							label: `Hit ${i + 1}`,
+							status: 'ok' as const,
+							detail: `[${h.score}] ${h.title || h.url}`,
+						}))
+					: []),
+			];
+			const pid = detail?.profile?.id || key;
+			const dens = data.densify;
+			const densOk = Boolean(dens?.summaryUpgraded || (dens?.milestonesAdded || 0) > 0);
+			const densNote = dens
+				? `Overview densify · status=${dens.status || '?'} · summaryUpgraded=${Boolean(dens.summaryUpgraded)} · milestones=${dens.milestonesAdded || 0} · crawled=${dens.urlsCrawled || 0}${dens.error ? ` · ${dens.error}` : ''}`
+				: data.densifyOverview === false
+					? 'Overview densify skipped'
+					: 'Overview densify not returned';
+			const densStepN = (steps[steps.length - 1]?.step || steps.length) + 1;
+			const stepsWithDensify = [
+				...steps,
+				{
+					step: densStepN,
+					source: 'web_search',
+					label: 'Overview + ## Timeline densify',
+					status: densOk ? ('ok' as const) : dens?.status === 'error' ? ('error' as const) : ('miss' as const),
+					detail: densNote,
+				},
+			];
+			const geoBit = data.seedInput?.secondaryTarget || data.seedInput?.geo || data.seedInput?.addressState;
+			setLastEnrichReport({
+				profileId: pid,
+				profileSlug: detail?.profile?.slug || key,
+				profileName: detail?.profile?.name || 'Profile',
+				profileType: detail?.profile?.profileType || 'person',
+				validatedSources: (wsStatus === 'merged' ? 1 : 0) + (densOk ? 1 : 0),
+				heldNameOnlyNotes: 0,
+				fieldsUpdated: dens?.summaryUpgraded ? ['summary', 'timeline'] : [],
+				totalsAdded: emptyCounts,
+				outcomes: [
+					{
+						source: 'web_search',
+						status: wsStatus,
+						candidateTitle: detail?.profile?.name,
+						fieldsUpdated: [],
+						countsAdded: emptyCounts,
+						note: geoBit ? `${note} · anchors=${geoBit}` : note,
+					},
+					{
+						source: 'web_search',
+						status: densOk ? 'merged' : dens?.status === 'error' ? 'error' : 'not_found',
+						candidateTitle: detail?.profile?.name,
+						fieldsUpdated: dens?.summaryUpgraded ? ['summary'] : [],
+						countsAdded: {
+							...emptyCounts,
+							timelineEntries: dens?.milestonesAdded || 0,
+						},
+						note: densNote,
+					},
+				],
+				steps: stepsWithDensify,
+				durationMs: data.durationMs ?? 0,
+			});
+			setBanner(
+				`Web search · ${mode} · ${qn}q · ${rawN} raw → ${scoredN} scored · ${edgesN} LEAD · overview=${dens?.summaryUpgraded ? 'upgraded' : '—'} · milestones=${dens?.milestonesAdded ?? 0} · ${data.durationMs ?? 0}ms${
+					topBits ? ` — ${topBits}` : ''
+				}`,
+			);
+			try {
+				const detailRes = await fetch(`/api/profiles/${encodeURIComponent(key)}`, { cache: 'no-store' });
+				const detailData = (await detailRes.json().catch(() => null)) as ProfileDetail | null;
+				if (
+					detailData?.profile &&
+					(selectedId === key ||
+						selectedId === detailData.profile.id ||
+						selectedId === detailData.profile.slug)
+				) {
+					setDetail(detailData);
+				}
+				if (profileTab === 'timeline') await loadTimeline(key);
+			} catch {
+				/* ignore refresh errors */
+			}
+			try {
+				window.dispatchEvent(new CustomEvent('ai-research-activity-refresh'));
+			} catch {
+				/* ignore */
+			}
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : String(e));
+		} finally {
+			setWebSearching(false);
+		}
+	}
+
 	async function handleEnrichProfile() {
 		if (!selectedId) return;
 		// Pin to the card Hydrate was clicked on — never retarget from a later selection.
@@ -15608,6 +15790,7 @@ export default function ProfilesClient({
 					includeBrokercheck: true,
 					includeKnowledge: true,
 					includeFreeOrgEnrich: true,
+					includeWebSearch: true,
 					includeFullFlow: true,
 					includeLegalDocs: true,
 					fanOutMentionsFromSummary: true,
@@ -17540,6 +17723,14 @@ export default function ProfilesClient({
 														className='p-btn p-detail-head__btn p-btn--accent'>
 														{enriching && enrichTargetOpen ? 'Hydrating…' : 'Hydrate'}
 													</button>
+													<button
+														type='button'
+														disabled={webSearching || profileEditing || !selectedId}
+														onClick={() => void handleWebSearchProfile()}
+														title='Test external web search only (SearXNG two-speed Stage 1). Bypasses curated ollamaEnrichSkip / summaryLocked. Does not rewrite the summary; shows top scored hits in the banner.'
+														className='p-btn p-detail-head__btn'>
+														{webSearching ? 'Searching…' : 'Web search'}
+													</button>
 												</div>
 											</div>
 											{!profileEditing && mergePanelOpen ?
@@ -18454,40 +18645,81 @@ export default function ProfilesClient({
 										) ?
 											<FinraDisclosuresPanel data={finraDisclosures} loading={loadingFinraDisclosures} error={finraDisclosuresError} />
 										:	null}
-										{lastEnrichReport && lastEnrichReport.profileId === detail.profile.id ?
-											<div className='p-enrich-report'>
-												<div className='p-enrich-report__head'>
-													<span>
-														Enrichment results ({lastEnrichReport.durationMs}ms): {lastEnrichReport.validatedSources} validated · {lastEnrichReport.heldNameOnlyNotes} name-only
-														note(s) held back
-													</span>
-													<button type='button' onClick={() => setLastEnrichReport(null)} className='p-btn p-btn--ghost p-btn--xs'>
-														Dismiss
-													</button>
-												</div>
-												<div className='p-enrich-report__list'>
-													{lastEnrichReport.outcomes.map((o, idx) => (
-														<div key={idx} className='p-enrich-report__row'>
-															<span className='p-enrich-report__src'>{o.source}</span>
-															<span
-																className={`p-badge p-badge--upper ${
-																	o.status === 'merged' ? 'p-badge--emerald'
-																	: o.status === 'name_only_note' ? 'p-badge--amber'
-																	: 'p-badge--inactive-firm'
-																}`}>
-																{o.status === 'name_only_note' ? 'held: name-only note' : o.status}
-															</span>
-															{o.candidateTitle ?
-																<span>{o.candidateTitle}</span>
-															:	null}
-															{o.note ?
-																<span className='p-enrich-report__note'>— {o.note}</span>
-															:	null}
-														</div>
-													))}
-												</div>
-											</div>
-										:	null}
+																				{lastEnrichReport && lastEnrichReport.profileId === detail.profile.id ?
+																					(() => {
+																						const steps =
+																							lastEnrichReport.steps && lastEnrichReport.steps.length > 0 ?
+																								lastEnrichReport.steps
+																							:	lastEnrichReport.outcomes.map((o, idx) => {
+																									const queued =
+																										o.status === 'not_found' &&
+																										/scheduled|queued|background/i.test(String(o.note || ''));
+																									const status =
+																										o.status === 'merged' ? 'ok'
+																										: o.status === 'name_only_note' ? 'held'
+																										: o.status === 'skipped' ? 'skip'
+																										: o.status === 'error' ? 'error'
+																										: queued ? 'queued'
+																										:	'miss';
+																									return {
+																										step: idx + 1,
+																										source: o.source,
+																										label: o.source.replace(/_/g, ' '),
+																										status: status as 'ok' | 'held' | 'skip' | 'miss' | 'error' | 'queued',
+																										detail: [o.candidateTitle, o.note].filter(Boolean).join(' — ') || undefined,
+																									};
+																								});
+																						return (
+																							<div className='p-enrich-report p-enrich-term'>
+																								<div className='p-enrich-report__head'>
+																									<span>
+																										Enrichment results ({lastEnrichReport.durationMs}ms): {lastEnrichReport.validatedSources}{' '}
+																										validated · {lastEnrichReport.heldNameOnlyNotes} name-only note(s) held back
+																									</span>
+																									<button type='button' onClick={() => setLastEnrichReport(null)} className='p-btn p-btn--ghost p-btn--xs'>
+																										Dismiss
+																									</button>
+																								</div>
+																								<div className='p-enrich-term__screen' role='log' aria-label='Enrichment process steps'>
+																									<div className='p-enrich-term__prompt'>$ enrich --profile {lastEnrichReport.profileSlug || lastEnrichReport.profileName}</div>
+																									{steps.map((s) => (
+																										<div key={`${s.step}-${s.source}-${s.label}`} className={`p-enrich-term__line p-enrich-term__line--${s.status}`}>
+																											<span className='p-enrich-term__n'>{String(s.step).padStart(2, '0')}</span>
+																											<span className='p-enrich-term__status'>[{s.status}]</span>
+																											<span className='p-enrich-term__src'>{s.source}</span>
+																											<span className='p-enrich-term__label'>{s.label}</span>
+																											{s.ms != null ? <span className='p-enrich-term__ms'>{s.ms}ms</span> : null}
+																											{s.detail ? <span className='p-enrich-term__detail'>— {s.detail}</span> : null}
+																										</div>
+																									))}
+																									<div className='p-enrich-term__prompt p-enrich-term__prompt--done'>
+																										done · {lastEnrichReport.outcomes.length} process(es) · {lastEnrichReport.validatedSources} validated
+																									</div>
+																								</div>
+																								<details className='p-enrich-term__raw'>
+																									<summary>Raw outcomes</summary>
+																									<div className='p-enrich-report__list'>
+																										{lastEnrichReport.outcomes.map((o, idx) => (
+																											<div key={idx} className='p-enrich-report__row'>
+																												<span className='p-enrich-report__src'>{o.source}</span>
+																												<span
+																													className={`p-badge p-badge--upper ${
+																														o.status === 'merged' ? 'p-badge--emerald'
+																														: o.status === 'name_only_note' ? 'p-badge--amber'
+																														: 'p-badge--inactive-firm'
+																													}`}>
+																													{o.status === 'name_only_note' ? 'held: name-only note' : o.status}
+																												</span>
+																												{o.candidateTitle ? <span>{o.candidateTitle}</span> : null}
+																												{o.note ? <span className='p-enrich-report__note'>— {o.note}</span> : null}
+																											</div>
+																										))}
+																									</div>
+																								</details>
+																							</div>
+																						);
+																					})()
+																				:	null}
 
 										{(() => {
 											// Brand / DBA cards: roll-up CTA to the legal charter's deeds & filings.
