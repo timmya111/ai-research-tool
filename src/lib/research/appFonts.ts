@@ -20,7 +20,8 @@ export type AppFontPreset = {
 	/** mono | sans — proportional faces are the Google Fonts pack. */
 	kind: 'mono' | 'sans';
 /**
- * Summary-box optical size vs `--text-summary-base` (1 = base).
+ * Summary-box size vs `--text-summary-base` (1 = base = 15px).
+ * All faces use scale 1 so every Font-picker family renders at 15px.
  * Applied as `--font-summary-scale` on the detail root.
  */
 	detailSizeScale?: number;
@@ -37,7 +38,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Atkinson Hyperlegible Mono',
 		family: '"Atkinson Hyperlegible Mono"',
 		kind: 'mono',
-		detailSizeScale: 1.0645,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.045em',
 	},
 	{
@@ -45,7 +46,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Intel One Mono',
 		family: '"Intel One Mono"',
 		kind: 'mono',
-		detailSizeScale: 1.0945,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.02em',
 	},
 	{
@@ -53,7 +54,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Fantasque Sans Mono',
 		family: '"Fantasque Sans Mono"',
 		kind: 'mono',
-		detailSizeScale: 1.06,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.01em',
 	},
 	{
@@ -61,7 +62,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Fragment Mono',
 		family: '"Fragment Mono"',
 		kind: 'mono',
-		detailSizeScale: 1.05,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.02em',
 	},
 	{
@@ -69,7 +70,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Hermit',
 		family: '"Hermit"',
 		kind: 'mono',
-		detailSizeScale: 1.06,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.015em',
 	},
 	{
@@ -77,7 +78,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Victor Mono',
 		family: '"Victor Mono"',
 		kind: 'mono',
-		detailSizeScale: 1.1145,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.015em',
 	},
 	{
@@ -85,7 +86,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Recursive Mono',
 		family: '"Recursive Mono Linear"',
 		kind: 'mono',
-		detailSizeScale: 1.04,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.02em',
 	},
 	{
@@ -93,7 +94,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Proggy Vector',
 		family: '"Proggy Vector"',
 		kind: 'mono',
-		detailSizeScale: 1.15,
+		detailSizeScale: 1,
 		detailLetterSpacing: '0em',
 	},
 	{
@@ -101,7 +102,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Maven Pro',
 		family: '"Maven Pro"',
 		kind: 'sans',
-		detailSizeScale: 1.1,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.015em',
 	},
 	{
@@ -109,7 +110,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Barlow',
 		family: '"Barlow"',
 		kind: 'sans',
-		detailSizeScale: 1.2,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.02em',
 	},
 	{
@@ -117,7 +118,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Montserrat',
 		family: '"Montserrat"',
 		kind: 'sans',
-		detailSizeScale: 1.12,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.025em',
 	},
 	{
@@ -125,7 +126,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Space Grotesk',
 		family: '"Space Grotesk"',
 		kind: 'sans',
-		detailSizeScale: 1.1645,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.02em',
 	},
 	{
@@ -133,7 +134,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Titillium Web',
 		family: '"Titillium Web"',
 		kind: 'sans',
-		detailSizeScale: 1.12,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.01em',
 	},
 	{
@@ -141,7 +142,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Work Sans',
 		family: '"Work Sans"',
 		kind: 'sans',
-		detailSizeScale: 1.08,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.015em',
 	},
 	{
@@ -149,7 +150,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Cantarell',
 		family: '"Cantarell"',
 		kind: 'sans',
-		detailSizeScale: 1.1,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.01em',
 	},
 	{
@@ -157,7 +158,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'League Spartan',
 		family: '"League Spartan"',
 		kind: 'sans',
-		detailSizeScale: 1.2045,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.02em',
 	},
 	{
@@ -165,7 +166,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Recursive Sans',
 		family: '"Recursive Sans Linear"',
 		kind: 'sans',
-		detailSizeScale: 1.08,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.015em',
 	},
 	{
@@ -173,7 +174,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'M+ 1',
 		family: '"M PLUS 1"',
 		kind: 'sans',
-		detailSizeScale: 1.08,
+		detailSizeScale: 1,
 		detailLetterSpacing: '-0.01em',
 	},
 	{
@@ -181,7 +182,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Chilanka',
 		family: '"Chilanka"',
 		kind: 'sans',
-		detailSizeScale: 1.12,
+		detailSizeScale: 1,
 		detailLetterSpacing: '0em',
 	},
 	{
@@ -189,7 +190,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Gayathri',
 		family: '"Gayathri"',
 		kind: 'sans',
-		detailSizeScale: 1.12,
+		detailSizeScale: 1,
 		detailLetterSpacing: '0em',
 	},
 	{
@@ -197,7 +198,7 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 		label: 'Manjari',
 		family: '"Manjari"',
 		kind: 'sans',
-		detailSizeScale: 1.12,
+		detailSizeScale: 1,
 		detailLetterSpacing: '0em',
 	},
 ] as const;

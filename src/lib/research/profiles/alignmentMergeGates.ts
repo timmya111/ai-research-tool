@@ -261,7 +261,63 @@ export const ONE_TO_ONE_MERGE_ID_SCHEMES = new Set([
 	'nmls',
 	'tx_sos_file',
 	'ok_sos_file',
+	'ok_occ_api',
+	'tx_taxpayer',
+	'fdic_cert',
 	// sec_cik / irs_ein only when not contaminated across family trees — gated separately
+]);
+
+/**
+ * List/portal/umbrella Wikipedia (and hub) URLs that collide across unrelated
+ * agencies, conglomerates, and cross-type pages — never identity-grade.
+ */
+export function isUmbrellaOrListUrl(value: string): boolean {
+	const v = String(value || '').trim();
+	if (!v) return false;
+	const lower = v.toLowerCase();
+	if (/\/wiki\/list_of_/i.test(lower)) return true;
+	if (/\/wiki\/portal:/i.test(lower)) return true;
+	if (/\/wiki\/category:/i.test(lower)) return true;
+	if (/\/wiki\/template:/i.test(lower)) return true;
+	if (/\/wiki\/wikipedia:/i.test(lower)) return true;
+	if (/\/wiki\/help:/i.test(lower)) return true;
+	if (/\/wiki\/file:/i.test(lower)) return true;
+	// Bare List_of_* tokens stored without a full URL
+	if (/^list_of_/i.test(v.replace(/^.*\//, ''))) return true;
+	return false;
+}
+
+/**
+ * Strip alias poison before scoring: trailing ampersands, multiline infobox
+ * dumps, and undefined sourceUrl placeholders. Returns '' when the alias
+ * should be quarantined entirely.
+ */
+export function cleanAliasPoison(raw: string): string {
+	let s = String(raw || '');
+	if (!s) return '';
+	if (/^undefined$/i.test(s.trim())) return '';
+	if (/metadata\.sourceUrls/i.test(s) && /undefined/i.test(s)) return '';
+	if (/\n|\r/.test(s)) return '';
+	if (/\bType\b.+\bFounded\b/i.test(s) || /\bType\s+Subsidiary\b/i.test(s)) return '';
+	if (/\bHeadquarters\b.+\b(?:Founded|Website)\b/i.test(s)) return '';
+	s = s.replace(/\s*&\s*$/g, '').trim();
+	if (!s || s === '&') return '';
+	return s;
+}
+
+/** Authoritative schemes whose distinct values veto MERGE (Stage A hard veto). */
+export const AUTHORITATIVE_CONFLICT_ID_SCHEMES = new Set([
+	'irs_ein',
+	'finra_crd',
+	'sec_cik',
+	'lei',
+	'fdic_cert',
+	'ok_occ_api',
+	'tx_sos_file',
+	'tx_taxpayer',
+	'rssd_id',
+	'nmls',
+	'ok_sos_file',
 ]);
 
 export function isScopeTagIdentifier(scheme: string, value: string): boolean {
@@ -272,6 +328,9 @@ export function isScopeTagIdentifier(scheme: string, value: string): boolean {
 	if (isGeoScopeIdentifier(s, value)) return true;
 	// Wikipedia mirrors often stored as scheme url
 	if (s === 'url' && /wikipedia\.org|wikidata\.org/i.test(value)) return true;
+	if ((s === 'url' || s === 'wikipedia' || s === 'wikipedia_article') && isUmbrellaOrListUrl(value)) {
+		return true;
+	}
 	return false;
 }
 
@@ -461,7 +520,7 @@ export function looksLikeOcrEmployerOrMentionOnly(blob: string): boolean {
 
 /** Legal-form tokens only — do NOT strip holdings/generation/international/group. */
 const LEGAL_FORM_SUFFIX_RE =
-	/\b(l\.?\s*p\.?|l\.?\s*l\.?\s*c\.?|l\.?\s*l\.?\s*p\.?|inc\.?|incorporated|corp\.?|corporation|co\.?|company|ltd\.?|limited|plc|gmbh|s\.?\s*p\.?\s*a\.?|ag|n\.?\s*a\.?|n\.?\s*v\.?|b\.?\s*v\.?|pty|s\.?\s*a\.?|sas|sarl|kk|ab|oy|se|pc|p\.?\s*c\.?)\b/gi;
+	/\b(l\.?\s*p\.?|l\.?\s*l\.?\s*c\.?|l\.?\s*l\.?\s*p\.?|inc\.?|incorporated|corp\.?|corporation|co\.?|company|ltd\.?|limited|plc|gmbh|s\.?\s*p\.?\s*a\.?|ag|n\.?\s*a\.?|n\.?\s*v\.?|b\.?\s*v\.?|pty|s\.?\s*a\.?|sas|sarl|kk|ab|oy|se|asa|pc|p\.?\s*c\.?)\b/gi;
 
 export function stripLegalFormSuffixes(name: string): string {
 	return (
@@ -550,16 +609,7 @@ export function hasConflictingRegistrantIds(
 	leftIds: Array<{ scheme: string; value: string }>,
 	rightIds: Array<{ scheme: string; value: string }>,
 ): boolean {
-	const schemes = new Set([
-		'sec_cik',
-		'finra_crd',
-		'tx_sos_file',
-		'ok_sos_file',
-		'lei',
-		'irs_ein',
-		'nmls',
-		'rssd_id',
-	]);
+	const schemes = AUTHORITATIVE_CONFLICT_ID_SCHEMES;
 	const mapSide = (ids: Array<{ scheme: string; value: string }>) => {
 		const m = new Map<string, Set<string>>();
 		for (const id of ids || []) {
@@ -567,10 +617,15 @@ export function hasConflictingRegistrantIds(
 				.trim()
 				.toLowerCase();
 			if (!schemes.has(s)) continue;
-			const v = String(id.value || '')
+			let v = String(id.value || '')
 				.trim()
-				.toLowerCase()
-				.replace(/^0+/, '');
+				.toLowerCase();
+			// EIN keep hyphenless digits; other schemes strip leading zeros
+			if (s === 'irs_ein') {
+				v = v.replace(/[^\d]/g, '');
+			} else {
+				v = v.replace(/^0+/, '');
+			}
 			if (!v) continue;
 			if (!m.has(s)) m.set(s, new Set());
 			m.get(s)!.add(v);
@@ -586,6 +641,445 @@ export function hasConflictingRegistrantIds(
 		let overlap = false;
 		for (const v of ls) if (rs.has(v)) overlap = true;
 		if (!overlap) return true;
+	}
+	return false;
+}
+
+/**
+ * Strong-key agreement for Stage B auto-merge (zero LLM).
+ * Requires same-type (caller), no conflicts, and exact shared value on a
+ * strong scheme — or multi-key TX firm twins (sos+taxpayer).
+ */
+export function strongKeyAgreement(
+	leftIds: Array<{ scheme: string; value: string }>,
+	rightIds: Array<{ scheme: string; value: string }>,
+): { ok: boolean; schemes: string[] } {
+	const norm = (scheme: string, value: string) => {
+		const s = String(scheme || '')
+			.trim()
+			.toLowerCase();
+		let v = String(value || '')
+			.trim()
+			.toLowerCase();
+		if (s === 'irs_ein') v = v.replace(/[^\d]/g, '');
+		else if (s === 'wikidata') v = normalizeWikidataQid(v).toLowerCase();
+		else v = v.replace(/^0+/, '');
+		return { s, v };
+	};
+	const mapSide = (ids: Array<{ scheme: string; value: string }>) => {
+		const m = new Map<string, Set<string>>();
+		for (const id of ids || []) {
+			const { s, v } = norm(id.scheme, id.value);
+			if (!s || !v) continue;
+			if (!m.has(s)) m.set(s, new Set());
+			m.get(s)!.add(v);
+		}
+		return m;
+	};
+	const L = mapSide(leftIds);
+	const R = mapSide(rightIds);
+	const strong = [
+		'finra_crd',
+		'lei',
+		'ok_occ_api',
+		'fdic_cert',
+		'tx_sos_file',
+		'tx_taxpayer',
+		'ok_sos_file',
+		'nmls',
+		'orcid',
+	] as const;
+	const agreed: string[] = [];
+	for (const s of strong) {
+		const ls = L.get(s);
+		const rs = R.get(s);
+		if (!ls?.size || !rs?.size) continue;
+		for (const v of ls) {
+			if (rs.has(v)) {
+				agreed.push(s);
+				break;
+			}
+		}
+	}
+	// TX firm twin: both sos + taxpayer agree
+	if (agreed.includes('tx_sos_file') && agreed.includes('tx_taxpayer')) {
+		return { ok: true, schemes: agreed };
+	}
+	// Single strong key (wells, CRD charters, LEI, OCC API)
+	if (
+		agreed.some((s) =>
+			['finra_crd', 'lei', 'ok_occ_api', 'fdic_cert', 'orcid', 'nmls', 'ok_sos_file'].includes(s),
+		)
+	) {
+		return { ok: true, schemes: agreed };
+	}
+	// sec_cik alone only when both sides share it AND no other conflict (caller checks)
+	const cikL = L.get('sec_cik');
+	const cikR = R.get('sec_cik');
+	if (cikL?.size && cikR?.size) {
+		for (const v of cikL) {
+			if (cikR.has(v)) {
+				agreed.push('sec_cik');
+				return { ok: true, schemes: agreed };
+			}
+		}
+	}
+	return { ok: false, schemes: agreed };
+}
+
+/** US / U.S. / United States agency name twin (EPA-style). */
+export function isUsAgencyNameTwin(leftName: string, rightName: string): boolean {
+	const norm = (n: string) =>
+		String(n || '')
+			.toLowerCase()
+			.replace(/\b(u\.?\s*s\.?|united\s+states)\b/g, 'us')
+			.replace(/[^a-z0-9]+/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim();
+	const a = norm(leftName);
+	const b = norm(rightName);
+	return Boolean(a && b && a === b);
+}
+
+/** Extract dcad-acct / ccad-acct / tad-acct values from identifier rows. */
+export function extractCadAccountKeys(
+	ids: Array<{ scheme: string; value: string }> | undefined | null,
+): Set<string> {
+	const out = new Set<string>();
+	for (const id of ids || []) {
+		const s = String(id.scheme || '')
+			.trim()
+			.toLowerCase();
+		const v = String(id.value || '').trim();
+		if (!v) continue;
+		if (s === 'source_id' && /^(?:dcad|ccad|tad|ellis)-acct:/i.test(v)) {
+			out.add(v.toLowerCase());
+			continue;
+		}
+		if (/^(?:dcad|ccad|tad|ellis)[_-]?acct$/i.test(s)) {
+			out.add(`${s.replace(/_/g, '-')}:${v}`.toLowerCase());
+		}
+	}
+	return out;
+}
+
+/**
+ * rule:dcad_coowner_split — shared CAD account + different normalized person names
+ * means co-owners / household peers, never same-entity MERGE.
+ */
+export function looksLikeDcadCoOwnerPair(input: {
+	leftType: string;
+	rightType: string;
+	leftName: string;
+	rightName: string;
+	leftNormalizedName?: string | null;
+	rightNormalizedName?: string | null;
+	leftIds?: Array<{ scheme: string; value: string }>;
+	rightIds?: Array<{ scheme: string; value: string }>;
+}): { hit: boolean; sharedAccts: string[] } {
+	if (input.leftType !== 'person' || input.rightType !== 'person') {
+		return { hit: false, sharedAccts: [] };
+	}
+	const la = extractCadAccountKeys(input.leftIds);
+	const ra = extractCadAccountKeys(input.rightIds);
+	const shared = [...la].filter((k) => ra.has(k));
+	if (!shared.length) return { hit: false, sharedAccts: [] };
+	const ln = String(input.leftNormalizedName || normalizePersonFenceName(input.leftName))
+		.toLowerCase()
+		.trim();
+	const rn = String(input.rightNormalizedName || normalizePersonFenceName(input.rightName))
+		.toLowerCase()
+		.trim();
+	if (!ln || !rn || ln === rn) return { hit: false, sharedAccts: shared };
+	return { hit: true, sharedAccts: shared };
+}
+
+/** Jr / Sr / II / III generational suffix tokens. */
+export function extractGenerationalSuffix(name: string): string | null {
+	const m = String(name || '').match(
+		/,?\s*\b(jr\.?|sr\.?|ii|iii|iv|2nd|3rd|4th)\s*$/i,
+	);
+	if (!m) return null;
+	const t = m[1].toLowerCase().replace(/\./g, '');
+	if (t === '2nd') return 'ii';
+	if (t === '3rd') return 'iii';
+	if (t === '4th') return 'iv';
+	return t;
+}
+
+/** Jr↔Sr / II↔III mismatch without shared secondary IDs. */
+export function hasGenerationalSuffixMismatch(leftName: string, rightName: string): boolean {
+	const a = extractGenerationalSuffix(leftName);
+	const b = extractGenerationalSuffix(rightName);
+	if (!a && !b) return false;
+	if (a && b && a !== b) return true;
+	// One side has Jr/Sr and the other is bare — treat as mismatch unless identical stem later corroborated
+	if ((a && !b) || (!a && b)) return true;
+	return false;
+}
+
+const GIVEN_NICKNAME_GROUPS: string[][] = [
+	['greg', 'gregory'],
+	['steve', 'stephen', 'steven'],
+	['mike', 'michael'],
+	['bob', 'robert', 'rob'],
+	['bill', 'william', 'will', 'billy'],
+	['jim', 'james', 'jimmy'],
+	['dan', 'daniel', 'danny'],
+	['chris', 'christopher'],
+	['tony', 'anthony'],
+	['tom', 'thomas'],
+	['dick', 'richard', 'rick', 'ricky'],
+	['liz', 'elizabeth', 'beth'],
+	['ray', 'raymond'],
+];
+
+function givenNicknameCompatible(a: string, b: string): boolean {
+	const x = String(a || '').toLowerCase();
+	const y = String(b || '').toLowerCase();
+	if (!x || !y) return false;
+	if (x === y) return true;
+	if (x.startsWith(y) || y.startsWith(x)) return x.length >= 3 && y.length >= 3;
+	for (const g of GIVEN_NICKNAME_GROUPS) {
+		if (g.includes(x) && g.includes(y)) return true;
+	}
+	return false;
+}
+
+/** Greg Edmondson ↔ Gregory Carl Edmondson / Steve Mars ↔ STEPHEN AMES MARS. */
+export function looksLikePersonNicknameExpansion(leftName: string, rightName: string): boolean {
+	const toks = (n: string) =>
+		normalizePersonFenceName(n)
+			.split(' ')
+			.filter((t) => t.length >= 2 && !/^(jr|sr|ii|iii|iv)$/.test(t));
+	const a = toks(leftName);
+	const b = toks(rightName);
+	if (a.length < 2 || b.length < 2) return false;
+	const surA = a[a.length - 1]!;
+	const surB = b[b.length - 1]!;
+	if (surA !== surB) return false;
+	return givenNicknameCompatible(a[0]!, b[0]!);
+}
+
+/** Person name-order inversion (Yifei Li ↔ Li Yifei) — gray zone only with corroboration. */
+export function looksLikePersonNameInversion(leftName: string, rightName: string): boolean {
+	const toks = (n: string) =>
+		normalizePersonFenceName(n)
+			.split(' ')
+			.filter((t) => t.length >= 2 && !/^(jr|sr|ii|iii|iv)$/.test(t));
+	const a = toks(leftName);
+	const b = toks(rightName);
+	if (a.length < 2 || b.length < 2 || a.length !== b.length) return false;
+	if (a.join(' ') === b.join(' ')) return false;
+	const sa = [...a].sort().join(' ');
+	const sb = [...b].sort().join(' ');
+	return sa === sb;
+}
+
+/**
+ * Middle-token conflict on nickname/alias person pairs
+ * (Bob R. Simpson ↔ ROBERT DONALD SIMPSON — given nickname OK, middle R≠DONALD).
+ */
+export function hasPersonMiddleTokenConflict(leftName: string, rightName: string): boolean {
+	const toks = (n: string) =>
+		normalizePersonFenceName(n)
+			.split(' ')
+			.filter((t) => t.length >= 1 && !/^(jr|sr|ii|iii|iv)$/.test(t));
+	const a = toks(leftName);
+	const b = toks(rightName);
+	if (a.length < 2 || b.length < 2) return false;
+	const surA = a[a.length - 1]!;
+	const surB = b[b.length - 1]!;
+	if (surA !== surB) return false;
+	if (!givenNicknameCompatible(a[0]!, b[0]!)) return false;
+	const midA = a.slice(1, -1);
+	const midB = b.slice(1, -1);
+	if (!midA.length || !midB.length) return false;
+	// Single-letter initial vs full middle that doesn't start with that letter.
+	for (const m of midA) {
+		if (m.length === 1) {
+			if (!midB.some((x) => x.startsWith(m))) return true;
+		} else if (!midB.includes(m) && !midB.some((x) => x.length === 1 && m.startsWith(x))) {
+			return true;
+		}
+	}
+	for (const m of midB) {
+		if (m.length === 1) {
+			if (!midA.some((x) => x.startsWith(m))) return true;
+		} else if (!midA.includes(m) && !midA.some((x) => x.length === 1 && m.startsWith(x))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** shared_affiliation / hydrate-shared-hub merge leads are never identity. */
+export function isSharedAffiliationLead(alignmentKind?: string | null, blob?: string | null): boolean {
+	const kind = String(alignmentKind || '').toLowerCase();
+	if (kind === 'shared_affiliation' || kind.includes('shared_affiliation')) return true;
+	const b = String(blob || '');
+	if (/\bshared_affiliation\b/i.test(b)) return true;
+	if (/hydrate shared hub/i.test(b)) return true;
+	if (/both connect to\b/i.test(b)) return true;
+	return false;
+}
+
+/** Corpus tags that mark lexical/corridor collisions, never merges. */
+export function looksLikeDistinctCorridorCollision(blob: string): boolean {
+	return /\b(DISTINCT_CORRIDOR|LEXICAL_COLLISION_ONLY|LEXICAL_COLLISION)\b/i.test(String(blob || ''));
+}
+
+/** Extract hub display name from "both connect to X (type)" rationales. */
+export function extractSharedAffiliationHubName(blob: string): string | null {
+	const m = String(blob || '').match(/both connect to\s+([^(;\n|]{2,80}?)\s*\(/i);
+	if (!m) return null;
+	return m[1].replace(/^["']|["']$/g, '').trim() || null;
+}
+
+/**
+ * Cross-region / cross-country person geo mismatch (TX residential vs PRC roster, etc.).
+ * Returns true when both sides have loc tokens and share neither country nor US state/ZIP.
+ */
+export function hasPersonGeoMismatch(leftLocs: string[] = [], rightLocs: string[] = []): boolean {
+	const norm = (locs: string[]) =>
+		locs
+			.map((l) => String(l || '').toLowerCase())
+			.filter(Boolean)
+			.join(' | ');
+	const L = norm(leftLocs);
+	const R = norm(rightLocs);
+	if (!L || !R) return false;
+
+	const countries = (s: string) => {
+		const out = new Set<string>();
+		const n = s.replace(/[\u2019\u2018`]/g, "'");
+		if (
+			/\b(prc|china|people'?s\s+republic\s+of\s+china|beijing|shanghai|guangzhou|shenzhen)\b/i.test(
+				n,
+			)
+		)
+			out.add('cn');
+		if (
+			/\b(united states|u\.?s\.?a?\.?|\btx\b|texas|oklahoma|california|colorado|minnesota|mesquite|melissa|rockwall|dallas|fort worth)\b/i.test(
+				n,
+			)
+		)
+			out.add('us');
+		if (/\b(australia|south australia|queensland|nsw|victoria)\b/i.test(n)) out.add('au');
+		if (/\b(united kingdom|england|scotland|wales|\buk\b)\b/i.test(n)) out.add('uk');
+		return out;
+	};
+	const cL = countries(L);
+	const cR = countries(R);
+	if (cL.size && cR.size && ![...cL].some((c) => cR.has(c))) return true;
+
+	const zips = (s: string) =>
+		new Set(
+			[...s.matchAll(/\b(\d{5})(?:-\d{4})?\b/g)].map((m) => m[1]!).filter((z) => !/^00000$/.test(z)),
+		);
+	const zL = zips(L);
+	const zR = zips(R);
+	if (zL.size && zR.size && ![...zL].some((z) => zR.has(z))) {
+		// Different ZIPs alone aren't enough without state/country conflict — require state mismatch too.
+		const states = (s: string) => {
+			const out = new Set<string>();
+			const m = s.match(
+				/\b(tx|texas|ok|oklahoma|co|colorado|mn|minnesota|ca|california|ny|new york|tn|tennessee)\b/gi,
+			);
+			for (const t of m || []) out.add(t.toLowerCase().slice(0, 2));
+			return out;
+		};
+		const sL = states(L);
+		const sR = states(R);
+		if (sL.size && sR.size && ![...sL].some((x) => sR.has(x))) return true;
+	}
+	return false;
+}
+
+/** Region/geo containment (Permian Basin Brine Reservoir ⊂ Permian Basin). */
+export function looksLikeGeoContainmentPair(
+	leftType: string,
+	rightType: string,
+	leftName: string,
+	rightName: string,
+): boolean {
+	if (leftType !== 'region' || rightType !== 'region') return false;
+	const a = canonicalizeOrgStem(leftName);
+	const b = canonicalizeOrgStem(rightName);
+	if (!a || !b || a === b) return false;
+	const longer = a.length >= b.length ? a : b;
+	const shorter = a.length >= b.length ? b : a;
+	if (shorter.length < 4) return false;
+	if (!(longer.startsWith(shorter + ' ') || longer.includes(' ' + shorter + ' ') || longer.endsWith(' ' + shorter))) {
+		return false;
+	}
+	const extra = longer.replace(shorter, '').trim();
+	return /\b(basin|reservoir|brine|aquifer|fault|zone|formation|field|shelf|platform|uplift|province)\b/i.test(
+		`${extra} ${longer}`,
+	);
+}
+
+/** Region parenthetical twin: Wales (Cymru) ↔ Wales. */
+export function looksLikeRegionParentheticalAlias(leftName: string, rightName: string): boolean {
+	const stripParen = (n: string) =>
+		String(n || '')
+			.replace(/\([^)]*\)/g, ' ')
+			.replace(/[^a-z0-9]+/gi, ' ')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.toLowerCase();
+	const a = stripParen(leftName);
+	const b = stripParen(rightName);
+	if (!a || !b || a !== b) return false;
+	const hadParen = /\([^)]+\)/.test(leftName) || /\([^)]+\)/.test(rightName);
+	return hadParen;
+}
+
+/** Single-token generic firm alias bleed (Northern, Union, Crown). */
+export function looksLikeSingleTokenFirmAliasBleed(
+	leftName: string,
+	rightName: string,
+	sharedAliasKey?: string | null,
+): boolean {
+	const key = String(sharedAliasKey || '')
+		.toLowerCase()
+		.trim();
+	const single = key.split(/\s+/).filter(Boolean);
+	if (single.length === 1 && single[0]!.length >= 4) {
+		const stemL = canonicalizeOrgStem(leftName);
+		const stemR = canonicalizeOrgStem(rightName);
+		if (stemL !== stemR && (stemL.includes(single[0]!) || stemR.includes(single[0]!))) {
+			// One side has much longer corporate qualifier
+			const longer = stemL.length >= stemR.length ? stemL : stemR;
+			if (longer.split(' ').length >= 3) return true;
+		}
+	}
+	const GENERIC_SINGLE = new Set([
+		'northern',
+		'union',
+		'crown',
+		'pacific',
+		'atlantic',
+		'central',
+		'national',
+		'american',
+		'united',
+		'first',
+		'general',
+		'progressive',
+		'standard',
+		'global',
+		'international',
+	]);
+	const a = canonicalizeOrgStem(leftName).split(' ');
+	const b = canonicalizeOrgStem(rightName).split(' ');
+	if (a.length >= 3 && b.length <= 2) {
+		const overlap = a.filter((t) => b.includes(t) && GENERIC_SINGLE.has(t));
+		if (overlap.length && a.join(' ') !== b.join(' ')) return true;
+	}
+	if (b.length >= 3 && a.length <= 2) {
+		const overlap = b.filter((t) => a.includes(t) && GENERIC_SINGLE.has(t));
+		if (overlap.length && a.join(' ') !== b.join(' ')) return true;
 	}
 	return false;
 }
@@ -618,6 +1112,8 @@ export type AlignmentAdjudicationDecision =
 	| 'LINK_PREDECESSOR'
 	| 'LINK_LOCATED_IN'
 	| 'LINK_MENTIONED_IN'
+	| 'LINK_CO_OWNER'
+	| 'LINK_CONTAINMENT'
 	| 'REJECT_COLLISION';
 
 export type AlignmentFenceCode =
@@ -637,7 +1133,19 @@ export type AlignmentFenceCode =
 	| 'SUMMARY_TIMELINE_MENTION'
 	| 'PERSON_NO_CORROBORATOR'
 	| 'SECTOR_REGISTRY_CONFLICT'
-	| 'SECTOR_REGISTRY_HOLD';
+	| 'SECTOR_REGISTRY_HOLD'
+	| 'UMBRELLA_URL'
+	| 'CONFLICTING_AUTH_ID'
+	| 'HARD_VETO'
+	| 'DCAD_COOWNER_PAIR'
+	| 'JR_SR_SPLIT'
+	| 'SINGLE_TOKEN_ALIAS'
+	| 'GEO_CONTAINMENT'
+	| 'NAME_INVERSION_CANDIDATE'
+	| 'SHARED_AFFILIATION_HUB'
+	| 'DISTINCT_CORRIDOR'
+	| 'PERSON_GEO_MISMATCH'
+	| 'MIDDLE_TOKEN_CONFLICT';
 
 /**
  * Form ADV / 13G / charter boilerplate and metric section headers that must never
@@ -1048,6 +1556,14 @@ export const OLLAMA_ALIGNMENT_ADJUDICATION_SCHEMA = {
 					'PROSE_SECTION_HEADER',
 					'SUMMARY_TIMELINE_MENTION',
 					'PERSON_NO_CORROBORATOR',
+					'UMBRELLA_URL',
+					'CONFLICTING_AUTH_ID',
+					'HARD_VETO',
+					'DCAD_COOWNER_PAIR',
+					'JR_SR_SPLIT',
+					'SINGLE_TOKEN_ALIAS',
+					'GEO_CONTAINMENT',
+					'NAME_INVERSION_CANDIDATE',
 				],
 			},
 			reason_codes: {
@@ -1061,6 +1577,86 @@ export const OLLAMA_ALIGNMENT_ADJUDICATION_SCHEMA = {
 		},
 	},
 } as const;
+
+/**
+ * Stage C compact JSON contract (post Stage A/B only).
+ * Prefer this over full OCR/timeline dumps — max ~400 tokens of evidence.
+ */
+export const OLLAMA_STAGE_C_DECISION_SCHEMA = {
+	name: 'alignment_stage_c_decision',
+	strict: true,
+	schema: {
+		type: 'object',
+		additionalProperties: false,
+		required: ['verdict', 'confidence', 'linkRelation', 'reason'],
+		properties: {
+			verdict: {
+				type: 'string',
+				enum: ['MERGE', 'LINK_ONLY', 'DISMISS', 'ESCALATE_HUMAN'],
+			},
+			confidence: { type: 'number', minimum: 0, maximum: 1 },
+			linkRelation: {
+				type: 'string',
+				enum: ['subsidiary_of', 'predecessor_of', 'co_hub', 'same_entity', 'none'],
+			},
+			reason: { type: 'string' },
+			// Back-compat fields still accepted by apply scripts:
+			alignmentId: { type: 'string' },
+			action: {
+				type: 'string',
+				enum: [
+					'AUTO_MERGE',
+					'LINK_CO_OWNER',
+					'LINK_HIERARCHY',
+					'LINK_CONTAINMENT',
+					'DISMISS',
+					'ESCALATE_HUMAN',
+					'MERGE',
+					'LINK_ONLY',
+				],
+			},
+			canonicalTarget: {
+				type: 'string',
+				enum: ['left', 'right', 'new_parent', 'none'],
+			},
+			guardTags: {
+				type: 'array',
+				items: {
+					type: 'string',
+					enum: [
+						'dcad_coowner_pair',
+						'jr_sr_split',
+						'same_name_diff_address',
+						'name_inversion_candidate',
+						'shared_affiliation_hub',
+						'person_geo_mismatch',
+					],
+				},
+			},
+			rationale: { type: 'string' },
+		},
+	},
+} as const;
+
+export const OLLAMA_STAGE_C_SYSTEM = `
+You adjudicate ONLY gray-zone alignment pairs that already survived deterministic Stage A/B gates.
+Return ONLY JSON. temperature=0. No prose outside JSON. Compact ~350-token input only.
+
+Hard rules:
+- NEVER return MERGE if left.profileType != right.profileType.
+- NEVER return MERGE if both have non-null conflicting IDs (finra_crd, sec_cik, irs_ein, wikidata).
+- Treat shared_affiliation hub overlaps as LINK_ONLY or DISMISS, never MERGE.
+- Treat person name inversions without shared ID/DOB/address as DISMISS or ESCALATE_HUMAN.
+
+Output schema:
+{"verdict":"MERGE|LINK_ONLY|DISMISS|ESCALATE_HUMAN","confidence":0.0,"linkRelation":"subsidiary_of|predecessor_of|co_hub|same_entity|none","reason":"short deterministic rationale"}
+
+Execution mapping:
+- MERGE → AUTO_MERGE only at confidence >= 0.95 with person middle-name/ID or firm charter corroboration
+- LINK_ONLY + subsidiary_of/predecessor_of → LINK_HIERARCHY at confidence >= 0.85
+- LINK_ONLY + co_hub → DISMISS (hub edges are opt-in elsewhere)
+- DISMISS / ESCALATE_HUMAN as named
+`.trim();
 
 export const OLLAMA_ALIGNMENT_ADJUDICATION_SYSTEM = `
 You adjudicate ambiguous profile-alignment pairs for a research graph.
@@ -1125,10 +1721,150 @@ export function gateAlignmentPair(input: {
 	rightBirthYear?: number | string | null;
 	/** Alignment score 0–1; MERGE auto path requires >= 0.95 when set. */
 	score?: number | null;
+	/** alignment_candidates.alignment_kind */
+	alignmentKind?: string | null;
+	/** Queue-wide degree for the shared hub (optional; script-computed). */
+	sharedHubDegree?: number | null;
+	sharedHubName?: string | null;
 }): MergeGateVerdict {
 	const { leftType, rightType, leftName, rightName } = input;
 	const idBlob = `${input.sharedIdBlob || ''} ${input.evidenceBlob || ''}`;
 	const fenceBase = `${leftType}:${canonicalizeOrgStem(leftName)}|${rightType}:${canonicalizeOrgStem(rightName)}`;
+
+	// Stage A: shared_affiliation hub fan-out / corridor tags — never MERGE.
+	const hubDegree = Number(input.sharedHubDegree || 0);
+	const hubName =
+		input.sharedHubName ||
+		extractSharedAffiliationHubName(`${idBlob} ${input.alignmentKind || ''}`);
+	if (
+		isSharedAffiliationLead(input.alignmentKind, idBlob) ||
+		looksLikeDistinctCorridorCollision(idBlob) ||
+		(hubDegree > 2 && Boolean(hubName))
+	) {
+		return {
+			action: 'hard_reject',
+			reason: looksLikeDistinctCorridorCollision(idBlob)
+				? 'DISTINCT_CORRIDOR / LEXICAL_COLLISION_ONLY — hard_veto (never MERGE)'
+				: `shared_affiliation hub fan-out${hubName ? ` via "${hubName}"` : ''}${hubDegree > 0 ? ` (degree=${hubDegree})` : ''} — hard_veto (co_affiliated_hub only if explicitly enabled)`,
+			fenceKey: `shared_aff_hub:${(hubName || 'unknown').slice(0, 48)}:${fenceBase}`,
+			fenceCode: looksLikeDistinctCorridorCollision(idBlob)
+				? 'DISTINCT_CORRIDOR'
+				: 'SHARED_AFFILIATION_HUB',
+		};
+	}
+
+	// Stage A: conflicting authoritative IDs → hard veto (before any LLM).
+	if (
+		input.leftIds?.length &&
+		input.rightIds?.length &&
+		hasConflictingRegistrantIds(input.leftIds, input.rightIds)
+	) {
+		return {
+			action: 'hard_reject',
+			reason: 'Conflicting authoritative IDs (EIN/CRD/CIK/LEI/OCC/SOS) — hard_veto',
+			fenceKey: `conflicting_auth_id:${fenceBase}`,
+			fenceCode: 'CONFLICTING_AUTH_ID',
+		};
+	}
+
+	// AUTO_MERGE requires exact profileType match (firm↔education mistypes stay LINK/DISMISS).
+	if (leftType !== rightType) {
+		return {
+			action: 'quarantine_edge',
+			reason: `profileType mismatch (${leftType} ↔ ${rightType}) — never AUTO_MERGE`,
+			edgeDecision: 'REJECT_COLLISION',
+			fenceKey: `type_strict:${fenceBase}`,
+			fenceCode: 'TYPE_MISMATCH',
+		};
+	}
+
+	// Stage B strong-key BEFORE wiki/URL vetoes (XTO / ExxonMobil twins share sos+taxpayer
+	// even when duplicate-validation also cites a wiki URL).
+	if (
+		areProfileTypesMergeCompatible(leftType, rightType) &&
+		input.leftIds?.length &&
+		input.rightIds?.length
+	) {
+		const earlyStrong = strongKeyAgreement(input.leftIds, input.rightIds);
+		if (earlyStrong.ok) {
+			return {
+				action: 'auto_merge',
+				reason: `Strong-key agreement (${earlyStrong.schemes.join('+')}) — Stage B auto_merge`,
+				fenceCode: 'LEGAL_SUFFIX_ALIAS',
+				fenceKey: `strong_key:${earlyStrong.schemes.join('+')}:${fenceBase}`,
+			};
+		}
+	}
+
+	// Government US/United States agency twins (EPA) — before wiki/URL fences.
+	if (leftType === 'government' && rightType === 'government' && isUsAgencyNameTwin(leftName, rightName)) {
+		return {
+			action: 'auto_merge',
+			reason: 'US/United States government agency name twin — Stage B auto_merge',
+			fenceCode: 'LEGAL_SUFFIX_ALIAS',
+			fenceKey: `gov_agency_twin:${fenceBase}`,
+		};
+	}
+
+	// Stage A: umbrella/list/portal URLs are never identity keys.
+	const urlTokens = parseSharedIdTokens(idBlob).filter(
+		(t) => t.scheme === 'url' || t.scheme === 'wikipedia' || t.scheme === 'wikipedia_article',
+	);
+	const idUrlUmbrella = [...(input.leftIds || []), ...(input.rightIds || [])].some(
+		(i) =>
+			/^(url|wikipedia|wikipedia_article)$/i.test(String(i.scheme || '')) &&
+			isUmbrellaOrListUrl(String(i.value || '')),
+	);
+	const umbrellaHit =
+		urlTokens.some((t) => isUmbrellaOrListUrl(t.value)) || /list_of_/i.test(idBlob) || idUrlUmbrella;
+	if (umbrellaHit) {
+		// Exception: same-type US agency / legal-suffix firm twin may still auto-merge on name.
+		if (
+			leftType === rightType &&
+			(leftType === 'government' || leftType === 'firm') &&
+			(isUsAgencyNameTwin(leftName, rightName) ||
+				isLegalSuffixOnlyFirmDuplicate(leftName, rightName, leftType, rightType))
+		) {
+			return {
+				action: 'auto_merge',
+				reason: 'Name twin under umbrella URL (URL ignored as identity key) — Stage B auto_merge',
+				fenceCode: 'LEGAL_SUFFIX_ALIAS',
+				fenceKey: `umbrella_name_twin:${fenceBase}`,
+			};
+		}
+		return {
+			action: 'hard_reject',
+			reason: 'Umbrella/list/portal URL is not an identity-grade identifier — hard_veto',
+			fenceKey: `umbrella_url:${fenceBase}`,
+			fenceCode: 'UMBRELLA_URL',
+		};
+	}
+
+	// URL/wiki-only shared_identifier with divergent stems → hard veto (not MERGE review).
+	if (
+		sharedIdsAreOnlyWikiOrUrl(idBlob) &&
+		canonicalizeOrgStem(leftName) !== canonicalizeOrgStem(rightName) &&
+		!isUsAgencyNameTwin(leftName, rightName) &&
+		!isLegalSuffixOnlyFirmDuplicate(leftName, rightName, leftType, rightType)
+	) {
+		if (looksLikeHoldingsVsOpCo(leftName, rightName) || looksLikeNetworkMemberFirm(leftName, rightName)) {
+			return {
+				action: 'quarantine_edge',
+				reason: 'Wiki/URL-only parent/subsidiary or network member — SEPARATE_LINK, not MERGE',
+				edgeDecision: looksLikeNetworkMemberFirm(leftName, rightName)
+					? 'LINK_MEMBER_OF'
+					: 'LINK_PARENT_CHILD',
+				fenceKey: `wiki_url_hierarchy:${fenceBase}`,
+				fenceCode: 'BRAND_FAMILY_NOT_SAME_ENTITY',
+			};
+		}
+		return {
+			action: 'hard_reject',
+			reason: 'Wiki/URL-only match with divergent legal stems — hard_veto (not identity)',
+			fenceKey: `wiki_url_only:${fenceBase}`,
+			fenceCode: 'SHARED_WIKIDATA_SCOPE',
+		};
+	}
 
 	// Form ADV / AUM / Schedule 13 section headers are never firms.
 	if (isProseSectionHeaderName(leftName) || isProseSectionHeaderName(rightName)) {
@@ -1182,6 +1918,25 @@ export function gateAlignmentPair(input: {
 
 	// Person 2-of-3 corroborator (finra_crd / birth_year / street) + conflicting-CRD fence.
 	if (leftType === 'person' && rightType === 'person') {
+		// rule:dcad_coowner_split — shared CAD acct + different names → CO_OWNER link, never MERGE.
+		const co = looksLikeDcadCoOwnerPair({
+			leftType,
+			rightType,
+			leftName,
+			rightName,
+			leftIds: input.leftIds,
+			rightIds: input.rightIds,
+		});
+		if (co.hit) {
+			return {
+				action: 'quarantine_edge',
+				reason: `DCAD/CAD co-owner pair (shared ${co.sharedAccts[0]}) — LINK_CO_OWNER, not MERGE`,
+				edgeDecision: 'LINK_CO_OWNER',
+				fenceKey: `dcad_coowner:${co.sharedAccts[0]}:${fenceBase}`,
+				fenceCode: 'DCAD_COOWNER_PAIR',
+			};
+		}
+
 		const corr = personCorroboratorCount({
 			leftIds: input.leftIds,
 			rightIds: input.rightIds,
@@ -1200,38 +1955,153 @@ export function gateAlignmentPair(input: {
 				fenceCode: 'PERSON_NO_CORROBORATOR',
 			};
 		}
-		const street = personStreetCollision(input.leftLocs || [], input.rightLocs || []);
-		if (street.collision) {
+
+		// Jr/Sr / II/III mismatch without shared CRD → hard dismiss.
+		if (hasGenerationalSuffixMismatch(leftName, rightName) && !corr.sharedCrd) {
 			return {
-				action: 'quarantine_edge',
-				reason: `Person geo-fence: ${street.detail} — REJECT_COLLISION (require street+unit or CRD/DOB)`,
-				edgeDecision: 'REJECT_COLLISION',
-				fenceKey: `person_geo:${street.fenceCode}:${fenceBase}`,
-				fenceCode: street.fenceCode,
+				action: 'hard_reject',
+				reason: 'Jr/Sr/II/III generational suffix mismatch without shared CRD — hard_veto',
+				fenceKey: `jr_sr_split:${fenceBase}`,
+				fenceCode: 'JR_SR_SPLIT',
 			};
 		}
+
+		const street = personStreetCollision(input.leftLocs || [], input.rightLocs || []);
+		const nameInversion = looksLikePersonNameInversion(leftName, rightName);
+		const geoMismatch = hasPersonGeoMismatch(input.leftLocs || [], input.rightLocs || []);
+
+		// Middle-token conflict on Bob/Robert-style nickname pairs → hard dismiss.
+		if (hasPersonMiddleTokenConflict(leftName, rightName) && !corr.sharedCrd) {
+			return {
+				action: 'hard_reject',
+				reason:
+					'Person middle-token conflict on nickname/alias pair without shared CRD — hard_veto',
+				fenceKey: `middle_token:${fenceBase}`,
+				fenceCode: 'MIDDLE_TOKEN_CONFLICT',
+			};
+		}
+
+		if (street.collision) {
+			// Name inversions with street mismatch need shared ID/DOB — else dismiss.
+			if (nameInversion) {
+				if (corr.sharedCrd || (corr.count >= 1 && input.leftBirthYear && input.rightBirthYear)) {
+					return {
+						action: 'allow_merge_eval',
+						reason:
+							'Person name-inversion with street mismatch but secondary ID/DOB — Stage C only',
+						fenceCode: 'NAME_INVERSION_CANDIDATE',
+					};
+				}
+				return {
+					action: 'hard_reject',
+					reason:
+						'Person name-inversion + street mismatch without shared ID/DOB — hard_veto',
+					fenceKey: `name_inv_street:${fenceBase}`,
+					fenceCode: 'PERSON_GEO_MISMATCH',
+				};
+			}
+			return {
+				action: 'hard_reject',
+				reason: `Person geo-fence: ${street.detail} — hard_veto (require street+unit or CRD/DOB)`,
+				fenceKey: `person_geo:${street.fenceCode}:${fenceBase}`,
+				fenceCode: street.fenceCode === 'DIFF_STREET_SAME_ZIP' ? 'DIFF_STREET_SAME_ZIP' : 'NAME_ONLY_COLLISION',
+			};
+		}
+
+		if (geoMismatch && !corr.sharedCrd) {
+			return {
+				action: 'hard_reject',
+				reason:
+					'Person geographic mismatch (country/state) without shared CRD — hard_veto',
+				fenceKey: `person_geo_mismatch:${fenceBase}`,
+				fenceCode: 'PERSON_GEO_MISMATCH',
+			};
+		}
+
 		const pnL = normalizePersonFenceName(leftName);
 		const pnR = normalizePersonFenceName(rightName);
-		// Identical or near-identical display names still need 2-of-3 corroborators.
-		if (pnL && pnR && corr.count < 2) {
+		// Name inversion: geo mismatch → DISMISS; otherwise Stage C / human
+		// (Yifei Li ↔ Li Yifei) unless zero corroboration AND conflicting auth wiki/CRD noise.
+		if (nameInversion) {
+			if (geoMismatch && !corr.sharedCrd) {
+				return {
+					action: 'hard_reject',
+					reason:
+						'Person name-inversion with geographic mismatch and no shared CRD — hard_veto',
+					fenceKey: `name_inv_geo:${fenceBase}`,
+					fenceCode: 'PERSON_GEO_MISMATCH',
+				};
+			}
 			return {
-				action: 'quarantine_edge',
-				reason: `Person name collision without 2-of-3 corroborators (crd/birth_year/street=${corr.count}) — REJECT_COLLISION`,
-				edgeDecision: 'REJECT_COLLISION',
+				action: 'allow_merge_eval',
+				reason:
+					corr.count >= 1 || corr.sharedCrd
+						? 'Person name-inversion with address/ID/DOB corroboration — Stage C gray zone'
+						: 'Person name-inversion without shared ID — ESCALATE_HUMAN / Stage C only (never AUTO_MERGE)',
+				fenceCode: 'NAME_INVERSION_CANDIDATE',
+			};
+		}
+		// Identical or near-identical display names still need 2-of-3 corroborators.
+		if (pnL && pnR && pnL === pnR && corr.count < 2) {
+			return {
+				action: 'hard_reject',
+				reason: `Person same-name without 2-of-3 corroborators (crd/birth_year/street=${corr.count}) — hard_veto`,
 				fenceKey: `person_2of3:${corr.count}:${fenceBase}`,
 				fenceCode: 'PERSON_NO_CORROBORATOR',
 			};
 		}
-		// Divergent person-name tokens without shared CRD/ORCID
+		// Divergent person-name tokens without shared CRD/ORCID.
+		// Clean nickname expansions (Greg↔Gregory, Steve↔Stephen) stay Stage C gray;
+		// bare surname collisions without nickname compatibility hard-veto.
 		if (pnL && pnR && pnL !== pnR && !corr.sharedCrd) {
+			if (looksLikePersonNicknameExpansion(leftName, rightName)) {
+				return {
+					action: 'allow_merge_eval',
+					reason: 'Person nickname/expansion candidate — Stage C gray zone',
+					fenceCode: 'NAME_INVERSION_CANDIDATE',
+				};
+			}
 			return {
-				action: 'quarantine_edge',
-				reason: 'Person name-only overlap without shared CRD/ORCID/street — REJECT_COLLISION',
-				edgeDecision: 'REJECT_COLLISION',
+				action: 'hard_reject',
+				reason: 'Person name-only overlap without shared CRD/ORCID/street — hard_veto',
 				fenceKey: `person_name_only:${fenceBase}`,
 				fenceCode: 'NAME_ONLY_COLLISION',
 			};
 		}
+	}
+
+	// Region parenthetical alias (Wales (Cymru) ↔ Wales) → auto_merge.
+	if (leftType === 'region' && rightType === 'region' && looksLikeRegionParentheticalAlias(leftName, rightName)) {
+		return {
+			action: 'auto_merge',
+			reason: 'Region parenthetical alias twin — Stage B auto_merge',
+			fenceCode: 'LEGAL_SUFFIX_ALIAS',
+			fenceKey: `region_paren:${fenceBase}`,
+		};
+	}
+	// Geo containment (basin/reservoir/aquifer/fault) → LINK_CONTAINMENT, not MERGE.
+	if (looksLikeGeoContainmentPair(leftType, rightType, leftName, rightName)) {
+		return {
+			action: 'quarantine_edge',
+			reason: 'Geographic/geologic containment — LINK_CONTAINMENT, not MERGE',
+			edgeDecision: 'LINK_CONTAINMENT',
+			fenceKey: `geo_containment:${fenceBase}`,
+			fenceCode: 'GEO_CONTAINMENT',
+		};
+	}
+	// Distinct region stems that are not paren-alias / containment → hard dismiss.
+	if (
+		leftType === 'region' &&
+		rightType === 'region' &&
+		canonicalizeOrgStem(leftName) !== canonicalizeOrgStem(rightName) &&
+		!looksLikeRegionParentheticalAlias(leftName, rightName)
+	) {
+		return {
+			action: 'hard_reject',
+			reason: 'Distinct region stems (not paren-alias / containment) — hard_veto',
+			fenceKey: `region_distinct:${fenceBase}`,
+			fenceCode: 'GEO_CONTAINMENT',
+		};
 	}
 
 	// Generic / DBA alias bleed (north american, the rand, the foundry, oaktree capital, …)
@@ -1243,6 +2113,19 @@ export function gateAlignmentPair(input: {
 			edgeDecision: 'REJECT_COLLISION',
 			fenceKey: `generic_alias:${sharedAliasKey}:${fenceBase}`,
 			fenceCode: 'GENERIC_ALIAS_COLLISION',
+		};
+	}
+	// Single-token firm alias bleed (Northern ↔ PROGRESSIVE NORTHERN INSURANCE CO).
+	if (
+		ORG_MERGE_FAMILY.has(leftType) &&
+		ORG_MERGE_FAMILY.has(rightType) &&
+		looksLikeSingleTokenFirmAliasBleed(leftName, rightName, sharedAliasKey)
+	) {
+		return {
+			action: 'hard_reject',
+			reason: `Single-token firm alias bleed "${sharedAliasKey || canonicalizeOrgStem(leftName)}" — hard_veto`,
+			fenceKey: `single_token_alias:${fenceBase}`,
+			fenceCode: 'SINGLE_TOKEN_ALIAS',
 		};
 	}
 	// Shared normalized alias across differently stemmed legal names → never MERGE.
@@ -1362,6 +2245,42 @@ export function gateAlignmentPair(input: {
 	}
 
 	if (sharedIdsAreOnlyScopeTags(idBlob) || sharedIdsAreOnlyWikiOrUrl(idBlob)) {
+		// Legal-suffix / US-agency twins still MERGE even when the only shared ID is a wiki URL.
+		if (
+			isLegalSuffixOnlyFirmDuplicate(leftName, rightName, leftType, rightType) ||
+			isUsAgencyNameTwin(leftName, rightName)
+		) {
+			const conflict =
+				input.leftIds?.length &&
+				input.rightIds?.length &&
+				hasConflictingRegistrantIds(input.leftIds, input.rightIds);
+			if (!conflict) {
+				return {
+					action: 'auto_merge',
+					reason: 'Legal-suffix / US-agency name twin (wiki/URL ignored) — Stage B auto_merge',
+					fenceCode: 'LEGAL_SUFFIX_ALIAS',
+					fenceKey: `wiki_ignored_name_twin:${fenceBase}`,
+				};
+			}
+		}
+		// Same display name cross org_class (Amnesty firm↔nonprofit) → MERGE into org family.
+		if (
+			areProfileTypesMergeCompatible(leftType, rightType) &&
+			canonicalizeOrgStem(leftName) === canonicalizeOrgStem(rightName) &&
+			String(leftName || '')
+				.trim()
+				.toLowerCase() ===
+				String(rightName || '')
+					.trim()
+					.toLowerCase()
+		) {
+			return {
+				action: 'auto_merge',
+				reason: 'Exact same display name across compatible org types — Stage B auto_merge',
+				fenceCode: 'LEGAL_SUFFIX_ALIAS',
+				fenceKey: `exact_display_twin:${fenceBase}`,
+			};
+		}
 		// Distinct firm stems sharing only wiki/geo → predecessor/rebrand or located-in, never MERGE
 		const stemA = canonicalizeOrgStem(leftName);
 		const stemB = canonicalizeOrgStem(rightName);
@@ -1423,6 +2342,47 @@ export function gateAlignmentPair(input: {
 		};
 	}
 
+	// Stage B: strong-key agreement (tx_sos+taxpayer, ok_occ_api, finra_crd, lei, …).
+	if (areProfileTypesMergeCompatible(leftType, rightType) && input.leftIds?.length && input.rightIds?.length) {
+		const strong = strongKeyAgreement(input.leftIds, input.rightIds);
+		if (strong.ok) {
+			return {
+				action: 'auto_merge',
+				reason: `Strong-key agreement (${strong.schemes.join('+')}) — Stage B auto_merge`,
+				fenceCode: 'LEGAL_SUFFIX_ALIAS',
+				fenceKey: `strong_key:${strong.schemes.join('+')}:${fenceBase}`,
+			};
+		}
+	}
+
+	// Government US/United States agency twins (EPA-style) even without umbrella URL.
+	if (leftType === 'government' && rightType === 'government' && isUsAgencyNameTwin(leftName, rightName)) {
+		return {
+			action: 'auto_merge',
+			reason: 'US/United States government agency name twin — Stage B auto_merge',
+			fenceCode: 'LEGAL_SUFFIX_ALIAS',
+			fenceKey: `gov_agency_twin:${fenceBase}`,
+		};
+	}
+	// Structure exact-name duplicates (well stubs) — require identical display name.
+	if (
+		leftType === 'structure' &&
+		rightType === 'structure' &&
+		String(leftName || '')
+			.trim()
+			.toLowerCase() ===
+			String(rightName || '')
+				.trim()
+				.toLowerCase()
+	) {
+		return {
+			action: 'auto_merge',
+			reason: 'Exact structure display-name twin — Stage B auto_merge',
+			fenceCode: 'LEGAL_SUFFIX_ALIAS',
+			fenceKey: `structure_exact:${fenceBase}`,
+		};
+	}
+
 	// Legal-suffix firm twins → auto-MERGE only with ID agreement + score ≥ 0.95:
 	// no conflicts; if either side has a 1:1 key they must share one (never parent_sec_cik / OCR alone).
 	if (isLegalSuffixOnlyFirmDuplicate(leftName, rightName, leftType, rightType)) {
@@ -1441,29 +2401,39 @@ export function gateAlignmentPair(input: {
 		const sharedPrimary = sharesOneToOneRegistrantId(leftIds, rightIds);
 		const eitherHasPrimary =
 			sideHasOneToOneRegistrantId(leftIds) || sideHasOneToOneRegistrantId(rightIds);
-		if (eitherHasPrimary && !sharedPrimary) {
-			return {
-				action: 'quarantine_edge',
-				reason:
-					'Legal-suffix name match but registrant IDs present without a shared 1:1 key — REJECT_COLLISION',
-				edgeDecision: 'REJECT_COLLISION',
-				fenceKey: `legal_suffix_no_shared_id:${fenceBase}`,
-				fenceCode: 'NAME_ONLY_COLLISION',
-			};
-		}
 		const score = input.score == null ? null : Number(input.score);
-		if (score != null && Number.isFinite(score) && score < 0.95) {
+		// One-sided registrant IDs on a pure legal-suffix twin (Continental Resources, Inc.
+		// ↔ Continental Resources) are incomplete coverage — still MERGE when score ≥ 0.91
+		// and there is no conflict. Lower scores stay for Stage C.
+		if (eitherHasPrimary && !sharedPrimary) {
+			if (score != null && Number.isFinite(score) && score >= 0.91) {
+				return {
+					action: 'auto_merge',
+					reason:
+						'Legal-suffix twin ≥0.91 with one-sided registrant IDs (no conflict) — Stage B auto_merge',
+					fenceCode: 'LEGAL_SUFFIX_ALIAS',
+					fenceKey: `legal_suffix_onesided:${fenceBase}`,
+				};
+			}
 			return {
 				action: 'allow_merge_eval',
-				reason: `Legal-suffix twin but score ${score.toFixed(2)} < 0.95 — hold for ornith / manual`,
+				reason:
+					'Legal-suffix name match with one-sided registrant IDs — hold for Stage C / manual',
+				fenceCode: 'LEGAL_SUFFIX_ALIAS',
+			};
+		}
+		if (score != null && Number.isFinite(score) && score < 0.91) {
+			return {
+				action: 'allow_merge_eval',
+				reason: `Legal-suffix twin but score ${score.toFixed(2)} < 0.91 — hold for ornith / manual`,
 				fenceCode: 'LEGAL_SUFFIX_ALIAS',
 			};
 		}
 		return {
 			action: 'auto_merge',
 			reason: sharedPrimary
-				? 'Legal-suffix twin with shared 1:1 registrant ID (score≥0.95)'
-				: 'Legal-suffix-only firm duplicate (Inc/LLC/L.P./plc) with no registrant IDs on either side',
+				? 'Legal-suffix twin with shared 1:1 registrant ID'
+				: 'Legal-suffix-only firm duplicate (Inc/LLC/L.P./plc/ASA) with no conflicting IDs',
 			fenceCode: 'LEGAL_SUFFIX_ALIAS',
 			fenceKey: `legal_suffix:${fenceBase}`,
 		};
@@ -1483,4 +2453,4 @@ export function gateAlignmentPair(input: {
 }
 
 /** Rule version for idempotent alignment ledger rows. */
-export const ALIGNMENT_GATE_RULE_VERSION = 'merge-gates-v5-2026-12-22';
+export const ALIGNMENT_GATE_RULE_VERSION = 'merge-gates-v8-shared-hub-2026-12-26';

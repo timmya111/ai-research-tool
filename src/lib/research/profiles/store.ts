@@ -113,6 +113,10 @@ import {
 	splitTrailingShortAliasParenthetical,
 	stripLegalSuffixes,
 } from '@/lib/research/profiles/normalize';
+import {
+	areProfileTypesMergeCompatible,
+	isUmbrellaOrListUrl,
+} from '@/lib/research/profiles/alignmentMergeGates';
 import { classifyAddressRole } from '@/lib/research/profiles/addressAuthority';
 import { getProfilesDir } from '@/lib/research/profiles/paths';
 import {
@@ -657,8 +661,11 @@ export function findProfileByStrictIdentifier(
 	if (
 		!UNIQUE_DEDUPE_ID_SCHEMES.has(scheme) &&
 		!allowSourceId &&
-		!(scheme === 'url' && /wikipedia\.org\/wiki\//i.test(value))
+		!(scheme === 'url' && /wikipedia\.org\/wiki\//i.test(value) && !isUmbrellaOrListUrl(value))
 	) {
+		return null;
+	}
+	if (scheme === 'url' && isUmbrellaOrListUrl(value)) {
 		return null;
 	}
 
@@ -695,11 +702,30 @@ export function findProfileByStrictIdentifier(
 					)
 					.all(excludeId, scheme, normVal) as Array<Record<string, unknown>>);
 	if (!rows.length) return null;
+	const excludeName =
+		excludeId && scheme === 'url' && profileType === 'firm'
+			? String(
+					(db.prepare(`SELECT name FROM profiles WHERE id = ?`).get(excludeId) as { name?: string } | undefined)
+						?.name || '',
+				)
+			: '';
 	const ranked = rows
 		.map((r) => rowToProfile(r))
+		.filter((peer) => {
+			if (
+				scheme === 'url' &&
+				profileType === 'firm' &&
+				peer.profileType === 'firm' &&
+				excludeName &&
+				shouldSkipFirmAliasAlignment(excludeName, peer.name, excludeId, peer.id, db)
+			) {
+				return false;
+			}
+			return true;
+		})
 		.sort((a, b) => {
-			const sameA = input.profileType && a.profileType === input.profileType ? 1 : 0;
-			const sameB = input.profileType && b.profileType === input.profileType ? 1 : 0;
+			const sameA = a.profileType === profileType ? 1 : 0;
+			const sameB = b.profileType === profileType ? 1 : 0;
 			if (sameB !== sameA) return sameB - sameA;
 			const pinA = a.status === 'pinned' ? 1 : 0;
 			const pinB = b.status === 'pinned' ? 1 : 0;
@@ -817,6 +843,8 @@ export function findExistingProfileDuplicate(
 		if (UNIQUE_DEDUPE_ID_SCHEMES.has(scheme)) {
 			idPairs.push({ scheme, normVal: normalizeText(value).replace(/\s+/g, '') });
 		} else if (scheme === 'url' && /wikipedia\.org\/wiki\//i.test(value)) {
+			// List/portal/umbrella wiki pages collide across unrelated entities — never identity keys.
+			if (isUmbrellaOrListUrl(value)) continue;
 			idPairs.push({ scheme: 'url', normVal: normalizeUrlForDedupe(value) });
 		}
 	}
@@ -832,7 +860,7 @@ export function findExistingProfileDuplicate(
 		input.profileType === 'historic_event' && typeof meta.sourceUrl === 'string'
 			? meta.sourceUrl.trim()
 			: '';
-	if (metaWikiUrl && /wikipedia\.org\/wiki\//i.test(metaWikiUrl)) {
+	if (metaWikiUrl && /wikipedia\.org\/wiki\//i.test(metaWikiUrl) && !isUmbrellaOrListUrl(metaWikiUrl)) {
 		idPairs.push({ scheme: 'url', normVal: normalizeUrlForDedupe(metaWikiUrl) });
 	}
 	if (metaSourceUrl) {
@@ -876,7 +904,19 @@ export function findExistingProfileDuplicate(
                LIMIT 6`,
 						)
 						.all(excludeId, scheme, normVal) as Array<Record<string, unknown>>);
-		const ranked = rankCandidates(rows);
+		const ranked = rankCandidates(rows).filter((peer) => {
+			// Parent/OpCo firms often share a Wikipedia URL (e.g. Qualcomm Inc. vs
+			// Qualcomm Technologies). Do not treat that as same-entity for firm↔firm.
+			if (
+				scheme === 'url' &&
+				input.profileType === 'firm' &&
+				peer.profileType === 'firm' &&
+				shouldSkipFirmAliasAlignment(clean, peer.name, excludeId || '', peer.id, db)
+			) {
+				return false;
+			}
+			return true;
+		});
 		if (ranked.length > 0) {
 			return attachPrimaryLoc(ranked[0]!, `matching ${scheme} identifier`);
 		}
@@ -1168,15 +1208,23 @@ export function recordDuplicateAlignmentCandidates(
 				? 'stronger_indicator'
 				: 'closer_look';
 		const dedupeKey = sha256Key([alignmentKind, leftId, rightId]);
+		// Stage A: URL/wiki identifier hits across incompatible types or on umbrella
+		// pages must not land as proposed MERGE cards.
+		const urlIdHit = /matching (url|wikidata) identifier/i.test(hit.matchReason);
+		const typeBlocked = !areProfileTypesMergeCompatible(p.profileType, peer.profileType);
+		const hardDismiss = urlIdHit && typeBlocked;
 		const id = upsertAlignmentCandidate(
 			{
 				dedupeKey,
 				alignmentKind,
 				leftProfileId: p.id,
 				rightProfileId: peer.id,
-				score,
-				cautionTier,
-				rationale: `Duplicate check on create/update (${hit.matchReason}): "${p.name}" (${p.profileType}) ↔ "${peer.name}" (${peer.profileType}).`,
+				score: hardDismiss ? 0.12 : score,
+				cautionTier: hardDismiss ? 'observation' : cautionTier,
+				status: hardDismiss ? 'dismissed' : undefined,
+				rationale: hardDismiss
+					? `Hard block: incompatible entity types (${p.profileType} ↔ ${peer.profileType}) on ${hit.matchReason}. Dismissed.`
+					: `Duplicate check on create/update (${hit.matchReason}): "${p.name}" (${p.profileType}) ↔ "${peer.name}" (${peer.profileType}).`,
 				evidence: [
 					{
 						corpus: 'duplicate-validation',
@@ -3075,57 +3123,26 @@ export function addLocation(
 		return norm.geoKey;
 	}
 
-	// Near-duplicate street (different geo_key / ZIP / role): e.g. FINRA HQ without
-	// country vs confirmed HQ with ", Ireland"; CAD situs 75209 vs mailing ZIP 75201 on
-	// the same house# street (residence vs owner_address). Collapse instead of inserting a twin.
+	// Near-duplicate street+role (different geo_key): e.g. FINRA visualizer HQ without
+	// country vs confirmed HQ with ", Ireland". Collapse instead of inserting a twin.
 	const nearKey = nearAddressCollapseKey(raw);
-	const PERSON_SITUS_ROLES = new Set([
-		'residence',
-		'owner_address',
-		'associated',
-		'primary',
-		'mailing',
-	]);
 	if (nearKey && /\d/.test(raw)) {
-		const crossRole = PERSON_SITUS_ROLES.has(role);
-		const siblings = (
-			crossRole
-				? (db
-						.prepare(
-							`SELECT id, raw, confirmed, geo_key, city, county, state, country, role
-         FROM profile_locations
-         WHERE profile_id = ?
-           AND role IN ('residence', 'owner_address', 'associated', 'primary', 'mailing')`,
-						)
-						.all(input.profileId) as Array<{
-							id: string;
-							raw?: string;
-							confirmed?: number;
-							geo_key?: string;
-							city?: string | null;
-							county?: string | null;
-							state?: string | null;
-							country?: string | null;
-							role?: string;
-						}>)
-				: (db
-						.prepare(
-							`SELECT id, raw, confirmed, geo_key, city, county, state, country, role
+		const siblings = db
+			.prepare(
+				`SELECT id, raw, confirmed, geo_key, city, county, state, country
          FROM profile_locations
          WHERE profile_id = ? AND role = ?`,
-						)
-						.all(input.profileId, role) as Array<{
-							id: string;
-							raw?: string;
-							confirmed?: number;
-							geo_key?: string;
-							city?: string | null;
-							county?: string | null;
-							state?: string | null;
-							country?: string | null;
-							role?: string;
-						}>)
-		);
+			)
+			.all(input.profileId, role) as Array<{
+			id: string;
+			raw?: string;
+			confirmed?: number;
+			geo_key?: string;
+			city?: string | null;
+			county?: string | null;
+			state?: string | null;
+			country?: string | null;
+		}>;
 		const nearHit = siblings.find((s) => {
 			const sRaw = String(s.raw || '');
 			if (nearAddressCollapseKey(sRaw) === nearKey) return true;
@@ -3142,36 +3159,20 @@ export function addLocation(
 			const newHasCountry = Boolean(norm.country) || /,\s*[A-Za-z][A-Za-z .]+$/.test(raw);
 			const oldHasCountry =
 				Boolean(nearHit.country) || /,\s*[A-Za-z][A-Za-z .]+$/.test(oldRaw);
-			const zipOf = (s: string) => {
-				const m = s.match(/\b(\d{5})(?:-\d{4})?\b/);
-				return m ? m[1] : '';
-			};
-			const oldZip = zipOf(oldRaw);
-			const newZip = zipOf(raw);
-			const zipConflict = Boolean(oldZip && newZip && oldZip !== newZip);
-			// Prefer promoting associated/owner_address → residence; never demote residence → associated.
-			const roleRank: Record<string, number> = {
-				residence: 5,
-				primary: 4,
-				owner_address: 3,
-				mailing: 2,
-				associated: 1,
-			};
-			const oldRole = String(nearHit.role || role);
-			const promoteRole =
-				crossRole && (roleRank[role] || 0) > (roleRank[oldRole] || 0) ? role : oldRole;
-			// Do not overwrite a confirmed situs ZIP with a different mailing ZIP.
 			const shouldUpgradeRaw =
-				(!zipConflict &&
-					((raw.length > oldRaw.length && (!oldConfirmed || Boolean(input.confirmed))) ||
-						(Boolean(input.confirmed) && !oldConfirmed) ||
-						(newHasCountry && !oldHasCountry))) ||
-				(zipConflict && Boolean(input.confirmed) && !oldConfirmed);
-			if (shouldUpgradeRaw || (input.confirmed && !oldConfirmed) || promoteRole !== oldRole) {
+				(raw.length > oldRaw.length && (!oldConfirmed || Boolean(input.confirmed))) ||
+				(Boolean(input.confirmed) && !oldConfirmed) ||
+				(newHasCountry && !oldHasCountry) ||
+				(/\d/.test(raw) &&
+					raw.split(',').length > oldRaw.split(',').length &&
+					addressesShareBuilding(raw, oldRaw, { city: norm.city, state: norm.state }, {
+						city: nearHit.city,
+						state: nearHit.state,
+					}));
+			if (shouldUpgradeRaw || (input.confirmed && !oldConfirmed)) {
 				db.prepare(
 					`UPDATE profile_locations
            SET raw = CASE WHEN ? THEN ? ELSE raw END,
-               role = ?,
                city = COALESCE(?, city), county = COALESCE(?, county),
                state = COALESCE(?, state), country = COALESCE(?, country),
                lat = COALESCE(?, lat), lon = COALESCE(?, lon),
@@ -3181,7 +3182,6 @@ export function addLocation(
 				).run(
 					shouldUpgradeRaw ? 1 : 0,
 					raw,
-					promoteRole,
 					norm.city,
 					norm.county,
 					norm.state,
@@ -4517,8 +4517,6 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		total = Number(totalRow?.c || 0);
 	}
 
-
-
 	// Left-list browse (all columns except History): most recently refreshed/updated profile
 	// floats to the top (`p.updated_at DESC, p.name ASC`, backed by covering B-tree indexes).
 	// Text search: rank name/alias matches above FTS summary hits, then the same recency keys.
@@ -5263,6 +5261,13 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			) {
 				continue;
 			}
+			// LEXICAL / quarantine fences stay on Connected Profiles — never Employment History.
+			if (
+				(l.relationType === 'business_tie' || l.relationType === 'affiliated_with') &&
+				/\bLEXICAL_COLLISION(?:_ONLY)?\b|\bNO_PUBLIC_LINK\b/i.test(`${roleStr} ${noteStr}`)
+			) {
+				continue;
+			}
 			// Funeral-home service / obituary-source ties are Connected Profiles only — never Employment.
 			if (
 				(l.relationType === 'business_tie' || l.relationType === 'affiliated_with') &&
@@ -5290,20 +5295,6 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 					/\b(?:MEMBER(?:_OF)?\b|BOARD_SEAT)\b/i.test(roleStr) &&
 					!/\b(?:EMPLOYEE|STAFF|EXECUTIVE_DIRECTOR|CEO|CFO|PAID)\b/i.test(roleStr);
 				if (civicOfficer || nonprofitMember) continue;
-			}
-			// Statutory registered agent is Connected Profiles only — not Employment History.
-			if (
-				l.relationType === 'affiliated_with' &&
-				/\bREGISTERED_AGENT\b/i.test(roleStr)
-			) {
-				continue;
-			}
-			// LEXICAL / quarantine fences stay on Connected Profiles — never Employment History.
-			if (
-				(l.relationType === 'business_tie' || l.relationType === 'affiliated_with') &&
-				/\bLEXICAL_COLLISION(?:_ONLY)?\b|\bNO_PUBLIC_LINK\b/i.test(`${roleStr} ${noteStr}`)
-			) {
-				continue;
 			}
 			let isCurrent: boolean | null = null;
 			if (
@@ -5406,25 +5397,14 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		});
 	}
 
-	// Deduplicate connected profile links by peerId (collapsing bidirectional & multi-corpus duplicate links).
-	// Keep statutory registered-agent / registered_at edges as their own slot so they stay queryable
-	// beside employed_by officer titles on the same org peer (Sunbiz / TN SOS pattern).
+	// Deduplicate connected profile links by peerId (collapsing bidirectional & multi-corpus duplicate links)
 	const linkByPeer = new Map<string, ProfileLink>();
-	const connectedPeerKey = (l: ProfileLink): string => {
-		const isOut = l.fromProfileId === profile.id;
-		const peerId = isOut ? l.toProfileId : l.fromProfileId;
-		const role = String(l.roleLabel || '');
-		if (l.relationType === 'registered_at' || /\bREGISTERED_AGENT\b/i.test(role)) {
-			return `${peerId}|registered_agent`;
-		}
-		return peerId;
-	};
 	for (const l of links) {
 		const isOut = l.fromProfileId === profile.id;
 		const peerId = isOut ? l.toProfileId : l.fromProfileId;
-		const existing = linkByPeer.get(connectedPeerKey(l));
+		const existing = linkByPeer.get(peerId);
 		if (!existing) {
-			linkByPeer.set(connectedPeerKey(l), { ...l, sources: [l.sourceCorpus] });
+			linkByPeer.set(peerId, { ...l, sources: [l.sourceCorpus] });
 			continue;
 		}
 		const existOut = existing.fromProfileId === profile.id;
@@ -5546,7 +5526,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			l.sourceCorpus,
 		]);
 		winner.sources = [...mergedSources];
-		linkByPeer.set(connectedPeerKey(winner), winner);
+		linkByPeer.set(peerId, winner);
 	}
 	const dedupedLinks = [...linkByPeer.values()].sort((a, b) => {
 		const da = a.startDate || a.endDate || '';
@@ -6453,8 +6433,8 @@ export function addPersonEmployment(input: {
 	const orgName = String(input.orgName || '').trim();
 	if (!orgName) throw new Error('orgName is required');
 
-	// Academic degree abbreviations / credential phrases are not institutions.
-	// Reject before upsertProfile so Wikipedia scrapes cannot mint education:bcom stubs.
+	// Academic degree abbreviations / credential phrases (BCom, MBA, J.D., "Earned J.D. from …")
+	// are not institutions. Reject before upsertProfile so Wikipedia scrapes cannot mint stubs.
 	if (shouldRefuseEducationInstitutionMint(orgName) || isAcademicDegreeOnlyToken(orgName)) return null;
 
 	const allowedOrgCategories: ProfileType[] = [

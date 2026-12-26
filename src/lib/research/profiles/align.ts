@@ -40,8 +40,10 @@ import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/resear
 import {
 	GENERIC_ALIAS_BLOCKLIST,
 	isProseSectionHeaderName,
+	isUmbrellaOrListUrl,
+	isScopeTagIdentifier,
+	areProfileTypesMergeCompatible,
 } from '@/lib/research/profiles/alignmentMergeGates';
-import { sectorRequiresRegistryIdForMerge } from '@/lib/research/profiles/sectorClass';
 import {
 	getProfileDetail,
 	mergeProfiles,
@@ -926,11 +928,12 @@ export async function runAlignmentPass(
 	await emitAlignmentProgress(opts, 'Cross-source mentions', 3);
 
 	// 3. Cross-Source Mentions (single canonical profile present in >= 2 distinct corpora)
-	allProfiles.push(
-		...(db
-			.prepare('SELECT id, name, slug, profile_type, status, metadata_json FROM profiles')
-			.all() as Array<Record<string, unknown>>),
-	);
+	// Do not `push(...rows)` — ~1M+ profiles overflows Maximum call stack size.
+	for (const row of db
+		.prepare('SELECT id, name, slug, profile_type, status, metadata_json FROM profiles')
+		.all() as Array<Record<string, unknown>>) {
+		allProfiles.push(row);
+	}
 
 	// Person alias + org-link maps for FINRA common-name CSM gate
 	for (const row of db
@@ -1295,6 +1298,60 @@ export async function runAlignmentPass(
 				continue;
 			}
 
+			// Stage A matcher guard: umbrella/list URLs and other scope-tag URLs never
+			// become proposed 0.96 shared_identifier MERGE cards.
+			if (
+				(scheme === 'url' || scheme === 'wikipedia' || scheme === 'wikipedia_article') &&
+				(isUmbrellaOrListUrl(value) || isScopeTagIdentifier(scheme, value))
+			) {
+				upsertAlignmentCandidate(
+					{
+						dedupeKey: sha256Key(['shared_identifier', p1, p2, scheme, value]),
+						alignmentKind: 'shared_identifier',
+						leftProfileId: p1,
+						rightProfileId: p2,
+						score: 0.12,
+						cautionTier: 'observation',
+						status: 'dismissed',
+						rationale: isUmbrellaOrListUrl(value)
+							? `Hard block: umbrella/list URL ${value} is not an identity-grade identifier between "${n1}" and "${n2}".`
+							: `Hard block: scope-tag URL ${value} is not a 1:1 merge key between "${n1}" and "${n2}".`,
+						evidence,
+					},
+					tx,
+				);
+				counts.sharedIdentifier += 1;
+				counts.sharedIdentifierContaminated += 1;
+				continue;
+			}
+
+			// URL-only matches across incompatible types (already partially gated) or
+			// same-type divergent names stay dismissed — not proposed MERGE noise.
+			if (
+				(scheme === 'url' || scheme === 'wikipedia' || scheme === 'wikipedia_article') &&
+				(!areProfileTypesMergeCompatible(t1, t2) || !sameName)
+			) {
+				upsertAlignmentCandidate(
+					{
+						dedupeKey: sha256Key(['shared_identifier', p1, p2, scheme, value]),
+						alignmentKind: 'shared_identifier',
+						leftProfileId: p1,
+						rightProfileId: p2,
+						score: 0.12,
+						cautionTier: 'observation',
+						status: 'dismissed',
+						rationale: !areProfileTypesMergeCompatible(t1, t2)
+							? `Hard block: incompatible entity types (${t1} ↔ ${t2}) on shared ${scheme}. Dismissed.`
+							: `Shared ${scheme} without exact canonical name match between "${n1}" and "${n2}". Dismissed.`,
+						evidence,
+					},
+					tx,
+				);
+				counts.sharedIdentifier += 1;
+				counts.sharedIdentifierContaminated += 1;
+				continue;
+			}
+
 			upsertAlignmentCandidate(
 				{
 					dedupeKey: sha256Key(['shared_identifier', p1, p2, scheme, value]),
@@ -1550,9 +1607,7 @@ export async function runAlignmentPass(
 								// Surface as proposed alias instead of silent merge.
 							} else if (
 								!leftHas &&
-								!rightHas &&
-								!sectorRequiresRegistryIdForMerge({ profileType: left.profileType, name: left.name }) &&
-								!sectorRequiresRegistryIdForMerge({ profileType: right.profileType, name: right.name })
+								!rightHas
 							) {
 								recordMerge(left.profileId, right.profileId);
 								counts.sameEntityAlias += 1;

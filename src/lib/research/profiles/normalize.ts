@@ -232,24 +232,30 @@ export function differsOnlyByLegalEntitySuffix(a: string, b: string): boolean {
  * Do not collapse these onto the parent via addAlias / same_entity merge.
  */
 const BRAND_SUBSIDIARY_SEGMENT_RE =
-	/\b(?:finance|multifinance|indonesia|securities|leasing|insurance|assurance|factoring|asset\s+management|investment\s+bank|investment|capital|holdings|ibg|bank\s+indonesia)\b/i;
+	/\b(?:finance|multifinance|indonesia|securities|leasing|insurance|assurance|factoring|asset\s+management|investment\s+bank|investment|capital|holdings|ibg|bank\s+indonesia|technologies|technology|ops|operations|services|international|ventures|wireless|semiconductor|semiconductors)\b/i;
 
 /**
  * True when `aliasCandidate` looks like `<Brand> <SubsidiarySegment…>` of `baseName`
- * (or of a short trading name), e.g. base "Maybank" + alias "Maybank Finance".
- * Used to keep Brand Finance / Brand Indonesia cards as separate firms.
+ * (or of a short trading name), e.g. base "Maybank" + alias "Maybank Finance",
+ * or base "Qualcomm Incorporated" + alias "Qualcomm Technologies Inc.".
+ * Used to keep Brand Finance / Brand Technologies cards as separate firms.
  */
 export function looksLikeBrandSubsidiaryAlias(
 	baseName: string,
 	aliasCandidate: string,
 ): boolean {
-	const base = normalizeText(baseName);
-	const alias = normalizeText(aliasCandidate);
-	if (!base || !alias || alias === base) return false;
-	if (!(alias === base || alias.startsWith(`${base} `))) return false;
-	const rest = alias.slice(base.length).trim();
-	if (!rest) return false;
-	return BRAND_SUBSIDIARY_SEGMENT_RE.test(rest);
+	const pairs: Array<[string, string]> = [
+		[normalizeText(baseName), normalizeText(aliasCandidate)],
+		[normalizeCorporateLegalName(baseName), normalizeCorporateLegalName(aliasCandidate)],
+	];
+	for (const [base, alias] of pairs) {
+		if (!base || !alias || alias === base) continue;
+		if (!(alias === base || alias.startsWith(`${base} `))) continue;
+		const rest = alias.slice(base.length).trim();
+		if (!rest) continue;
+		if (BRAND_SUBSIDIARY_SEGMENT_RE.test(rest)) return true;
+	}
+	return false;
 }
 
 const SEC_JURISDICTION_SUFFIXES = new Set([
