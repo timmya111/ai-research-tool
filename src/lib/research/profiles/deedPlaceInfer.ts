@@ -65,6 +65,15 @@ const CAPACITY_SUFFIX_RE =
 
 const ROLE_PREFIX_RE = /^(?:grantor|grantee|borrower|lender|buyer|seller|mortgagor|mortgagee)\s*:\s*/i;
 
+/**
+ * Canonical state labels for deed titles / overview bullets.
+ * Extend as new states are ingested.
+ */
+export const DEED_STATE_NAMES: Record<string, string> = {
+	TX: 'Texas',
+	OK: 'Oklahoma',
+};
+
 /** Normalize a county label to the bare name key used in TX_DEED_COUNTIES. */
 export function countyNameKey(county: string | null | undefined): string {
 	return String(county || '')
@@ -73,6 +82,127 @@ export function countyNameKey(county: string | null | undefined): string {
 		.replace(/\s+/g, ' ')
 		.trim()
 		.toLowerCase();
+}
+
+/** Bare county slug for dedupe keys (`dallas`, `texas`, `bryan`). */
+export function countySlugForDedupe(county: string | null | undefined): string {
+	return countyNameKey(county).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'unknown';
+}
+
+/**
+ * 2-letter USPS/ISO state code for deed metadata + dedupe.
+ * Accepts `TX` / `Oklahoma` / scraper corpus hints.
+ */
+export function normalizeDeedStateCode(
+	raw: string | null | undefined,
+	opts?: { corpus?: string | null },
+): string {
+	const s = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (s) {
+		const upper = s.toUpperCase().replace(/\./g, '');
+		if (DEED_STATE_NAMES[upper]) return upper;
+		for (const [code, name] of Object.entries(DEED_STATE_NAMES)) {
+			if (name.toUpperCase() === upper) return code;
+		}
+		if (/^texas$/i.test(s)) return 'TX';
+		if (/^oklahoma$/i.test(s)) return 'OK';
+		if (/^[A-Z]{2}$/i.test(s)) return upper;
+	}
+	const corp = String(opts?.corpus || '').toLowerCase();
+	if (!corp) return '';
+	if (corp.includes('okcr') || corp.includes('ok-oil') || corp.includes('knowledge-sqlite')) return 'OK';
+	if (
+		corp.includes('publicsearch') ||
+		corp.includes('tyler') ||
+		corp.includes('gcclerk') ||
+		/\b(dallas|collin|rockwall|denton|bell|bexar|tarrant|harris|travis)\b/.test(corp)
+	) {
+		return 'TX';
+	}
+	return '';
+}
+
+/** `{County} County` (or Unknown County) for display. */
+export function formatDeedCountyLabel(county: string | null | undefined): string {
+	const clean = String(county || '')
+		.replace(/\s+county$/i, '')
+		.replace(/,\s*[A-Za-z]{2}$/i, '')
+		.trim();
+	return clean ? `${clean} County` : 'Unknown County';
+}
+
+/**
+ * Canonical deed title / overview heading:
+ *   `{State Name} · {County} County: {DocType} {Instrument}`
+ * Optional party role suffix: ` (Grantee)`.
+ *
+ * Keeps Texas · Dallas County vs Oklahoma · Bryan County unambiguous
+ * (and Oklahoma · Texas County for the OK county collision).
+ */
+export function formatDeedHeading(opts: {
+	stateCode?: string | null;
+	state?: string | null;
+	county?: string | null;
+	docType?: string | null;
+	instrument?: string | null;
+	partyRole?: string | null;
+	corpus?: string | null;
+}): string {
+	const code =
+		normalizeDeedStateCode(opts.stateCode || opts.state, { corpus: opts.corpus }) ||
+		normalizeDeedStateCode(opts.state, { corpus: opts.corpus });
+	const stateLabel =
+		(code && DEED_STATE_NAMES[code]) ||
+		String(opts.state || '').trim() ||
+		(code || 'Unknown State');
+	const countyLabel = formatDeedCountyLabel(opts.county);
+	const docType = String(opts.docType || '').trim();
+	const instrument = String(opts.instrument || '').trim();
+	const rest = [docType, instrument].filter(Boolean).join(' ');
+	const role = String(opts.partyRole || '').trim();
+	const base = `${stateLabel} · ${countyLabel}${rest ? `: ${rest}` : ''}`;
+	return (role ? `${base} (${role})` : base).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Indexed dedupe / lookup key — never parse titles for joins:
+ *   `${stateCode}|${countySlug}|${instrumentNormalized}|${partyRole}`
+ * e.g. `OK|texas|I-2026-000306|grantee` vs `TX|dallas|202600259260|grantor`
+ */
+export function buildDeedInstrumentDedupeKey(opts: {
+	stateCode?: string | null;
+	state?: string | null;
+	county?: string | null;
+	instrument?: string | null;
+	partyRole?: string | null;
+	corpus?: string | null;
+}): string {
+	const code =
+		normalizeDeedStateCode(opts.stateCode || opts.state, { corpus: opts.corpus }) || 'XX';
+	const countySlug = countySlugForDedupe(opts.county);
+	const inst = String(opts.instrument || '')
+		.trim()
+		.toUpperCase()
+		.replace(/\s+/g, '') || 'unknown';
+	const role = String(opts.partyRole || '')
+		.trim()
+		.toLowerCase()
+		.replace(/\s+/g, '_') || 'party';
+	return `${code}|${countySlug}|${inst}|${role}`;
+}
+
+/** True when a land_records title already leads with `Texas ·` / `Oklahoma ·`. */
+export function hasDeedStatePlacePrefix(title: string | null | undefined): boolean {
+	return /^(Texas|Oklahoma)\s*·\s*/i.test(String(title || '').trim());
+}
+
+/** Bare `County:` titles missing the leading `{State} · ` prefix. */
+export function isBareCountyDeedTitle(title: string | null | undefined): boolean {
+	const t = String(title || '').trim();
+	if (!t || hasDeedStatePlacePrefix(t)) return false;
+	return /^\[?[A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*)*\s+County\]?\s*:/i.test(t);
 }
 
 export function isKnownTexasDeedCounty(county: string | null | undefined): boolean {

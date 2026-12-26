@@ -9,6 +9,7 @@
  */
 import {
 	anchorQualifiesForGeometrics,
+	countyStateFromOccApi,
 	formatGeometricsUnifiedMarkdownTable,
 	type GeometricsPayload,
 	type GeometricsSite,
@@ -1057,11 +1058,18 @@ export async function enrichOkOilAndMinerals(
 			/* ignore */
 		}
 		if (Number.isFinite(lat) && Number.isFinite(lon)) {
-			const countyState = county ? `${county} County, OK` : 'Oklahoma';
+			const apiDigits = normalizeOccApiDigits(api);
+			const fromFips = countyStateFromOccApi(apiDigits);
+			const countyState = county
+				? `${county} County, OK`
+				: fromFips || 'Oklahoma (county unknown)';
+			const wellLabel = `${wellName}${wellNum ? ` #${wellNum}` : ''}`
+				.replace(/##+/g, '#')
+				.trim();
 			geoSites.push({
 				anchor: {
 					id: `occ-${api || `${wellName}-${wellNum}`.toLowerCase().replace(/\W+/g, '-')}`,
-					label: `${wellName}${wellNum ? ` #${wellNum}` : ''}`.trim(),
+					label: wellLabel,
 					lat,
 					lon,
 					precision: 'coordinates',

@@ -1455,11 +1455,15 @@ export function scoreLocationCompleteness(loc: {
 				? confirmed
 					? 950
 					: -10_000
-				: loc.role === 'birthplace'
-					? 150
-					: loc.role === 'branch'
-						? 100
-						: 0;
+				: loc.role === 'former_hq' || loc.role === 'former'
+					? -5_000
+					: loc.role === 'registered_agent' || loc.role === 'mailing'
+						? -8_000
+						: loc.role === 'birthplace'
+							? 150
+							: loc.role === 'branch'
+								? 100
+								: 0;
 	const confirmedBoost = confirmed ? 2000 : 0;
 	const structured =
 		(loc.city ? 40 : 0) + (loc.state ? 40 : 0) + (loc.county ? 20 : 0) + (loc.country ? 10 : 0);
@@ -2935,6 +2939,16 @@ export function normalizeIsoDate(raw?: string | null): {
 	if (monthMatch) {
 		const mm = Number(monthMatch[2]);
 		if (mm >= 1 && mm <= 12) return { date: `${monthMatch[1]}-${monthMatch[2]}`, precision: 'month' };
+	}
+
+	// Bare BCE / astronomical year: -2400, -002200 (must beat embedded-CE matcher so
+	// "-2400" is not misread as future year 2400 and refused on historic_event cards).
+	const bceYearMatch = s.match(/^-(\d{1,4})$/);
+	if (bceYearMatch) {
+		const y = Number(bceYearMatch[1]);
+		if (y >= 1 && y <= 9999) {
+			return { date: `-${String(y).padStart(4, '0')}`, precision: 'year' };
+		}
 	}
 
 	// Bare CE year 1–9999 (historic_event cards often use year-only; day detail lives in timeline).

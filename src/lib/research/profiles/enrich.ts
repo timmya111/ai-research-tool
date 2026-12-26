@@ -1983,10 +1983,13 @@ async function enrichFromBrokercheck(ctx: ProfileIdentityContext): Promise<Enric
 			})
 			.filter(Boolean);
 		const regStates = Array.isArray(bc.registeredStates)
-			? (bc.registeredStates as Array<Record<string, unknown>>)
-					.map((s) => String(s.state || s.name || s || '').trim())
-					.filter(Boolean)
-					.slice(0, 30)
+			? [
+					...new Set(
+						(bc.registeredStates as Array<Record<string, unknown>>)
+							.map((s) => String(s.state || s.name || s || '').trim())
+							.filter(Boolean),
+					),
+				].slice(0, 30)
 			: [];
 		const regSros = Array.isArray(bc.registeredSROs)
 			? (bc.registeredSROs as Array<Record<string, unknown>>)

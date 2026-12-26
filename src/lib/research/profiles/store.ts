@@ -104,6 +104,7 @@ import {
 	preferLongerAddressRaw,
 	normalizeCorporateLegalName,
 	normalizeIsoDate,
+	isIsoDateAfterLocalToday,
 	sanitizeActiveOrgEndDate,
 	normalizeLocationRecord,
 	normalizeText,
@@ -113,10 +114,6 @@ import {
 	splitTrailingShortAliasParenthetical,
 	stripLegalSuffixes,
 } from '@/lib/research/profiles/normalize';
-import {
-	areProfileTypesMergeCompatible,
-	isUmbrellaOrListUrl,
-} from '@/lib/research/profiles/alignmentMergeGates';
 import { classifyAddressRole } from '@/lib/research/profiles/addressAuthority';
 import { getProfilesDir } from '@/lib/research/profiles/paths';
 import {
@@ -661,11 +658,8 @@ export function findProfileByStrictIdentifier(
 	if (
 		!UNIQUE_DEDUPE_ID_SCHEMES.has(scheme) &&
 		!allowSourceId &&
-		!(scheme === 'url' && /wikipedia\.org\/wiki\//i.test(value) && !isUmbrellaOrListUrl(value))
+		!(scheme === 'url' && /wikipedia\.org\/wiki\//i.test(value))
 	) {
-		return null;
-	}
-	if (scheme === 'url' && isUmbrellaOrListUrl(value)) {
 		return null;
 	}
 
@@ -843,8 +837,6 @@ export function findExistingProfileDuplicate(
 		if (UNIQUE_DEDUPE_ID_SCHEMES.has(scheme)) {
 			idPairs.push({ scheme, normVal: normalizeText(value).replace(/\s+/g, '') });
 		} else if (scheme === 'url' && /wikipedia\.org\/wiki\//i.test(value)) {
-			// List/portal/umbrella wiki pages collide across unrelated entities — never identity keys.
-			if (isUmbrellaOrListUrl(value)) continue;
 			idPairs.push({ scheme: 'url', normVal: normalizeUrlForDedupe(value) });
 		}
 	}
@@ -860,7 +852,7 @@ export function findExistingProfileDuplicate(
 		input.profileType === 'historic_event' && typeof meta.sourceUrl === 'string'
 			? meta.sourceUrl.trim()
 			: '';
-	if (metaWikiUrl && /wikipedia\.org\/wiki\//i.test(metaWikiUrl) && !isUmbrellaOrListUrl(metaWikiUrl)) {
+	if (metaWikiUrl && /wikipedia\.org\/wiki\//i.test(metaWikiUrl)) {
 		idPairs.push({ scheme: 'url', normVal: normalizeUrlForDedupe(metaWikiUrl) });
 	}
 	if (metaSourceUrl) {
@@ -1208,23 +1200,15 @@ export function recordDuplicateAlignmentCandidates(
 				? 'stronger_indicator'
 				: 'closer_look';
 		const dedupeKey = sha256Key([alignmentKind, leftId, rightId]);
-		// Stage A: URL/wiki identifier hits across incompatible types or on umbrella
-		// pages must not land as proposed MERGE cards.
-		const urlIdHit = /matching (url|wikidata) identifier/i.test(hit.matchReason);
-		const typeBlocked = !areProfileTypesMergeCompatible(p.profileType, peer.profileType);
-		const hardDismiss = urlIdHit && typeBlocked;
 		const id = upsertAlignmentCandidate(
 			{
 				dedupeKey,
 				alignmentKind,
 				leftProfileId: p.id,
 				rightProfileId: peer.id,
-				score: hardDismiss ? 0.12 : score,
-				cautionTier: hardDismiss ? 'observation' : cautionTier,
-				status: hardDismiss ? 'dismissed' : undefined,
-				rationale: hardDismiss
-					? `Hard block: incompatible entity types (${p.profileType} ↔ ${peer.profileType}) on ${hit.matchReason}. Dismissed.`
-					: `Duplicate check on create/update (${hit.matchReason}): "${p.name}" (${p.profileType}) ↔ "${peer.name}" (${peer.profileType}).`,
+				score,
+				cautionTier,
+				rationale: `Duplicate check on create/update (${hit.matchReason}): "${p.name}" (${p.profileType}) ↔ "${peer.name}" (${peer.profileType}).`,
 				evidence: [
 					{
 						corpus: 'duplicate-validation',
@@ -1424,18 +1408,29 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 	let slug = input.slug ? makeProfileSlug(input.profileType, input.slug) : makeProfileSlug(input.profileType, cleanName);
 	const normalizedName = normalizeText(cleanName);
 	const now = new Date().toISOString();
-	const inputStart =
+	let inputStart =
 		input.startDate !== undefined && input.startDate !== null
 			? normalizeIsoDate(String(input.startDate)).date
 			: input.startDate === null
 				? null
 				: undefined;
-	const inputEnd =
+	let inputEnd =
 		input.endDate !== undefined && input.endDate !== null
 			? normalizeIsoDate(String(input.endDate)).date
 			: input.endDate === null
 				? null
 				: undefined;
+	// historic_event: never mint / stamp calendar starts after local today (no future expos).
+	if (input.profileType === 'historic_event') {
+		if (inputStart && isIsoDateAfterLocalToday(inputStart)) {
+			throw new Error(
+				`Refusing historic_event with future startDate (${inputStart}): ${cleanName}`,
+			);
+		}
+		if (inputEnd && isIsoDateAfterLocalToday(inputEnd)) {
+			inputEnd = inputStart ?? null;
+		}
+	}
 
 	let existing: Record<string, unknown> | undefined;
 	// Unique major IDs (esp. finra_crd) always collapse same-kind holders — even when a
@@ -2043,7 +2038,7 @@ export function updateProfileFields(
 					restoreInternalProfileMarkdownLinks(String(patch.summary).trim()),
 				)
 			: current.summary;
-	const nextStart =
+	let nextStart =
 		patch.startDate !== undefined
 			? patch.startDate
 				? normalizeIsoDate(String(patch.startDate)).date
@@ -2055,6 +2050,16 @@ export function updateProfileFields(
 				? normalizeIsoDate(String(patch.endDate)).date
 				: null
 			: current.endDate;
+	if (nextType === 'historic_event') {
+		if (nextStart && isIsoDateAfterLocalToday(nextStart)) {
+			throw new Error(
+				`Refusing historic_event future startDate (${nextStart}) on ${current.slug || current.id}`,
+			);
+		}
+		if (nextEnd && isIsoDateAfterLocalToday(nextEnd)) {
+			nextEnd = nextStart ?? null;
+		}
+	}
 	// Living orgs: never keep endDate === startDate (Ollama/wiki mistaken defunct stamp).
 	nextEnd = sanitizeActiveOrgEndDate({
 		profileType: nextType,
@@ -4671,7 +4676,8 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			if (exclusiveTags) tagSet.clear();
 			for (const c of prof.metadata.categoryTags) {
 				const t = String(c) as ProfileType;
-				if (PROFILE_TYPES.includes(t) && t !== 'person') tagSet.add(t);
+				// Allow explicit `person` when exclusive (curated person cards); peer inheritance still skips person.
+				if (PROFILE_TYPES.includes(t) && (t !== 'person' || exclusiveTags)) tagSet.add(t);
 			}
 		}
 		prof.categoryTags = [...tagSet];
@@ -5124,7 +5130,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		if (exclusiveTags) tagSet.clear();
 		for (const raw of profile.metadata.categoryTags) {
 			const t = String(raw) as ProfileType;
-			if (PROFILE_TYPES.includes(t) && t !== 'person') tagSet.add(t);
+			// Allow explicit `person` when exclusive (curated person cards); peer inheritance still skips person.
+			if (PROFILE_TYPES.includes(t) && (t !== 'person' || exclusiveTags)) tagSet.add(t);
 		}
 	}
 	const categoryTags = [...tagSet];

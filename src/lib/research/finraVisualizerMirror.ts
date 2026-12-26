@@ -388,7 +388,13 @@ export async function getCachedOrFetchVisualizerIndividual(
 	const prior = readLocalIndividualSnapshot(clean);
 	const ttlMs = opts?.ttlMs ?? FINRA_DAILY_TTL_MS;
 
-	if (prior && !opts?.forceRefresh && isFreshWithinDay(prior.fetchedAt, ttlMs)) {
+	// Never treat a fresh found:false disk stub as authoritative — it blocks Redis/live
+	// recovery (e.g. CRD 5752255 empty visualizer write still “fresh” for 24h).
+	if (
+		prior?.found &&
+		!opts?.forceRefresh &&
+		isFreshWithinDay(prior.fetchedAt, ttlMs)
+	) {
 		return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
 	}
 
@@ -1066,7 +1072,12 @@ export async function getCachedOrFetchVisualizerFirmDetail(
 	}
 
 	const ttlMs = opts?.ttlMs ?? FINRA_DAILY_TTL_MS;
-	if (prior && !opts?.forceRefresh && isFreshWithinDay(prior.fetchedAt, ttlMs)) {
+	// Skip fresh found:false disk stubs so Redis/live can recover firm detail.
+	if (
+		prior?.found &&
+		!opts?.forceRefresh &&
+		isFreshWithinDay(prior.fetchedAt, ttlMs)
+	) {
 		return { snapshot: prior, fromCache: true, changed: false };
 	}
 
@@ -1254,7 +1265,13 @@ export function ingestFirmDetailPayloadIntoDb(
 		const prevCorpora = Array.isArray(prevMeta.corpora) ? prevMeta.corpora.map(String) : [];
 		const nextCorpora = prevCorpora.includes(CORPUS) ? prevCorpora : [...prevCorpora, CORPUS];
 		const nextStartDate = curRow?.start_date || approvedDate || formedDate || null;
-		const nextEndDate = curRow?.end_date || (statusLooksEnded && statusDate ? statusDate : null);
+		// E&P / operating firms may keep a terminated BD registration without ending the corp.
+		// Honor lockEndDateNull / finraTerminationDoesNotEndEpOps so statusDate does not stamp end_date.
+		const skipBdEndDate =
+			prevMeta.lockEndDateNull === true || prevMeta.finraTerminationDoesNotEndEpOps === true;
+		const nextEndDate = skipBdEndDate
+			? null
+			: curRow?.end_date || (statusLooksEnded && statusDate ? statusDate : null);
 
 		const stateListFromRegs = Array.isArray(regs.stateList)
 			? (regs.stateList as Array<Record<string, unknown>>).map((s) => String(s.state || '')).filter(Boolean)
@@ -1342,7 +1359,11 @@ updateProfileFields(
 			{
 				summary: firmSummaryText,
 				...(nextStartDate ? { startDate: nextStartDate } : {}),
-				...(nextEndDate ? { endDate: nextEndDate } : {}),
+				...(skipBdEndDate
+					? { endDate: null }
+					: nextEndDate
+						? { endDate: nextEndDate }
+						: {}),
 				metadata: {
 					...prevMeta,
 					corpora: nextCorpora,

@@ -131,11 +131,114 @@ function formatCoordPair(lat: number, lon: number): string {
 	return `${fmt(lat)}, ${fmt(lon)}`;
 }
 
+/**
+ * Oklahoma OCC API county FIPS (digits 2–4 of a 10-digit API after state `35`).
+ * Example: `3500320082` → county `003` → Alfalfa County, OK.
+ */
+const OK_OCC_COUNTY_FIPS: Readonly<Record<string, string>> = {
+	'001': 'Adair',
+	'003': 'Alfalfa',
+	'005': 'Atoka',
+	'007': 'Beaver',
+	'009': 'Beckham',
+	'011': 'Blaine',
+	'013': 'Bryan',
+	'015': 'Caddo',
+	'017': 'Canadian',
+	'019': 'Carter',
+	'021': 'Cherokee',
+	'023': 'Choctaw',
+	'025': 'Cimarron',
+	'027': 'Cleveland',
+	'029': 'Coal',
+	'031': 'Comanche',
+	'033': 'Cotton',
+	'035': 'Craig',
+	'037': 'Creek',
+	'039': 'Custer',
+	'041': 'Delaware',
+	'043': 'Dewey',
+	'045': 'Ellis',
+	'047': 'Garfield',
+	'049': 'Garvin',
+	'051': 'Grady',
+	'053': 'Grant',
+	'055': 'Greer',
+	'057': 'Harmon',
+	'059': 'Harper',
+	'061': 'Haskell',
+	'063': 'Hughes',
+	'065': 'Jackson',
+	'067': 'Jefferson',
+	'069': 'Johnston',
+	'071': 'Kay',
+	'073': 'Kingfisher',
+	'075': 'Kiowa',
+	'077': 'Latimer',
+	'079': 'Le Flore',
+	'081': 'Lincoln',
+	'083': 'Logan',
+	'085': 'Love',
+	'087': 'McClain',
+	'089': 'McCurtain',
+	'091': 'McIntosh',
+	'093': 'Major',
+	'095': 'Marshall',
+	'097': 'Mayes',
+	'099': 'Murray',
+	'101': 'Muskogee',
+	'103': 'Noble',
+	'105': 'Nowata',
+	'107': 'Okfuskee',
+	'109': 'Oklahoma',
+	'111': 'Okmulgee',
+	'113': 'Osage',
+	'115': 'Ottawa',
+	'117': 'Pawnee',
+	'119': 'Payne',
+	'121': 'Pittsburg',
+	'123': 'Pontotoc',
+	'125': 'Pottawatomie',
+	'127': 'Pushmataha',
+	'129': 'Roger Mills',
+	'131': 'Rogers',
+	'133': 'Seminole',
+	'135': 'Sequoyah',
+	'137': 'Stephens',
+	'139': 'Texas',
+	'141': 'Tillman',
+	'143': 'Tulsa',
+	'145': 'Wagoner',
+	'147': 'Washington',
+	'149': 'Washita',
+	'151': 'Woods',
+	'153': 'Woodward',
+};
+
+/** Digits-only OCC API (or `occ-35…` anchor id) → `"Alfalfa County, OK"` when mappable. */
+export function countyStateFromOccApi(apiOrId: unknown): string | null {
+	const digits = String(apiOrId ?? '').replace(/\D/g, '');
+	if (digits.length < 5) return null;
+	// Prefer leading 35… OK API form; else take first 5 digits as state+county.
+	const head = digits.startsWith('35') ? digits.slice(0, 5) : digits.slice(0, 5);
+	if (!head.startsWith('35') || head.length < 5) return null;
+	const fips3 = head.slice(2, 5);
+	const name = OK_OCC_COUNTY_FIPS[fips3];
+	return name ? `${name} County, OK` : null;
+}
+
 /** County/state cell: label with optional stacked lat,lon for Maps popup. */
 export function formatGeometricsCountyStateCell(site: GeometricsSite): string {
 	const a = site.anchor;
 	const m = site.metrics;
 	let place = String(m.county_state || '').trim();
+	if (!place || /^Oklahoma(?:\s*\(county unknown\))?$/i.test(place)) {
+		const fromApi =
+			countyStateFromOccApi(a.id) ||
+			countyStateFromOccApi((m as { api?: string }).api) ||
+			countyStateFromOccApi(String(m.notes || '').match(/\b35\d{8,}\b/)?.[0]);
+		if (fromApi) place = fromApi;
+	}
 	if (!place && a.address) {
 		const addr = String(a.address);
 		const mCounty = addr.match(/\b([A-Za-z .'-]+ County),\s*([A-Z]{2})\b/);

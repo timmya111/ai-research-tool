@@ -87,11 +87,15 @@ import type {
 import { LOCATION_ROLES } from '@/lib/research/profiles/types';
 import {
 	cleanDeedPartyName,
+	formatDeedCountyLabel,
+	formatDeedHeading,
+	hasDeedStatePlacePrefix,
 	inferDeedStateFromCountyInstrument,
 	isOkcrInstrumentId,
 	isTexasStyleInstrumentId,
 	landLegalMapsQueryFromParts,
 	normalizeDeedLegalDescription,
+	normalizeDeedStateCode,
 	parseCleanDeedParties,
 } from '@/lib/research/profiles/deedPlaceInfer';
 import { notifyJobComplete } from '@/lib/pwa/serviceWorker';
@@ -5805,9 +5809,10 @@ function deedStateFromEntry(entry: {
 
 function formatDeedPlacePrefixClient(state: string, county: string): string {
 	const st = expandUsStateNameClient(state);
-	const co = String(county || '')
+	const coRaw = String(county || '')
 		.replace(/,\s*[A-Za-z]{2}$/i, '')
 		.trim();
+	const co = coRaw ? formatDeedCountyLabel(coRaw) : '';
 	if (st && co) return `${st} · ${co}`;
 	if (co) return co;
 	if (st) return st;
@@ -5864,7 +5869,6 @@ function formatDeedPartiesDisplay(parties: string): string {
 		.trim();
 }
 
-
 /** Ensure land_records timeline titles lead with State · County. */
 function formatLandDeedDisplayTitle(entry: {
 	angle?: string | null;
@@ -5887,6 +5891,28 @@ function formatLandDeedDisplayTitle(entry: {
 		(title.match(/(?:^|·\s*)([^·:]+\sCounty)\b/i)?.[1] || '').trim() ||
 		(title.match(/^([^:]+County)\s*:/i)?.[1] || '').trim();
 	const state = deedStateFromEntry(entry);
+	const stateCode =
+		normalizeDeedStateCode(String(meta.stateCode || meta.state || state || ''), {
+			corpus: entry.sourceCorpus,
+		}) || '';
+	// Bare titles with enough metadata → rebuild canonical `{State} · {County}: …`
+	if (
+		!hasDeedStatePlacePrefix(title) &&
+		county &&
+		(meta.docType || meta.instrument) &&
+		(stateCode || state)
+	) {
+		const heading = formatDeedHeading({
+			stateCode: stateCode || undefined,
+			state,
+			county,
+			docType: String(meta.docType || '') || null,
+			instrument: String(meta.instrument || '') || null,
+			partyRole: String(meta.partyRole || '') || null,
+			corpus: entry.sourceCorpus,
+		});
+		if (heading && hasDeedStatePlacePrefix(heading)) return heading;
+	}
 	const place = formatDeedPlacePrefixClient(state, county);
 	if (!place) return title;
 	const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -7091,14 +7117,14 @@ type SummaryLandDeedPresentation = {
 	instrument: string | null;
 	legal: string | null;
 	/** Display label for the parcel line: Survey (TX original survey) vs Legal (default). */
-	legalLabel: Survey | Legal;
+	legalLabel: 'Survey' | 'Legal';
 	bookPages: string | null;
 	county: string | null;
 	state: string | null;
 	mapQuery: string | null;
+	/** Modification / Assignment / Mortgage / … — rendered as a tag, not only title text. */
 	docType: string | null;
 };
-
 
 /** OKCR / PublicSearch instrument-type tokens for Land deed type tags. */
 const LAND_DEED_DOC_TYPE_RE =
@@ -10334,6 +10360,8 @@ export default function ProfilesClient({
 	const timelineAbortRef = useRef<AbortController | null>(null);
 	/** CRDs already offered to /api/profiles/finra-sync this session (avoid loops on Redis stubs). */
 	const finraHydrateAttemptedRef = useRef<Set<string>>(new Set());
+	/** CRDs already live-validated into Redis this session (BrokerCheck/AdviserInfo shells). */
+	const finraValidateAttemptedRef = useRef<Set<string>>(new Set());
 	const [detail, setDetail] = useState<ProfileDetail | null>(null);
 	const [loadingDetail, setLoadingDetail] = useState(false);
 	const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'alignments'>('overview');
@@ -10363,6 +10391,8 @@ export default function ProfilesClient({
 	const sidebarSelectedAnchorRef = useRef<{ id: string; offsetWithinList: number } | null>(null);
 	const detailTopRef = useRef<HTMLDivElement | null>(null);
 	const detailScrollRef = useRef<HTMLElement | null>(null);
+	const tabsStickySentinelRef = useRef<HTMLDivElement | null>(null);
+	const [tabsStuck, setTabsStuck] = useState(false);
 	const [timelineFocusTitle, setTimelineFocusTitle] = useState<string | null>(null);
 
 	// Timeline state
@@ -13051,9 +13081,8 @@ export default function ProfilesClient({
 		};
 	}, [detail?.profile?.id, detail?.profile?.slug, detailFinraCrd, mainView, loadDetail, loadTimeline]);
 
-	// Hydrate FINRA/SEC header scopes + District/Type/State/Size for CRD firms/people.
-	// Target chrome (U.S. Bancorp Advisors): CRD + FINRA: ACTIVE + SEC: ACTIVE + facts.
-	// Re-run when either BC or IA scope is missing so SEC-only Redis firms still get SEC: ACTIVE.
+	// Ensure Redis has BrokerCheck/AdviserInfo shells for every CRD profile (no manual Hydrate),
+	// then sync FINRA/SEC header scopes + District/Type/State/Size from Redis/mirror.
 	useEffect(() => {
 		if (!detail?.profile?.id || mainView !== 'profile' || !detailFinraCrd) return;
 		const pType = detail.profile.profileType;
@@ -13063,17 +13092,44 @@ export default function ProfilesClient({
 		const ia = formatFinraScopeLabel(meta.finraIaScope);
 		const hasBc = Boolean(bc);
 		const hasIa = Boolean(ia && ia !== 'NOT IN SCOPE');
-		if (hasBc && hasIa) return;
-		// Person cards only need one scope family; firms often need both FINRA + SEC chips.
-		if (pType === 'person' && (hasBc || hasIa)) return;
-		const attemptKey = `${pType}:${detailFinraCrd}:${hasBc ? 'bc' : 'nobc'}:${hasIa ? 'ia' : 'noia'}`;
-		if (finraHydrateAttemptedRef.current.has(attemptKey)) return;
-		finraHydrateAttemptedRef.current.add(attemptKey);
+		const scopesComplete =
+			pType === 'person' ? hasBc || hasIa : hasBc && hasIa;
+		const validateKey = `validate:${pType}:${detailFinraCrd}`;
+		const syncKey = `${pType}:${detailFinraCrd}:${hasBc ? 'bc' : 'nobc'}:${hasIa ? 'ia' : 'noia'}`;
+		const needValidate = !finraValidateAttemptedRef.current.has(validateKey);
+		const needSync = !scopesComplete && !finraHydrateAttemptedRef.current.has(syncKey);
+		if (!needValidate && !needSync) return;
+		if (needValidate) finraValidateAttemptedRef.current.add(validateKey);
+		if (needSync) finraHydrateAttemptedRef.current.add(syncKey);
 		let cancelled = false;
 		const profileKey = detail.profile.slug || detail.profile.id;
 		void (async () => {
 			try {
-				const body = pType === 'firm' ? { firmCrd: detailFinraCrd, force: false } : { individualCrd: detailFinraCrd, force: false };
+				let redisWrote = false;
+				if (needValidate) {
+					const vBody =
+						pType === 'firm'
+							? { firmCrd: detailFinraCrd }
+							: { individualCrd: detailFinraCrd };
+					const vRes = await fetch('/api/profiles/finra-validate', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify(vBody),
+					});
+					const vData = (await vRes.json()) as {
+						ok?: boolean;
+						validation?: { redisWrites?: Record<string, string>; redisFound?: boolean };
+					};
+					if (cancelled) return;
+					const writes = vData?.validation?.redisWrites || {};
+					redisWrote = Object.values(writes).some((s) => String(s).startsWith('written'));
+				}
+				if (cancelled) return;
+				if (!needSync && !redisWrote) return;
+				const body =
+					pType === 'firm'
+						? { firmCrd: detailFinraCrd, force: redisWrote }
+						: { individualCrd: detailFinraCrd, force: redisWrote };
 				const res = await fetch('/api/profiles/finra-sync', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -13090,7 +13146,7 @@ export default function ProfilesClient({
 					void loadDetail(profileKey);
 				}
 			} catch {
-				/* best-effort hydrate — header still shows CRD + FINRA presence chips */
+				/* best-effort — header still shows CRD + FINRA presence chips */
 			}
 		})();
 		return () => {
@@ -13125,6 +13181,46 @@ export default function ProfilesClient({
 		}, 0);
 		return () => window.clearTimeout(timer);
 	}, [mainView, selectedId]);
+
+	// Sticky tabs row: show name + flag only after the sentinel scrolls out of the detail pane.
+	// Keep the identity node mounted (CSS opacity) so show/hide does not reflow and fight scroll anchoring.
+	useEffect(() => {
+		if (mainView !== 'profile') {
+			setTabsStuck(false);
+			return;
+		}
+		const sentinel = tabsStickySentinelRef.current;
+		const root = detailScrollRef.current;
+		if (!sentinel || !root) {
+			setTabsStuck(false);
+			return;
+		}
+		let cancelled = false;
+		const io = new IntersectionObserver(
+			([entry]) => {
+				if (cancelled || !entry) return;
+				// Hysteresis: require the sentinel to clear the root top before sticking;
+				// only unstick once it is clearly back inside the scrollport.
+				const rootTop = entry.rootBounds?.top ?? 0;
+				const top = entry.boundingClientRect.top;
+				setTabsStuck((prev) => {
+					if (!entry.isIntersecting || top < rootTop - 1) return true;
+					if (top > rootTop + 8) return false;
+					return prev;
+				});
+			},
+			{ root, threshold: 0, rootMargin: '0px' },
+		);
+		io.observe(sentinel);
+		return () => {
+			cancelled = true;
+			io.disconnect();
+		};
+	}, [mainView, selectedId, detail?.profile?.id]);
+
+	useEffect(() => {
+		setTabsStuck(false);
+	}, [selectedId]);
 
 	useEffect(() => {
 		if (!selectedId || mainView !== 'profile' || profileTab !== 'timeline') return;
@@ -17230,12 +17326,17 @@ export default function ProfilesClient({
 														p.profileType === 'person' || p.profileType === 'firm' ?
 															p.finraCrd ||
 															(detail && (p.id === detail.profile.id || p.slug === detail.profile.slug) ?
-																resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers)
+																resolveProfileFinraCrd(
+																	detail.profile.profileType,
+																	detail.profile.metadata,
+																	detail.identifiers,
+																)
 															:	null)
 														:	null;
 													const hasCrd = Boolean(rowCrd);
 													const loc = formatSidebarLocationLabel(p.primaryLocation);
-													const hasEventDate = p.profileType === 'historic_event' && Boolean(p.startDate || p.endDate);
+													const hasEventDate =
+														p.profileType === 'historic_event' && Boolean(p.startDate || p.endDate);
 													if (!hasCrd && !hasEventDate && !loc && !hasAlts) return null;
 													const bits: Array<{ key: string; node: ReactNode }> = [];
 													if (hasCrd) {
@@ -17249,7 +17350,11 @@ export default function ProfilesClient({
 															key: 'date',
 															node: (
 																<span className='p-sidebar__date'>
-																	<ProfileDateSpanText startDate={p.startDate} endDate={p.endDate} isCurrent={false} />
+																	<ProfileDateSpanText
+																		startDate={p.startDate}
+																		endDate={p.endDate}
+																		isCurrent={false}
+																	/>
 																</span>
 															),
 														});
@@ -17263,7 +17368,9 @@ export default function ProfilesClient({
 													if (hasAlts) {
 														bits.push({
 															key: 'alts',
-															node: <span className='p-sidebar__alts'>{p.alternateNames!.join(' · ')}</span>,
+															node: (
+																<span className='p-sidebar__alts'>{p.alternateNames!.join(' · ')}</span>
+															),
 														});
 													}
 													return (
@@ -17432,51 +17539,6 @@ export default function ProfilesClient({
 														}
 														className='p-btn p-detail-head__btn p-btn--accent'>
 														{enriching && enrichTargetOpen ? 'Hydrating…' : 'Hydrate'}
-													</button>
-												</div>
-												<div className='p-detail-head__actions-right'>
-													<button
-														type='button'
-														onClick={() => void handleCopyProfileDossier()}
-														title={
-															profileDossierCopied ?
-																'Copied profile JSON'
-															:	'Copy full profile page JSON (same payload as /api/profiles/… — paste into Gemini)'
-														}
-														aria-label={profileDossierCopied ? 'Copied profile JSON' : 'Copy full profile page JSON for Gemini'}
-														className={`p-btn p-detail-head__icon-btn ${profileDossierCopied ? 'p-detail-head__icon-btn--copied' : ''}`.trim()}>
-														<svg
-															className='icon-sm'
-															viewBox='0 0 24 24'
-															fill='none'
-															stroke='currentColor'
-															strokeWidth='2'
-															strokeLinecap='round'
-															strokeLinejoin='round'
-															aria-hidden='true'>
-															<rect x='9' y='9' width='13' height='13' rx='2' />
-															<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
-														</svg>
-													</button>
-													<button
-														type='button'
-														disabled={bookmarkBusy}
-														onClick={() => void handleToggleBookmark()}
-														title={detailBookmarked ? 'Remove bookmark' : 'Bookmark this profile'}
-														aria-label={detailBookmarked ? 'Remove bookmark' : 'Bookmark profile'}
-														aria-pressed={detailBookmarked}
-														className={`p-btn p-detail-head__icon-btn ${detailBookmarked ? 'p-detail-head__icon-btn--bookmarked' : ''} ${bookmarkFlashed ? 'p-detail-head__icon-btn--flash' : ''}`.trim()}>
-														<svg
-															className='icon-sm'
-															viewBox='0 0 24 24'
-															fill={detailBookmarked ? 'currentColor' : 'none'}
-															stroke='currentColor'
-															strokeWidth='2'
-															strokeLinecap='round'
-															strokeLinejoin='round'
-															aria-hidden='true'>
-															<path d='M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' />
-														</svg>
 													</button>
 												</div>
 											</div>
@@ -18230,6 +18292,99 @@ export default function ProfilesClient({
 														}
 													/>
 												:	null}
+											</div>
+										</div>
+										{/* Tabs sit outside .p-detail-head so position:sticky is not clipped by the short header box. */}
+										{/* Sentinel just above sticky tabs — when it leaves the detail scrollport, show name+flag. */}
+										<div ref={tabsStickySentinelRef} className='p-tabs-sticky-sentinel' aria-hidden />
+										{/* Tabs under title — above long summary so Overview/Timeline stay above the fold */}
+										<div className={`p-tabs${tabsStuck ? ' p-tabs--stuck' : ''}`}>
+													<div className='p-tabs__list' role='tablist'>
+														{(
+															[
+																{
+																	id: 'overview' as const,
+																	label: `Overview & Links (${detail.counts.links})`,
+																	show: true,
+																},
+																{
+																	id: 'timeline' as const,
+																	label: `Timeline (${timelineDisplayCount.toLocaleString()})`,
+																	show: timelineDisplayCount > 0,
+																},
+																{
+																	id: 'alignments' as const,
+																	label: `Possible Alignments (${detail.counts.alignments})`,
+																	show: detail.counts.alignments > 0,
+																},
+															] as const
+														)
+															.filter((t) => t.show)
+															.map((t) => (
+																<button
+																	key={t.id}
+																	type='button'
+																	role='tab'
+																	aria-selected={profileTab === t.id}
+																	onClick={() => setProfileTab(t.id)}
+																	className={`p-tab ${profileTab === t.id ? 'p-tab--active' : ''}`.trim()}>
+																	{t.label}
+																</button>
+															))}
+													</div>
+													<div
+														className='p-tabs__sticky-id'
+														title={detail.profile.name}
+														aria-hidden={!tabsStuck}>
+														<span className='p-tabs__sticky-name'>{detail.profile.name}</span>
+														<CountryFlags codes={detail.profile.countryCodes} size='sm' />
+													</div>
+													<div className='p-tabs__actions'>
+														<button
+															type='button'
+															onClick={() => void handleCopyProfileDossier()}
+															title={
+																profileDossierCopied ?
+																	'Copied profile JSON'
+																:	'Copy full profile page JSON (same payload as /api/profiles/… — paste into Gemini)'
+															}
+															aria-label={profileDossierCopied ? 'Copied profile JSON' : 'Copy full profile page JSON for Gemini'}
+															className={`p-btn p-detail-head__icon-btn ${profileDossierCopied ? 'p-detail-head__icon-btn--copied' : ''}`.trim()}>
+															<svg
+																className='icon-sm'
+																viewBox='0 0 24 24'
+																fill='none'
+																stroke='currentColor'
+																strokeWidth='2'
+																strokeLinecap='round'
+																strokeLinejoin='round'
+																aria-hidden='true'>
+																<rect x='9' y='9' width='13' height='13' rx='2' />
+																<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+															</svg>
+														</button>
+														<button
+															type='button'
+															disabled={bookmarkBusy}
+															onClick={() => void handleToggleBookmark()}
+															title={detailBookmarked ? 'Remove bookmark' : 'Bookmark this profile'}
+															aria-label={detailBookmarked ? 'Remove bookmark' : 'Bookmark profile'}
+															aria-pressed={detailBookmarked}
+															className={`p-btn p-detail-head__icon-btn ${detailBookmarked ? 'p-detail-head__icon-btn--bookmarked' : ''} ${bookmarkFlashed ? 'p-detail-head__icon-btn--flash' : ''}`.trim()}>
+															<svg
+																className='icon-sm'
+																viewBox='0 0 24 24'
+																fill={detailBookmarked ? 'currentColor' : 'none'}
+																stroke='currentColor'
+																strokeWidth='2'
+																strokeLinecap='round'
+																strokeLinejoin='round'
+																aria-hidden='true'>
+																<path d='M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' />
+															</svg>
+														</button>
+													</div>
+												</div>
 												<div className='p-detail-head__summary'>
 													<ProfileResearchStatusChip
 														profileSlug={detail.profile.slug}
@@ -18292,8 +18447,6 @@ export default function ProfilesClient({
 															:	<p className='p-detail-head__summary-empty'>No summary yet.</p>}
 														</DetailSummaryView>
 													}
-												</div>
-											</div>
 										</div>
 										{(
 											(detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') &&
@@ -18397,39 +18550,6 @@ export default function ProfilesClient({
 												</div>
 											);
 										})()}
-
-										{/* Tabs — omit zero-count Timeline / Alignments */}
-										<div className='p-tabs'>
-											{(
-												[
-													{
-														id: 'overview' as const,
-														label: `Overview & Links (${detail.counts.links})`,
-														show: true,
-													},
-													{
-														id: 'timeline' as const,
-														label: `Timeline (${timelineDisplayCount.toLocaleString()})`,
-														show: timelineDisplayCount > 0,
-													},
-													{
-														id: 'alignments' as const,
-														label: `Possible Alignments (${detail.counts.alignments})`,
-														show: detail.counts.alignments > 0,
-													},
-												] as const
-											)
-												.filter((t) => t.show)
-												.map((t) => (
-													<button
-														key={t.id}
-														type='button'
-														onClick={() => setProfileTab(t.id)}
-														className={`p-tab ${profileTab === t.id ? 'p-tab--active' : ''}`.trim()}>
-														{t.label}
-													</button>
-												))}
-										</div>
 
 										{/* TAB 1: Overview & Links */}
 										{profileTab === 'overview' ?
@@ -21747,8 +21867,8 @@ export default function ProfilesClient({
 																							</p>
 																						:	null;
 																				}
-																				// Match Overview deed cards: parties summary + clickable Legal parcels.
-																				// Prefer metadata.legal when present; else parse Legal: / Location: Sec… from summary.
+																				// Match Overview deed cards: parties summary + clickable Legal/Survey parcels.
+																				// Prefer metadata.legal when present; else parse Legal:/Survey: / Location: Sec… from summary.
 																				const metaLegal = normalizeDeedLegalDescription(
 																					String((entry.metadata as { legal?: string } | null)?.legal || ''),
 																				);
@@ -21784,7 +21904,7 @@ export default function ProfilesClient({
 																						?.replace(/\s+/g, ' ')
 																						.trim() ||
 																					'';
-																				const legalRaw = metaLegal || legalFromLabel || legalFromLocation || '';
+												const legalRaw = metaLegal || legalFromLabel || legalFromLocation || '';
 																				const extracted = extractDeedPartiesFromSummary(displaySummary || '');
 																				// Never leave "Legal: S30…" inside the parties line — that text is
 																				// highlight-only and looks clickable but does not open Maps.

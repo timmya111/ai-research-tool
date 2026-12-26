@@ -12,11 +12,23 @@ import { getProfilesDeedsDb } from '@/lib/research/profiles/deedsDb';
 import { extractDeedInstrumentId } from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeText } from '@/lib/research/profiles/normalize';
 import {
+	formatDeedCountyLabel,
+	formatDeedHeading,
 	inferDeedStateFromCountyInstrument,
 	isOkcrInstrumentId,
 	isTexasStyleInstrumentId,
 	landLegalMapsQueryFromParts,
 	parseCleanDeedParties,
+} from '@/lib/research/profiles/deedPlaceInfer';
+
+export {
+	buildDeedInstrumentDedupeKey,
+	DEED_STATE_NAMES,
+	formatDeedCountyLabel,
+	formatDeedHeading,
+	hasDeedStatePlacePrefix,
+	isBareCountyDeedTitle,
+	normalizeDeedStateCode,
 } from '@/lib/research/profiles/deedPlaceInfer';
 import {
 	appendOverviewTimelineBullet,
@@ -497,12 +509,16 @@ export function extractDeedState(
 	return '';
 }
 
-/** "Oklahoma · Beckham County" place prefix for deed titles / pins. */
+/**
+ * "Oklahoma · Beckham County" place prefix for deed titles / pins.
+ * Always normalizes to `{State} · {County} County` when both are known.
+ */
 export function formatDeedPlacePrefix(state: string, county: string): string {
 	const st = expandUsStateName(state);
-	const co = String(county || '')
+	const coRaw = String(county || '')
 		.replace(/,\s*[A-Za-z]{2}$/i, '')
 		.trim();
+	const co = coRaw ? formatDeedCountyLabel(coRaw) : '';
 	if (st && co) return `${st} · ${co}`;
 	if (co) return co;
 	if (st) return st;

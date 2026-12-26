@@ -27,7 +27,11 @@ import {
 	isWeakDeedDocKey,
 } from '@/lib/research/profiles/landDeedLinkGuards';
 import { buildDenseDeedSummary } from '@/lib/research/profiles/deedDenseSummary';
-import { expandUsStateName, formatDeedPlacePrefix } from '@/lib/research/profiles/deedSummaryPins';
+import {
+	expandUsStateName,
+	formatDeedHeading,
+	formatDeedPlacePrefix,
+} from '@/lib/research/profiles/deedSummaryPins';
 import { normalizeIsoDate, normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
 import { upsertTimelineEntry } from '@/lib/research/profiles/store';
@@ -598,7 +602,15 @@ export function associateDeedsToProfiles(
 			const typeLabel = String(docType || '').trim() || 'Filing';
 			const instLabel = String(instrument || '').trim();
 			const okPlace = formatDeedPlacePrefix('Oklahoma', countyLabel);
-			const title = `${okPlace}: ${typeLabel}${instLabel ? ` ${instLabel}` : ''} (${party.role})`.slice(0, 400);
+			const title = formatDeedHeading({
+				stateCode: 'OK',
+				state: 'Oklahoma',
+				county: countyLabel,
+				docType: typeLabel,
+				instrument: instLabel || null,
+				partyRole: party.role,
+				corpus: 'knowledge-sqlite',
+			}).slice(0, 400);
 			const summary = buildDenseDeedSummary({
 				docType: typeLabel,
 				grantors,
@@ -891,7 +903,6 @@ export function associateTylerJsonlToProfiles(
 	const countySlug = county.replace(/\s+County$/i, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
 	const geoKey = countySlug ? `us:${stateSlug}:county:${countySlug}` : null;
 	const stateName = expandUsStateName(state) || (state === 'OK' ? 'Oklahoma' : 'Texas');
-	const placePrefix = formatDeedPlacePrefix(stateName, county); // e.g. Texas · Dallas County
 	const geoLabel = `${county}, ${state}`;
 	const limit = opts.limit && opts.limit > 0 ? opts.limit : Number.POSITIVE_INFINITY;
 	const minFileDate = String(opts.minFileDate || '')
@@ -983,7 +994,15 @@ export function associateTylerJsonlToProfiles(
 					report.matches += 1;
 					matchedParties.push({ profileId: hits[0]!, role: party.role, name: party.name });
 					if (opts.dryRun) continue;
-					const title = `${placePrefix}: ${docType} ${instrument} (${party.role})`;
+					const title = formatDeedHeading({
+						stateCode: state,
+						state: stateName,
+						county,
+						docType,
+						instrument,
+						partyRole: party.role,
+						corpus: sourceCorpus,
+					});
 					withSqliteBusyRetry(() =>
 						upsertTimelineEntry(
 							{

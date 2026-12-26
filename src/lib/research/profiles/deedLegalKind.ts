@@ -34,6 +34,60 @@ export function deedLegalDisplayLabel(kind: DeedLegalKind | string | null | unde
 }
 
 /**
+ * Parse Oklahoma platted-subdivision shorthand (e.g. `PECAN VALLEY B1 L90`,
+ * `TOWN OF OAKLAND B34 L8 Partial`, `PORTMAN SUBDIVISION B1 L44`).
+ * Keep legal_raw verbatim; these fields are for formatters / GIS joins only.
+ */
+export function parseOkPlattedLot(legal: string | null | undefined): {
+	subdivision: string | null;
+	block: string | null;
+	lot: string | null;
+	partial: boolean;
+	display: string | null;
+} {
+	const raw = String(legal || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!raw) {
+		return { subdivision: null, block: null, lot: null, partial: false, display: null };
+	}
+	const partial = /\bPartial\b/i.test(raw);
+	const m =
+		raw.match(
+			/^(.+?)\s+B(?:LK\.?|LOCK)?\s*(\d+[A-Z]?)\s+L(?:OT)?\s*(\d+[A-Z]?)\b/i,
+		) ||
+		raw.match(
+			/^(.+?)\s+BLOCK\s*(\d+[A-Z]?)\s*,?\s*LOT\s*(\d+[A-Z]?)\b/i,
+		);
+	if (!m) {
+		return { subdivision: null, block: null, lot: null, partial, display: null };
+	}
+	const subdivision = m[1]!
+		.replace(/\b(?:ORIG(?:INAL)?|AMENDED\s+PLAT|PLAT OF|THE)\b/gi, '')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/\bSUBDIVISION\b/gi, 'Subdivision')
+		.replace(/\bADDN\.?\b/gi, 'Addition')
+		.replace(/\bADDITION\b/gi, 'Addition');
+	const block = String(m[2] || '').replace(/^0+/, '') || m[2] || null;
+	const lot = String(m[3] || '').replace(/^0+/, '') || m[3] || null;
+	const titleCase = subdivision
+		.toLowerCase()
+		.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+	const display =
+		titleCase && block && lot
+			? `${titleCase}, Block ${block}, Lot ${lot}${partial ? ' (Partial)' : ''}`
+			: null;
+	return {
+		subdivision: titleCase || null,
+		block,
+		lot,
+		partial,
+		display,
+	};
+}
+
+/**
  * Infer legal_kind from state + verbatim legal_raw.
  * Prefer explicit kind when already set; otherwise classify.
  */
