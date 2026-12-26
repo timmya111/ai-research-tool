@@ -493,9 +493,95 @@ export type DeepenQuery = {
 	anchorKind: StrongAnchorKind;
 };
 
+/** Anchor kinds that are hard registry IDs — prepend deepen + local-first dedupe. */
+export const STRICT_ID_ANCHOR_KINDS: readonly StrongAnchorKind[] = [
+	'finra_crd',
+	'sec_cik',
+	'irs_ein',
+	'ticker',
+	'cusip',
+	'isin',
+	'bd_sec_file',
+	'ia_sec_file',
+	'fdic_cert',
+	'us_rssd',
+	'lei',
+	'occ_charter',
+	'fdic_uninum',
+	'wikidata',
+	'nrhp',
+	'nps_unit',
+] as const;
+
+/** Map strong-anchor kind → profile_identifiers scheme for local lookup. */
+export function strictAnchorScheme(kind: StrongAnchorKind): string | null {
+	switch (kind) {
+		case 'finra_crd':
+			return 'finra_crd';
+		case 'sec_cik':
+			return 'sec_cik';
+		case 'irs_ein':
+			return 'irs_ein';
+		case 'wikidata':
+			return 'wikidata';
+		case 'ticker':
+			return 'ticker';
+		case 'bd_sec_file':
+		case 'ia_sec_file':
+		case 'cusip':
+		case 'isin':
+		case 'lei':
+		case 'fdic_cert':
+		case 'us_rssd':
+		case 'occ_charter':
+		case 'fdic_uninum':
+		case 'nrhp':
+		case 'nps_unit':
+			return 'source_id';
+		default:
+			return null;
+	}
+}
+
+/** Value form for source_id-backed anchors when looking up locally. */
+export function strictAnchorLookupValue(kind: StrongAnchorKind, value: string): string {
+	const v = String(value || '').trim();
+	switch (kind) {
+		case 'bd_sec_file':
+			return v.toLowerCase().startsWith('sec-bd:') || v.toLowerCase().startsWith('sec-file:')
+				? v
+				: `sec-bd:${v}`;
+		case 'ia_sec_file':
+			return v.toLowerCase().startsWith('sec-ia:') || v.toLowerCase().startsWith('sec:')
+				? v
+				: `sec-ia:${v}`;
+		case 'cusip':
+			return v.toLowerCase().startsWith('cusip:') ? v : `cusip:${v}`;
+		case 'isin':
+			return v.toLowerCase().startsWith('isin:') ? v : `isin:${v}`;
+		case 'lei':
+			return v.toLowerCase().startsWith('lei:') ? v : `lei:${v}`;
+		case 'fdic_cert':
+			return v.toLowerCase().startsWith('fdic:') ? v : `fdic:${v}`;
+		case 'us_rssd':
+			return v.toLowerCase().startsWith('rssd:') ? v : `rssd:${v}`;
+		case 'occ_charter':
+			return v.toLowerCase().startsWith('occ:') ? v : `occ:${v}`;
+		case 'fdic_uninum':
+			return v.toLowerCase().startsWith('uninum:') ? v : `uninum:${v}`;
+		case 'nrhp':
+			return v.toLowerCase().startsWith('nrhp:') ? v : `nrhp:${v}`;
+		case 'nps_unit':
+			return v.toLowerCase().startsWith('nps-unit:') ? v : `nps-unit:${v}`;
+		default:
+			return v;
+	}
+}
+
 /**
  * Build deepen-search queries keyed on strong IDs (CIK, ticker, full address, …).
- * Call after base name/CRD queries so evidence stays locked to the same entity.
+ * Prefer calling these *before* generic name/history queries so crawl evidence stays
+ * locked to the same entity (strict-ID priority).
  */
 export function buildStrongAnchorDeepenQueries(
 	name: string,
@@ -521,6 +607,32 @@ export function buildStrongAnchorDeepenQueries(
 				preferKind: 'website',
 				anchorKind: a.kind,
 			});
+			out.push({
+				q: `site:brokercheck.finra.org ${a.value} OR "CRD ${a.value}"`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `site:adviserinfo.sec.gov ${a.value} OR "CRD# ${a.value}"`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `${quoted} CRD ${a.value} ("Form U4" OR "Form U5" OR disclosure OR "Customer Dispute" OR "Series 7" OR "Series 66" OR "registered representative")`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"CRD ${a.value}" OR "CRD#${a.value}" filetype:pdf BrokerCheck OR FINRA OR "Form BD"`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'pdf',
+				anchorKind: a.kind,
+			});
 		} else if (a.kind === 'sec_cik') {
 			out.push({
 				q: `CIK ${a.value} ${quoted} SEC OR EDGAR OR 10-K OR 10-Q`.replace(/\s+/g, ' ').trim(),
@@ -543,6 +655,19 @@ export function buildStrongAnchorDeepenQueries(
 			});
 			out.push({
 				q: `site:sec.gov CIK=${a.value} ("incorporated" OR "founded" OR "Certificate of Incorporation")`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `site:sec.gov/cgi-bin/browse-edgar CIK=${a.value} OR "CIK ${a.value}"`.replace(/\s+/g, ' ').trim(),
+				preferKind: 'data_layer',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"Central Index Key" ${a.value} OR "CIK ${a.value}" ${quoted} (subsidiary OR "wholly owned" OR Exhibit 21)`.replace(
 					/\s+/g,
 					' ',
 				).trim(),
@@ -627,6 +752,22 @@ export function buildStrongAnchorDeepenQueries(
 			out.push({
 				q: `"${a.value}" ${quoted} SEC OR FINRA`.replace(/\s+/g, ' ').trim(),
 				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `site:sec.gov "${a.value}" OR site:brokercheck.finra.org "${a.value}" ${quoted}`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'website',
+				anchorKind: a.kind,
+			});
+			out.push({
+				q: `"${a.value}" ("Form BD" OR "Form ADV" OR BrokerCheck OR AdviserInfo) filetype:pdf`.replace(
+					/\s+/g,
+					' ',
+				).trim(),
+				preferKind: 'pdf',
 				anchorKind: a.kind,
 			});
 		} else if (a.kind === 'fdic_cert') {

@@ -725,6 +725,68 @@ function asNameList(v: unknown): string[] {
 	return [];
 }
 
+/**
+ * Coerce PublicSearch / Tyler legal fields without String(object) → "[object Object]".
+ * Legals often arrive as objects or arrays of objects ({ subdivision, lot, block, … }).
+ */
+function asLegalList(v: unknown): string[] {
+	if (v == null) return [];
+	if (typeof v === 'string') {
+		const s = v.trim();
+		if (!s || /^unknown$/i.test(s) || /\[object Object\]/i.test(s)) return [];
+		return [s];
+	}
+	if (typeof v === 'number' || typeof v === 'boolean') {
+		const s = String(v).trim();
+		return s ? [s] : [];
+	}
+	if (Array.isArray(v)) {
+		const out: string[] = [];
+		const seen = new Set<string>();
+		for (const item of v) {
+			for (const part of asLegalList(item)) {
+				const k = part.toLowerCase();
+				if (seen.has(k)) continue;
+				seen.add(k);
+				out.push(part);
+			}
+		}
+		return out;
+	}
+	if (typeof v === 'object') {
+		const o = v as Record<string, unknown>;
+		for (const key of [
+			'legalDescription',
+			'legal',
+			'text',
+			'description',
+			'fullLegal',
+			'name',
+			'survey',
+			'subdivision',
+		]) {
+			if (o[key] != null) {
+				const parts = asLegalList(o[key]);
+				if (parts.length) return parts;
+			}
+		}
+		const bits: string[] = [];
+		const subdiv = o.subdivisionName ?? o.subdivision ?? o.Subdivision;
+		const survey = o.surveyName ?? o.survey ?? o.Survey;
+		const lot = o.lot ?? o.Lot ?? o.lotNumber;
+		const block = o.block ?? o.Block ?? o.blockNumber;
+		const abstract = o.abstract ?? o.Abstract ?? o.abstractNumber;
+		if (subdiv != null && String(subdiv).trim()) bits.push(String(subdiv).trim());
+		if (survey != null && String(survey).trim()) bits.push(`${String(survey).trim()} SURVEY`);
+		if (abstract != null && String(abstract).trim()) bits.push(`Abstract ${String(abstract).trim()}`);
+		if (block != null && String(block).trim()) bits.push(`Block ${String(block).trim()}`);
+		if (lot != null && String(lot).trim()) bits.push(`Lot ${String(lot).trim()}`);
+		const joined = bits.join(' ').replace(/\s+/g, ' ').trim();
+		return joined && !/\[object Object\]/i.test(joined) ? [joined] : [];
+	}
+	return [];
+}
+
 function normalizeStateCode(raw: unknown): string {
 	const s = String(raw || 'TX')
 		.trim()
@@ -782,9 +844,9 @@ function normalizeJsonlDeedRecord(rec: Record<string, unknown>): {
 		return out;
 	};
 	const legalText =
-		asNameList(rec.legal).join('; ') ||
-		asNameList(rec.legalDescription).join('; ') ||
-		asNameList(rec.legals).join('; ') ||
+		asLegalList(rec.legal).join('; ') ||
+		asLegalList(rec.legalDescription).join('; ') ||
+		asLegalList(rec.legals).join('; ') ||
 		'';
 	const book =
 		String(rec.bookVolumePage || '').trim() ||

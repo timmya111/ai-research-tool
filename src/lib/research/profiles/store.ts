@@ -19,6 +19,7 @@ import {
 } from '@/lib/research/profiles/countries';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { getProfilesDeedsDb, isDeedTimelineWrite } from '@/lib/research/profiles/deedsDb';
+import { scheduleProfileShadowSync } from '@/lib/research/profiles/dualWrite';
 import { ensureProfileAliasTemporalColumns } from '@/lib/research/profiles/schema';
 import {
 	emitProfileEvent,
@@ -35,7 +36,10 @@ import {
 	wouldViolateSingleLinkedIn,
 } from '@/lib/research/profiles/linkedInProfileGuard';
 import { preferLandRecordsSummary } from '@/lib/research/profiles/deedDenseSummary';
-import { restoreInternalProfileMarkdownLinks } from '@/lib/research/profiles/claimSanitize';
+import {
+	restoreInternalProfileMarkdownLinks,
+	stripOverviewSourcesSections,
+} from '@/lib/research/profiles/claimSanitize';
 import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
 import { listEntityValuationsForProfile } from '@/lib/research/profiles/entityValuations';
@@ -596,6 +600,115 @@ export type DuplicateProfileMatch = {
 	matchReason: string;
 	primaryLocation: string | null;
 };
+
+/**
+ * Local-first strict-ID lookup: find an active/pinned profile that already holds this
+ * unique identifier (CRD / CIK / EIN / Wikidata / …). Prefer this before web crawl or mint.
+ */
+export function findProfileByStrictIdentifier(
+	input: {
+		scheme: string;
+		value: string;
+		profileType?: ProfileType | string | null;
+		excludeProfileId?: string | null;
+	},
+	dbOverride?: DatabaseSync,
+): DuplicateProfileMatch | null {
+	const db = dbOverride ?? getProfilesDb();
+	const scheme = String(input.scheme || '').trim().toLowerCase();
+	const value = String(input.value || '').trim();
+	if (!scheme || !value) return null;
+	const excludeId = input.excludeProfileId ? String(input.excludeProfileId) : '';
+	const profileType = (input.profileType || 'firm') as ProfileType;
+
+	const attachPrimaryLoc = (profile: Profile, matchReason: string): DuplicateProfileMatch => {
+		const locRows = db
+			.prepare('SELECT raw, city, county, state, country, role, confirmed FROM profile_locations WHERE profile_id = ?')
+			.all(profile.id) as Array<{
+			raw: string;
+			city: string | null;
+			county: string | null;
+			state: string | null;
+			country: string | null;
+			role: string | null;
+			confirmed: number;
+		}>;
+		const best = pickBestLocation(
+			locRows.map((l) => ({ ...l, confirmed: Boolean(l.confirmed) })),
+		);
+		const primaryLocation = best
+			? formatCompactCityStateLocation(best, { countryAbbrev: countryToIsoAbbrev(best.country) }) ||
+				best.raw
+			: null;
+		return { profile, matchReason, primaryLocation };
+	};
+
+	if (scheme === 'finra_crd') {
+		const holder = findSameKindFinraCrdHolder(value.replace(/\D/g, '') || value, profileType, {
+			excludeProfileId: excludeId || null,
+		}, db);
+		if (holder) return attachPrimaryLoc(holder, 'matching finra_crd identifier');
+		return null;
+	}
+
+	const allowSourceId =
+		scheme === 'source_id' &&
+		/^(?:lei|fdic|rssd|occ|uninum|nrhp|nps-unit|sec-bd|sec-ia|sec-file|sec:|cusip|isin):/i.test(value);
+	if (
+		!UNIQUE_DEDUPE_ID_SCHEMES.has(scheme) &&
+		!allowSourceId &&
+		!(scheme === 'url' && /wikipedia\.org\/wiki\//i.test(value))
+	) {
+		return null;
+	}
+
+	const normVal =
+		scheme === 'url'
+			? normalizeUrlForDedupe(value)
+			: normalizeText(value).replace(/\s+/g, '');
+	if (!normVal) return null;
+
+	const rows =
+		scheme === 'url'
+			? (db
+					.prepare(
+						`SELECT DISTINCT p.*
+             FROM profiles p
+             JOIN profile_identifiers pi ON pi.profile_id = p.id
+             WHERE p.status IN ('active', 'pinned')
+               AND p.id != ?
+               AND pi.scheme = 'url'
+               AND lower(replace(replace(rtrim(pi.value, '/'), 'https://', ''), 'http://', '')) IN (?, ?)
+             LIMIT 6`,
+					)
+					.all(excludeId, normVal, `www.${normVal}`) as Array<Record<string, unknown>>)
+			: (db
+					.prepare(
+						`SELECT DISTINCT p.*
+             FROM profiles p
+             JOIN profile_identifiers pi ON pi.profile_id = p.id
+             WHERE p.status IN ('active', 'pinned')
+               AND p.id != ?
+               AND pi.scheme = ?
+               AND pi.normalized_value = ?
+             LIMIT 6`,
+					)
+					.all(excludeId, scheme, normVal) as Array<Record<string, unknown>>);
+	if (!rows.length) return null;
+	const ranked = rows
+		.map((r) => rowToProfile(r))
+		.sort((a, b) => {
+			const sameA = input.profileType && a.profileType === input.profileType ? 1 : 0;
+			const sameB = input.profileType && b.profileType === input.profileType ? 1 : 0;
+			if (sameB !== sameA) return sameB - sameA;
+			const pinA = a.status === 'pinned' ? 1 : 0;
+			const pinB = b.status === 'pinned' ? 1 : 0;
+			if (pinB !== pinA) return pinB - pinA;
+			return (b.summary || '').length - (a.summary || '').length;
+		});
+	const hit = ranked[0];
+	return hit ? attachPrimaryLoc(hit, `matching ${scheme} identifier`) : null;
+}
 
 /**
  * Extra validation check run before creating or renaming/re-categorizing a profile.
@@ -1374,10 +1487,11 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 				? 'pinned'
 				: input.status || (String(existing.status) as ProfileStatus);
 
-		const nextSummary =
+		const nextSummary = stripOverviewSourcesSections(
 			input.summary && input.summary.trim().length > String(existing.summary || '').trim().length
 				? input.summary.trim()
-				: String(existing.summary || '');
+				: String(existing.summary || ''),
+		);
 
 		const nextStart =
 			inputStart !== undefined
@@ -1494,6 +1608,7 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 			},
 			db,
 		);
+		scheduleProfileShadowSync(updatedProfile.id, db);
 		return updatedProfile;
 	}
 
@@ -1549,7 +1664,7 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 		cleanName,
 		normalizedName,
 		input.status || 'active',
-		String(input.summary || '').trim(),
+		stripOverviewSourcesSections(String(input.summary || '').trim()),
 		startDate,
 		endDate,
 		JSON.stringify(meta),
@@ -1603,6 +1718,7 @@ export function upsertProfile(input: UpsertProfileInput, dbOverride?: DatabaseSy
 	);
 	// New row — drop cached header totals so /profiles stats tick immediately.
 	if (!dbOverride) invalidateProfileStatsCache();
+	scheduleProfileShadowSync(createdProfile.id, db);
 	return createdProfile;
 }
 
@@ -1875,7 +1991,9 @@ export function updateProfileFields(
 	}
 	const nextSummary =
 		patch.summary !== undefined
-			? restoreInternalProfileMarkdownLinks(String(patch.summary).trim())
+			? stripOverviewSourcesSections(
+					restoreInternalProfileMarkdownLinks(String(patch.summary).trim()),
+				)
 			: current.summary;
 	const nextStart =
 		patch.startDate !== undefined
@@ -2038,6 +2156,7 @@ export function updateProfileFields(
 			},
 			db,
 		);
+		scheduleProfileShadowSync(out.id, db);
 	}
 	return out;
 }
@@ -2750,6 +2869,7 @@ export function addIdentifier(
 		}
 	}
 
+	scheduleProfileShadowSync(input.profileId, db);
 	return {
 		ok: true,
 		scheme,
@@ -4290,12 +4410,25 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		}
 	}
 
+	/** When set, list total can use a cheap FTS count instead of scanning the full candidate UNION. */
+	let searchFtsForTotal: string | null = null;
 	if (q) {
 		const fts = buildStrictFtsQuery(q) || buildSafeFtsQuery(q);
 		const normQ = normalizeText(q);
 		const compactQ = q.toLowerCase().replace(/\s+/g, '');
 		if (fts && normQ) {
-			const unionParts: string[] = [`SELECT rowid FROM profiles_fts WHERE profiles_fts MATCH ?`];
+			searchFtsForTotal = fts;
+			// Cap FTS candidates via bm25 — unbounded MATCH on common tokens (e.g. "dallas")
+			// can return 30k–40k rowids and force a multi-second ranked sort.
+			const FTS_CANDIDATE_CAP = 800;
+			const unionParts: string[] = [
+				`SELECT rowid FROM (
+					SELECT rowid FROM profiles_fts
+					WHERE profiles_fts MATCH ?
+					ORDER BY bm25(profiles_fts)
+					LIMIT ${FTS_CANDIDATE_CAP}
+				)`,
+			];
 			const unionParams: string[] = [fts];
 			unionParts.push(
 				`SELECT rowid FROM profiles WHERE normalized_name >= ? AND normalized_name < ?`,
@@ -4360,12 +4493,31 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			total = Number(totalRow?.c || 0);
 			cMap.set(cKey, { total, expiresAt: Date.now() + 60_000 });
 		}
+	} else if (searchFtsForTotal) {
+		// Fast path: FTS hit count (~ms) instead of COUNT over the status-filtered UNION.
+		const gFts = globalThis as typeof globalThis & {
+			__researchFtsCountCache?: Map<string, { total: number; expiresAt: number }>;
+		};
+		const ftsMap = gFts.__researchFtsCountCache ?? (gFts.__researchFtsCountCache = new Map());
+		const ftsKey = `${filter.profileType || 'all'}::${searchFtsForTotal}`;
+		const ftsHit = ftsMap.get(ftsKey);
+		if (ftsHit && ftsHit.expiresAt > Date.now()) {
+			total = ftsHit.total;
+		} else {
+			const totalRow = db
+				.prepare(`SELECT count(*) AS c FROM profiles_fts WHERE profiles_fts MATCH ?`)
+				.get(searchFtsForTotal) as { c?: number } | undefined;
+			total = Number(totalRow?.c || 0);
+			ftsMap.set(ftsKey, { total, expiresAt: Date.now() + 60_000 });
+		}
 	} else {
 		const totalRow = db
 			.prepare(`SELECT COUNT(*) AS c FROM profiles p ${whereSql}`)
 			.get(...params) as { c?: number } | undefined;
 		total = Number(totalRow?.c || 0);
 	}
+
+
 
 	// Left-list browse (all columns except History): most recently refreshed/updated profile
 	// floats to the top (`p.updated_at DESC, p.name ASC`, backed by covering B-tree indexes).

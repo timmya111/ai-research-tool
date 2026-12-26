@@ -11,6 +11,8 @@ import {
 	bdSecNumberForMetadata,
 	extractRegulatoryIdsFromText,
 } from '@/lib/research/profiles/extractRegulatoryIds';
+import { getProfilesDbBackend } from '@/lib/research/profiles/pgPool';
+import { getProfileRowPg } from '@/lib/research/profiles/profilesSql';
 import {
 	addAlias,
 	addIdentifier,
@@ -58,7 +60,15 @@ export async function GET(request: Request, context: Ctx) {
 	if (blocked) return blocked;
 
 	const { id } = await context.params;
-	const profileKey = decodeURIComponent(String(id || '').trim());
+	let profileKey = decodeURIComponent(String(id || '').trim());
+	// When Postgres is the read SoR, resolve id/slug there first (detail graph may still hydrate from SQLite during cutover).
+	if (getProfilesDbBackend() === 'postgres') {
+		const pgRow = await getProfileRowPg(profileKey);
+		if (!pgRow) {
+			return NextResponse.json({ ok: false, error: 'Profile not found' }, { status: 404 });
+		}
+		profileKey = String(pgRow.id);
+	}
 	// Lazy Overview Legal upgrade on view when ## Timeline looks deed-related.
 	// upgradeOverview… only touches bullets that lack Legal and match land_records by instrument.
 	try {

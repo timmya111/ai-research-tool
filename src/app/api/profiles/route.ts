@@ -17,6 +17,12 @@ import {
 	looksLikeRegistryIdOnlyName,
 	normalizeIsoDate,
 } from '@/lib/research/profiles/normalize';
+import { getProfilesDbBackend } from '@/lib/research/profiles/pgPool';
+import {
+	countProfilesPg,
+	listProfilesPg,
+	searchProfilesFtsPg,
+} from '@/lib/research/profiles/profilesSql';
 import {
 	addAlias,
 	addIdentifier,
@@ -87,6 +93,18 @@ export async function GET(request: Request) {
 
 	if (statsOnly) {
 		try {
+			if (getProfilesDbBackend() === 'postgres') {
+				const totalProfiles = await countProfilesPg();
+				return NextResponse.json(
+					{
+						ok: true,
+						profiles: [],
+						total: totalProfiles,
+						stats: { totalProfiles, backend: 'postgres' },
+					},
+					{ headers: { 'Cache-Control': 'no-store' } },
+				);
+			}
 			// Header / tab counts poll this every ~15s — always re-count so backfills show up.
 			const stats = getProfileStats({ fresh: true });
 			return NextResponse.json(
@@ -111,6 +129,25 @@ export async function GET(request: Request) {
 			: undefined;
 
 	try {
+		if (getProfilesDbBackend() === 'postgres') {
+			const lim = Math.max(1, Math.min(100, limit || 50));
+			const rows = q
+				? await searchProfilesFtsPg(q, lim)
+				: await listProfilesPg({ limit: lim, offset: Math.max(0, offset || 0) });
+			const total = await countProfilesPg();
+			const profiles = rows.map((r) => ({
+				id: String(r.id),
+				slug: String(r.slug),
+				profileType: String(r.profile_type),
+				name: String(r.name),
+				status: String(r.status || 'active'),
+				updatedAt: r.updated_at ? String(r.updated_at) : null,
+			}));
+			return NextResponse.json(
+				{ ok: true, profiles, total, nextCursor: null, stats: includeStats ? { totalProfiles: total, backend: 'postgres' } : undefined },
+				{ headers: { 'Cache-Control': 'no-store' } },
+			);
+		}
 		const { profiles, total, nextCursor } = listProfiles({
 			query: q,
 			profileType,
@@ -582,7 +619,8 @@ export async function POST(request: Request) {
 			}
 		}
 
-		const sourceCorpusStr = body.sourceCorpus ? String(body.sourceCorpus) : 'manual';
+		// Opt-in only — do not auto-run research/fill on create (manual, news_rss, or otherwise).
+		// Explicit Hydrate / gear fill-all / `autoResearch: true` still starts the pipeline.
 		const skipAutoResearch =
 			body.skipAutoResearch === true ||
 			body.skipAutoResearch === 1 ||
@@ -595,8 +633,8 @@ export async function POST(request: Request) {
 			body.autoResearch === 'true';
 		const autoResearchScheduled =
 			!skipAutoResearch &&
-			(sourceCorpusStr === 'manual' || sourceCorpusStr.startsWith('news_rss') || forceAutoResearch) &&
-			shouldScheduleAutoResearch(profile.id, { force: forceAutoResearch });
+			forceAutoResearch &&
+			shouldScheduleAutoResearch(profile.id, { force: true });
 		if (autoResearchScheduled) {
 			const pid = profile.id;
 			clearResearchStopLatch();

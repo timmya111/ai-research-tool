@@ -162,7 +162,8 @@ export default function ProfileResearchStatusChip({
 				if (inFlight === controller) inFlight = null;
 				if (!cancelled) {
 					const active = enriching || autoActive || Boolean(task);
-					timer = setTimeout(() => void poll(), active ? 1200 : 4000);
+					// Idle cadence stays behind OllamaStatusBar (2.5s TTL cache); avoid a second 4s hammer.
+					timer = setTimeout(() => void poll(), active ? 2000 : 12_000);
 				}
 			}
 		};

@@ -16,6 +16,9 @@ const nextConfig: NextConfig = {
 		...extraDevOrigins,
 	],
 	compress: true,
+	outputFileTracingExcludes: {
+		'*': ['.venv-data/**', '.venv-monitors/**', '.data/**', '.data-on-2tb-orange/**', 'data/**', 'redis-db/**', 'scripts/**'],
+	},
 };
 
 export default nextConfig;

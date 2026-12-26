@@ -1,16 +1,14 @@
 /**
  * App UI face is fixed to Barlow (`--font-app` / `data-app-font` on <html>).
- * The Font picker only changes the Profiles detail dossier
- * (`.profile-detail-font-root` + `research.profileDetailFont.v1`).
- * Per-face family / --font-detail-scale / --font-detail-tracking live in
- * `src/app/theme-tokens.css` (`.profile-detail-font-root[data-app-font=…]`).
- * JS only sets `data-app-font` so theme-token edits stick (no inline overrides).
+ * Profiles dossier body stays on Barlow; the Font picker only changes the
+ * overview summary box (`--font-summary` on `.profile-detail-font-root`,
+ * keyed by `research.profileDetailFont.v1`).
  * Faces are self-hosted under /fonts/ (see public/fonts + profile-fonts.css).
  */
 
 /** @deprecated App face is fixed to Barlow; key retained for old clients only. */
 export const APP_FONT_LS_KEY = 'research.appFont.v2';
-/** Profiles detail-panel face (independent of document / chrome / left list). */
+/** Profiles summary-box face (independent of dossier / chrome / left list). */
 export const PROFILE_DETAIL_FONT_LS_KEY = 'research.profileDetailFont.v1';
 export const PROFILE_DETAIL_FONT_ROOT_SELECTOR = '.profile-detail-font-root';
 
@@ -21,12 +19,12 @@ export type AppFontPreset = {
 	family: string;
 	/** mono | sans — proportional faces are the Google Fonts pack. */
 	kind: 'mono' | 'sans';
-	/**
-	 * Profiles detail optical size vs base @ 14.5px (1 = 14.5px).
-	 * Mirrored in theme-tokens.css `[data-app-font]` rules — edit CSS for live optics.
-	 */
+/**
+ * Summary-box optical size vs `--text-summary-base` (1 = base).
+ * Applied as `--font-summary-scale` on the detail root.
+ */
 	detailSizeScale?: number;
-	/** Profiles detail letter-spacing. Mirrored in theme-tokens.css `[data-app-font]` rules. */
+	/** Summary-box letter-spacing → `--font-summary-tracking`. */
 	detailLetterSpacing?: string;
 };
 
@@ -204,9 +202,9 @@ export const APP_FONT_PRESETS: readonly AppFontPreset[] = [
 	},
 ] as const;
 
-/** Fixed main-app face (chrome, left list, Dashboard, chat shell). */
+/** Fixed main-app face (chrome, left list, Dashboard, chat shell, profile dossier body). */
 export const DEFAULT_APP_FONT_ID = 'barlow';
-/** Default Profiles dossier face until the picker overrides it. */
+/** Default Font-picker face for the overview summary box only. */
 export const DEFAULT_PROFILE_DETAIL_FONT_ID = 'atkinson-mono';
 
 export function isAppFontId(id: string): boolean {
@@ -230,7 +228,7 @@ export function saveAppFontId(_id: string): void {
 export function appFontStack(id: string): string {
 	const preset =
 		APP_FONT_PRESETS.find((p) => p.id === id) ||
-		APP_FONT_PRESETS.find((p) => p.id === DEFAULT_APP_FONT_ID)!;
+		APP_FONT_PRESETS.find((p) => p.id === DEFAULT_PROFILE_DETAIL_FONT_ID)!;
 	const fallback = preset.kind === 'sans' ? 'system-ui, sans-serif' : 'ui-monospace, monospace';
 	return `${preset.family}, ${fallback}`;
 }
@@ -238,7 +236,7 @@ export function appFontStack(id: string): string {
 export function appFontPreset(id: string): AppFontPreset {
 	return (
 		APP_FONT_PRESETS.find((p) => p.id === id) ||
-		APP_FONT_PRESETS.find((p) => p.id === DEFAULT_APP_FONT_ID)!
+		APP_FONT_PRESETS.find((p) => p.id === DEFAULT_PROFILE_DETAIL_FONT_ID)!
 	);
 }
 
@@ -247,15 +245,27 @@ function paintAppFontVars(el: HTMLElement, id: string, stack: string): void {
 	el.style.setProperty('--font-app', stack);
 	el.style.setProperty('--font-mono', stack);
 	el.style.setProperty('--font-sans', stack);
-	el.style.setProperty('--font-summary', stack);
-	/* Profile dossier owns --font-profile-detail on `.profile-detail-font-root`. */
+	/* Summary face is owned by applyProfileDetailFont — do not overwrite here. */
 	el.style.removeProperty('--font-profile-detail');
 }
 
-function paintDetailFontVars(el: HTMLElement, id: string, _stack: string): void {
-	el.dataset.appFont = id;
-	/* Optics (family / scale / tracking) come from theme-tokens.css [data-app-font] rules.
-	   Clear any legacy inline overrides so :root defaults + face rules stick. */
+/** Paint selected face onto summary-box vars only; dossier stays on --font-app. */
+function paintSummaryFontVars(el: HTMLElement, id: string, stack: string): void {
+	const preset = appFontPreset(id);
+	el.dataset.summaryFont = id;
+	/* Keep dossier body on system face even if legacy data-app-font remains. */
+	el.dataset.appFont = DEFAULT_APP_FONT_ID;
+	el.style.setProperty('--font-summary', stack);
+	if (preset.detailSizeScale != null) {
+		el.style.setProperty('--font-summary-scale', String(preset.detailSizeScale));
+	} else {
+		el.style.removeProperty('--font-summary-scale');
+	}
+	if (preset.detailLetterSpacing != null) {
+		el.style.setProperty('--font-summary-tracking', preset.detailLetterSpacing);
+	} else {
+		el.style.removeProperty('--font-summary-tracking');
+	}
 	el.style.removeProperty('--font-profile-detail');
 	el.style.removeProperty('--font-detail-scale');
 	el.style.removeProperty('--font-detail-tracking');
@@ -295,17 +305,17 @@ export function saveProfileDetailFontId(id: string): void {
 }
 
 /**
- * Apply font only to the Profiles detail dossier root.
- * Does not change documentElement (chrome, left list, other routes stay on Barlow).
+ * Apply Font picker selection to the overview summary box only
+ * (`--font-summary` on `.profile-detail-font-root`). Dossier body stays Barlow.
  */
-export function applyProfileDetailFont(id: string, rootEl?: HTMLElement | null): void {
+export function applyProfileDetailFont(id?: string, rootEl?: HTMLElement | null): void {
 	if (typeof document === 'undefined') return;
-	const next = isAppFontId(id) ? id : DEFAULT_PROFILE_DETAIL_FONT_ID;
+	const next = isAppFontId(String(id || '')) ? String(id) : DEFAULT_PROFILE_DETAIL_FONT_ID;
 	const stack = appFontStack(next);
 	const el =
 		rootEl ||
 		(document.querySelector(PROFILE_DETAIL_FONT_ROOT_SELECTOR) as HTMLElement | null);
-	if (el) paintDetailFontVars(el, next, stack);
+	if (el) paintSummaryFontVars(el, next, stack);
 	saveProfileDetailFontId(next);
 }
 

@@ -315,13 +315,13 @@ export function buildStrongProfileNameIndex(opts?: { limit?: number }): Map<stri
 	return index;
 }
 
-/** Pull Legal: land description from a filing summary body (line-start or inline ·/— Legal:). */
+/** Pull Legal:/Survey: land description from a filing summary body (line-start or inline ·/—). */
 export function extractDeedLegal(summary: string): string {
 	const raw = String(summary || '');
 	const m =
-		raw.match(/^Legal:\s*(.+)$/im) ||
-		raw.match(/(?:[·•]|[—–\-])\s*Legal:\s*(.+)$/im) ||
-		raw.match(/\bLegal:\s*(.+?)(?:\s*[—–·•]\s*Filing fees:|\s*$)/im);
+		raw.match(/^(?:Legal|Survey):\s*(.+)$/im) ||
+		raw.match(/(?:[·•]|[—–\-])\s*(?:Legal|Survey):\s*(.+)$/im) ||
+		raw.match(/\b(?:Legal|Survey):\s*(.+?)(?:\s*[—–·•]\s*Filing fees:|\s*$)/im);
 	const legal = String(m?.[1] || '')
 		.replace(/\s+/g, ' ')
 		.trim();

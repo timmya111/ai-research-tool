@@ -6,15 +6,19 @@
 
 /* ── Profiles UI root & dossier typography ── */
 .profiles-ui {
+	font-family: var(--font-app);
 	font-weight: 400;
 	font-size: var(--text-profiles-base);
 	line-height: var(--leading-normal);
 }
 
-.profiles-ui .profile-detail-font-root {
-	font-family: var(--font-profile-detail);
-	font-size: calc(var(--text-detail-base) * var(--font-detail-scale, 1));
-	letter-spacing: var(--font-detail-tracking);
+/* Dossier body uses the app/system face; Font picker only drives the summary box. */
+.profiles-ui .profile-detail-font-root,
+.profiles-ui .profile-detail-font-root[data-app-font] {
+	--font-profile-detail: var(--font-app);
+	font-family: var(--font-app);
+	font-size: calc(var(--text-detail-base) * 1);
+	letter-spacing: 0.04em;
 }
 
 .profiles-ui h2 {
@@ -30,19 +34,21 @@
 	font-style: inherit;
 }
 
-/* Overview summary panel body — uniform typography across prose, inline code, tables, and headings */
+/* Overview summary panel — Font picker sets --font-summary / scale / tracking on the detail root */
 .profiles-ui .overview-summary-panel {
-	--overview-summary-size: calc(var(--text-summary-base) * var(--font-detail-scale, 1));
+	--overview-summary-size: calc(
+		var(--text-summary-base) * var(--font-summary-scale, var(--font-detail-scale, 1))
+	);
 	font-family: var(--font-summary);
 	font-weight: 300;
-	letter-spacing: var(--font-detail-tracking);
+	letter-spacing: var(--font-summary-tracking, var(--font-detail-tracking));
 	font-size: var(--overview-summary-size);
 }
 
 .profiles-ui .overview-summary-panel * {
 	font-family: var(--font-summary);
 	font-weight: 300;
-	letter-spacing: var(--font-detail-tracking);
+	letter-spacing: var(--font-summary-tracking, var(--font-detail-tracking));
 	font-size: var(--overview-summary-size);
 }
 
@@ -638,7 +644,7 @@
 }
 .p-type-badge--structure {
 	background-color: var(--app-accent-soft);
-	color: var(--app-accent-chip-fg);
+	color: #a7aab5;
 	border-color: rgba(249, 115, 22, 0.35);
 }
 .p-type-badge--historic_event {
@@ -952,8 +958,8 @@
 .p-enriched-card--ownership *,
 .p-tree-box--ownership,
 .p-tree-box--ownership * {
-	font-family: 'Proggy Vector', ui-monospace, monospace;
-	letter-spacing: 0em;
+	font-family: var(--font-app);
+	letter-spacing: inherit;
 }
 
 .p-tree-box--ownership {
@@ -965,8 +971,8 @@
 .p-enriched-card--bridge *,
 .p-tree-box--bridge,
 .p-tree-box--bridge * {
-	font-family: 'Proggy Vector', ui-monospace, monospace;
-	letter-spacing: 0em;
+	font-family: var(--font-app);
+	letter-spacing: inherit;
 }
 
 .p-tree-box--bridge {
@@ -3177,7 +3183,7 @@
 
 .p-badge {
 	border-radius: var(--radius-sm);
-	border: 1px solid transparent;
+	border: 1px solid #3a425792;
 	padding: 0.125rem 0.375rem;
 	font-size: var(--text-2xs);
 }
@@ -4671,6 +4677,7 @@
 	display: flex;
 	flex-direction: column;
 	gap: 1rem;
+	color:#96b2ca;
 }
 
 .p-enriched-stack {
@@ -4826,6 +4833,8 @@
 	border: 1px solid var(--app-border);
 	background-color: var(--app-bg);
 	padding: 0.75rem;
+	/* Match left-rail `.p-sidebar__sub` text color */
+	--p-section-body-fg: var(--app-fg);
 }
 
 .p-section-card__title {
@@ -4833,6 +4842,40 @@
 	font-size: var(--text-sm);
 	text-transform: uppercase;
 	opacity: 0.75;
+}
+
+/* Body copy under section titles — uniform thin off-white */
+.p-section-card :where(
+	.p-section-card__list,
+	.p-section-card__item,
+	.p-section-card__empty,
+	.p-section-card__row,
+	.p-section-card__kind-tag,
+	.p-section-card__pending-tag,
+	.p-section-card__loc-text,
+	.p-section-card__loc-role,
+	.p-section-card__loc-coords,
+	.p-section-card__loc-maps-link,
+	.p-section-card__check,
+	.p-emp-group__head,
+	.p-emp-row,
+	.p-emp-row__main,
+	.p-emp-row__role,
+	.p-emp-row__link,
+	.p-emp-row__crd--current,
+	.p-emp-row__crd--prev,
+	.p-emp-row__old-wrap,
+	.p-conn__peer-link,
+	.p-conn__role,
+	.p-conn__rel,
+	.p-date-short,
+	.p-date-long,
+	.p-sources__hosts,
+	.p-sources__label
+) {
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg);
 }
 
 .p-section-card__list {
@@ -4906,7 +4949,9 @@
 	margin: 0 0 0.5rem;
 	font-size: var(--text-xs);
 	font-style: italic;
-	opacity: 0.6;
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg, var(--app-fg));
 }
 
 .p-section-card__row {
@@ -4917,7 +4962,7 @@
 }
 
 .p-section-card__row--pending {
-	opacity: 0.8;
+	opacity: 1;
 }
 
 .p-section-card__inline-add {
@@ -4951,12 +4996,16 @@
 }
 .p-section-card__kind-tag {
 	font-size: var(--text-2xs);
-	opacity: 0.55;
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg, var(--app-fg));
 }
 .p-section-card__pending-tag {
 	font-size: var(--text-2xs);
 	font-style: italic;
-	opacity: 0.6;
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg, var(--app-fg));
 }
 .p-section-card__loc-stack {
 	display: flex;
@@ -4968,7 +5017,9 @@
 }
 .p-section-card__loc-role {
 	font-size: var(--text-2xs);
-	opacity: 0.6;
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg, var(--app-fg));
 }
 .p-section-card__row--loc {
 	align-items: baseline;
@@ -4978,26 +5029,34 @@
 	display: inline-flex;
 	align-items: baseline;
 	gap: 0.25rem;
-	color: inherit;
+	color: var(--p-section-body-fg, var(--app-fg));
+	font-weight: 100;
+	opacity: 1;
 	text-decoration: none;
-	border-bottom: 1px dotted rgba(14, 165, 233, 0.55);
+	border-bottom: 1px dotted color-mix(in srgb, var(--app-fg) 45%, transparent);
 	cursor: pointer;
 	max-width: 100%;
 }
 .p-section-card__loc-maps-link:hover {
-	color: var(--tone-sky-fg, #0ea5e9);
-	border-bottom-color: var(--tone-sky-fg, #0ea5e9);
+	color: #fff;
+	border-bottom-color: color-mix(in srgb, var(--app-fg) 70%, transparent);
 }
 .p-section-card__loc-text {
-	font-weight: 600;
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg, var(--app-fg));
 }
 .p-section-card__loc-plain .p-section-card__loc-text {
-	font-weight: 600;
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg, var(--app-fg));
 }
 .p-section-card__loc-coords {
 	font-family: var(--font-mono);
 	font-size: var(--text-2xs);
-	opacity: 0.7;
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg, var(--app-fg));
 }
 .p-section-card__check {
 	display: flex;
@@ -5524,6 +5583,31 @@
 	opacity: 0.8;
 }
 
+/* Section-card body: beat later emp/conn opacity & accent colors; titles untouched */
+.p-section-card .p-emp-group__head,
+.p-section-card .p-emp-row,
+.p-section-card .p-emp-row__main,
+.p-section-card .p-emp-row__role,
+.p-section-card .p-emp-row__link,
+.p-section-card .p-emp-row__crd--current,
+.p-section-card .p-emp-row__crd--prev,
+.p-section-card .p-emp-row__old-wrap,
+.p-section-card .p-emp-row__old-tag,
+.p-section-card .p-emp-row__sub,
+.p-section-card .p-conn__peer-link,
+.p-section-card .p-conn__peer-link--plain,
+.p-section-card .p-conn__role,
+.p-section-card .p-conn__rel,
+.p-section-card .p-date-short,
+.p-section-card .p-date-long,
+.p-section-card .p-sources__hosts,
+.p-section-card .p-sources__label,
+.p-section-card .p-sources__extra {
+	font-weight: 100;
+	opacity: 1;
+	color: var(--p-section-body-fg, var(--app-fg));
+}
+
 .p-emp-row__sub {
 	margin-top: 0.25rem;
 	display: flex;
@@ -5802,14 +5886,12 @@
 	border: 1px solid var(--tone-sky-border);
 	background-color: rgba(14, 165, 233, 0.12);
 	padding: 0.125rem 0.375rem;
-	font-family: var(--font-mono);
 	font-size: var(--text-3xs);
 	text-transform: uppercase;
 	color: var(--tone-sky-fg);
 }
 
 .p-legal__doc-date {
-	font-family: var(--font-mono);
 	font-size: var(--text-2xs);
 	opacity: 0.7;
 }
@@ -5821,7 +5903,7 @@
 	align-items: center;
 	gap: 0.5rem;
 	font-size: var(--text-2xs);
-	opacity: 0.7;
+	opacity: 1;
 }
 
 .p-legal__doc-actions {
@@ -5894,7 +5976,9 @@
 	margin: 0 0 0.5rem;
 	font-size: var(--text-2xs);
 	line-height: var(--leading-snug);
-	opacity: 0.65;
+	opacity: 1;
+	letter-spacing: 0;
+	font-weight: 100;
 }
 
 .p-conn__card {
@@ -5937,7 +6021,9 @@
 	margin: 0.375rem 0 0;
 	font-size: var(--text-xs);
 	line-height: var(--leading-snug);
-	opacity: 0.7;
+	opacity: 1;
+	font-weight:100;
+	letter-spacing: 0;
 }
 
 .p-conn__edit-grid {
@@ -6416,6 +6502,12 @@
 .p-tl-point__tag--filing {
 	border-color: var(--tone-amber-border);
 	color: var(--tone-amber-fg);
+}
+
+.p-tl-point__tag--deed-type {
+	border-color: var(--tone-sky-border);
+	color: var(--tone-sky-fg);
+	background-color: rgba(56, 189, 248, 0.08);
 }
 .p-tl-point__tag--milestone {
 	border-color: var(--tone-violet-border);

@@ -295,10 +295,8 @@ export function ensureOverviewTimelineCompose(
 			return `- **${m.date}** — ${claim}`;
 		})
 		.filter((line): line is string => Boolean(line));
-	const sources = landOnly
-		? ['County deed / land-record corpora', `Timeline synthesized ${new Date().toISOString().slice(0, 10)}`]
-		: ['Profile timeline entries / dated records', `Timeline synthesized ${new Date().toISOString().slice(0, 10)}`];
-	const nextSummary = `${lead}\n\n## Timeline\n\n${bullets.join('\n')}\n\n### Sources\n${sources.map((s) => `- ${s}`).join('\n')}\n`;
+	// No ### Sources in overview — hydrate provenance stays on Sources & Identifiers / timeline corpora.
+	const nextSummary = `${lead}\n\n## Timeline\n\n${bullets.join('\n')}\n`;
 
 	updateProfileFields(
 		profileId,

@@ -80,6 +80,7 @@ import {
 	addPersonEmployment,
 	findExistingOrgByNameOrAlias,
 	findExistingProfileDuplicate,
+	findProfileByStrictIdentifier,
 	getProfile,
 	getProfileDetail,
 	recordDuplicateAlignmentCandidates,
@@ -131,6 +132,9 @@ import {
 	contentMatchesStrongAnchors,
 	discoverStrongAnchorsFromText,
 	mergeNewAnchors,
+	STRICT_ID_ANCHOR_KINDS,
+	strictAnchorLookupValue,
+	strictAnchorScheme,
 	type StrongAnchor,
 } from '@/lib/research/profiles/strongIdentityAnchors';
 import { extractRegulatoryIdsFromText } from '@/lib/research/profiles/extractRegulatoryIds';
@@ -2669,24 +2673,19 @@ async function crawlInternetForProfile(
 		}
 	}
 
-	// Once CIK / ticker / FDIC / RSSD / LEI / EIN / CRD / CUSIP / ISIN exist, deepen with
-	// name+ID combo queries. Prefer ID-keyed searches first so crawl evidence (including
-	// existence / founding / charter dates) stays locked to the same institution — a single
-	// strong firm ID is enough to hunt EDGAR Exhibit 3.1 / About / 10-K formation dates.
+	// Once any strict registry ID exists (CRD / CIK / EIN / FDIC / RSSD / LEI / Wikidata / …),
+	// deepen with name+ID combo queries and PREPEND them ahead of generic history searches so
+	// crawl/scrape evidence stays locked to the same entity.
 	let strongAnchors: StrongAnchor[] = collectStrongAnchors(detail);
-	const bankIdAnchors = strongAnchors.filter((a) =>
-		['fdic_cert', 'us_rssd', 'lei', 'occ_charter', 'fdic_uninum'].includes(a.kind),
+	const strictIdAnchors = strongAnchors.filter((a) =>
+		(STRICT_ID_ANCHOR_KINDS as readonly string[]).includes(a.kind),
 	);
-	const firmIdAnchors = strongAnchors.filter((a) =>
-		['sec_cik', 'irs_ein', 'ticker', 'cusip', 'isin', 'lei', 'bd_sec_file'].includes(a.kind),
-	);
-	const deepenLimit = bankIdAnchors.length || firmIdAnchors.length ? 12 : 6;
+	const deepenLimit = strictIdAnchors.length ? 14 : 6;
 	const deepen = buildStrongAnchorDeepenQueries(name, strongAnchors, {
 		locHint,
 		limit: deepenLimit,
 	});
-	if (bankIdAnchors.length || firmIdAnchors.length) {
-		// Prepend name+ID / existence-date searches ahead of generic name/history queries.
+	if (strictIdAnchors.length) {
 		const idFirst = deepen.map((d) => ({ q: d.q, preferKind: d.preferKind }));
 		const generic = queries.filter((q) => !idFirst.some((d) => d.q === q.q));
 		queries.length = 0;
@@ -2973,15 +2972,18 @@ async function crawlInternetForProfile(
 		}
 	}
 
-	// Second pass: if crawl text revealed a new CIK / ticker / full address / EIN, deepen on it.
+	// Second pass: if crawl text revealed a new strict ID / address, deepen on it — but only
+	// adopt IDs that are not already held by a different local profile (local-first priority).
 	const discoveredFromCrawl = discoverStrongAnchorsFromText(
 		resources.map((r) => `${r.title}\n${r.excerpt}`).join('\n'),
 	);
-	const newlyFound = mergeNewAnchors(strongAnchors, discoveredFromCrawl).filter((a) =>
+	const newlyFoundRaw = mergeNewAnchors(strongAnchors, discoveredFromCrawl).filter((a) =>
 		[
+			'finra_crd',
 			'sec_cik',
 			'ticker',
 			'irs_ein',
+			'wikidata',
 			'street_address',
 			'bd_sec_file',
 			'ia_sec_file',
@@ -2994,6 +2996,19 @@ async function crawlInternetForProfile(
 			'nps_unit',
 		].includes(a.kind),
 	);
+	const newlyFound = newlyFoundRaw.filter((a) => {
+		const scheme = strictAnchorScheme(a.kind);
+		if (!scheme) return true;
+		const lookupVal = strictAnchorLookupValue(a.kind, a.value);
+		const other = findProfileByStrictIdentifier({
+			scheme,
+			value: lookupVal,
+			profileType: detail.profile.profileType,
+			excludeProfileId: detail.profile.id,
+		});
+		// ID already belongs to another card — do not scrape/attach onto this one.
+		return !other;
+	});
 	// Persist bank IDs discovered mid-crawl so Sources & Identifiers stay complete.
 	if (newlyFound.some((a) => ['fdic_cert', 'us_rssd', 'lei', 'occ_charter', 'fdic_uninum'].includes(a.kind))) {
 		const refreshed = getProfileDetail(detail.profile.id) || detail;
@@ -3026,10 +3041,66 @@ async function crawlInternetForProfile(
 			PIPELINE_CORPUS,
 		);
 	}
+	// Persist CRD / CIK / EIN / Wikidata discovered mid-crawl when no other local holder.
+	if (newlyFound.some((a) => ['finra_crd', 'sec_cik', 'irs_ein', 'wikidata'].includes(a.kind))) {
+		const pid = detail.profile.id;
+		for (const a of newlyFound) {
+			if (a.kind === 'finra_crd') {
+				if (!detail.identifiers.some((i) => i.scheme === 'finra_crd' && i.value === a.value)) {
+					addIdentifier({
+						profileId: pid,
+						scheme: 'finra_crd',
+						value: a.value,
+						sourceCorpus: PIPELINE_CORPUS,
+					});
+				}
+			} else if (a.kind === 'sec_cik') {
+				if (!detail.identifiers.some((i) => i.scheme === 'sec_cik')) {
+					addIdentifier({
+						profileId: pid,
+						scheme: 'sec_cik',
+						value: a.value.padStart(10, '0'),
+						sourceCorpus: PIPELINE_CORPUS,
+					});
+				}
+			} else if (a.kind === 'irs_ein') {
+				if (
+					!detail.identifiers.some(
+						(i) => i.scheme === 'irs_ein' && i.value.replace(/\D/g, '') === a.value.replace(/\D/g, ''),
+					)
+				) {
+					addIdentifier({
+						profileId: pid,
+						scheme: 'irs_ein',
+						value: a.value,
+						sourceCorpus: PIPELINE_CORPUS,
+					});
+				}
+			} else if (a.kind === 'wikidata') {
+				if (
+					!detail.identifiers.some(
+						(i) => i.scheme === 'wikidata' && String(i.value).toUpperCase() === a.value.toUpperCase(),
+					)
+				) {
+					addIdentifier({
+						profileId: pid,
+						scheme: 'wikidata',
+						value: a.value.toUpperCase(),
+						sourceCorpus: PIPELINE_CORPUS,
+					});
+				}
+			}
+		}
+	}
 	if (newlyFound.length && resources.length < MAX_CRAWL_URLS) {
 		strongAnchors = [...strongAnchors, ...newlyFound];
 		const beforeCandidates = candidateUrls.length;
-		const deepenMore = buildStrongAnchorDeepenQueries(name, newlyFound, { locHint, limit: 4 });
+		const deepenMore = buildStrongAnchorDeepenQueries(name, newlyFound, {
+			locHint,
+			limit: newlyFound.some((a) => (STRICT_ID_ANCHOR_KINDS as readonly string[]).includes(a.kind))
+				? 8
+				: 4,
+		});
 		await ingestSearchHits(deepenMore.map((d) => ({ q: d.q, preferKind: d.preferKind })));
 		if (candidateUrls.length > beforeCandidates) {
 			const extra = candidateUrls.filter((c) => !picked.includes(c)).slice(0, MAX_CRAWL_URLS - picked.length);
@@ -3088,6 +3159,8 @@ type DiscoveredEntity = {
 	location: string | null;
 	milestone: string;
 	relationType: ProfileRelationType;
+	/** Strict registry IDs when Stage-4 / crawl grounded them — local lookup before mint. */
+	identifiers?: Array<{ scheme: string; value: string }>;
 };
 
 /**
@@ -3460,6 +3533,17 @@ const PROFILE_SYNTHESIS_JSON_SCHEMA: Record<string, unknown> = {
 							'owned_by',
 							'family_or_associate',
 						],
+					},
+					identifiers: {
+						type: 'array',
+						items: {
+							type: 'object',
+							properties: {
+								scheme: { type: 'string' },
+								value: { type: 'string' },
+							},
+							required: ['scheme', 'value'],
+						},
 					},
 				},
 				required: ['name', 'profileType'],
@@ -3995,7 +4079,7 @@ Rules:
 - Milestones: extract 1 to 12 dated milestones sorted NEWEST first. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
-- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named durable built works (as "structure", e.g. Denison Dam, Red River Bridge, Empire State Building, Dallas City Hall) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). STRUCTURE RULE (CRITICAL): mint structure ONLY for a named bridge/dam/lock/tower/courthouse/stadium/hotel/museum/plant/landmark **building** or similar city capital asset that does not degrade into a bare house situs. NEVER mint structure (or any profile) from a bare street address / residential parcel / "123 Main St, City, ST ZIP" — keep those as profile_locations on the person/firm, not as structure cards. Thin or not-yet-known person/firm cards must NOT spawn address structure twins. NEVER extract calendar/timeline date labels or period chips as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976", "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016", "Q3 2017", "2016–2017") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
+- Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named durable built works (as "structure", e.g. Denison Dam, Red River Bridge, Empire State Building, Dallas City Hall) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). STRICT IDS ON ENTITIES: when evidence shows a peer's FINRA CRD, SEC CIK, IRS EIN, or Wikidata Q-ID, emit entities[].identifiers[{scheme,value}] so the pipeline can match the local profile before minting a twin. STRUCTURE RULE (CRITICAL): mint structure ONLY for a named bridge/dam/lock/tower/courthouse/stadium/hotel/museum/plant/landmark **building** or similar city capital asset that does not degrade into a bare house situs. NEVER mint structure (or any profile) from a bare street address / residential parcel / "123 Main St, City, ST ZIP" — keep those as profile_locations on the person/firm, not as structure cards. Thin or not-yet-known person/firm cards must NOT spawn address structure twins. NEVER extract calendar/timeline date labels or period chips as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976", "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016", "Q3 2017", "2016–2017") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
 - Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFamilyInstructions}${personFinraInstructions}${ambiguousBareLender && !(p.profileType === 'firm' || p.profileType === 'nonprofit') ? ambiguousLenderInstructions : ''}
 
 === VERIFIED RESEARCH MATERIAL ===
@@ -4184,6 +4268,21 @@ ${evidenceBundle.slice(0, 16_000)}`;
 				? relRaw
 				: 'mentioned_in'
 		) as ProfileRelationType;
+		const entityIdents: Array<{ scheme: string; value: string }> = [];
+		const rawEntIds = Array.isArray(item?.identifiers) ? item.identifiers : [];
+		for (const rawId of rawEntIds as Array<Record<string, unknown>>) {
+			const norm = normalizeSynthesizedIdentifier(rawId, pType);
+			if (norm) entityIdents.push({ scheme: norm.scheme, value: norm.value });
+		}
+		// Also harvest CRD/CIK/EIN/QID from the entity milestone/role prose.
+		for (const a of discoverStrongAnchorsFromText(
+			`${milestoneText}\n${roleText || ''}\n${item?.affiliation || ''}`,
+		)) {
+			const scheme = strictAnchorScheme(a.kind);
+			if (!scheme || scheme === 'source_id') continue;
+			if (entityIdents.some((i) => i.scheme === scheme && i.value === a.value)) continue;
+			entityIdents.push({ scheme, value: a.value });
+		}
 		entities.push({
 			name,
 			profileType: pType,
@@ -4192,6 +4291,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 			location: item?.location ? String(item.location).trim().slice(0, 120) : null,
 			milestone: milestoneText,
 			relationType,
+			identifiers: entityIdents.length ? entityIdents : undefined,
 		});
 		if (entities.length >= MAX_ENTITIES) break;
 	}
@@ -4557,6 +4657,48 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		}
 		return null;
 	})();
+
+	// A. Local-first strict IDs — check the app corpus before any web crawl/scrape.
+	const entityStrictIds: Array<{ scheme: string; value: string }> = [...(entity.identifiers || [])];
+	for (const a of discoverStrongAnchorsFromText(
+		`${entity.milestone || ''}\n${entity.role || ''}\n${entity.affiliation || ''}\n${entity.name}`,
+	)) {
+		const scheme = strictAnchorScheme(a.kind);
+		if (!scheme) continue;
+		const value = scheme === 'source_id' ? strictAnchorLookupValue(a.kind, a.value) : a.value;
+		if (entityStrictIds.some((i) => i.scheme === scheme && i.value.toLowerCase() === value.toLowerCase())) {
+			continue;
+		}
+		entityStrictIds.push({ scheme, value });
+	}
+	const candidateIds = new Set<string>();
+	if (linkedPeerByName) candidateIds.add(linkedPeerByName);
+	let localStrictHitId: string | null = null;
+	for (const ident of entityStrictIds) {
+		const hit = findProfileByStrictIdentifier({
+			scheme: ident.scheme,
+			value: ident.value,
+			profileType: entity.profileType,
+			excludeProfileId: parentDetail.profile.id,
+		});
+		if (hit) {
+			candidateIds.add(hit.profile.id);
+			if (!localStrictHitId) localStrictHitId = hit.profile.id;
+		}
+	}
+	const strictDupHit = entityStrictIds.length
+		? findExistingProfileDuplicate({
+				name: entity.name,
+				profileType: entity.profileType,
+				identifiers: entityStrictIds,
+				excludeProfileId: parentDetail.profile.id,
+			})
+		: null;
+	if (strictDupHit) {
+		candidateIds.add(strictDupHit.profile.id);
+		if (!localStrictHitId) localStrictHitId = strictDupHit.profile.id;
+	}
+
 	// Collect verified start/end dates + Wikipedia/Wikidata/TX-SOS/ProPublica IDs BEFORE merging or creating
 	let wikiHit: WikiHit | null = null;
 	let txHit: Awaited<ReturnType<typeof lookupTexasComptrollerEntity>> = null;
@@ -4572,8 +4714,10 @@ async function matchUpdateOrCreateDiscoveredEntity(
 	if (mentionIdx >= 0) {
 		parentMentionSnippet = parentSum.slice(Math.max(0, mentionIdx - 80), Math.min(parentSum.length, mentionIdx + 240));
 	}
-	// Family peers already linked on the subject: skip expensive web date / wiki lookups.
-	const skipWebDateLookup = Boolean(linkedPeerByName) && (isFamilyEntity || softFamilyLead);
+	// Skip expensive web date/wiki when we already have a local strict-ID match or linked family peer.
+	const skipWebDateLookup =
+		Boolean(localStrictHitId) ||
+		(Boolean(linkedPeerByName) && (isFamilyEntity || softFamilyLead));
 	try {
 		const dateRes = await resolveEntityStartEndDates({
 			name: entity.name,
@@ -4616,8 +4760,6 @@ async function matchUpdateOrCreateDiscoveredEntity(
 
 	entity.profileType = refineEntityType(entity, wikiHit);
 
-	const candidateIds = new Set<string>();
-	if (linkedPeerByName) candidateIds.add(linkedPeerByName);
 	if (wikiHit?.qid) {
 		const rows = db
 			.prepare(`SELECT profile_id FROM profile_identifiers WHERE scheme = 'wikidata' AND upper(value) = upper(?) LIMIT 5`)
@@ -4665,6 +4807,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		profileType: entity.profileType,
 		aliases: wikiHit?.title && wikiHit.title !== entity.name ? [wikiHit.title] : [],
 		identifiers: [
+			...entityStrictIds,
 			...(wikiHit?.qid ? [{ scheme: 'wikidata', value: wikiHit.qid }] : []),
 			...(wikiHit?.url ? [{ scheme: 'url', value: wikiHit.url }] : []),
 		],
@@ -4717,6 +4860,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		candidateName: entity.name,
 		candidateAliases: wikiHit?.title && wikiHit.title !== entity.name ? [wikiHit.title] : [],
 		candidateIdentifiers: [
+			...entityStrictIds,
 			...(wikiHit?.qid ? [{ scheme: 'wikidata', value: wikiHit.qid }] : []),
 			...(wikiHit?.url ? [{ scheme: 'url', value: wikiHit.url }] : []),
 		],
@@ -5157,12 +5301,7 @@ async function matchUpdateOrCreateDiscoveredEntity(
 		'## Timeline',
 		...(bullets.length ? bullets : [`- **${verifiedStartDate || eventDate || 'Undated'}** — Associated with ${parentDetail.profile.name}.`]),
 	];
-	const sources: string[] = [];
-	if (wikiHit?.url) sources.push(`- ${wikiHit.url}`);
-	if (ppHit?.url) sources.push(`- ${ppHit.url}`);
-	if (sources.length) {
-		summaryLines.push('', '## Sources', ...sources);
-	}
+	// Wiki / ProPublica URLs land as identifiers — do not append ## Sources to Overview.
 	const newSummary = `${summaryLines.join('\n').trim()}\n`;
 
 	// Absolute create-path gate: incomplete_review / RequireBeforeEdge parents never mint new person peers.
@@ -7013,9 +7152,20 @@ export async function runAutoProfileResearchPipeline(
 			if (preservedLandDeeds) {
 				nextSummaryLines.push('', preservedLandDeeds);
 			}
-			// Multi-match person mashups: never promote collision LinkedIn/obituary crawl URLs into ## Sources.
+			// LinkedIn / crawl URLs → profile_identifiers (Sources & Identifiers), never ## Sources in Overview.
 			if (srcUrls.length && !personMultiMatchBareStub) {
-				nextSummaryLines.push('', '## Sources', ...srcUrls.map((u) => `- ${u}`));
+				for (const u of srcUrls) {
+					try {
+						addIdentifier({
+							profileId,
+							scheme: 'url',
+							value: u,
+							sourceCorpus: PIPELINE_CORPUS,
+						});
+					} catch {
+						/* collision / guard — skip */
+					}
+				}
 			}
 			const nextRaw = stripEmptyTimelineHeadingFromSummary(`${nextSummaryLines.join('\n').trim()}\n`);
 			const reordered = await ensureSummaryTimelineNewestFirst(nextRaw, {

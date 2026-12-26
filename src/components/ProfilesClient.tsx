@@ -5814,6 +5814,57 @@ function formatDeedPlacePrefixClient(state: string, county: string): string {
 	return '';
 }
 
+function abbreviateUsStateClient(raw: string | null | undefined): string {
+	const full = expandUsStateNameClient(raw);
+	if (!full) return '';
+	const upper = full.toUpperCase();
+	for (const [abbr, name] of Object.entries(US_STATE_ABBR_TO_NAME_CLIENT)) {
+		if (name.toUpperCase() === upper) return abbr;
+	}
+	const s = String(raw || '').trim();
+	if (/^[A-Za-z]{2}$/.test(s)) return s.toUpperCase();
+	return '';
+}
+
+/** Option 1 compact place: "Washington County, OK". */
+function formatDeedCompactPlaceClient(state: string, county: string): string {
+	const co = String(county || '')
+		.replace(/,\s*[A-Za-z]{2}$/i, '')
+		.trim();
+	const abbr = abbreviateUsStateClient(state);
+	if (co && abbr) return `${co}, ${abbr}`;
+	if (co) return co;
+	if (abbr) return abbr;
+	return '';
+}
+
+/** Option 1 header: County, ST · Type · Instrument (once — no tag/pill echoes). */
+function formatDeedCompactHeaderClient(opts: {
+	state?: string | null;
+	county?: string | null;
+	docType?: string | null;
+	instrument?: string | null;
+	fallbackTitle?: string | null;
+}): string {
+	const place = formatDeedCompactPlaceClient(opts.state || '', opts.county || '');
+	const type = String(opts.docType || '').trim() || null;
+	const inst = String(opts.instrument || '').trim() || null;
+	const parts = [place || null, type, inst].filter(Boolean) as string[];
+	if (parts.length >= 2 || (parts.length === 1 && (type || inst))) return parts.join(' · ');
+	if (place) return place;
+	return String(opts.fallbackTitle || '').trim();
+}
+
+/** Overview / Timeline party line: grantor ↔ grantee. */
+function formatDeedPartiesDisplay(parties: string): string {
+	return String(parties || '')
+		.replace(/\s*→\s*/g, ' ↔ ')
+		.replace(/\s*<->\s*/g, ' ↔ ')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+
 /** Ensure land_records timeline titles lead with State · County. */
 function formatLandDeedDisplayTitle(entry: {
 	angle?: string | null;
@@ -7039,11 +7090,46 @@ type SummaryLandDeedPresentation = {
 	summary: string;
 	instrument: string | null;
 	legal: string | null;
+	/** Display label for the parcel line: Survey (TX original survey) vs Legal (default). */
+	legalLabel: Survey | Legal;
 	bookPages: string | null;
 	county: string | null;
 	state: string | null;
 	mapQuery: string | null;
+	docType: string | null;
 };
+
+
+/** OKCR / PublicSearch instrument-type tokens for Land deed type tags. */
+const LAND_DEED_DOC_TYPE_RE =
+	/\b(Construction\s+Mtg|Release\s+Of\s+Mortgage|Partial\s+Release|Release\s+Mortgage|REL\s+MTG|MOD\s+MTG|Modification|Assignment|Subordination|Agreement|Waiver|Mortgage|Release|POA|Filing|Deed\s+Of\s+Trust|Warranty\s+Deed|Quitclaim|QCD|WD|MTG|DEED)\b/i;
+
+function extractLandDeedDocType(...blobs: Array<string | null | undefined>): string | null {
+	for (const blob of blobs) {
+		const m = String(blob || '').match(LAND_DEED_DOC_TYPE_RE);
+		if (m?.[1]) {
+			const t = m[1].replace(/\s+/g, ' ').trim();
+			// Title-case multi-word; keep short ALLCAPS codes
+			if (/^(QCD|WD|MTG|POA|REL MTG|MOD MTG)$/i.test(t)) return t.toUpperCase().replace(/\s+/g, ' ');
+			return t.replace(/\b\w/g, (c) => c.toUpperCase());
+		}
+	}
+	return null;
+}
+
+/** Drop the type token from a place·type·(I-…) title once it is shown as a tag. */
+function stripLandDeedDocTypeFromTitle(title: string, docType: string | null): string {
+	if (!docType) return title;
+	const esc = docType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return String(title || '')
+		.replace(new RegExp(`\\s*[·•]\\s*${esc}\\s*(?=\\(|$)`, 'i'), ' · ')
+		.replace(new RegExp(`\\s+${esc}\\s*(?=\\()`, 'i'), ' ')
+		.replace(/\s*·\s*·\s*/g, ' · ')
+		.replace(/\s{2,}/g, ' ')
+		.trim()
+		.replace(/\s*·\s*$/g, '')
+		.trim();
+}
 
 /** Expand PLSS shorthand for Maps search (shared canonicalize → human + IM for OK). */
 function landLegalMapsQueryClient(
@@ -7219,42 +7305,23 @@ function openDeedParcelGoogleMapsPopup(query: string): void {
 	);
 }
 
-/** Instrument id pill — clickable Google Maps when a parcel query is known. */
+/**
+ * Instrument id pill — display only (never Maps).
+ * Parcel / Legal text is the clickable Maps target, not I-* / TX instrument numbers.
+ */
 function DeedInstrumentMapsPill({
 	instrument,
-	mapQuery,
 }: {
 	instrument: string;
+	/** @deprecated Ignored — instrument ids are not parcel Maps links. */
 	mapQuery?: string | null;
 }) {
 	const id = String(instrument || '').trim();
 	if (!id) return null;
-	const q = String(mapQuery || '').trim();
-	if (!q) {
-		return (
-			<span className='p-tl-point__pill p-tl-point__pill--summary-pin'>
-				<code>{id}</code>
-			</span>
-		);
-	}
-	const href = `https://www.google.com/maps?q=${encodeURIComponent(q)}&z=${GOOGLE_MAPS_DEFAULT_ZOOM}`;
 	return (
-		<a
-			href={href}
-			target='_blank'
-			rel='noopener noreferrer'
-			title={`Google Maps parcel: ${q}`}
-			className='p-tl-point__pill p-tl-point__pill--summary-pin p-summary-tl-deed__instrument-maps'
-			onClick={(event) => {
-				if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
-					return;
-				}
-				event.preventDefault();
-				event.stopPropagation();
-				openDeedParcelGoogleMapsPopup(q);
-			}}>
+		<span className='p-tl-point__pill p-tl-point__pill--summary-pin' title={`Instrument ${id}`}>
 			<code>{id}</code>
-		</a>
+		</span>
 	);
 }
 
@@ -7289,9 +7356,15 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 			'',
 		)
 		.trim();
-	// OK pins use "· Legal:"; TX overview bullets historically used "— Legal:".
-	const legalMatch = withoutDate.match(/\s*(?:[·•]|[—–\-])\s*Legal:\s*(.+)$/i);
-	const legal = legalMatch ? normalizeDeedLegalDescription(legalMatch[1]) || null : null;
+	// OK pins use "· Legal:"; TX survey pins use "· Survey:"; older TX used "— Legal:".
+	const legalMatch = withoutDate.match(/\s*(?:[·•]|[—–\-])\s*(Legal|Survey):\s*(.+)$/i);
+	const legalLabel: 'Survey' | 'Legal' =
+		legalMatch && /^survey$/i.test(legalMatch[1] || '') ? 'Survey' : 'Legal';
+	const legal = legalMatch
+		? normalizeDeedLegalDescription(
+				String(legalMatch[2] || '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'),
+			) || null
+		: null;
 	if (legalMatch) withoutDate = withoutDate.slice(0, legalMatch.index).trim();
 	const bookMatch = withoutDate.match(/\s*(?:[·•]|[—–\-])\s*(Book\s+\d[\d\s\-]*(?:,\s*Pages?\s+[\d\s\-]+)?)\s*$/i);
 	const bookPages = bookMatch ? bookMatch[1]!.replace(/\s+/g, ' ').trim() : null;
@@ -7345,28 +7418,65 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 			}
 		}
 		// Prefer normalized Grantor → Grantee when the body still has labeled sides.
-		const extracted = extractDeedPartiesFromSummary(`${title} ${summary}`);
+		// Use summary alone when it already has an arrow so place·type·(I-…) in the title
+		// does not leak into the grantor side of a title+summary concat.
+		const extracted = extractDeedPartiesFromSummary(
+			/\s*→\s*/.test(summary) ? summary : `${title} ${summary}`,
+		);
 		if (extracted.parties) summary = extracted.parties;
 		if (!book && extracted.bookPages) book = extracted.bookPages;
-		let displayTitle = title;
-		const place = formatDeedPlacePrefixClient(state || '', county || '');
-		const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-		if (place && !new RegExp(`^${esc(place)}\\b`, 'i').test(displayTitle)) {
-			if (county && new RegExp(`^${esc(county)}\\b`, 'i').test(displayTitle)) {
-				displayTitle = displayTitle.replace(new RegExp(`^${esc(county)}`), place);
-			} else if (!placePrefix) {
-				displayTitle = `${place} · ${displayTitle}`;
+		const docType =
+			extracted.docType ||
+			extractLandDeedDocType(title, summary, withoutDate) ||
+			null;
+		// Option 1: one header line — County, ST · Type · Instrument (no tag/pill echoes).
+		const compact = formatDeedCompactHeaderClient({
+			state,
+			county,
+			docType,
+			instrument,
+			fallbackTitle: title,
+		});
+		let displayTitle = compact;
+		if (!formatDeedCompactPlaceClient(state || '', county || '')) {
+			const place = formatDeedPlacePrefixClient(state || '', county || '');
+			const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			displayTitle = title;
+			if (place && !new RegExp(`^${esc(place)}\\b`, 'i').test(displayTitle)) {
+				if (county && new RegExp(`^${esc(county)}\\b`, 'i').test(displayTitle)) {
+					displayTitle = displayTitle.replace(new RegExp(`^${esc(county)}`), place);
+				} else if (!placePrefix) {
+					displayTitle = `${place} · ${displayTitle}`;
+				}
+			}
+			// Keep type + instrument in the title text (not as separate badges).
+			if (docType && !new RegExp(`\\b${docType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(displayTitle)) {
+				displayTitle = `${displayTitle} · ${docType}`;
+			}
+			if (instrument && !displayTitle.includes(instrument)) {
+				displayTitle = `${displayTitle} · ${instrument}`;
 			}
 		}
+		if (summary) summary = formatDeedPartiesDisplay(summary);
+		// Infer Survey label from TX survey-name legales when the pin still says Legal:
+		const inferredLabel: 'Survey' | 'Legal' =
+			legalLabel === 'Survey' ||
+			(/\bSURVEY\b/i.test(String(legal || '')) &&
+				!/\b(?:LOT|BLOCK|L\d+|B\d+)\b/i.test(String(legal || '')) &&
+				(/texas/i.test(String(state || '')) || /dallas|ellis|collin|tarrant|harris/i.test(String(county || ''))))
+				? 'Survey'
+				: legalLabel;
 		return {
 			title: displayTitle,
 			summary,
 			instrument,
 			legal,
+			legalLabel: inferredLabel,
 			bookPages: book,
 			county,
 			state: state || null,
 			mapQuery: legal ? landLegalMapsQueryClient(legal, county, state) : null,
+			docType,
 		};
 	};
 
@@ -7375,6 +7485,13 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 	const matched = withoutDate.match(/^(.+?)\s*[·•]\s*matched\s+(.+?):\s*(.+)$/i);
 	if (matched) {
 		return finish(`${matched[1]!.trim()} · matched ${matched[2]!.trim()}`, matched[3]!.trim());
+	}
+	// Option 1 / Durant pins: "Texas · Dallas County · MOD MTG (`201800260207`): parties → Co-Parties"
+	const option1ColonParties = withoutDate.match(
+		/^((?:Texas|Oklahoma)\s*[·•]\s*[^·:\n]+\sCounty\s*[·•]\s*.+?)\s*:\s*(.+)$/i,
+	);
+	if (option1ColonParties) {
+		return finish(option1ColonParties[1]!.trim(), option1ColonParties[2]!.trim());
 	}
 	// TX PublicSearch overview bullets:
 	// "Texas · Dallas County: RELEASE 201600275012 (Grantor) — Grantor: X → Grantee: Y"
@@ -7433,36 +7550,17 @@ function TimelineEntryMarkdown({ text, className }: { text: string; className?: 
 							<HighlightProfileText text={deed.title} />
 						:	deed.title}
 					</div>
-					<span className='p-tl-point__tag p-tl-point__tag--filing'>Land deed</span>
-					{deed.instrument ?
-						(() => {
-							const firstParcel = legalParcels[0] || null;
-							const mapState =
-								deed.state ||
-								inferDeedStateFromCountyInstrument({
-									county: deed.county,
-									blob: `${deed.title} ${firstParcel || ''}`,
-								}) ||
-								'';
-							const mapQuery =
-								firstParcel ?
-									landLegalMapsQueryClient(firstParcel, deed.county, mapState || null) ||
-									`${firstParcel}${deed.county ? `, ${deed.county}` : ''}${mapState ? `, ${mapState}` : ''}`
-								:	null;
-							return <DeedInstrumentMapsPill instrument={deed.instrument} mapQuery={mapQuery} />;
-						})()
-					:	null}
 				</div>
 				{deed.summary ?
 					<p className='p-tl-point__summary'>
 						{isDeedOrFilingLine ?
-							<HighlightProfileText text={deed.summary} />
-						:	deed.summary}
+							<SummaryMarkdown text={deed.summary} inline />
+						:		deed.summary}
 					</p>
 				:	null}
 				{legalParcels.length ?
 					<p className='p-tl-point__summary p-summary-tl-deed__legal'>
-						<span className='p-summary-tl-deed__legal-label'>Legal</span>{' '}
+						<span className='p-summary-tl-deed__legal-label'>{deed.legalLabel || 'Legal'}</span>{' '}
 						{legalParcels.map((parcel, i) => {
 							const mapState =
 								deed.state ||
@@ -12654,26 +12752,48 @@ export default function ProfilesClient({
 	}, [profiles, hydrationFinishedProfiles, selectedId, loadingMore, typeFilter, query]);
 
 	// research-fill-all status poll (gear label + hydration lock for open profile)
+	// Idle: 20s. Running: 4s. Hidden tab: 30s. Fixed 4s forever was ~15% of :3333 request volume.
 	useEffect(() => {
 		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const schedule = (ms: number) => {
+			if (cancelled) return;
+			if (timer) window.clearTimeout(timer);
+			timer = window.setTimeout(() => void tick(), ms);
+		};
 		const tick = async () => {
+			if (cancelled) return;
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				schedule(30_000);
+				return;
+			}
+			let running = false;
 			try {
 				const res = await fetch('/api/profiles/research-fill-all?t=' + Date.now(), { cache: 'no-store' });
 				const data = await res.json().catch(() => null);
-				if (cancelled || !data?.ok) return;
-				setResearchFillAllRunning(Boolean(data.running));
+				if (cancelled || !data?.ok) {
+					schedule(20_000);
+					return;
+				}
+				running = Boolean(data.running);
+				setResearchFillAllRunning(running);
 				setResearchFillAllCurrentSlug(
-					data.running && data.lastSlug ? String(data.lastSlug) : null,
+					running && data.lastSlug ? String(data.lastSlug) : null,
 				);
 			} catch {
 				/* ignore */
 			}
+			schedule(running ? 4_000 : 20_000);
 		};
 		void tick();
-		const id = window.setInterval(() => void tick(), 4000);
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') schedule(0);
+		};
+		document.addEventListener('visibilitychange', onVisible);
 		return () => {
 			cancelled = true;
-			window.clearInterval(id);
+			if (timer) window.clearTimeout(timer);
+			document.removeEventListener('visibilitychange', onVisible);
 		};
 	}, []);
 
@@ -13963,6 +14083,8 @@ export default function ProfilesClient({
 					locations,
 					employmentHistory,
 					status: 'pinned',
+					// Create drawer is save-only; Hydrate is explicit (gear / card / "Hydrate new page").
+					skipAutoResearch: true,
 					...(opts?.forceCreate ? { forceCreate: true } : {}),
 				}),
 			});
@@ -21486,6 +21608,42 @@ export default function ProfilesClient({
 																			/\b(?:DEED OF TRUST|RELEASE(?: OF LIEN)?|ASSIGNMENT(?: OF LIEN)?|WARRANTY DEED|SPECIAL WARRANTY DEED|QUITCLAIM|TRUSTEE DEED|ABSTRACT OF JUDGMENT|FINANCING STATEMENT|MTG|QCD|WD|ASSGMENT|ASSIGNMENT)\s+(\d{8,14})\b/i,
 																		)?.[1] ||
 																		null;
+																	// Option 1 compact header for land deeds (County, ST · Type · ID).
+																	const landDeedCardTitle =
+																		isLandDeedCard ?
+																			formatDeedCompactHeaderClient({
+																				state:
+																					deedStateFromEntry({
+																						title: displayTitle,
+																						summary: displaySummary,
+																						geoLabel: entry.geoLabel,
+																						sourceCorpus: entry.sourceCorpus,
+																						metadata: entry.metadata as Record<string, unknown> | null,
+																					}) ||
+																					(landDeedInstrument && /\bI-\d{4}-\d+\b/i.test(landDeedInstrument) ?
+																						'Oklahoma'
+																					:	null),
+																				county:
+																					String((entry.metadata as { county?: string } | null)?.county || '')
+																						.replace(/,\s*[A-Za-z]{2}$/i, '')
+																						.trim() ||
+																					(displayTitle.match(/([^·:]+\sCounty)\b/i)?.[1] || '').trim() ||
+																					null,
+																				docType:
+																					extractLandDeedDocType(
+																						String(
+																							(entry.metadata as { docType?: string; instrumentType?: string } | null)
+																								?.docType ||
+																								(entry.metadata as { instrumentType?: string } | null)?.instrumentType ||
+																								'',
+																						),
+																						displayTitle,
+																						displaySummary,
+																					),
+																				instrument: landDeedInstrument,
+																				fallbackTitle: displayTitle,
+																			}) || displayTitle
+																		:	displayTitle;
 																	return (
 																		<div
 																			key={entry.id}
@@ -21516,19 +21674,19 @@ export default function ProfilesClient({
 																						title={entry.linkedProfileName ? `Open profile: ${entry.linkedProfileName}` : 'Open related event profile'}
 																						className='p-tl-point__title-btn'>
 																						{highlightEntry ?
-																							<HighlightProfileText text={displayTitle} />
-																						:	displayTitle}
+																							<HighlightProfileText text={landDeedCardTitle} />
+																						:	landDeedCardTitle}
 																					</button>
 																				:	<div className='p-tl-point__title'>
 																						{highlightEntry ?
-																							<HighlightProfileText text={displayTitle} />
-																						:	displayTitle}
+																							<HighlightProfileText text={landDeedCardTitle} />
+																						:	landDeedCardTitle}
 																					</div>
 																				}
 																				{entry.entryKind === 'employment' ?
 																					<span className='p-tl-point__tag p-tl-point__tag--emp'>Employment</span>
 																				: isLandDeedCard ?
-																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Land deed</span>
+																					null
 																				: entry.entryKind === 'filing' ?
 																					<span className='p-tl-point__tag p-tl-point__tag--filing'>Disclosure</span>
 																				: entry.entryKind === 'milestone' ?
@@ -21594,12 +21752,25 @@ export default function ProfilesClient({
 																				const metaLegal = normalizeDeedLegalDescription(
 																					String((entry.metadata as { legal?: string } | null)?.legal || ''),
 																				);
+																				const metaLegalKind = String(
+																					(entry.metadata as { legalKind?: string; legal_kind?: string } | null)
+																						?.legalKind ||
+																						(entry.metadata as { legal_kind?: string } | null)?.legal_kind ||
+																						'',
+																				);
 																				const summaryBlob = String(displaySummary || '');
+																				const legalLabelMatch = summaryBlob.match(
+																					/\b(Legal|Survey):\s*(.+?)(?:\s*(?:[-–—·•]\s*)?(?:Filing fees:|Book:|Pages?:|Mortgage|Consideration|Images:)|$)/i,
+																				);
 																				const legalFromLabel =
-																					summaryBlob
-																						.match(/\bLegal:\s*(.+?)(?:\s*(?:[-–—·•]\s*)?(?:Filing fees:|Book:|Pages?:|Mortgage|Consideration|Images:)|$)/i)?.[1]
-																						?.replace(/\s+/g, ' ')
-																						.trim() || '';
+																					legalLabelMatch?.[2]?.replace(/\s+/g, ' ').trim() || '';
+																				const deedLegalLabel: 'Survey' | 'Legal' =
+																					metaLegalKind === 'tx_survey' ||
+																					/^survey$/i.test(legalLabelMatch?.[1] || '') ||
+																					(/\bSURVEY\b/i.test(metaLegal || legalFromLabel) &&
+																						!/\b(?:LOT|BLOCK|L\d+|B\d+)\b/i.test(metaLegal || legalFromLabel))
+																						? 'Survey'
+																						: 'Legal';
 																				// OCC / school-land well pins often store PLSS as "Location: Sec 16 T23N R12W".
 																				const legalFromLocation =
 																					summaryBlob
@@ -21614,14 +21785,16 @@ export default function ProfilesClient({
 																						.trim() ||
 																					'';
 																				const legalRaw = metaLegal || legalFromLabel || legalFromLocation || '';
-const extracted = extractDeedPartiesFromSummary(displaySummary || '');
+																				const extracted = extractDeedPartiesFromSummary(displaySummary || '');
 																				// Never leave "Legal: S30…" inside the parties line — that text is
 																				// highlight-only and looks clickable but does not open Maps.
 																				const partySummary = extracted.parties
-																					? extracted.parties
-																							.replace(/\s*(?:[-–—·•]\s*)?Legal\s*:.*$/i, '')
-																							.replace(/\s*(?:[-–—·•]\s*)?(?:Filing fees|Mortgage|Consideration|Images?)\s*:.*$/i, '')
-																							.trim()
+																					? formatDeedPartiesDisplay(
+																							extracted.parties
+																								.replace(/\s*(?:[-–—·•]\s*)?(?:Legal|Survey)\s*:.*$/i, '')
+																								.replace(/\s*(?:[-–—·•]\s*)?(?:Filing fees|Mortgage|Consideration|Images?)\s*:.*$/i, '')
+																								.trim(),
+																						)
 																					: null;
 																				const parcels = legalRaw ? splitDeedLegalParcels(legalRaw) : [];
 																				const deedState =
@@ -21642,44 +21815,18 @@ const extracted = extractDeedPartiesFromSummary(displaySummary || '');
 																						.trim() ||
 																					(displayTitle.match(/([^·:]+\sCounty)\b/i)?.[1] || '').trim() ||
 																					null;
-																				const firstParcel = parcels[0] || null;
-																				const instrumentMapQuery =
-																					firstParcel ?
-																						landLegalMapsQueryClient(
-																							firstParcel,
-																							deedCounty,
-																							deedState ||
-																								inferDeedStateFromCountyInstrument({
-																									county: deedCounty,
-																									blob: `${displayTitle} ${firstParcel}`,
-																								}) ||
-																								null,
-																						) ||
-																						`${firstParcel}${deedCounty ? `, ${deedCounty}` : ''}${deedState ? `, ${deedState}` : ''}`
-																					:	null;
 																				return (
 																					<>
-																						{landDeedInstrument ?
-																							<div className='p-tl-point__instrument-row'>
-																								<DeedInstrumentMapsPill
-																									instrument={landDeedInstrument}
-																									mapQuery={instrumentMapQuery}
-																								/>
-																							</div>
-																						:	null}
-																						{partySummary && partySummary !== displayTitle ?
+																						{partySummary && partySummary !== displayTitle && partySummary !== landDeedCardTitle ?
 																							<p className='p-tl-point__summary'>
-																								{highlightEntry ?
-																									<HighlightProfileText
-																										text={
-																											partySummary.length > 500 ?
-																												`${partySummary.slice(0, 500).trim()}…`
-																											:	partySummary
-																										}
-																									/>
-																								: partySummary.length > 500 ?
+																								<SummaryMarkdown
+																							text={
+																								partySummary.length > 500 ?
 																									`${partySummary.slice(0, 500).trim()}…`
-																								:	partySummary}
+																								:	partySummary
+																							}
+																							inline
+																						/>
 																							</p>
 																						: !partySummary && displaySummary && displaySummary !== displayTitle && !parcels.length ?
 																							<p className='p-tl-point__summary'>
@@ -21698,7 +21845,7 @@ const extracted = extractDeedPartiesFromSummary(displaySummary || '');
 																						:	null}
 																						{parcels.length ?
 																							<p className='p-tl-point__summary p-summary-tl-deed__legal'>
-																								<span className='p-summary-tl-deed__legal-label'>Legal</span>{' '}
+																								<span className='p-summary-tl-deed__legal-label'>{deedLegalLabel}</span>{' '}
 																								{parcels.map((parcel, i) => {
 																									const mapState =
 																										deedState ||

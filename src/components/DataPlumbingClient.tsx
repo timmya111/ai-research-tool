@@ -562,7 +562,7 @@ export default function DataPlumbingClient() {
 								<p className='data-section__hint'>
 									Seeds in <code>config/news-feeds/</code> · runtime in{' '}
 									<code>.data/news-feeds/</code> · run{' '}
-									<code>pnpm news:rss:daily</code>
+									<code>node scripts/news-rss-ingest.mjs</code> (with <code>NEWS_RSS_DAILY=1</code>)
 								</p>
 							</div>
 							{(data.newsFeeds || []).length === 0 ? (

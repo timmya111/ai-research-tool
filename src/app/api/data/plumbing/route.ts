@@ -22,6 +22,9 @@ import {
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
+const PLUMBING_GET_CACHE_TTL_MS = 60_000;
+let plumbingGetCache: { at: number; payload: Record<string, unknown> } | null = null;
+
 const ORIGIN_ENVS = [
 	'OLLAMA_BASE_URL',
 	'KIWIX_SERVE_ORIGIN',
@@ -35,6 +38,13 @@ const ORIGIN_ENVS = [
 export async function GET(req: Request) {
 	const blocked = rejectUnlessLocalResearch(req);
 	if (blocked) return blocked;
+
+	const url = new URL(req.url);
+	const fresh = url.searchParams.get('fresh') === '1';
+	const now = Date.now();
+	if (!fresh && plumbingGetCache && now - plumbingGetCache.at < PLUMBING_GET_CACHE_TTL_MS) {
+		return NextResponse.json({ ...plumbingGetCache.payload, cached: true });
+	}
 
 	ensureNewsFeedCatalogs();
 	applyKnobOverridesToProcessEnv();
@@ -53,7 +63,7 @@ export async function GET(req: Request) {
 		};
 	}
 
-	return NextResponse.json({
+	const payload = {
 		ok: true,
 		config,
 		checklist,
@@ -63,7 +73,9 @@ export async function GET(req: Request) {
 		newsFeeds: listNewsFeedCatalogs(),
 		origins,
 		editableOriginEnvs: ORIGIN_ENVS.filter((e) => isEditableKnobEnv(e)),
-	});
+	};
+	plumbingGetCache = { at: Date.now(), payload };
+	return NextResponse.json(payload);
 }
 
 export async function PATCH(req: Request) {
@@ -87,6 +99,7 @@ export async function PATCH(req: Request) {
 	};
 
 	try {
+		plumbingGetCache = null;
 		if (b.rssFeed?.catalogId && b.rssFeed?.feedId) {
 			setNewsFeedEnabled(b.rssFeed.catalogId, b.rssFeed.feedId, Boolean(b.rssFeed.enabled));
 		}

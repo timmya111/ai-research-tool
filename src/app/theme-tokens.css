@@ -21,10 +21,10 @@ html.dark {
 	/* ── Font sizes (edit here to scale typography across the app) ── */
 	--text-3xs: 9px;
 	--text-2xs: 10px;
-	--text-xs: 11px;
-	--text-sm: 12px;
-	--text-chrome: 13px;
-	--text-base: 14.5px;
+	--text-xs: 10px;
+	--text-sm: 10px;
+	--text-chrome: 14px;
+	--text-base: 14px;
 	--text-md: 15px;
 	--text-lg: 18px;
 	--text-xl: 22px;

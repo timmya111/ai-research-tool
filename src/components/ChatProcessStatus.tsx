@@ -115,7 +115,17 @@ export function ChatConvoStatusPill({
 }
 
 /** Live ASCII process block shown in the transcript while the agent answers. */
-export default function ChatProcessStatus({ state }: { state: ChatProcessState }) {
+export default function ChatProcessStatus({
+	state,
+	compact = false,
+	hidePartial = false,
+}: {
+	state: ChatProcessState;
+	/** Slim chrome while the answer draft is rendered beside/below this block. */
+	compact?: boolean;
+	/** Parent renders the streaming draft; skip the nested pre box. */
+	hidePartial?: boolean;
+}) {
 	const [frame, setFrame] = useState(0);
 	const [now, setNow] = useState(() => Date.now());
 
@@ -131,16 +141,26 @@ export default function ChatProcessStatus({ state }: { state: ChatProcessState }
 	const elapsed = formatElapsedMs(now - state.startedAt);
 	const spin = SPINNER[frame % SPINNER.length];
 	const icon = phaseIcon(state.phase);
-	const recentSteps = useMemo(() => state.steps.slice(-5), [state.steps]);
+	const stepLimit = compact ? 3 : 5;
+	const recentSteps = useMemo(
+		() => state.steps.filter((s) => s.label !== 'streaming answer').slice(-stepLimit),
+		[state.steps, stepLimit],
+	);
+	const showPartial = !hidePartial && Boolean(state.partialAnswer);
+	const showBar = !hidePartial && !state.partialAnswer && !compact;
 
 	return (
-		<div className="chat-term-process" role="status" aria-live="polite">
+		<div
+			className={`chat-term-process${compact ? ' chat-term-process--compact' : ''}`}
+			role="status"
+			aria-live="polite"
+		>
 			<pre className="chat-term-process-head">
-				{`${spin} ${icon} ${state.label}`}
+				{`${spin} ${icon} ${compact && state.phase === 'answering' ? 'answering' : state.label}`}
 				{state.model ? `  [${state.model}]` : ''}
 				{`  ·  ${elapsed}`}
 			</pre>
-			{state.detail ? (
+			{!compact && state.detail ? (
 				<p className="chat-term-process-detail">{state.detail}</p>
 			) : null}
 			{recentSteps.length > 0 ? (
@@ -156,7 +176,7 @@ export default function ChatProcessStatus({ state }: { state: ChatProcessState }
 					))}
 				</ul>
 			) : null}
-			{state.partialAnswer ? (
+			{showPartial ? (
 				<pre className="chat-term-process-partial">
 					{state.partialAnswer}
 					<span className="chat-term-process-caret" aria-hidden>
@@ -164,11 +184,12 @@ export default function ChatProcessStatus({ state }: { state: ChatProcessState }
 						█
 					</span>
 				</pre>
-			) : (
+			) : null}
+			{showBar ? (
 				<pre className="chat-term-process-bar">
 					{`[${'='.repeat((frame % 12) + 1)}${' '.repeat(12 - (frame % 12))}]`}
 				</pre>
-			)}
+			) : null}
 		</div>
 	);
 }

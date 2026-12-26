@@ -277,6 +277,28 @@ export function isJunkMilestoneClaim(text: string): boolean {
 }
 
 /**
+ * Drop overview `### Sources` / `## Sources` blocks from profile summaries.
+ * Provenance belongs in Sources & Identifiers (profile_identifiers), not the Overview markdown.
+ */
+export function stripOverviewSourcesSections(text: string): string {
+	const lines = String(text || '').split('\n');
+	const out: string[] = [];
+	let skipping = false;
+	for (const line of lines) {
+		if (/^#{2,3}\s+Sources\b/i.test(line)) {
+			skipping = true;
+			continue;
+		}
+		if (skipping) {
+			if (/^#{1,3}\s+/.test(line)) skipping = false;
+			else continue;
+		}
+		out.push(line);
+	}
+	return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
  * Evidence for Ollama: lead prose only — never the formatted ## Timeline / ### Sources block,
  * which models otherwise parrot into milestone claim fields.
  */

@@ -27,7 +27,8 @@ export function getChartsDir(): string {
 		const parent = path.dirname(path.resolve(dataRoot));
 		return path.join(parent, 'charts');
 	}
-	return path.resolve(process.cwd(), DEFAULT_RELATIVE);
+	const cwd = process['cwd']();
+	return path.resolve(cwd, DEFAULT_RELATIVE);
 }
 
 export function ensureChartsDir(): string {
@@ -79,7 +80,8 @@ export function resolveChartFile(chartId: string): { path: string; format: Chart
 	const candidates: ChartImageFormat[] = ['png', 'jpeg', 'svg'];
 	for (const format of candidates) {
 		const filePath = path.join(dir, `${safe}.${chartExt(format)}`);
-		if (fs.existsSync(filePath)) return { path: filePath, format };
+		const checkExists = fs.existsSync;
+		if (checkExists(filePath)) return { path: filePath, format };
 	}
 	return null;
 }

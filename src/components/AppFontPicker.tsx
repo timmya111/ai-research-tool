@@ -13,8 +13,8 @@ type AppFontPickerProps = {
 	/** Compact select for top chrome; `panel` for Profiles settings. */
 	variant?: 'chrome' | 'panel';
 	/**
-	 * Font picker only affects the Profiles dossier.
-	 * Main app face is fixed to Barlow.
+	 * Font picker only affects the overview summary box.
+	 * Main app + dossier body stay on Barlow.
 	 */
 	scope?: 'profile-detail';
 	className?: string;
@@ -43,13 +43,13 @@ export default function AppFontPicker({
 		applyProfileDetailFont(next);
 	}, []);
 
-	const ariaLabel = 'Profile detail font';
-	const title = 'Profile detail font';
+	const ariaLabel = 'Summary font';
+	const title = 'Summary box font';
 
 	if (variant === 'panel') {
 		return (
 			<label className={`font-picker-panel ${className}`.trim()}>
-				<span className='font-picker-panel__label'>detail face</span>
+				<span className='font-picker-panel__label'>summary face</span>
 				<select
 					value={ready ? fontId : DEFAULT_PROFILE_DETAIL_FONT_ID}
 					onChange={(e) => onChange(e.target.value)}

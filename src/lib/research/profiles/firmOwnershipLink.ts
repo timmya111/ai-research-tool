@@ -392,7 +392,7 @@ function linkNamePrefixForFirm(db: DatabaseSync, firmId: string): {
 
 	// Firm as parent → only check a small candidate set via exact longer prefixes is
 	// expensive without an index. Defer bulk parent→children discovery to
-	// `pnpm profiles:link-ownership:apply`. On create we still link this firm upward
+	// `node scripts/link-firm-ownership-trees.mjs --apply`. On create we still link this firm upward
 	// (as child) and reverse-link when a known child name is later created.
 
 	return { asChild, asParent };

@@ -210,6 +210,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	const [processElapsedMs, setProcessElapsedMs] = useState(0);
 	const [error, setError] = useState<string | null>(null);
 	const chatScrollRef = useRef<HTMLDivElement | null>(null);
+	/** Keep transcript pinned to bottom unless the user scrolls up to read. */
+	const stickToBottomRef = useRef(true);
 	/** Knowledge + ASCII options drawer (⚙ in top bar). */
 	/** Always starts closed; not restored from localStorage. */
 	const [controlsOpen, setControlsOpen] = useState(false);
@@ -1294,8 +1296,32 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	useEffect(() => {
 		const el = chatScrollRef.current;
 		if (!el) return;
+		const onScroll = () => {
+			const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+			stickToBottomRef.current = dist < 96;
+		};
+		el.addEventListener('scroll', onScroll, { passive: true });
+		onScroll();
+		return () => el.removeEventListener('scroll', onScroll);
+	}, []);
+
+	useEffect(() => {
+		if (busy) stickToBottomRef.current = true;
+	}, [busy]);
+
+	useEffect(() => {
+		const el = chatScrollRef.current;
+		if (!el || !stickToBottomRef.current) return;
 		el.scrollTop = el.scrollHeight;
-	}, [history, busy]);
+	}, [
+		history,
+		busy,
+		processState?.partialAnswer,
+		processState?.steps.length,
+		processState?.phase,
+		processState?.label,
+		processState?.detail,
+	]);
 
 	useEffect(() => {
 		if (!controlsOpen) return;
@@ -1318,7 +1344,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				e.preventDefault();
 				void ask();
 			}}
-			className={`chat-term-composer${dragOverAsk ? ' chat-term-composer--drag' : ''}`}
+			className={`chat-term-composer${dragOverAsk ? ' chat-term-composer--drag' : ''}${busy ? ' chat-term-composer--busy' : ''}`}
 			{...askDropHandlers}
 		>
 			<ComposerAttach
@@ -1482,13 +1508,6 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					{' · '}
 					/model
 				</span>
-				{busy ? (
-					<ChatConvoStatusPill
-						phase={processState?.phase || 'thinking'}
-						elapsedMs={processElapsedMs}
-						label={processState?.label}
-					/>
-				) : null}
 			</div>
 		</form>
 	);
@@ -1615,10 +1634,24 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					})
 				)}
 				{busy && processState ? (
-					<div className="chat-term-line chat-term-line--assistant chat-term-line--local">
-						<ChatProcessStatus state={processState} />
+					<div className="chat-term-line chat-term-line--assistant chat-term-line--stream">
+						<ChatProcessStatus
+							state={processState}
+							compact={processState.phase === 'answering'}
+							hidePartial
+						/>
+						{processState.partialAnswer ? (
+							<div className="chat-term-stream-draft">
+								<ChatMarkdown content={processState.partialAnswer} />
+								<span className="chat-term-process-caret" aria-hidden>
+									{' '}
+									█
+								</span>
+							</div>
+						) : null}
 					</div>
 				) : null}
+				<div className="chat-term-body-spacer" aria-hidden />
 			</div>
 		</section>
 	);

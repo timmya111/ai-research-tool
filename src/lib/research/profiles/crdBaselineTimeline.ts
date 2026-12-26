@@ -346,19 +346,37 @@ function selectMilestones(all: Milestone[], max = MAX_BULLETS): Milestone[] {
 	return out;
 }
 
+/** Drop overview ### Sources / ## Sources blocks — provenance lives in Sources & Identifiers, not summary. */
+function stripOverviewSourcesSections(text: string): string {
+	const lines = String(text || '').split('\n');
+	const out: string[] = [];
+	let skipping = false;
+	for (const line of lines) {
+		if (/^#{2,3}\s+Sources\b/i.test(line)) {
+			skipping = true;
+			continue;
+		}
+		if (skipping) {
+			if (/^#{1,3}\s+/.test(line)) {
+				skipping = false;
+			} else {
+				continue;
+			}
+		}
+		out.push(line);
+	}
+	return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function replaceOrAppendTimeline(
 	summary: string,
 	lead: string,
 	bullets: string[],
-	opts?: { includeLandSources?: boolean },
+	_opts?: { includeLandSources?: boolean },
 ): string {
 	const src = String(summary || '');
-	const sources = [
-		'- FINRA BrokerCheck / AdviserInfo (CRD baseline)',
-		...(opts?.includeLandSources ? ['- County deed / land-record corpora'] : []),
-		`- Timeline synthesized ${new Date().toISOString().slice(0, 10)}`,
-	];
-	const body = `## Timeline\n\n${bullets.join('\n')}\n\n### Sources\n${sources.join('\n')}\n`;
+	// Do not append ### Sources during CRD hydrate — BrokerCheck/CRD already land in identifiers.
+	const body = `## Timeline\n\n${bullets.join('\n')}\n`;
 	if (!hasTimelineHeading(src)) {
 		const head = (extractLead(src) || lead).trim();
 		return `${head}\n\n${body}`;
@@ -376,7 +394,7 @@ function replaceOrAppendTimeline(
 			break;
 		}
 		if (/^###\s+Sources\b/i.test(lines[i]!)) {
-			// include sources block in replacement span
+			// Consume stale ### Sources so it is not left after the Timeline rewrite.
 			let j = i + 1;
 			while (j < lines.length && !/^##\s+/.test(lines[j]!)) j++;
 			end = j;
@@ -384,7 +402,7 @@ function replaceOrAppendTimeline(
 		}
 	}
 	const before = lines.slice(0, start).join('\n').trim() || lead.trim();
-	const after = lines.slice(end).join('\n').trim();
+	const after = stripOverviewSourcesSections(lines.slice(end).join('\n').trim());
 	return `${before}\n\n${body}${after ? `\n${after}\n` : ''}`;
 }
 

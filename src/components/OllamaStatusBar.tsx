@@ -209,13 +209,14 @@ export default function OllamaStatusBar({ className = '' }: { className?: string
 		let pendingRefresh = false;
 
 		const cadenceMs = (data: OllamaActivitySnapshot | null): number => {
-			if (!data) return 2000;
+			if (!data) return 3500;
 			// During Hydrate / Sync / auto-research, poll slower so the
 			// UI does not hammer /api/ollama/activity + SQLite while Ollama runs.
-			if (data.activeWork) return 4500;
-			// Idle: poll a bit faster so hydrate → Active flips within ~1–2s.
-			if (data.loadedModels.length > 0) return 2000;
-			return 2000;
+			if (data.activeWork) return 5000;
+			// Idle / models loaded: stay just above the 2.5s activity TTL so we
+			// do not double-hit the same cache window every 2s.
+			if (data.loadedModels.length > 0) return 3500;
+			return 3500;
 		};
 
 		const schedule = (ms: number) => {

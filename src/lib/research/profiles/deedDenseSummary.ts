@@ -124,7 +124,9 @@ export function buildDenseDeedSummary(input: DenseDeedSummaryInput): string {
 		partyPair,
 		recorded ? `Recorded: ${recorded}` : null,
 		book || null,
-		legal ? `Legal: ${legal}` : null,
+		legal
+			? `${/\bSURVEY\b/i.test(legal) && !/\b(?:LOT|BLOCK|L\d+|B\d+)\b/i.test(legal) ? 'Survey' : 'Legal'}: ${legal}`
+			: null,
 		detailUrl ? `Detail: ${detailUrl}` : null,
 		place || null,
 	]

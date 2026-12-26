@@ -4,6 +4,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { DatabaseSync as DatabaseSyncCtor } from 'node:sqlite';
+import { clearBankLineageCache, seedBankLineage } from '@/lib/research/profiles/bankLineage';
 import { getProfilesDeedsDbPath } from '@/lib/research/profiles/paths';
 
 const g = globalThis as typeof globalThis & {
@@ -78,7 +79,116 @@ CREATE TABLE IF NOT EXISTS deeds_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Structured instrument fidelity (stage-1 index + stage-2 OCR).
+-- timeline_entries stay as thin profile pins; never collapse these rows away.
+CREATE TABLE IF NOT EXISTS deed_instruments (
+  instrument_uid TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  county TEXT NOT NULL,
+  instrument_number TEXT,
+  book_page TEXT,
+  instrument_type TEXT,
+  recorded_date TEXT,
+  instrument_date TEXT,
+  consideration_usd REAL,
+  mortgage_amount_usd REAL,
+  filing_fee_usd REAL,
+  legal_raw TEXT,
+  -- Verbatim clerk string stays in legal_raw; classify for display (Survey vs Legal).
+  -- Values: tx_survey | tx_subdivision | ok_plss | ok_platted_lot
+  legal_kind TEXT,
+  -- Clerk/OKCR "Partial" flag: instrument covers less than the full lot/tract.
+  -- Keep legal_raw as indexed (e.g. "… L8 Partial"); do not invent cutout feet from the index line.
+  is_partial_legal INTEGER NOT NULL DEFAULT 0,
+  section_num TEXT,
+  township TEXT,
+  range_dir TEXT,
+  source_url TEXT,
+  detail_fetched_at TEXT,
+  ocr_status TEXT NOT NULL DEFAULT 'pending',
+  page_count INTEGER,
+  raw_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_deed_inst_state_county_num
+  ON deed_instruments(state, county, instrument_number);
+CREATE INDEX IF NOT EXISTS idx_deed_inst_ocr
+  ON deed_instruments(ocr_status);
+CREATE INDEX IF NOT EXISTS idx_deed_inst_recorded
+  ON deed_instruments(recorded_date DESC);
+CREATE INDEX IF NOT EXISTS idx_deed_inst_partial
+  ON deed_instruments(is_partial_legal);
+
+CREATE TABLE IF NOT EXISTS deed_parties (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument_uid TEXT NOT NULL REFERENCES deed_instruments(instrument_uid) ON DELETE CASCADE,
+  party_role TEXT NOT NULL,
+  party_name_raw TEXT NOT NULL,
+  party_name_norm TEXT NOT NULL,
+  matched_profile_slug TEXT,
+  match_confidence REAL
+);
+CREATE INDEX IF NOT EXISTS idx_deed_parties_uid
+  ON deed_parties(instrument_uid);
+CREATE INDEX IF NOT EXISTS idx_deed_parties_norm
+  ON deed_parties(party_name_norm);
+CREATE INDEX IF NOT EXISTS idx_deed_parties_slug
+  ON deed_parties(matched_profile_slug);
+
+-- Soft join from SoR profile → instrument (keeps profiles.sqlite free of deed rail bloat).
+CREATE TABLE IF NOT EXISTS deed_profile_links (
+  instrument_uid TEXT NOT NULL REFERENCES deed_instruments(instrument_uid) ON DELETE CASCADE,
+  profile_id TEXT NOT NULL,
+  entity_slug TEXT,
+  party_role TEXT,
+  timeline_entry_id TEXT,
+  PRIMARY KEY (instrument_uid, profile_id, party_role)
+);
+CREATE INDEX IF NOT EXISTS idx_deed_profile_links_profile
+  ON deed_profile_links(profile_id);
+
+-- Failed-bank / merger lineage for deed party routing (f/k/a, s/b/m, FDIC RCVR).
+-- Never extend predecessor endDate when predecessor_active = 0.
+CREATE TABLE IF NOT EXISTS bank_lineage (
+  lineage_id TEXT PRIMARY KEY,
+  predecessor_slug TEXT NOT NULL,
+  predecessor_name TEXT NOT NULL,
+  predecessor_fdic_cert TEXT,
+  successor_slug TEXT NOT NULL,
+  successor_name TEXT NOT NULL,
+  successor_fdic_cert TEXT,
+  intermediary_slug TEXT,
+  transfer_type TEXT NOT NULL,
+  effective_date TEXT NOT NULL,
+  predecessor_active INTEGER NOT NULL DEFAULT 0,
+  match_patterns_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bank_lineage_pred
+  ON bank_lineage(predecessor_slug);
+CREATE INDEX IF NOT EXISTS idx_bank_lineage_succ
+  ON bank_lineage(successor_slug);
+CREATE INDEX IF NOT EXISTS idx_bank_lineage_type
+  ON bank_lineage(transfer_type);
 `);
+	// Additive columns for DBs created before legal_kind / is_partial_legal existed.
+	const instCols = db.prepare(`PRAGMA table_info(deed_instruments)`).all() as Array<{ name?: string }>;
+	const instColNames = new Set(instCols.map((c) => String(c.name || '')));
+	if (!instColNames.has('is_partial_legal')) {
+		db.exec(`ALTER TABLE deed_instruments ADD COLUMN is_partial_legal INTEGER NOT NULL DEFAULT 0`);
+	}
+	if (!instColNames.has('legal_kind')) {
+		db.exec(`ALTER TABLE deed_instruments ADD COLUMN legal_kind TEXT`);
+	}
+	db.exec(`CREATE INDEX IF NOT EXISTS idx_deed_inst_partial ON deed_instruments(is_partial_legal)`);
+	db.exec(`CREATE INDEX IF NOT EXISTS idx_deed_inst_legal_kind ON deed_instruments(legal_kind)`);
+	const seeded = seedBankLineage(db);
+	clearBankLineageCache();
+	db.prepare(
+		`INSERT INTO deeds_meta(key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+	).run('bank_lineage_seeded', String(seeded));
 }
 
 export function getProfilesDeedsDb(): DatabaseSync {
