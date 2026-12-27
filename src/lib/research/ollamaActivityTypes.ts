@@ -66,4 +66,7 @@ export type OllamaActivitySnapshot = {
 	/** Sum of per-GPU usedVramGb when known (partial if some GPUs failed query). */
 	usedVramGb: number | null;
 	checkedAt: string;
+	/** Live SearX/fetch capture ring for Process Terminal. */
+	crawlLog?: import('@/lib/research/liveCrawlLog').LiveCrawlSnapshot;
+
 };

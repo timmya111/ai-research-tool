@@ -2395,6 +2395,10 @@ export function looksLikeChurchCongregation(name: string): boolean {
 	if (/\([^)]*\btemple\b[^)]*\)/i.test(s) && !/\b(?:emanu|beth|israel|shalom|judea|synagogue)\b/i.test(s)) {
 		return false;
 	}
+	// Church/state advocacy — not a house of worship (e.g. Americans United for Separation of Church and State).
+	if (/\bseparation\s+of\s+church\s+and\s+state\b/i.test(s) || /\bamericans\s+united\b/i.test(s)) {
+		return false;
+	}
 	if (/\b(?:church|parish|diocese|synagogue|mosque|cathedral|basilica|congregation)\b/i.test(s)) {
 		return true;
 	}
@@ -2402,12 +2406,14 @@ export function looksLikeChurchCongregation(name: string): boolean {
 	if (/\btemple\b/i.test(s)) {
 		return true;
 	}
-	// Denominational labels without school/hospital/foundation cues.
+	// Denominational labels without school/hospital/foundation/mission cues.
 	if (
 		/\b(?:baptist|methodist|presbyterian|lutheran|episcopal|catholic|orthodox|mennonite|brethren|pentecostal|latter[- ]day\s+saints|\blds\b|unitarian|congregational|moravian|nazarene|adventist)\b/i.test(
 			s,
 		) &&
-		!/\b(?:university|college|school|hospital|foundation|association|league|aid|relief|service)\b/i.test(s)
+		!/\b(?:university|college|school|hospital|clinic|foundation|association|league|aid|relief|service|services|mission|board|charity|medical|outreach|broadcasting|federation|fellowship|project|network|fund)\b/i.test(
+			s,
+		)
 	) {
 		return true;
 	}

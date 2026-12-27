@@ -295,7 +295,7 @@ export type IdentityEvaluation = {
 	missingValidationHint: string | null;
 };
 
-export type EnrichProcessStepStatus = 'ok' | 'held' | 'skip' | 'miss' | 'error' | 'queued';
+export type EnrichProcessStepStatus = 'ok' | 'held' | 'skip' | 'miss' | 'error' | 'queued' | 'run';
 
 export type EnrichProcessStep = {
 	step: number;

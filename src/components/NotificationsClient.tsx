@@ -343,6 +343,31 @@ export default function NotificationsClient() {
 					>
 						AI Chat
 					</button>
+					<button
+						type='button'
+						title='Open Process Terminal — live feed of current research / fill work'
+						aria-label='Process Terminal'
+						onClick={() => {
+							openAppPopup('/process-terminal?popup=1', 'ai-research-process-terminal', {
+								width: AI_CHAT_POPUP_WIDTH,
+								scrollbars: false,
+							});
+						}}
+						className={TOP_CHROME_ICON_BTN}>
+						<svg
+							className='icon-sm'
+							viewBox='0 0 24 24'
+							fill='none'
+							stroke='currentColor'
+							strokeWidth='2'
+							strokeLinecap='round'
+							strokeLinejoin='round'
+							aria-hidden='true'>
+							<rect x='3' y='4' width='18' height='16' rx='2' />
+							<path d='M7 9l3 3-3 3' />
+							<path d='M12 15h5' />
+						</svg>
+					</button>
 					<Link href='/profiles' className={TOP_CHROME_BTN}>
 						Profiles
 					</Link>

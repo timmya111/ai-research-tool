@@ -90,12 +90,26 @@ export async function POST(request: Request, context: Ctx) {
 
 	try {
 		const seedInput = seedInputFromProfileDetail(detail, { secondaryTarget });
-		updateOllamaActivity(activityId, { step: 'Running dual-mode seed queries…' });
+		updateOllamaActivity(activityId, {
+			step: `Building ${seedInput.entityType || 'auto'} seed queries…`,
+			stepNumber: 1,
+		});
 		const seed = await runSeedPipeline(seedInput, {
 			profileId,
 			slug,
 			persistStaging: true,
 			maxPdfScrapes: 3,
+			onProgress: (info) => {
+				const frac =
+					info.done != null && info.total
+						? ` ${info.done}/${info.total}`
+						: '';
+				const detail = info.detail ? ` · ${info.detail}` : '';
+				updateOllamaActivity(activityId, {
+					step: `${info.phase}${frac}${detail}`,
+					stepNumber: 1,
+				});
+			},
 		});
 
 		let deep: Awaited<ReturnType<typeof runTwoSpeedEntityProfile>> | null = null;

@@ -70,8 +70,17 @@ const ROLE_PREFIX_RE = /^(?:grantor|grantee|borrower|lender|buyer|seller|mortgag
  * Extend as new states are ingested.
  */
 export const DEED_STATE_NAMES: Record<string, string> = {
-	TX: 'Texas',
-	OK: 'Oklahoma',
+	AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California',
+	CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia',
+	HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa',
+	KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland',
+	MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri',
+	MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey',
+	NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio',
+	OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina',
+	SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont',
+	VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming',
+	DC: 'District of Columbia',
 };
 
 /** Normalize a county label to the bare name key used in TX_DEED_COUNTIES. */
@@ -141,6 +150,32 @@ export function formatDeedCountyLabel(county: string | null | undefined): string
  * Keeps Texas · Dallas County vs Oklahoma · Bryan County unambiguous
  * (and Oklahoma · Texas County for the OK county collision).
  */
+/** Prefer bare instrument id when docType is already shown separately. */
+export function normalizeInstrumentForHeading(
+	docType: string | null | undefined,
+	instrument: string | null | undefined,
+): string {
+	const dt = String(docType || '').trim();
+	let inst = String(instrument || '').trim();
+	if (!inst) return '';
+	// When a doc type is present, prefer the bare OKCR / TX recorder id so headings
+	// never become "REL MTG MTG I-1995-527298".
+	if (dt) {
+		const okcr = inst.match(/\b(I-\d{4}-\d+)\b/i)?.[1];
+		if (okcr) return okcr.toUpperCase().replace(/^I-/i, 'I-');
+		const tx = inst.match(/\b(D\d{6,14}|\d{10,14})\b/)?.[1];
+		if (tx) return tx.toUpperCase();
+		const esc = dt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+		inst = inst.replace(new RegExp(`^${esc}\\s+`, 'i'), '').trim();
+		const dtLast = dt.split(/\s+/).pop();
+		const instFirst = inst.split(/\s+/)[0];
+		if (dtLast && instFirst && dtLast.toUpperCase() === instFirst.toUpperCase()) {
+			inst = inst.slice(instFirst.length).trim();
+		}
+	}
+	return inst;
+}
+
 export function formatDeedHeading(opts: {
 	stateCode?: string | null;
 	state?: string | null;
@@ -159,7 +194,7 @@ export function formatDeedHeading(opts: {
 		(code || 'Unknown State');
 	const countyLabel = formatDeedCountyLabel(opts.county);
 	const docType = String(opts.docType || '').trim();
-	const instrument = String(opts.instrument || '').trim();
+	const instrument = normalizeInstrumentForHeading(docType, opts.instrument);
 	const rest = [docType, instrument].filter(Boolean).join(' ');
 	const role = String(opts.partyRole || '').trim();
 	const base = `${stateLabel} · ${countyLabel}${rest ? `: ${rest}` : ''}`;

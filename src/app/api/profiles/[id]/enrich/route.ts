@@ -27,7 +27,9 @@ import {
 import type { EnrichProcessStep, EnrichSourceOutcome } from '@/lib/research/profiles/types';
 import {
 	clearResearchStopLatch,
+	finishOllamaActivity,
 	startOllamaActivity,
+	updateOllamaActivity,
 } from '@/lib/research/ollamaActivity';
 
 export const dynamic = 'force-dynamic';
@@ -198,18 +200,36 @@ export async function POST(request: Request, context: Ctx) {
 		}
 
 
-		// Stage 2b: Dual-mode SearX seed web search (no Ollama) — same pipeline as /web-search
+		// Last Hydrate sync stage: dual-mode SearX seed (feeds Overview densify in after()).
 		const includeWebSearch = body.includeWebSearch !== false;
 		if (includeWebSearch) {
+			const activityId = `web_search:${profileId}`;
 			try {
 				const curWs = getProfileDetail(profileId);
 				if (curWs?.profile?.id) {
+					startOllamaActivity({
+						id: activityId,
+						kind: 'auto_research',
+						title: `Web search: ${curWs.profile.name}`,
+						step: 'Hydrate · SearX seed (last stage)',
+						stepNumber: 1,
+						totalSteps: 1,
+						targetSlug: curWs.profile.slug || null,
+					});
 					const seedInput = seedInputFromProfileDetail(curWs);
 					const seed = await runSeedPipeline(seedInput, {
 						profileId,
 						slug: curWs.profile.slug,
 						persistStaging: true,
 						maxPdfScrapes: 3,
+						onProgress: (info) => {
+							const frac =
+								info.done != null && info.total ? ` ${info.done}/${info.total}` : '';
+							const detail = info.detail ? ` · ${info.detail}` : '';
+							updateOllamaActivity(activityId, {
+								step: `Hydrate · ${info.phase}${frac}${detail}`,
+							});
+						},
 					});
 					const topBits = (seed.bannerTopScored || [])
 						.slice(0, 3)
@@ -232,6 +252,12 @@ export async function POST(request: Request, context: Ctx) {
 							: seed.error || 'Web search seed failed',
 					});
 					if (status === 'merged') report.validatedSources += 1;
+					updateOllamaActivity(activityId, {
+						step: seed.ok
+							? `Hydrate · seed done · ${scoredN} scored · ${edgesN} LEAD`
+							: seed.error || 'seed failed',
+					});
+					finishOllamaActivity(activityId);
 				}
 			} catch (e: unknown) {
 				report.outcomes.push({
@@ -243,6 +269,7 @@ export async function POST(request: Request, context: Ctx) {
 				});
 			}
 		}
+
 
 		// Stage 3–6: Auto-research (Timeline / milestones / entities) + legal docs run in
 		// `after()` so navigating away from the dossier cannot cancel the HTTP handler mid-pipeline

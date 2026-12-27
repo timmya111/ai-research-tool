@@ -30,7 +30,32 @@ const PERSON_NOISE_DOMAINS = [
 	'fastpeoplesearch.com',
 	'radaris.com',
 	'mylife.com',
+	'intelius.com',
+	'peoplefinders.com',
+	'peoplefinder.com',
+	'ussearch.com',
+	'instantcheckmate.com',
+	'cyberbackgroundchecks.com',
+	'officialusa.com',
 	'adviserinfo.sec.gov',
+];
+
+/** People-finder / data-broker hosts — high fraud / loose identity; never seed from these. */
+const PERSON_PEOPLE_FINDER_DOMAINS = [
+	'whitepages.com',
+	'spokeo.com',
+	'beenverified.com',
+	'truepeoplesearch.com',
+	'fastpeoplesearch.com',
+	'radaris.com',
+	'mylife.com',
+	'intelius.com',
+	'peoplefinders.com',
+	'peoplefinder.com',
+	'ussearch.com',
+	'instantcheckmate.com',
+	'cyberbackgroundchecks.com',
+	'officialusa.com',
 ];
 
 const PERSON_BOOST_DOMAINS = [

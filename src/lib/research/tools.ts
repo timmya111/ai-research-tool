@@ -1639,8 +1639,8 @@ async function fetchUrlForResearch(
 				title: pageTitle || null,
 				extractMethod: extractMethod || null,
 				provider: cloudFetchUsed ? 'ollama_web_fetch' : 'direct',
-				/** Alias for hydrate crawl consumers that look for `.text`. */
-				text: typeof returnedBody === 'string' ? returnedBody : undefined,
+				/** Alias for hydrate crawl consumers that look for `.text` — always a string (never leave JSON-only in `.body` for String(body) → "[object Object]"). */
+				text: typeof returnedBody === 'string' ? returnedBody : serialized,
 				body: returnedBody,
 				savedPagePath: path.relative(process.cwd(), pagePath),
 				discoveredPdfCount: discoveredPdfs.length,

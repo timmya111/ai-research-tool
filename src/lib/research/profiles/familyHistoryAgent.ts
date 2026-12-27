@@ -620,6 +620,8 @@ export type RunFamilyHistoryOptions = {
 	/** Skip Ollama tool loop; only run deterministic seed + 5-bucket SearXNG + extract. */
 	searxOnly?: boolean;
 	persistStaging?: boolean;
+	/** Live Hydrate terminal / Ollama strip — domains & bucket queries. */
+	onProgress?: (info: { phase: string; detail: string }) => void;
 };
 
 /**
@@ -667,12 +669,32 @@ export async function runFamilyHistoryResearch(
 	const toolTrace: FamilyHistoryResult['toolTrace'] = [];
 	const fetchedPages: string[] = [];
 
+	const report = (phase: string, detail: string) => {
+		try {
+			options.onProgress?.({ phase, detail });
+		} catch {
+			/* ignore */
+		}
+	};
+	const hostOf = (url: string) => {
+		try {
+			return new URL(url).hostname.replace(/^www\./i, '');
+		} catch {
+			return '';
+		}
+	};
+
 	try {
 		// ── Phase 2a: deterministic 5-bucket SearXNG (parallel) ──────────────
 		if (jobId) updateStagingJob(jobId, { step: 'bucket_search', metrics: { phase: 'buckets' } });
 		const planned = buildBucketQueries(seed);
+		report('buckets', `Family SearX · ${planned.length} buckets`);
 		const bucketSettled = await Promise.allSettled(
 			planned.map(async (q) => {
+				report(
+					'bucket',
+					`${q.bucket}: ${q.query.length > 60 ? `${q.query.slice(0, 58)}…` : q.query}`,
+				);
 				const hits = await runSearx(q.query);
 				return { q, hits };
 			}),
@@ -689,6 +711,15 @@ export async function runFamilyHistoryResearch(
 					snippet: compactSnippet(h.snippet || ''),
 				})),
 			});
+			const hosts = [
+				...new Set(hits.slice(0, 6).map((h) => hostOf(h.url)).filter(Boolean)),
+			].slice(0, 6);
+			report(
+				'bucket_hits',
+				hosts.length
+					? `${q.bucket} · ${hits.length} hits · ${hosts.join(', ')}`
+					: `${q.bucket} · ${hits.length} hits`,
+			);
 			toolTrace.push({ tool: 'searxng_search', args: { query: q.query, bucket: q.bucket }, ok: true });
 			if (jobId) {
 				logFetchAttempt({
@@ -721,7 +752,19 @@ export async function runFamilyHistoryResearch(
 			}
 			if (topUrls.length) {
 				if (jobId) updateStagingJob(jobId, { step: 'page_fetch', metrics: { phase: 'pages' } });
-				const pageSettled = await Promise.allSettled(topUrls.map((u) => runFetchPage(u)));
+				{
+					const hosts = [...new Set(topUrls.map((u) => hostOf(u)).filter(Boolean))].slice(0, 10);
+					report(
+						'pages',
+						`Family fetch ${topUrls.length} · ${hosts.join(', ') || 'urls'}`,
+					);
+				}
+				const pageSettled = await Promise.allSettled(
+					topUrls.map((u) => {
+						report('page', `Family page → ${hostOf(u) || u.slice(0, 48)}`);
+						return runFetchPage(u);
+					}),
+				);
 				for (let i = 0; i < pageSettled.length; i++) {
 					const s = pageSettled[i];
 					const url = topUrls[i];

@@ -22,6 +22,7 @@ import type {
 	OllamaGpuInfo,
 	OllamaLoadedModel,
 } from '@/lib/research/ollamaActivityTypes';
+import { getLiveCrawlSnapshot } from '@/lib/research/liveCrawlLog';
 
 export type { OllamaActiveProfile, OllamaActiveWorkItem };
 
@@ -954,6 +955,7 @@ async function buildOllamaActivitySnapshot(): Promise<OllamaActivitySnapshot> {
 		gpus,
 		totalVramGb: totalKnown.length > 0 ? Number(totalKnown.reduce((a, b) => a + b, 0).toFixed(1)) : null,
 		usedVramGb: usedKnown.length > 0 ? Number(usedKnown.reduce((a, b) => a + b, 0).toFixed(1)) : null,
+		crawlLog: getLiveCrawlSnapshot(),
 		checkedAt: new Date().toISOString(),
 	};
 }
@@ -989,13 +991,14 @@ export async function getOllamaActivitySnapshot(): Promise<OllamaActivitySnapsho
 		taskSig(inAppTasks) === taskSig(value.inAppTasks) &&
 		workerSig(workers) === workerSig(value.workers)
 	) {
-		return value;
+		return { ...value, crawlLog: getLiveCrawlSnapshot() };
 	}
 	return {
 		...value,
 		inAppTasks,
 		workers,
 		activeWork,
+		crawlLog: getLiveCrawlSnapshot(),
 		checkedAt: new Date().toISOString(),
 	};
 }

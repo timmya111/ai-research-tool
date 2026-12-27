@@ -115,8 +115,13 @@ import {
 	splitTrailingShortAliasParenthetical,
 	stripLegalSuffixes,
 } from '@/lib/research/profiles/normalize';
-import { classifyAddressRole } from '@/lib/research/profiles/addressAuthority';
+import {
+	buildAddressNormKey,
+	classifyAddressRole,
+	storageGeoKeyForAddress,
+} from '@/lib/research/profiles/addressAuthority';
 import { getProfilesDir } from '@/lib/research/profiles/paths';
+import { isPeopleFinderUrl } from '@/lib/research/profiles/parcelDeedHydrate';
 import {
 	inferGenderFromPersonName,
 	normalizePersonGender,
@@ -2823,7 +2828,12 @@ export function addIdentifier(
 	}
 
 	// GLOBAL: at most one LinkedIn profile URL (people /in or org company|school|showcase) per card.
+	if (schemeLower === 'url' && isPeopleFinderUrl(cleanValue)) {
+		// People-finder / data-broker pages are loose identifiers (fraud-prone) — never persist.
+		return false;
+	}
 	if (schemeLower === 'url' && isLinkedInProfileUrl(cleanValue)) {
+
 		let metaForLi: Record<string, unknown> = {};
 		try {
 			metaForLi = JSON.parse(String(profileRow.metadata_json || '{}') || '{}') as Record<
@@ -3085,15 +3095,24 @@ export function addLocation(
 	const lon = typeof input.lon === 'number' && Number.isFinite(input.lon) ? input.lon : null;
 	const sourceCorpus = input.sourceCorpus || null;
 	const confirmed = input.confirmed ? 1 : 0;
-	// UNIQUE(profile_id, geo_key, role) is city-grain — a street address shares the city geo_key
-	// with a prior "Dallas, TX" row. Upgrade city-only raws to the more specific street string.
+	// Street rows use regional#nk:<norm> so UNIQUE(profile_id, geo_key, role) allows
+	// multiple parcels/streets in the same city (318/326/332 Ragland, etc.).
+	const regionalKey = norm.geoKey;
+	const normKey = buildAddressNormKey({
+		raw,
+		city: norm.city,
+		county: norm.county,
+		state: norm.state,
+		country: norm.country,
+	});
+	const storageKey = storageGeoKeyForAddress(regionalKey, normKey);
 	const existing = db
 		.prepare(
 			`SELECT id, raw, confirmed FROM profile_locations
        WHERE profile_id = ? AND geo_key = ? AND role = ?
        LIMIT 1`,
 		)
-		.get(input.profileId, norm.geoKey, role) as
+		.get(input.profileId, storageKey, role) as
 		| { id?: string; raw?: string; confirmed?: number }
 		| undefined;
 	if (existing?.id) {
@@ -3110,6 +3129,7 @@ export function addLocation(
              state = COALESCE(?, state), country = COALESCE(?, country),
              lat = COALESCE(?, lat), lon = COALESCE(?, lon),
              source_corpus = COALESCE(?, source_corpus),
+             norm_key = COALESCE(?, norm_key),
              confirmed = CASE WHEN ? THEN 1 ELSE confirmed END
          WHERE id = ?`,
 			).run(
@@ -3122,11 +3142,50 @@ export function addLocation(
 				lat,
 				lon,
 				sourceCorpus,
+				normKey,
 				confirmed,
 				existing.id,
 			);
 		}
-		return norm.geoKey;
+		return storageKey;
+	}
+	// Promote a city-only same-role row (no house#) to this street geo_key.
+	if (normKey && storageKey !== regionalKey) {
+		const cityOnly = db
+			.prepare(
+				`SELECT id, raw, confirmed FROM profile_locations
+         WHERE profile_id = ? AND geo_key = ? AND role = ?
+         LIMIT 1`,
+			)
+			.get(input.profileId, regionalKey, role) as
+			| { id?: string; raw?: string; confirmed?: number }
+			| undefined;
+		if (cityOnly?.id && !/\d/.test(String(cityOnly.raw || ''))) {
+			db.prepare(
+				`UPDATE profile_locations
+         SET raw = ?, geo_key = ?, norm_key = ?,
+             city = COALESCE(?, city), county = COALESCE(?, county),
+             state = COALESCE(?, state), country = COALESCE(?, country),
+             lat = COALESCE(?, lat), lon = COALESCE(?, lon),
+             source_corpus = COALESCE(?, source_corpus),
+             confirmed = CASE WHEN ? THEN 1 ELSE confirmed END
+         WHERE id = ?`,
+			).run(
+				raw,
+				storageKey,
+				normKey,
+				norm.city,
+				norm.county,
+				norm.state,
+				norm.country,
+				lat,
+				lon,
+				sourceCorpus,
+				confirmed,
+				cityOnly.id,
+			);
+			return storageKey;
+		}
 	}
 
 	// Near-duplicate street+role (different geo_key): e.g. FINRA visualizer HQ without
@@ -3280,8 +3339,8 @@ export function addLocation(
 
 	db.prepare(
 		`INSERT INTO profile_locations(
-       id, profile_id, raw, city, county, state, country, geo_key, lat, lon, role, source_corpus, confirmed
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       id, profile_id, raw, city, county, state, country, geo_key, lat, lon, role, source_corpus, confirmed, norm_key
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	).run(
 		crypto.randomUUID(),
 		input.profileId,
@@ -3290,14 +3349,15 @@ export function addLocation(
 		norm.county,
 		norm.state,
 		norm.country,
-		norm.geoKey,
+		storageKey,
 		lat,
 		lon,
 		role,
 		sourceCorpus,
 		confirmed,
+		normKey,
 	);
-	return norm.geoKey;
+	return storageKey;
 }
 
 export function updateLocation(
@@ -3560,12 +3620,13 @@ export function upsertTimelineEntry(
 	const selectExisting = (target: DatabaseSync) =>
 		target
 			.prepare(
-				`SELECT id, summary, metadata_json, source_record_id, source_corpus, angle
+				`SELECT id, title, summary, metadata_json, source_record_id, source_corpus, angle
          FROM timeline_entries WHERE dedupe_key = ?`,
 			)
 			.get(dedupeKey) as
 			| {
 					id?: string;
+					title?: string;
 					summary?: string;
 					metadata_json?: string;
 					source_record_id?: string | null;
@@ -3620,10 +3681,18 @@ export function upsertTimelineEntry(
 				: cleanSummary.length > existingSummary.length
 					? cleanSummary
 					: existingSummary;
+		const prevTitle = String(existing.title || '');
+		const nextTitle =
+			isLandRecords && cleanTitle
+				? /Parcel Parcel/i.test(prevTitle) || cleanTitle.length >= prevTitle.length
+					? cleanTitle
+					: prevTitle || cleanTitle
+				: cleanTitle;
 		writeDb
 			.prepare(
 				`UPDATE timeline_entries
-         SET summary = ?,
+         SET title = CASE WHEN ? != '' THEN ? ELSE title END,
+             summary = ?,
              geo_key = COALESCE(geo_key, ?),
              geo_label = COALESCE(geo_label, ?),
              metadata_json = ?,
@@ -3631,6 +3700,8 @@ export function upsertTimelineEntry(
          WHERE id = ?`,
 			)
 			.run(
+				nextTitle,
+				nextTitle,
 				nextSummary,
 				input.geoKey || null,
 				input.geoLabel || null,
@@ -4979,15 +5050,18 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			});
 		const metaWebsite =
 			typeof profile.metadata.website === 'string' &&
+			!isPeopleFinderUrl(profile.metadata.website) &&
 			(!hasFinraCrd || !/brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.website))
 				? profile.metadata.website
 				: null;
 		const metaCompanyUrl =
 			typeof profile.metadata.companyUrl === 'string' &&
+			!isPeopleFinderUrl(profile.metadata.companyUrl) &&
 			(!hasFinraCrd || !/brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.companyUrl))
 				? profile.metadata.companyUrl
 				: null;
-		const preferredWebsite = pickPreferredWebsiteUrl([metaWebsite, metaCompanyUrl, ...urlCandidates]);
+		const urlCandidatesClean = urlCandidates.filter((u) => !isPeopleFinderUrl(u));
+		const preferredWebsite = pickPreferredWebsiteUrl([metaWebsite, metaCompanyUrl, ...urlCandidatesClean]);
 		if (preferredWebsite) {
 			if (profile.metadata.website !== preferredWebsite) {
 				profile.metadata = { ...profile.metadata, website: preferredWebsite };
@@ -4996,9 +5070,12 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 				profile.metadata = { ...profile.metadata, companyUrl: preferredWebsite };
 			}
 		} else if (
-			hasFinraCrd &&
-			((typeof profile.metadata.website === 'string' && /brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.website)) ||
-				(typeof profile.metadata.companyUrl === 'string' && /brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.companyUrl)))
+			(typeof profile.metadata.website === 'string' &&
+				(isPeopleFinderUrl(profile.metadata.website) ||
+					(hasFinraCrd && /brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.website)))) ||
+			(typeof profile.metadata.companyUrl === 'string' &&
+				(isPeopleFinderUrl(profile.metadata.companyUrl) ||
+					(hasFinraCrd && /brokercheck\.finra\.org|adviserinfo\.sec\.gov/i.test(profile.metadata.companyUrl))))
 		) {
 			const nextMeta = { ...profile.metadata };
 			delete nextMeta.website;

@@ -4,7 +4,26 @@
  *
  * Person mode: injects address/state (esp. Saskatchewan), name variants, and
  * contextual anchors (Métis Veterans Memorial Wall / GDI) — not exact-name-only.
+ * Person queries hard-exclude people-finder / data-broker hosts (-site:).
  */
+
+/** Keep in sync with PEOPLE_FINDER_DOMAINS in parcelDeedHydrate.ts (no import cycle). */
+const PERSON_SEARCH_SITE_EXCLUDES = [
+	'spokeo.com',
+	'whitepages.com',
+	'beenverified.com',
+	'truepeoplesearch.com',
+	'fastpeoplesearch.com',
+	'radaris.com',
+	'mylife.com',
+	'intelius.com',
+	'peoplefinders.com',
+	'peoplefinder.com',
+	'ussearch.com',
+	'instantcheckmate.com',
+	'cyberbackgroundchecks.com',
+	'officialusa.com',
+] as const;
 
 export type SeedEntityMode = 'person' | 'corporate';
 
@@ -313,8 +332,18 @@ export function buildSeedQueries(input: SeedInput): {
 		queries.push(`"${entity}"`, `intitle:"${coreName}"`);
 	}
 
+	// Person SearX: strip Spokeo / Whitepages / people-finder noise (loose & fraud-prone).
+	const siteExcludes =
+		mode === 'person'
+			? PERSON_SEARCH_SITE_EXCLUDES.map((d) => `-site:${d}`).join(' ')
+			: '';
 	const uniqueQueries = Array.from(
-		new Set(queries.map((q) => q.replace(/\s+/g, ' ').trim()).filter(Boolean)),
+		new Set(
+			queries
+				.map((q) => q.replace(/\s+/g, ' ').trim())
+				.filter(Boolean)
+				.map((q) => (siteExcludes && !q.includes('-site:') ? `${q} ${siteExcludes}` : q)),
+		),
 	).slice(0, 36);
 	return { mode, queries: uniqueQueries };
 }

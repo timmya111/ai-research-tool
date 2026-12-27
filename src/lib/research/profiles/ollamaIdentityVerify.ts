@@ -401,8 +401,9 @@ STRICT RULES (CRITICAL):
 2. Require STRICT IDENTIFIERS (CRD#, ORCID, Wikidata QID, deed instrument, EIN/parcel) OR AT LEAST TWO (2+) independent concrete contextual signals tying them together (for example: matching county/city/address + shared company/ranch/dam/brand/institution/deed).
 3. If the existing profile is an out-of-state FINRA/SEC broker stub (e.g. MN/CO) and the candidate is a private land/dam/deed owner in another state (e.g. TX) with no shared ID or link, you MUST output verdict="different_person" and list the geographic/domain conflict.
 4. If both have explicit middle initials/names that differ (e.g. "R." vs "D."), output verdict="different_person".
-5. If there are no hard conflicts but fewer than 2 independent concrete signals (or no strict ID / deed parcel confirmation), output verdict="needs_more_evidence" and list the exact verificationGaps needed (e.g. "County CAD parcel / deed book & page", "Shared employer or LLC filing").
-6. NEVER invent facts not present in the two dossiers below.
+5. ERA/FINRA IMPOSSIBILITY: If the existing profile is a historical figure (Skull and Bones / Yale class / industrialist / Fed director year before ~1950) and the candidate is a modern FINRA/BrokerCheck CRD individual (or vice versa), you MUST output verdict="different_person" and list the era conflict. FINRA/CRD did not exist in 1904 — never verify_same_person across that fence. Prefer needs_more_evidence + verificationGaps naming the alternate search query (e.g. "Charles Edward Adams Skull and Bones 1904 Federal Reserve" vs "Chuck Adams CRD BrokerCheck").
+6. If there are no hard conflicts but fewer than 2 independent concrete signals (or no strict ID / deed parcel confirmation), output verdict="needs_more_evidence" and list the exact verificationGaps needed (e.g. "County CAD parcel / deed book & page", "Shared employer or LLC filing").
+7. NEVER invent facts not present in the two dossiers below.
 
 === EXISTING PROFILE ===
 ${existingDossier}

@@ -24,7 +24,7 @@ export const HYDRATION_GUARDRAILS_SYSTEM = [
 	'SINGLE LINKEDIN PER PROFILE (GLOBAL): At most ONE LinkedIn profile URL per card — people: linkedin.com/in/{handle}; orgs: linkedin.com/company|school|showcase/{slug}. Never attach two different LinkedIn /in/ profiles to one person (name-search soup). Extra LinkedIn hits stay off identifiers and ## Sources (collision fence / metadata only). Store rejects a second distinct LinkedIn URL identifier.',
 	'Emit only verified non-CRD identifiers from evidence (Wikidata, Wikipedia, SOS, EIN, bar, etc.). Leave sec_cik / fdic_cert / us_rssd / lei out unless the entity itself matches EDGAR/FDIC/GLEIF. Prefer empty identifiers[] over invented values.',
 	'DIRECT VS INHERITED IDS: Separate identifiers issued to THIS exact entity (sec_cik, lei, ticker, tx_sos_file, wikidata, …) from lineage/parent rollups. Prefer scheme parent_sec_cik (not sec_cik) when the CIK belongs to a parent/successor in Exhibit 21 / 10-K. Never guess or fabricate CIK/CRD/EIN/LEI/SOS. Normalize CIK to 10-digit zero-padded; LEI as source_id lei:{20}. Defunct/foreign/subsidiary without its own filing ID → omit direct ID (or null) and emit parent_sec_cik / note inheritance in source — do not overwrite the child’s own IDs with the parent’s.',
-	'Never merge profiles on name similarity alone. Never invent dates, addresses, or ownership. Do not copy a same-name peer’s FINRA CRD onto a historic / non-securities person or firm.',
+	'Never merge profiles on name similarity alone. Never invent dates, addresses, or ownership. Do not copy a same-name peer’s FINRA CRD onto a historic / non-securities person or firm. ERA/FINRA IMPOSSIBILITY: Skull and Bones / Yale class years before ~1950 cannot share identity with a modern FINRA CRD — if final content mixes them, verdict needs_more_evidence, strip FINRA from the historical card, and re-search under a different query (Bones/year/Federal Reserve/industrialist vs BrokerCheck/CRD/Chuck/IV).',
 	'ADDRESS / STRUCTURE MINT: Never create structure cards from bare street addresses or residential parcels (e.g. "1210 Gate Lane Dr, Mesquite, TX"). Keep situs on profile_locations. Mint structure ONLY when a named durable building / bridge / dam / civic or commercial landmark is tied to the site — city capital that does not degrade. Thin or not-yet-known person/firm cards must not spawn address structure twins.',
 	'Law firms / collection counsel: client counterparties are business_tie with role COUNSEL_FOR / RETAINED_COLLECTION_COUNSEL / RETAINED_DEBT_BUYER_COUNSEL and an OSCN/federal case number in the milestone — never owned_by or equity affiliated_with for a client.',
 	'Chair / board leadership: only after firm IDs are solidified (CIK/CRD/LEI/ticker/registry). Every chair is a director; most directors are not the chair. DIRECTOR ≠ EXECUTIVE_CHAIR ≠ LEAD_INDEPENDENT_DIRECTOR. Emit employed_by + BOARD_CHAIR_AT / EXECUTIVE_CHAIR / NON_EXECUTIVE_CHAIR / LEAD_INDEPENDENT_DIRECTOR / COMMITTEE_CHAIR_* / DIRECTOR from proxy/IR/registry only — never from surname or family association alone. LID is not a second chair.',
@@ -133,6 +133,202 @@ export type SynthesizedEntityLike = {
  * Detect person-card mashups where open-web hits describe ≥2 incompatible identities.
  * Used to keep a bare stub (no firm/kin edges, no mashed Overview) until a secondary anchor exists.
  */
+
+/**
+ * NASD founded 1939; modern BrokerCheck/CRD individuals are late-20th / 21st century.
+ * A Yale Bones / college class year before this cannot share identity with a FINRA CRD.
+ */
+export const PRE_MODERN_SECURITIES_ERA_YEAR = 1950;
+
+export function extractHistoricalMembershipYear(text: string | null | undefined): number | null {
+	const blob = String(text || '');
+	const patterns = [
+		/\bBones\s+(\d{4})\b/i,
+		/\bSkull and Bones[^\n]{0,40}?(\d{4})\b/i,
+		/\bclass of\s+(\d{4})\b/i,
+		/\bYale[^\n]{0,40}?(?:class|graduat\w*)[^\n]{0,20}?(\d{4})\b/i,
+		/\b(?:born|b\.)\s+(?:on\s+)?(?:\w+\s+)?(\d{4})\b/i,
+	];
+	for (const re of patterns) {
+		const m = blob.match(re);
+		if (!m) continue;
+		const y = Number(m[1]);
+		if (y >= 1700 && y <= 2100) return y;
+	}
+	return null;
+}
+
+export type PersonFinalContentGate = {
+	conflict: boolean;
+	code:
+		| 'ok'
+		| 'era_finra_impossible'
+		| 'no_finra_sec_flag'
+		| 'historical_vs_modern_broker_alias';
+	reason: string;
+	historicalYear: number | null;
+	hasFinraCrd: boolean;
+	needsAlternateSearch: boolean;
+	alternateQueries: string[];
+	stripFinraFromSynthesis: boolean;
+};
+
+/**
+ * Validate Ollama final person content against era / FINRA impossibility.
+ * When conflict: caller should strip FINRA bleed and re-search under alternate queries
+ * (historical biography vs modern BrokerCheck individual).
+ */
+export function validatePersonFinalContentConsistency(input: {
+	name: string;
+	summary?: string | null;
+	metadata?: Record<string, unknown> | null;
+	identifierSchemes?: Array<{ scheme?: string; value?: string }> | null;
+	lead?: string | null;
+	notes?: Array<{ label?: string; text?: string }> | null;
+	milestones?: Array<{ title?: string; summary?: string }> | null;
+	proposedIdentifiers?: Array<{ scheme?: string; value?: string }> | null;
+}): PersonFinalContentGate {
+	const meta = input.metadata || {};
+	const idents = [
+		...(input.identifierSchemes || []),
+		...(input.proposedIdentifiers || []),
+	];
+	const hasFinraCrd = idents.some((i) => String(i.scheme || '').toLowerCase() === 'finra_crd');
+	const metaFinra =
+		meta.hasFinra === true ||
+		meta.hasFinraData === true ||
+		(typeof meta.finraCrd === 'string' && /^\d{3,8}$/.test(meta.finraCrd)) ||
+		(typeof meta.finraCrd === 'number' && Number.isFinite(meta.finraCrd));
+	const finraPresent = hasFinraCrd || metaFinra;
+
+	const bonesMeta =
+		typeof meta.skullAndBonesYear === 'number'
+			? meta.skullAndBonesYear
+			: Number(meta.skullAndBonesYear) || null;
+	const blob = [
+		input.summary,
+		input.lead,
+		...(input.notes || []).map((n) => `${n.label || ''} ${n.text || ''}`),
+		...(input.milestones || []).map((m) => `${m.title || ''} ${m.summary || ''}`),
+	].join('\n');
+	const historicalYear =
+		(bonesMeta && bonesMeta >= 1700 && bonesMeta <= 2100 ? bonesMeta : null) ||
+		extractHistoricalMembershipYear(blob);
+
+	const modernBrokerAlias =
+		/\b(?:\bIV\b|Chuck Adams|Adams IV|Series 63|Series 65|Series 7|BrokerCheck|FINALIS|registered representative)\b/i.test(
+			blob,
+		) ||
+		(Array.isArray(meta.corpora) &&
+			meta.corpora.map(String).some((c) => /finra-visualizer|brokercheck/i.test(c)));
+
+	const noFinraSec = meta.noFinraSec === true;
+
+	const alternateQueries: string[] = [];
+	const name = String(input.name || '').trim() || 'unknown';
+	if (historicalYear && historicalYear < PRE_MODERN_SECURITIES_ERA_YEAR) {
+		alternateQueries.push(
+			`"${name}" "Skull and Bones" ${historicalYear} Yale`,
+			`"${name}" "Federal Reserve" OR industrialist OR "Air Reduction" OR Toledo OR "class of ${historicalYear}"`,
+			`"${name}" (biography OR obituary OR encyclopedia) ${historicalYear} OR 1881 OR 1957 -BrokerCheck -"CRD #" -FINRA`,
+		);
+	}
+	if (finraPresent) {
+		alternateQueries.push(
+			`"${name}" OR "Chuck Adams" OR "Charles Edward Adams IV" BrokerCheck OR "CRD" OR FINRA OR "registered representative"`,
+		);
+	}
+
+	if (noFinraSec && finraPresent) {
+		return {
+			conflict: true,
+			code: 'no_finra_sec_flag',
+			reason: 'Profile is flagged noFinraSec but final content / identifiers still carry FINRA CRD or BrokerCheck payload — strip and keep historical card separate from any modern CRD twin.',
+			historicalYear,
+			hasFinraCrd: finraPresent,
+			needsAlternateSearch: true,
+			alternateQueries: alternateQueries.slice(0, 6),
+			stripFinraFromSynthesis: true,
+		};
+	}
+
+	if (
+		historicalYear != null &&
+		historicalYear < PRE_MODERN_SECURITIES_ERA_YEAR &&
+		finraPresent
+	) {
+		return {
+			conflict: true,
+			code: 'era_finra_impossible',
+			reason: `Historical membership/class year ${historicalYear} predates modern FINRA/BrokerCheck CRD identity — cannot be the same person as a FINRA-registered individual. Re-search historical biography under Bones/${historicalYear} queries and keep CRD on a separate modern stub.`,
+			historicalYear,
+			hasFinraCrd: true,
+			needsAlternateSearch: true,
+			alternateQueries: alternateQueries.slice(0, 6),
+			stripFinraFromSynthesis: true,
+		};
+	}
+
+	if (
+		historicalYear != null &&
+		historicalYear < PRE_MODERN_SECURITIES_ERA_YEAR &&
+		modernBrokerAlias &&
+		!finraPresent
+	) {
+		return {
+			conflict: true,
+			code: 'historical_vs_modern_broker_alias',
+			reason: `Historical year ${historicalYear} content mixed with modern broker aliases (IV / Chuck / Series exams) without a justified shared identity — needs alternate search and split.`,
+			historicalYear,
+			hasFinraCrd: false,
+			needsAlternateSearch: true,
+			alternateQueries: alternateQueries.slice(0, 6),
+			stripFinraFromSynthesis: true,
+		};
+	}
+
+	return {
+		conflict: false,
+		code: 'ok',
+		reason: 'ok',
+		historicalYear,
+		hasFinraCrd: finraPresent,
+		needsAlternateSearch: false,
+		alternateQueries: [],
+		stripFinraFromSynthesis: false,
+	};
+}
+
+export function stripFinraBleedFromPersonSynthesis(input: {
+	lead?: string;
+	notes?: Array<{ label: string; text: string }>;
+	identifiers?: Array<{ scheme: string; value: string; source?: string | null }>;
+	entities?: unknown[];
+}): {
+	lead: string;
+	notes: Array<{ label: string; text: string }>;
+	identifiers: Array<{ scheme: string; value: string; source?: string | null }>;
+} {
+	const lead = String(input.lead || '')
+		.replace(/\bFINRA[^\n.]{0,80}/gi, '')
+		.replace(/\bCRD\s*#?\s*\d{3,8}\b/gi, '')
+		.replace(/\bBrokerCheck[^\n.]{0,80}/gi, '')
+		.replace(/\s{2,}/g, ' ')
+		.trim();
+	const notes = [
+		...(input.notes || []),
+		{
+			label: 'Identity fence',
+			text: 'era_finra_impossible / noFinraSec — FINRA BrokerCheck identity kept off this historical card; modern CRD belongs on a separate person profile. Alternate historical search required when mash risk remains.',
+		},
+	];
+	const identifiers = (input.identifiers || []).filter(
+		(id) => String(id.scheme || '').toLowerCase() !== 'finra_crd',
+	);
+	return { lead: lead || String(input.lead || ''), notes, identifiers };
+}
+
+
 export function detectPersonMultiMatchMashup(input: {
 	lead?: string | null;
 	notes?: Array<{ label?: string; text?: string }> | null;

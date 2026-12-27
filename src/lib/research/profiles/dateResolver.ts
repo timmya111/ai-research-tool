@@ -624,17 +624,30 @@ export function inferMissingProfileDatesFromEvidence(input: {
 		input.name,
 	);
 
-	let startDate =
-		existingStart ||
-		clampStartDateNotAfterToday(prose.startDate) ||
-		null;
-	let endDate = existingEnd || prose.endDate || null;
+	// Person life dates: do not promote generic prose/content dates (incl. FINRA tenure prose).
+	// Birth/death belong on wiki/vital paths — not hydrate milestone/content inference.
+	const proseStartForType =
+		input.profileType === 'person' ? null : clampStartDateNotAfterToday(prose.startDate);
+	const proseEndForType = input.profileType === 'person' ? null : prose.endDate;
+
+	let startDate = existingStart || proseStartForType || null;
+	let endDate = existingEnd || proseEndForType || null;
 	let startDateSource: string | null = existingStart
 		? 'existing'
-		: startDate && prose.startDate
+		: startDate && proseStartForType
 			? 'prose'
 			: null;
-	let endDateSource: string | null = existingEnd ? 'existing' : prose.endDate ? 'prose' : null;
+	let endDateSource: string | null = existingEnd
+		? 'existing'
+		: proseEndForType
+			? 'prose'
+			: null;
+
+	// Persons are never "founded" — employment "Started as … registration" text matches
+	// FOUNDING_MILESTONE_RE (\\bstarted\\b) and must not become yearborn/start_date.
+	// FINRA CRD people especially: registration/exam/content dates stay on links/timeline only.
+	const isPerson = input.profileType === 'person';
+	const allowFoundingInfer = !isPerson;
 
 	const milestoneDates: string[] = [];
 	for (const m of input.milestones || []) {
@@ -642,6 +655,7 @@ export function inferMissingProfileDatesFromEvidence(input: {
 		if (!d) continue;
 		milestoneDates.push(d);
 		if (
+			allowFoundingInfer &&
 			!startDate &&
 			d &&
 			!isIsoDateAfterLocalToday(d) &&
@@ -663,7 +677,13 @@ export function inferMissingProfileDatesFromEvidence(input: {
 			const d = parseDateToken(dm[1]!);
 			if (!d) continue;
 			milestoneDates.push(d);
-			if (!startDate && d && !isIsoDateAfterLocalToday(d) && FOUNDING_MILESTONE_RE.test(line)) {
+			if (
+				allowFoundingInfer &&
+				!startDate &&
+				d &&
+				!isIsoDateAfterLocalToday(d) &&
+				FOUNDING_MILESTONE_RE.test(line)
+			) {
 				startDate = d;
 				startDateSource = 'timeline_founding';
 			}

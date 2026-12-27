@@ -53,6 +53,14 @@ export function urlPreferenceScore(raw: string): number {
 	const host = hostnameOfUrl(raw);
 	if (!host) return 0;
 	if (host === 'localhost' || host.startsWith('127.') || host.endsWith('.local')) return 0;
+	// People-finder / data-broker pages are loose & fraud-prone — never promote as website.
+	if (
+		/(?:^|\.)(?:spokeo|whitepages|beenverified|truepeoplesearch|fastpeoplesearch|radaris|mylife|intelius|peoplefinders|peoplefinder|ussearch|instantcheckmate|cyberbackgroundchecks|officialusa)\.com$/i.test(
+			host,
+		)
+	) {
+		return 0;
+	}
 	if (host.includes('finra-sec-data-visualizer')) return 5;
 	if (host.includes('wikipedia.org') || host.includes('wikidata.org')) return 30;
 	if (

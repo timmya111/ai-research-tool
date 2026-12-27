@@ -90,6 +90,7 @@ import {
 	upsertProfileLink,
 	upsertTimelineEntry,
 } from '@/lib/research/profiles/store';
+import { hydrateParcelIdentityAndDeeds } from '@/lib/research/profiles/parcelDeedHydrate';
 import {
 	ensureSummaryTimelineNewestFirst,
 	mergeOverviewTimelineMilestones,
@@ -107,6 +108,9 @@ import {
 	CHAIR_BOARD_LEADERSHIP_INSTRUCTIONS,
 	DENSE_TIMELINE_HYDRATE_INSTRUCTIONS,
 	detectPersonMultiMatchMashup,
+	validatePersonFinalContentConsistency,
+	stripFinraBleedFromPersonSynthesis,
+	PRE_MODERN_SECURITIES_ERA_YEAR,
 	EVENT_ACTOR_GATE_PIPELINE_INSTRUCTIONS,
 	FAST_TIMELINE_SCAN_INSTRUCTIONS,
 	HYDRATION_GUARDRAILS_SYSTEM,
@@ -134,6 +138,7 @@ import {
 	contentMatchesStrongAnchors,
 	discoverStrongAnchorsFromText,
 	mergeNewAnchors,
+	primaryStrongAnchors,
 	STRICT_ID_ANCHOR_KINDS,
 	strictAnchorLookupValue,
 	strictAnchorScheme,
@@ -191,6 +196,10 @@ import {
 	startOllamaActivity,
 	updateOllamaActivity,
 } from '@/lib/research/ollamaActivity';
+import {
+	appendLiveCrawlEvent,
+	beginLiveCrawlSession,
+} from '@/lib/research/liveCrawlLog';
 import {
 	RESEARCH_AUTO_MODEL,
 	routeResearchModel,
@@ -473,6 +482,7 @@ export type AutoResearchStatus = {
 		internetCrawl: {
 			queriesRun: number;
 			urlsCrawled: number;
+			keptUrls?: string[];
 			pdfsExtracted: number;
 			dataLayersFound: number;
 			milestonesAdded: number;
@@ -2253,6 +2263,50 @@ function isNoiseCrawlUrl(url: string, personName: string): boolean {
 	if (!url || !/^https?:\/\//i.test(url)) return true;
 	if (isGenericMemorialIndexUrl(url)) return true;
 	if (isFirstNameOnlyBrandDomainHit(url, personName)) return true;
+	try {
+		const u = new URL(url);
+		const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+		const path = (u.pathname || '').toLowerCase();
+		// People-finder / data-broker indexes — loose identifiers, high fraud.
+		if (
+			/(?:^|\.)(?:spokeo|whitepages|beenverified|truepeoplesearch|fastpeoplesearch|radaris|mylife|intelius|peoplefinders|peoplefinder|ussearch|instantcheckmate|cyberbackgroundchecks|officialusa)\.com$/i.test(
+				host,
+			)
+		) {
+			return true;
+		}
+		if (/(?:^|\.)marines\.mil$/i.test(host)) {
+			if (/[?&]tag=/i.test(u.search)) return true;
+			if (/search-results/i.test(path) && /[?&]page=\d+/i.test(u.search)) return true;
+			if (
+				/\/docs\/directory\b/i.test(path) ||
+				/\/directory\/\d{4}\//i.test(path) ||
+				(/directory/i.test(path) &&
+					/\.pdf(?:$|\?)/i.test(`${path}${u.search || ''}`) &&
+					/\b(?:mfr|marforres|phone|staff)\s*directory\b/i.test(
+						decodeURIComponent(`${path}${u.search || ''}`),
+					))
+			) {
+				return true;
+			}
+		}
+		if (
+			/(?:^|\.)(?:navysite\.de|navybuddies\.com)$/i.test(host) &&
+			(/\/crewlist\b/i.test(path) || /commandlist\.php/i.test(path) || /[?&]commandid=/i.test(u.search))
+		) {
+			return true;
+		}
+		if (
+			/(?:^|\.)jag\.navy\.mil$/i.test(host) &&
+			(/\/military-justice\/filings-records\/?$/i.test(path) ||
+				/\/military-justice\/?$/i.test(path) ||
+				(/\/filings-records\b/i.test(path) && !/\/filings-records\/.+\//i.test(path)))
+		) {
+			return true;
+		}
+	} catch {
+		/* ignore */
+	}
 	return false;
 }
 
@@ -2357,6 +2411,14 @@ function collectFinraPersonMilestonesFromProfile(detail: ProfileDetail): Synthes
 async function crawlInternetForProfile(
 	detail: ProfileDetail,
 	localDeeds: LocalDeedRecord[] = [],
+	opts?: {
+		onProgress?: (info: {
+			phase: string;
+			detail: string;
+			done?: number;
+			total?: number;
+		}) => void;
+	},
 ): Promise<{
 	queriesRun: number;
 	resources: CrawledResource[];
@@ -2364,6 +2426,58 @@ async function crawlInternetForProfile(
 	pdfsExtracted: number;
 	dataLayersFound: number;
 }> {
+	beginLiveCrawlSession({
+		profileSlug: detail.profile.slug,
+		profileName: detail.profile.name,
+	});
+	const report = (phase: string, detailText: string, done?: number, total?: number) => {
+		try {
+			opts?.onProgress?.({ phase, detail: detailText, done, total });
+		} catch {
+			/* UI progress must never fail the crawl */
+		}
+		try {
+			const kind =
+				phase === 'searx'
+					? 'searx'
+					: phase === 'pick'
+						? 'pick'
+						: phase === 'fetch'
+							? 'fetch'
+							: phase === 'fetched'
+								? 'kept'
+								: phase === 'crawl_summary'
+									? 'summary'
+									: 'info';
+			appendLiveCrawlEvent({
+				kind,
+				text: detailText,
+				done: done ?? null,
+				total: total ?? null,
+				profileSlug: detail.profile.slug,
+			});
+		} catch {
+			/* live crawl log must never fail the crawl */
+		}
+	};
+	const hostOf = (url: string): string => {
+		try {
+			return new URL(url).hostname.replace(/^www\./i, '') || url.slice(0, 48);
+		} catch {
+			return String(url || '').replace(/^https?:\/\//i, '').split('/')[0].slice(0, 48) || 'url';
+		}
+	};
+	const shortUrl = (url: string): string => {
+		try {
+			const u = new URL(url);
+			const host = u.hostname.replace(/^www\./i, '');
+			const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
+			const clipped = path.length > 36 ? `${path.slice(0, 34)}…` : path;
+			return `${host}${clipped === '/' ? '' : clipped}`;
+		} catch {
+			return hostOf(url);
+		}
+	};
 	// Never feed C/O · ETUX/ETAL · GIS/parcel tokens OR credential suffixes (CSPO/PMC-I/…) into SearXNG.
 	const name = stripRollNoiseFromPersonSearchName(
 		stripPersonCredentialSuffixes(
@@ -2474,6 +2588,32 @@ async function crawlInternetForProfile(
 			queries.push({ q, preferKind: 'website' });
 		}
 	}
+	// ERA/FINRA alternate crawl seeds — historical biography vs modern BrokerCheck when mash risk present.
+	{
+		const gate = validatePersonFinalContentConsistency({
+			name: detail.profile.name,
+			summary: detail.profile.summary,
+			metadata: metaQ,
+			identifierSchemes: detail.identifiers || [],
+			lead: detail.profile.summary,
+		});
+		if (gate.needsAlternateSearch || gate.conflict) {
+			for (const q of gate.alternateQueries.slice(0, 4)) {
+				queries.push({ q, preferKind: 'website' });
+			}
+		} else if (
+			typeof metaQ.skullAndBonesYear === 'number' &&
+			metaQ.skullAndBonesYear < PRE_MODERN_SECURITIES_ERA_YEAR
+		) {
+			queries.push({
+				q: `${quoted} "Skull and Bones" ${metaQ.skullAndBonesYear} Yale (biography OR industrialist OR "Federal Reserve") -BrokerCheck -FINRA`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			});
+		}
+	}
+
 	// FAST SCAN: when Wikipedia / Wikidata is already on the card, pull official + wiki
 	// spine BEFORE the long obituary/genealogy OR-stack (avoids long undirected waits).
 	if (isPerson && hasStrongWikiSpine) {
@@ -2482,19 +2622,23 @@ async function crawlInternetForProfile(
 			.trim()
 			.slice(0, 4);
 		const wikiTitle = String(metaQ.wikipediaTitle || name).trim();
+		// Do NOT search site:wikipedia.org here — wiki is already ingested via apiLookup,
+		// and Step-4 ingest intentionally skips wikipedia/wikidata URLs.
 		queries.push(
 			{
-				q: `"${wikiTitle.replace(/"/g, '')}" site:wikipedia.org`,
-				preferKind: 'website',
-			},
-			{
-				q: `${quoted}${officeHint ? ` "${officeHint.replace(/"/g, '')}"` : ''} (biography OR "principal chief" OR "hall of fame" OR obituary)${deathY ? ` ${deathY}` : ''}`
+				q: `${quoted}${officeHint ? ` "${officeHint.replace(/"/g, '')}"` : ''} (biography OR encyclopedia OR "who was" OR philanthropist OR conservationist OR financier)${deathY ? ` ${deathY}` : ''}`
 					.replace(/\s+/g, ' ')
 					.trim(),
 				preferKind: 'website',
 			},
 			{
-				q: `${quoted} (official OR government OR tribe OR "press release" OR "hall of fame") ${[cityHint, stateFull].filter(Boolean).slice(0, 2).join(' ')}`
+				q: `${quoted} (site:britannica.com OR site:nps.gov OR site:archives.gov OR site:rockarch.org OR site:nytimes.com OR site:washingtonpost.com)`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			},
+			{
+				q: `${quoted} (official OR government OR tribe OR "press release" OR "hall of fame" OR .edu OR .gov) ${[cityHint, stateFull].filter(Boolean).slice(0, 2).join(' ')}`
 					.replace(/\s+/g, ' ')
 					.trim(),
 				preferKind: 'website',
@@ -2896,21 +3040,35 @@ async function crawlInternetForProfile(
 		if (
 			isPerson &&
 			prioritizeObituaries &&
-			/(?:legacy\.com|echovita\.com|dignitymemorial\.com|findagrave\.com|billiongraves\.com|tributes\.com|funeral|obituar|memorial|linkedin\.com\/in|mylife\.com|truepeoplesearch|fastpeoplesearch|beenverified|whitepages|spokeo|intelius|familysearch\.org|ancestry\.com|myheritage\.com|findmypast\.com|archives\.gov|usgenweb\.org|cyndislist\.com|genealogy)/i.test(
+			/(?:legacy\.com|echovita\.com|dignitymemorial\.com|findagrave\.com|billiongraves\.com|tributes\.com|funeral|obituar|memorial|linkedin\.com\/in|familysearch\.org|ancestry\.com|myheritage\.com|findmypast\.com|archives\.gov|usgenweb\.org|cyndislist\.com|genealogy)/i.test(
 				url,
 			)
 		) {
 			if (!textMentionsPerson(blob, name)) return false;
 			const geoBits = [cityHint, stateAbbrev, stateFull].filter(Boolean) as string[];
 			if (geoBits.length && !geoBits.some((g) => new RegExp(`\\b${g.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(blob))) {
-				// Name match alone OK for LinkedIn / people-search; memorial hosts prefer geo when present.
-				if (!/linkedin\.com\/in|mylife\.com|truepeoplesearch|fastpeoplesearch|beenverified|whitepages|spokeo/i.test(url)) {
+				// Name match alone OK for LinkedIn; memorial hosts prefer geo when present.
+				if (!/linkedin\.com\/in/i.test(url)) {
 					return false;
 				}
 			}
 			return true;
 		}
-		return contentMatchesStrongAnchors(blob, strongAnchors, { requirePrimary: true });
+		// Wikidata QIDs almost never appear in news/bio/.gov title+snippet. Wiki is already
+		// ingested via apiLookup — when the only primary anchors are wikidata, fall back to
+		// name match so Step-4 can keep britannica/nps/archives/etc. Hard registry IDs
+		// (CRD/CIK/EIN/ticker/street/…) still require an ID corroboration.
+		const nonWikiPrimary = primaryStrongAnchors(strongAnchors).filter((a) => a.kind !== 'wikidata');
+		if (!nonWikiPrimary.length) {
+			if (isPerson) return textMentionsPerson(blob, name);
+			const nameBits = String(name || '')
+				.split(/\s+/)
+				.map((t) => t.replace(/[^\w&.'-]/g, ''))
+				.filter((t) => t.length >= 3);
+			if (!nameBits.length) return true;
+			return nameBits.every((t) => new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(blob));
+		}
+		return contentMatchesStrongAnchors(blob, nonWikiPrimary, { requirePrimary: true });
 	};
 
 	// Optional `/v1/systemone` decision model triage (no-op when no local decision model is installed).
@@ -2926,6 +3084,13 @@ async function crawlInternetForProfile(
 	) => {
 		for (const item of queryItems) {
 			queriesRun += 1;
+			const qShort = item.q.length > 68 ? `${item.q.slice(0, 66)}…` : item.q;
+			report(
+				'searx',
+				`SearX ${queriesRun}/${queryItems.length}: ${qShort}`,
+				queriesRun,
+				queryItems.length,
+			);
 			const res = await searchWeb({
 				query: item.q,
 				limit: 5,
@@ -3044,15 +3209,34 @@ async function crawlInternetForProfile(
 		if (!picked.includes(c)) picked.push(c);
 	}
 
+	const pickHosts = [
+		...new Set(picked.map((p) => hostOf(p.hit.url)).filter(Boolean)),
+	].slice(0, 14);
+	report(
+		'pick',
+		picked.length
+			? `Fetch ${picked.length} · ${pickHosts.join(', ')}`
+			: 'No crawl URLs after filter',
+		0,
+		picked.length,
+	);
+
 	const resources: CrawledResource[] = [];
 	let totalPdfs = 0;
 	let totalDataLayers = 0;
+	let fetchDone = 0;
 
 	/** Blewish-style parallel page scrape (was serial await in a for-loop). */
 	const crawlOne = async (
 		item: { hit: WebSearchHit; kind: 'website' | 'pdf' | 'data_layer' },
 		maxPdfs = 2,
 	): Promise<CrawledResource | null> => {
+		report(
+			'fetch',
+			`${item.kind} → ${shortUrl(item.hit.url)}`,
+			fetchDone,
+			picked.length,
+		);
 		try {
 			const fetched = await runResearchTool('fetch_url', {
 				url: item.hit.url,
@@ -3071,32 +3255,77 @@ async function crawlInternetForProfile(
 				? (payload.pdfDownloads as Array<Record<string, unknown>>)
 				: [];
 			const pdfExcerpts = pdfDownloads
-				.map((d) => String(d.textPreview || d.excerpt || d.text || '').trim())
+				.map((d) => {
+					const raw = d.textPreview ?? d.excerpt ?? d.text;
+					return typeof raw === 'string' ? raw.trim() : '';
+				})
 				.filter((t) => t.length >= 40)
 				.slice(0, 2);
 
 			const pdfCount = (isPdf ? 1 : 0) + pdfDownloads.length;
-			const bodyText = String(payload.text || payload.body || payload.preview || item.hit.snippet || '')
-				.replace(/\s+/g, ' ')
-				.trim();
+			// Never String(object) — JSON fetch bodies become "[object Object]" and block snippet fallback.
+			const coerceFetchText = (v: unknown): string => {
+				if (typeof v === 'string') return v;
+				if (v && typeof v === 'object') {
+					try {
+						return JSON.stringify(v);
+					} catch {
+						return '';
+					}
+				}
+				return '';
+			};
+			const rawBody =
+				coerceFetchText(payload.text) ||
+				coerceFetchText(payload.body) ||
+				coerceFetchText(payload.preview);
+			const searchSnippet = String(item.hit.snippet || '').trim();
+			const bodyText = rawBody.replace(/\s+/g, ' ').trim();
+			const looksBlockedOrEmpty =
+				bodyText.length < 60 ||
+				/^just a moment/i.test(bodyText) ||
+				/^\[object object\]$/i.test(bodyText) ||
+				/enable javascript|attention required|cf-browser-verification|captcha/i.test(bodyText);
+			const effectiveBody = looksBlockedOrEmpty && searchSnippet.length >= 50 ? searchSnippet : bodyText || searchSnippet;
 			const combinedExcerpt = [
-				bodyText.slice(0, CRAWL_BODY_CHARS),
+				effectiveBody.slice(0, CRAWL_BODY_CHARS),
 				...pdfExcerpts.map((p) => `[PDF] ${p.slice(0, CRAWL_PDF_CHARS)}`),
 			]
 				.filter(Boolean)
 				.join('\n')
 				.slice(0, CRAWL_EXCERPT_CHARS);
-			const pageTitle = String(payload.title || item.hit.title || item.hit.url);
+			const pageTitle = String(
+				(typeof payload.title === 'string' && payload.title.trim() ? payload.title : '') ||
+					item.hit.title ||
+					item.hit.url,
+			);
+			// Identity blob always includes search title/url/snippet so paywalled/JSON pages that
+			// matched at pick-time are not dropped solely because the fetch body is empty chrome.
+			const identityBlob = `${pageTitle}\n${item.hit.url}\n${searchSnippet}\n${combinedExcerpt}`;
 
 			const identityOk =
 				!strongAnchors.length ||
-				hitMatchesIdentity(item.hit.url, pageTitle, combinedExcerpt) ||
-				contentMatchesStrongAnchors(combinedExcerpt, strongAnchors, { requirePrimary: true });
+				hitMatchesIdentity(item.hit.url, pageTitle, identityBlob) ||
+				contentMatchesStrongAnchors(identityBlob, strongAnchors, { requirePrimary: true });
 			if (
 				combinedExcerpt.length >= 60 &&
 				identityOk &&
-				isRelevantPersonDeedContent(item.hit.url, pageTitle, combinedExcerpt)
+				isRelevantPersonDeedContent(item.hit.url, pageTitle, identityBlob)
 			) {
+				/* LIVE_CRAWL_CAPTURE_HOOK */
+				try {
+					appendLiveCrawlEvent({
+						kind: 'kept',
+						text: `kept ${isPdf ? 'pdf' : isDataLayer ? 'data_layer' : 'website'} · ${shortUrl(item.hit.url)}`,
+						url: item.hit.url,
+						title: pageTitle,
+						resourceKind: isPdf ? 'pdf' : isDataLayer ? 'data_layer' : 'website',
+						capture: combinedExcerpt,
+						profileSlug: detail.profile.slug,
+						done: fetchDone,
+						total: picked.length,
+					});
+				} catch { /* ignore */ }
 				return {
 					url: item.hit.url,
 					title: pageTitle,
@@ -3111,6 +3340,18 @@ async function crawlInternetForProfile(
 				hitMatchesIdentity(item.hit.url, item.hit.title || '', item.hit.snippet) &&
 				isRelevantPersonDeedContent(item.hit.url, item.hit.title || '', item.hit.snippet)
 			) {
+				try {
+					appendLiveCrawlEvent({
+						kind: 'kept',
+						text: `kept snippet · ${shortUrl(item.hit.url)}`,
+						url: item.hit.url,
+						title: item.hit.title,
+						resourceKind: item.kind,
+						capture: item.hit.snippet,
+						reason: 'fetch failed — using search snippet',
+						profileSlug: detail.profile.slug,
+					});
+				} catch { /* ignore */ }
 				return {
 					url: item.hit.url,
 					title: item.hit.title,
@@ -3119,17 +3360,60 @@ async function crawlInternetForProfile(
 					pdfsExtracted: 0,
 				};
 			}
+			try {
+				appendLiveCrawlEvent({
+					kind: 'drop',
+					text: `drop · ${shortUrl(item.hit.url)}`,
+					url: item.hit.url,
+					title: item.hit.title,
+					resourceKind: item.kind,
+					capture: item.hit.snippet,
+					reason: 'fetch error + snippet failed identity/relevance',
+					profileSlug: detail.profile.slug,
+				});
+			} catch { /* ignore */ }
 		}
+		/* LIVE_CRAWL_DROP_HOOK */
+		try {
+			appendLiveCrawlEvent({
+				kind: 'drop',
+				text: `drop · ${shortUrl(item.hit.url)}`,
+				url: item.hit.url,
+				title: item.hit.title,
+				resourceKind: item.kind,
+				capture: item.hit.snippet,
+				reason: 'empty, identity mismatch, or relevance filter',
+				profileSlug: detail.profile.slug,
+			});
+		} catch { /* ignore */ }
 		return null;
 	};
 
 	const crawlSettled = await Promise.allSettled(picked.map((item) => crawlOne(item, 2)));
 	for (const s of crawlSettled) {
+		fetchDone += 1;
 		if (s.status !== 'fulfilled' || !s.value) continue;
 		const r = s.value;
 		totalPdfs += r.pdfsExtracted || 0;
 		if (r.kind === 'data_layer') totalDataLayers += 1;
 		resources.push(r);
+		report(
+			'fetched',
+			`ok ${r.kind} · ${shortUrl(r.url)} (${resources.length} kept)`,
+			fetchDone,
+			picked.length,
+		);
+	}
+	{
+		const keptHosts = [...new Set(resources.map((r) => hostOf(r.url)).filter(Boolean))];
+		report(
+			'crawl_summary',
+			`Kept ${resources.length}/${picked.length} · ${keptHosts.slice(0, 12).join(', ') || 'none'}` +
+				(totalPdfs ? ` · ${totalPdfs} pdf` : '') +
+				(totalDataLayers ? ` · ${totalDataLayers} data` : ''),
+			resources.length,
+			picked.length,
+		);
 	}
 
 	// Second pass: if crawl text revealed a new strict ID / address, deepen on it — but only
@@ -6099,7 +6383,30 @@ export async function runAutoProfileResearchPipeline(
 		}
 
 		// 2. Stage 1 — Local validation checks (built-in enrichProfile + DB duplicate/RSS cross-checks)
+		// CAD / IMPACT: flip LAST FIRST → First Last, drop people-finder URLs, materialize parcel land_records.
+		try {
+			const parcelHydrate = hydrateParcelIdentityAndDeeds(detail);
+			if (
+				parcelHydrate.nameFlipped ||
+				parcelHydrate.landRecordsWritten > 0 ||
+				parcelHydrate.peopleFinderUrlsRemoved > 0
+			) {
+				updateOllamaActivity(activityId, {
+					step:
+						parcelHydrate.nameFlipped
+							? `Name order · ${parcelHydrate.previousName} → ${parcelHydrate.canonicalName}`
+							: `Parcels · ${parcelHydrate.landRecordsWritten} land_records · dropped ${parcelHydrate.peopleFinderUrlsRemoved} people-finder URLs`,
+					stepNumber: 2,
+					totalSteps: 8,
+				});
+				const refreshed = getProfileDetail(profileId);
+				if (refreshed) detail = refreshed;
+			}
+		} catch {
+			/* non-fatal */
+		}
 		setStep(2, 'Local validation, deeds & RSS cross-checks', autoModel);
+
 		if (!opts.skipLocalEnrich) {
 			try {
 				const enrichReport = await enrichProfile(profileId, {
@@ -6580,12 +6887,60 @@ export async function runAutoProfileResearchPipeline(
 			}
 		} else {
 			setStep(4, 'Crawling websites, PDFs & public data layers', autoModel);
-			crawl = await crawlInternetForProfile(detail, localDeeds);
+			crawl = await crawlInternetForProfile(detail, localDeeds, {
+				onProgress: (info) => {
+					const label = info.detail || info.phase;
+					status.currentStep = label;
+					updateOllamaActivity(activityId, {
+						step: label,
+						stepNumber: 4,
+						totalSteps: 8,
+					});
+				},
+			});
+			{
+				const hostOf = (url: string) => {
+					try {
+						return new URL(url).hostname.replace(/^www\./i, '');
+					} catch {
+						return '';
+					}
+				};
+				const hosts = [
+					...new Set((crawl.resources || []).map((r) => hostOf(r.url)).filter(Boolean)),
+				].slice(0, 10);
+				const crawlLabel =
+					hosts.length > 0
+						? `Crawled ${crawl.resources.length} · ${hosts.join(', ')}`
+						: `Crawled ${crawl.resources.length} url(s) · ${crawl.queriesRun} SearX`;
+				setStep(4, crawlLabel, autoModel);
+			}
 		}
 		status.stages.internetCrawl.queriesRun = crawl.queriesRun;
 		status.stages.internetCrawl.urlsCrawled = crawl.resources.length;
 		status.stages.internetCrawl.pdfsExtracted = crawl.pdfsExtracted;
 		status.stages.internetCrawl.dataLayersFound = crawl.dataLayersFound;
+		status.stages.internetCrawl.keptUrls = crawl.resources
+			.map((r) => r.url)
+			.filter(Boolean)
+			.slice(0, 12);
+		// Persist non-wiki crawl URLs into Sources & Identifiers immediately (before synth),
+		// so a later mashup/early-exit cannot drop them.
+		for (const r of crawl.resources) {
+			const u = String(r.url || '').trim();
+			if (!u || /wikipedia\.org|wikidata\.org/i.test(u)) continue;
+			if (detail.profile.profileType === 'person' && isNoiseCrawlUrl(u, detail.profile.name)) continue;
+			try {
+				addIdentifier({
+					profileId,
+					scheme: 'url',
+					value: u,
+					sourceCorpus: PIPELINE_CORPUS,
+				});
+			} catch {
+				/* collision / guard */
+			}
+		}
 		{
 			const crawlMs = Math.max(0, Date.now() - crawlStartedAt);
 			const crawlTools: PipelineToolCall[] = [
@@ -6963,6 +7318,140 @@ export async function runAutoProfileResearchPipeline(
 			}
 		}
 
+		// Final-content validation: historical era vs FINRA CRD impossibility → strip + alternate search.
+		if (detail.profile.profileType === 'person') {
+			const contentGate = validatePersonFinalContentConsistency({
+				name: detail.profile.name,
+				summary: detail.profile.summary,
+				metadata: (detail.profile.metadata || {}) as Record<string, unknown>,
+				identifierSchemes: detail.identifiers || [],
+				lead: extracted.lead,
+				notes: extracted.notes,
+				milestones: extracted.milestones,
+				proposedIdentifiers: extracted.identifiers,
+			});
+			status.stages.finalContentGate = {
+				conflict: contentGate.conflict,
+				code: contentGate.code,
+				reason: contentGate.reason,
+				historicalYear: contentGate.historicalYear,
+				needsAlternateSearch: contentGate.needsAlternateSearch,
+				alternateQueryCount: contentGate.alternateQueries.length,
+			};
+			if (contentGate.conflict && contentGate.stripFinraFromSynthesis) {
+				const stripped = stripFinraBleedFromPersonSynthesis({
+					lead: extracted.lead,
+					notes: extracted.notes,
+					identifiers: extracted.identifiers,
+				});
+				extracted.lead = stripped.lead;
+				extracted.notes = stripped.notes;
+				extracted.identifiers = stripped.identifiers;
+				try {
+					updateProfileFields(profileId, {
+						metadata: {
+							noFinraSec: true,
+							eraFinraConflict: true,
+							eraFinraConflictCode: contentGate.code,
+							eraFinraConflictReason: contentGate.reason,
+							eraFinraConflictAt: new Date().toISOString(),
+							finalContentNeedsAlternateSearch: contentGate.needsAlternateSearch,
+							finalContentAlternateQueries: contentGate.alternateQueries.slice(0, 6),
+							ollamaEnrichSkip: contentGate.code === 'era_finra_impossible',
+						},
+					});
+				} catch {
+					/* non-fatal */
+				}
+				// Supplemental SearXNG under alternate historical / broker-split queries.
+				if (contentGate.needsAlternateSearch && contentGate.alternateQueries.length) {
+					try {
+						const extraBits: string[] = [];
+						for (const q of contentGate.alternateQueries.slice(0, 4)) {
+							try {
+								const res = await searchWeb({ query: q, limit: 5 });
+								if (!res.ok || !res.hits?.length) continue;
+								for (const h of res.hits.slice(0, 3)) {
+									const title = String(h.title || '').trim();
+									const url = String(h.url || '').trim();
+									const snippet = String(h.snippet || '').trim();
+									if (!title && !snippet) continue;
+									extraBits.push(
+										`- ${title}${url ? ` <${url}>` : ''}: ${snippet.slice(0, 280)}`,
+									);
+								}
+							} catch {
+								/* per-query non-fatal */
+							}
+						}
+						if (extraBits.length) {
+							bundleParts.push(
+								`Alternate-query identity fence search (era/FINRA split):
+${extraBits.join('\n')}`,
+							);
+							status.stages.finalContentGate.alternateHits = extraBits.length;
+							// One lightweight re-synth pass with alternate evidence when conflict was era/FINRA.
+							try {
+								const reExtracted = await extractMilestonesAndEntitiesWithAutoModel(
+									detail,
+									bundleParts.join('\n\n'),
+									autoModel,
+									{
+										hasLocalDeeds: localDeeds.length > 0,
+										okOilProbe: okOilProbe?.include ? okOilProbe : null,
+										bypassCache: true,
+									},
+								);
+								const reGate = validatePersonFinalContentConsistency({
+									name: detail.profile.name,
+									summary: detail.profile.summary,
+									metadata: {
+										...((detail.profile.metadata || {}) as Record<string, unknown>),
+										noFinraSec: true,
+									},
+									identifierSchemes: detail.identifiers || [],
+									lead: reExtracted.lead,
+									notes: reExtracted.notes,
+									milestones: reExtracted.milestones,
+									proposedIdentifiers: reExtracted.identifiers,
+								});
+								if (!reGate.conflict || reGate.code === 'ok') {
+									extracted.lead = reExtracted.lead;
+									extracted.notes = reExtracted.notes;
+									extracted.milestones = reExtracted.milestones;
+									extracted.identifiers = reExtracted.identifiers.filter(
+										(id) => String(id.scheme || '').toLowerCase() !== 'finra_crd',
+									);
+									extracted.entities = reExtracted.entities;
+									status.stages.finalContentGate.reSynth = 'accepted';
+								} else {
+									const stripped2 = stripFinraBleedFromPersonSynthesis({
+										lead: reExtracted.lead,
+										notes: reExtracted.notes,
+										identifiers: reExtracted.identifiers,
+									});
+									extracted.lead = stripped2.lead;
+									extracted.notes = stripped2.notes;
+									extracted.identifiers = stripped2.identifiers;
+									extracted.milestones = reExtracted.milestones;
+									status.stages.finalContentGate.reSynth = 'still_conflict_stripped';
+								}
+							} catch (err) {
+								status.stages.finalContentGate.reSynth = `failed:${err instanceof Error ? err.message : String(err)}`.slice(
+									0,
+									160,
+								);
+							}
+						}
+					} catch (err) {
+						status.stages.finalContentGate.alternateSearchError = (
+							err instanceof Error ? err.message : String(err)
+						).slice(0, 160);
+					}
+				}
+			}
+		}
+
 		// Persist Ollama-emitted identifiers additive-only — never drop/replace locked Steps 2–3 IDs.
 		{
 			const idDetail = getProfileDetail(profileId) || detail;
@@ -6974,7 +7463,26 @@ export async function runAutoProfileResearchPipeline(
 			let skippedExisting = 0;
 			let lockedHeldBack = 0;
 			const schemesPersisted: string[] = [];
+			const persistMeta = (getProfileDetail(profileId) || detail).profile.metadata || {};
+			const persistHistYear =
+				typeof persistMeta.skullAndBonesYear === 'number'
+					? persistMeta.skullAndBonesYear
+					: Number(persistMeta.skullAndBonesYear) || null;
+			const blockFinraPersist =
+				persistMeta.noFinraSec === true ||
+				persistMeta.eraFinraConflict === true ||
+				(persistHistYear != null &&
+					persistHistYear < PRE_MODERN_SECURITIES_ERA_YEAR &&
+					detail.profile.profileType === 'person');
 			for (const id of extracted.identifiers) {
+				if (
+					blockFinraPersist &&
+					String(id.scheme || '').toLowerCase() === 'finra_crd'
+				) {
+					lockedHeldBack += 1;
+					skippedExisting += 1;
+					continue;
+				}
 				const gate = shouldPersistProposedIdentifier(id, lockedIdentifiers, beforeIds);
 				if (!gate.ok) {
 					if (gate.reason === 'conflicts_locked' || gate.reason === 'conflicts_locked_parcel') {
@@ -7494,6 +8002,15 @@ export async function runAutoProfileResearchPipeline(
 				hydrateMeta.summaryLocked === true ||
 				hydrateMeta.ambiguousDba === true ||
 				hydrateMeta.deedCopartyStub === true;
+			const hasFinraCrd =
+				Boolean(profileFinraCrd(afterHydrate)) ||
+				hydrateMeta.finraCrd != null ||
+				hydrateMeta.hasFinra === true ||
+				hydrateMeta.hasFinraData === true ||
+				hydrateMeta.finraLifeDatesBlocked === true;
+			// FINRA CRD people: never mirror registration/exam/content dates into yearborn/yeardied.
+			const blockFinraPersonLifeDates =
+				afterHydrate.profile.profileType === 'person' && hasFinraCrd;
 			const inferred = inferMissingProfileDatesFromEvidence({
 				profileType: afterHydrate.profile.profileType,
 				name: afterHydrate.profile.name,
@@ -7503,7 +8020,7 @@ export async function runAutoProfileResearchPipeline(
 				existingEndDate: afterHydrate.profile.endDate,
 				ambiguousDba: hydrateMeta.ambiguousDba === true || hydrateMeta.ambiguousLenderName === true,
 				deedCopartyStub: hydrateMeta.deedCopartyStub === true,
-				skipTimelineEarliestStart: startDateLocked,
+				skipTimelineEarliestStart: startDateLocked || blockFinraPersonLifeDates,
 			});
 			const datePatch: {
 				startDate?: string;
@@ -7511,13 +8028,21 @@ export async function runAutoProfileResearchPipeline(
 				metadata?: Record<string, unknown>;
 			} = {};
 			const metaPatch: Record<string, unknown> = {};
-			if (!startDateLocked && !afterHydrate.profile.startDate && inferred.startDate) {
+			if (
+				!blockFinraPersonLifeDates &&
+				!startDateLocked &&
+				!afterHydrate.profile.startDate &&
+				inferred.startDate
+			) {
 				datePatch.startDate = inferred.startDate;
 				if (inferred.startDateSource) metaPatch.startDateSource = inferred.startDateSource;
 			}
-			if (!afterHydrate.profile.endDate && inferred.endDate) {
+			if (!blockFinraPersonLifeDates && !afterHydrate.profile.endDate && inferred.endDate) {
 				datePatch.endDate = inferred.endDate;
 				if (inferred.endDateSource) metaPatch.endDateSource = inferred.endDateSource;
+			}
+			if (blockFinraPersonLifeDates) {
+				metaPatch.finraLifeDatesBlocked = true;
 			}
 			if (inferred.recentActivityAt) {
 				metaPatch.recentActivityAt = inferred.recentActivityAt;
@@ -7797,6 +8322,15 @@ export async function runAutoProfileResearchPipeline(
 						searxOnly,
 						persistStaging: true,
 						maxToolIterations: searxOnly ? 1 : 4,
+						onProgress: (info) => {
+							const label = info.detail || info.phase;
+							status.currentStep = label;
+							updateOllamaActivity(activityId, {
+								step: label,
+								stepNumber: 9,
+								totalSteps: 8,
+							});
+						},
 					});
 					const leads = fh.extraction?.quarantined_family_leads || [];
 					const edges = fh.extraction?.verified_edges || [];

@@ -1,0 +1,190 @@
+/* ── Process Terminal popup (/process-terminal?popup=1) ── */
+
+.process-term-shell {
+	display: flex;
+	flex-direction: column;
+	min-height: 100vh;
+	height: 100%;
+}
+
+html.process-term-popup,
+html.process-term-popup body.process-term-popup {
+	height: 100%;
+	overflow: hidden;
+}
+
+html.process-term-popup body.process-term-popup .process-term-shell {
+	height: 100vh;
+	min-height: 0;
+}
+
+.process-term-header .chat-header__title {
+	letter-spacing: 0.02em;
+}
+
+.process-term-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	padding: 0.65rem 0.9rem 1.15rem;
+	font-family: var(--font-mono);
+	font-size: 0.8rem;
+	line-height: 1.4;
+}
+
+.process-term-body--integrated {
+	flex: 1 1 auto;
+}
+
+.process-term-empty {
+	margin: 1.25rem 0 0;
+	padding: 0;
+	color: color-mix(in srgb, var(--fg, #e8e4df) 55%, transparent);
+	font-family: var(--font-mono);
+	font-size: 0.8rem;
+	white-space: pre-wrap;
+	background: transparent;
+	border: 0;
+}
+
+.process-term-lines {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+}
+
+.process-term-line {
+	display: grid;
+	grid-template-columns: 4.6rem 1.1rem minmax(0, 1fr);
+	gap: 0.4rem;
+	align-items: start;
+	color: color-mix(in srgb, var(--fg, #e8e4df) 88%, transparent);
+}
+
+.process-term-time {
+	color: color-mix(in srgb, var(--fg, #e8e4df) 42%, transparent);
+	font-variant-numeric: tabular-nums;
+	user-select: none;
+	padding-top: 0.05rem;
+}
+
+.process-term-prompt {
+	color: color-mix(in srgb, var(--fg, #e8e4df) 55%, transparent);
+	text-align: center;
+	user-select: none;
+	padding-top: 0.05rem;
+}
+
+.process-term-line--task .process-term-prompt {
+	color: #5ec8ff;
+}
+
+.process-term-line--worker .process-term-prompt,
+.process-term-line--pick .process-term-prompt {
+	color: #f0b429;
+}
+
+.process-term-line--searx .process-term-prompt {
+	color: #ffcc00;
+}
+
+.process-term-line--fetch .process-term-prompt {
+	color: #64d2ff;
+}
+
+.process-term-line--kept .process-term-prompt {
+	color: #34c759;
+}
+
+.process-term-line--drop .process-term-prompt,
+.process-term-line--error .process-term-prompt,
+.process-term-line--error .process-term-text,
+.process-term-line--error .process-term-line__reason {
+	color: #ff3b30;
+}
+
+.process-term-line--summary .process-term-prompt,
+.process-term-line--session .process-term-prompt {
+	color: #bf5af2;
+}
+
+.process-term-line--idle .process-term-prompt,
+.process-term-line--idle .process-term-text {
+	color: color-mix(in srgb, var(--fg, #e8e4df) 48%, transparent);
+}
+
+.process-term-line--info .process-term-text {
+	color: color-mix(in srgb, var(--fg, #e8e4df) 70%, transparent);
+}
+
+.process-term-line__body {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.12rem;
+}
+
+.process-term-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+}
+
+.process-term-sep {
+	color: color-mix(in srgb, var(--fg, #e8e4df) 88%, transparent);
+}
+
+.process-term-frac {
+	font-size: 0.72rem;
+	color: color-mix(in srgb, var(--fg, #e8e4df) 45%, transparent);
+}
+
+.process-term-line__title {
+	font-size: 0.74rem;
+	color: #c4b5fd;
+	overflow-wrap: anywhere;
+}
+
+.process-term-line__url {
+	font-size: 0.7rem;
+	color: #7dd3fc;
+	text-decoration: underline;
+	text-decoration-thickness: 1px;
+	text-underline-offset: 2px;
+	overflow-wrap: anywhere;
+	word-break: break-all;
+}
+
+.process-term-line__url:hover {
+	color: #bae6fd;
+}
+
+.process-term-line__capture {
+	margin: 0.12rem 0 0;
+	padding: 0.35rem 0.5rem;
+	border-left: 2px solid color-mix(in srgb, #34c759 55%, transparent);
+	background: color-mix(in srgb, #34c759 8%, transparent);
+	color: color-mix(in srgb, var(--fg, #e8e4df) 82%, transparent);
+	font-size: 0.72rem;
+	line-height: 1.35;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.process-term-line__reason {
+	font-size: 0.68rem;
+	color: #ff3b30;
+}
+
+.process-term-profile-name {
+	font-weight: inherit;
+	text-decoration: none;
+}
+
+.process-term-profile-name:hover {
+	filter: brightness(1.2);
+	text-decoration: none;
+}

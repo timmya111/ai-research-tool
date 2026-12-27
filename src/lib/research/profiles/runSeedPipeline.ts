@@ -202,10 +202,21 @@ export async function runSeedPipeline(
 		persistStaging?: boolean;
 		minScore?: number;
 		maxPdfScrapes?: number;
+		onProgress?: (info: {
+			phase: string;
+			detail?: string;
+			done?: number;
+			total?: number;
+		}) => void;
 	},
 ): Promise<SeedPipelineResult> {
 	const t0 = Date.now();
 	const { mode, queries } = buildSeedQueries(input);
+	opts?.onProgress?.({
+		phase: 'queries_built',
+		detail: `${mode} · ${queries.length} SearX queries`,
+		total: queries.length,
+	});
 	let stagingJobId: string | null = null;
 
 	if (opts?.persistStaging && opts.profileId) {
@@ -223,6 +234,7 @@ export async function runSeedPipeline(
 	}
 
 	try {
+		let searxDone = 0;
 		const settled = await Promise.allSettled(
 			queries.map(async (q) => {
 				const res = await searchWeb({
@@ -246,6 +258,13 @@ export async function runSeedPipeline(
 									]
 							: ['sec.gov', 'opencorporates.com', 'gleif.org', 'courtlistener.com'],
 				});
+				searxDone += 1;
+				opts?.onProgress?.({
+					phase: 'searx',
+					detail: q.length > 72 ? q.slice(0, 72) + '…' : q,
+					done: searxDone,
+					total: queries.length,
+				});
 				if (!res.ok) return [];
 				return (res.hits || []).map((h) => ({
 					url: h.url,
@@ -258,6 +277,7 @@ export async function runSeedPipeline(
 		);
 
 		const rawResults = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+		opts?.onProgress?.({ phase: 'score', detail: 'Scoring / filtering hits…' });
 		const topScored = scoreAndFilterSeedResults(
 			rawResults,
 			{
@@ -272,6 +292,26 @@ export async function runSeedPipeline(
 			opts?.minScore ?? 15,
 		);
 		const bannerHits = topScored.slice(0, 10);
+		{
+			const hostOf = (url: string) => {
+				try {
+					return new URL(url).hostname.replace(/^www\./i, '');
+				} catch {
+					return '';
+				}
+			};
+			const hosts = [
+				...new Set(bannerHits.map((h) => hostOf(h.url)).filter(Boolean)),
+			].slice(0, 10);
+			opts?.onProgress?.({
+				phase: 'score',
+				detail: hosts.length
+					? `${bannerHits.length} scored · ${hosts.join(', ')}`
+					: `${bannerHits.length} scored (no hosts)`,
+				done: bannerHits.length,
+				total: rawResults.length,
+			});
+		}
 
 		const textBlocks: { text: string; url: string }[] = bannerHits.map((h) => ({
 			text: `${h.title}. ${h.content || ''}`,
@@ -282,6 +322,12 @@ export async function runSeedPipeline(
 		const topPdfs = bannerHits.filter((h) => h.isPdf).slice(0, maxPdf);
 		await Promise.all(
 			topPdfs.map(async (pdf) => {
+				try {
+					const host = new URL(pdf.url).hostname.replace(/^www\./i, '');
+					opts?.onProgress?.({ phase: 'pdf', detail: `PDF · ${host}` });
+				} catch {
+					opts?.onProgress?.({ phase: 'pdf', detail: 'PDF scrape…' });
+				}
 				const { status, windows } = await scrapePdfWindows(pdf.url, input.name, input.sourceId);
 				if (status === 'ok') {
 					for (const w of windows) textBlocks.push({ text: w, url: pdf.url });

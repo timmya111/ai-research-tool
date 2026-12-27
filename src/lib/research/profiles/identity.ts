@@ -1283,6 +1283,28 @@ export function evaluateIdentityMatch(
 				dateConflictReason = `Candidate born in ${cStartY}, incompatible with profile activity in ${minActiveYear}`;
 			}
 		}
+		// Historical society/class year vs modern FINRA CRD — impossible same person.
+		if (!dateConflict) {
+			const histBlob = `${profile.summary || ''}\n${profile.descriptionText || ''}`;
+			const bones =
+				histBlob.match(/\bBones\s+(\d{4})\b/i) ||
+				histBlob.match(/\bclass of\s+(\d{4})\b/i);
+			const histYear = bones ? Number(bones[1]) : null;
+			const candHasFinra = (candidate.candidateIdentifiers || []).some(
+				(i) => String(i.scheme || '').toLowerCase() === 'finra_crd',
+			);
+			const profileHasFinra = profile.identifiers.some(
+				(i) => String(i.scheme || '').toLowerCase() === 'finra_crd',
+			);
+			if (histYear && histYear < 1950 && candHasFinra) {
+				dateConflict = true;
+				dateConflictReason = `Historical membership/class year ${histYear} incompatible with candidate FINRA CRD (modern BrokerCheck identity)`;
+			} else if (histYear && histYear < 1950 && profileHasFinra) {
+				// Profile card already mashed — still reject further FINRA-anchored merges.
+				dateConflict = true;
+				dateConflictReason = `Profile carries pre-1950 historical year ${histYear} alongside FINRA CRD — treat as collision, not validated merge`;
+			}
+		}
 		// Profile died before candidate's event dates
 		if (!dateConflict && pEndY && candidate.candidateEventDates?.length) {
 			const candYears = candidate.candidateEventDates
