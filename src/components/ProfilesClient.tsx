@@ -1337,6 +1337,7 @@ function connectedLinkTierRank(l: {
 
 	if (rel === 'mentioned_in') return 5;
 	if (rel === 'employed_by' || rel === 'owned_by' || rel === 'registered_at') return 1;
+	if (rel === 'alumni_or_faculty' || rel === 'funded_by') return 2;
 	if (
 		rel === 'affiliated_with' &&
 		/\b(?:STATE_FILING_OFFICE|LICENSING_BODY|REGISTERED_AGENT|SECRETARY_OF_STATE|BAR_ASSOCIATION)\b/i.test(blob)
@@ -1441,6 +1442,9 @@ function isStructuralConnectedLink(l: {
 	const rel = String(l.relationType || '');
 	if (rel === 'mentioned_in') return true; // Mentions filter only
 	if (rel === 'owned_by' || rel === 'employed_by' || rel === 'registered_at') return true;
+	// Education yearbook / alumni directories + funded_by must surface on Connected Profiles
+	// (e.g. education:murray-state-college ← 565 yearbook students).
+	if (rel === 'alumni_or_faculty' || rel === 'funded_by') return true;
 	if (rel === 'family_or_associate') return false;
 	if (rel === 'affiliated_with') {
 		const blob = `${l.roleLabel || ''}\n${l.evidenceNote || ''}`;
@@ -9669,12 +9673,18 @@ function OverviewIdentityThumb({
 function DetailSummaryView({
 	profileId,
 	profileType,
+	metadata,
 	children,
 }: {
 	profileId: string;
 	profileType?: string | null;
+	metadata?: Record<string, unknown> | null;
 	children: ReactNode;
 }) {
+	const galleryVisualCount = readVisualsFromMetadata(metadata || {}).length;
+	// When the visuals carousel has multiple images, skip the corner identity thumb —
+	// those pages are already shown in the main viewer.
+	const showCornerThumb = galleryVisualCount <= 1;
 	const [thumbReady, setThumbReady] = useState(false);
 	const onResolved = useCallback((ready: boolean) => {
 		setThumbReady(ready);
@@ -9686,11 +9696,13 @@ function DetailSummaryView({
 		<div
 			className={[
 				'p-detail-head__summary-view',
-				thumbReady ? 'p-detail-head__summary-view--with-identity-thumb' : '',
+				showCornerThumb && thumbReady ? 'p-detail-head__summary-view--with-identity-thumb' : '',
 			]
 				.filter(Boolean)
 				.join(' ')}>
-			<OverviewIdentityThumb profileId={profileId} profileType={profileType} onResolved={onResolved} />
+			{showCornerThumb ?
+				<OverviewIdentityThumb profileId={profileId} profileType={profileType} onResolved={onResolved} />
+			:	null}
 			{children}
 		</div>
 	);
@@ -10225,7 +10237,111 @@ function CountryFlags({ codes, size = 'sm' }: { codes?: string[]; size?: 'sm' | 
 	);
 }
 
-// ProfileVisualsGallery (metadata.visuals carousel) removed for now — restore from git history when re-enabling.
+
+type ProfileVisualMeta = {
+	id: string;
+	fileName: string;
+	title: string;
+	caption?: string;
+	kind?: string;
+	sourceUrl?: string | null;
+	ocrText?: string;
+	analysisSummary?: string | null;
+};
+
+function readVisualsFromMetadata(metadata: Record<string, unknown>): ProfileVisualMeta[] {
+	const raw = metadata?.visuals;
+	if (!Array.isArray(raw)) return [];
+	const out: ProfileVisualMeta[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== 'object') continue;
+		const v = item as Record<string, unknown>;
+		const fileName = String(v.fileName || '').trim();
+		const id = String(v.id || '').trim();
+		if (!fileName || !id) continue;
+		out.push({
+			id,
+			fileName,
+			title: String(v.title || fileName),
+			caption: v.caption != null ? String(v.caption) : undefined,
+			kind: v.kind != null ? String(v.kind) : undefined,
+			sourceUrl: v.sourceUrl != null ? String(v.sourceUrl) : null,
+			ocrText: v.ocrText != null ? String(v.ocrText) : undefined,
+			analysisSummary: v.analysisSummary != null ? String(v.analysisSummary) : null,
+		});
+	}
+	return out;
+}
+
+/** Maps / figures / PDF extracts attached to a profile (metadata.visuals). */
+function ProfileVisualsGallery({
+	profileId,
+	profileSlug,
+	metadata,
+}: {
+	profileId: string;
+	profileSlug?: string | null;
+	metadata: Record<string, unknown>;
+}) {
+	const visuals = readVisualsFromMetadata(metadata);
+	const [activeId, setActiveId] = useState<string | null>(null);
+	useEffect(() => {
+		setActiveId(visuals[0]?.id || null);
+		// Reset when profile or visual set changes.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [profileId, metadata?.visualsUpdatedAt, visuals.length, visuals[0]?.id]);
+	// Single image: use Overview corner thumb only — do not show the gallery viewer.
+	if (visuals.length <= 1) return null;
+	const key = profileSlug || profileId;
+	const active = visuals.find((v) => v.id === activeId) || visuals[0];
+	const src = `/api/profiles/${encodeURIComponent(key)}/visuals/${encodeURIComponent(active.fileName)}`;
+	return (
+		<div className='p-visuals'>
+			<div className='p-visuals__head'>
+				<div className='p-visuals__title'>
+					{active.kind === 'map' ?
+						'Map / visual'
+					: active.kind === 'pdf_extract' ?
+						'PDF figure'
+					:	'Visual'}
+					<span className='p-visuals__sub'>· {active.title}</span>
+				</div>
+				{active.sourceUrl ?
+					<a href={active.sourceUrl} target='_blank' rel='noreferrer' className='p-visuals__src'>
+						Source ↗
+					</a>
+				:	null}
+			</div>
+			<a href={src} target='_blank' rel='noreferrer' className='p-visuals__stage' title='Open full size'>
+				{/* eslint-disable-next-line @next/next/no-img-element */}
+				<img src={src} alt={active.title} loading='lazy' className='p-visuals__img' />
+			</a>
+			{active.caption || active.analysisSummary ?
+				<p className='p-visuals__caption'>{active.caption || active.analysisSummary}</p>
+			:	null}
+			{visuals.length > 1 ?
+				<div className='p-visuals__thumbs'>
+					{visuals.map((v) => {
+						const thumb = `/api/profiles/${encodeURIComponent(key)}/visuals/${encodeURIComponent(v.fileName)}`;
+						const on = v.id === active.id;
+						return (
+							<button
+								key={v.id}
+								type='button'
+								title={v.title}
+								onClick={() => setActiveId(v.id)}
+								className={`p-visuals__thumb ${on ? 'p-visuals__thumb--active' : ''}`.trim()}>
+								{/* eslint-disable-next-line @next/next/no-img-element */}
+								<img src={thumb} alt='' className='p-visuals__thumb-img' />
+							</button>
+						);
+					})}
+				</div>
+			:	null}
+		</div>
+	);
+}
+
 
 const ALIGNMENT_KINDS: Array<{ value: AlignmentKind | ''; label: string }> = [
 	{ value: '', label: 'All kinds' },
@@ -18618,7 +18734,13 @@ export default function ProfilesClient({
 														</div>
 													:	<DetailSummaryView
 															profileId={detail.profile.id}
-															profileType={detail.profile.profileType}>
+															profileType={detail.profile.profileType}
+															metadata={(detail.profile.metadata || {}) as Record<string, unknown>}>
+															<ProfileVisualsGallery
+																profileId={detail.profile.id}
+																profileSlug={detail.profile.slug}
+																metadata={(detail.profile.metadata || {}) as Record<string, unknown>}
+															/>
 															{detail.profile.summary || overviewExtraTimelineEntries.length > 0 ?
 																<ProfileSummaryText
 																	text={detail.profile.summary || ''}
@@ -20700,7 +20822,7 @@ export default function ProfilesClient({
 																	</div>
 																</div>
 																<p className='p-conn__hint'>
-																	Structural ties only: ownership, employment, governance, trade/licensing, litigation/docket, and verified client/counsel.
+																	Structural ties only: ownership, employment, alumni/faculty, governance, trade/licensing, litigation/docket, and verified client/counsel.
 																	County land deeds and other dated public filings stay on the Timeline chronological rail as independent nodes; name matches also pin into that profile&apos;s Overview summary.
 																	Default view is All kinds; use Direct for verified structural ties only, or Mentions for blog and directory `mentioned_in` rows.
 																	Family stays under Family / Relatives above.
@@ -21180,7 +21302,16 @@ export default function ProfilesClient({
 																			if (nestGovernmentUnderOwnership) {
 																				parts.government = [];
 																			}
-																			const nonempty = CONNECTED_SECTION_META.filter((s) => parts[s.key].length > 0);
+																			const nonemptyBase = CONNECTED_SECTION_META.filter((s) => parts[s.key].length > 0);
+																							// Education cards: surface yearbook/alumni cohorts first under Connected Profiles.
+																							const nonempty =
+																								detail.profile.profileType === 'education'
+																									? [...nonemptyBase].sort((a, b) => {
+																											if (a.key === 'alumni' && b.key !== 'alumni') return -1;
+																											if (b.key === 'alumni' && a.key !== 'alumni') return 1;
+																											return 0;
+																									  })
+																								: nonemptyBase;
 																			const sectionNode =
 																				nonempty.length === 0 ? null : (
 																					<>

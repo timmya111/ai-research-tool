@@ -120,8 +120,8 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 		};
 	}
 
-	/** Prefer engines that still answer when DDG/Google CSE are CAPTCHA/suspended. */
-	const PREFERRED_ENGINES = 'brave,bing,yahoo,duckduckgo,wikipedia';
+	/** Prefer engines that answer; include google (distinct from suspended google cse). */
+	const PREFERRED_ENGINES = 'google,brave,bing,yahoo,duckduckgo,wikipedia';
 
 	const fetchSearx = async (engines: string | null): Promise<{
 		ok: boolean;

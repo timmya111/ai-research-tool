@@ -144,6 +144,16 @@ export function profileEligibleForIdentityThumbnail(detail: ProfileDetail): {
 	wikiUrl: string | null;
 } {
 	const keys = extractWikiIdentityKeys(detail);
+	const meta = (detail.profile?.metadata || {}) as Record<string, unknown>;
+	// Yearbook-index stubs must not pull same-name Wikipedia/Commons faces
+	// (e.g. Goliad 1961 Molly Goodman ≠ Australian rower Q26252428).
+	if (meta.identityThumbnailSkip === true) {
+		return { ok: false, reason: 'identity_thumbnail_skip', ...keys };
+	}
+	const entityKind = String(meta.entityKind || '');
+	if (entityKind === 'yearbook_index_stub') {
+		return { ok: false, reason: 'yearbook_stub_no_wiki_face', ...keys };
+	}
 	if (!keys.qid && !keys.wikiTitle) {
 		const anchors = collectStrongAnchors(detail);
 		if (anchors.length === 0) {

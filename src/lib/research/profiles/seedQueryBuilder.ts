@@ -2,9 +2,13 @@
  * Dual-mode seed query builder (person kinship/heritage vs corporate ownership).
  * Strict ≤36 deduped queries; no Ollama.
  *
- * Person mode: injects address/state (esp. Saskatchewan), name variants, and
- * contextual anchors (Métis Veterans Memorial Wall / GDI) — not exact-name-only.
- * Person queries hard-exclude people-finder / data-broker hosts (-site:).
+ * Queries stay short: `"Name" keyword` (one keyword) — long forms (Schedule 13D,
+ * beneficial ownership, prime broker, master agreement, …) are scored in result
+ * text / crawl scans via seedScoreGate, not stuffed into SearX strings.
+ *
+ * Distinctive names (e.g. Goodland Academy) may search alone; generic names
+ * couple state/abbrev. Common persons with a full street address couple that
+ * address. Firms alternate strict IDs (CRD / CIK / EIN / LEI / …) one per query.
  */
 
 /** Keep in sync with PEOPLE_FINDER_DOMAINS in parcelDeedHydrate.ts (no import cycle). */
@@ -27,25 +31,91 @@ const PERSON_SEARCH_SITE_EXCLUDES = [
 
 export type SeedEntityMode = 'person' | 'corporate';
 
+export type SeedStrictId = {
+	scheme: string;
+	value: string;
+};
+
 export type SeedInput = {
 	name: string;
 	entityType?: 'person' | 'corporate' | 'auto';
-	/** Wall ID, CIK, LEI, CRD, registry number, etc. */
+	/** Wall ID, CIK, LEI, CRD, registry number, etc. (legacy single). */
 	sourceId?: string;
+	/** Firm/person strict IDs — alternate one per query for clean merges. */
+	strictIds?: SeedStrictId[];
 	/** Free-form geo string (may include city + expanded state + country). */
 	geo?: string;
 	/** Expanded state/province for query slots (e.g. "Saskatchewan", never bare "SK"). */
 	addressState?: string;
 	/** Raw address / place line from profile_locations (wall / institute / street). */
 	addressHint?: string;
+	/** Full street line when available (person common-name disambiguation). */
+	fullStreetAddress?: string;
 	/** Contextual place/org anchors (Memorial Wall, GDI, city, …). */
 	contextHints?: string[];
 	/** Optional 2nd entity for bridge/cross-relation discovery */
 	secondaryTarget?: string;
+	/**
+	 * Optional Google/SearX minus toolkit (no leading '-'): jr/jr., sr/sr., II, III, IV,
+	 * or flood terms. Kept on seedVars for decisions — applied only to a few *pointed*
+	 * queries when disambiguation is needed, not as a strict rule on every name search.
+	 */
+	excludeTerms?: string[];
 };
+
+export type SeedDecisionVars = {
+	name: string;
+	sourceId?: string;
+	strictIds?: SeedStrictId[];
+	geo?: string;
+	addressState?: string;
+	addressHint?: string;
+	fullStreetAddress?: string;
+	contextHints?: string[];
+	secondaryTarget?: string;
+	excludeTerms?: string[];
+};
+
+/** Keep search-decision vars available after query build (score gate / preferHosts / follow-ups). */
+export function seedDecisionVars(input: SeedInput): SeedDecisionVars {
+	return {
+		name: input.name,
+		sourceId: input.sourceId,
+		strictIds: input.strictIds,
+		geo: input.geo,
+		addressState: input.addressState,
+		addressHint: input.addressHint,
+		fullStreetAddress: input.fullStreetAddress,
+		contextHints: input.contextHints,
+		secondaryTarget: input.secondaryTarget,
+		excludeTerms: input.excludeTerms,
+	};
+}
 
 const CORP_REGEX =
 	/\b(inc|llc|ltd|corp|corporation|holdings|capital|partners|trust|bank|group|financial|lp|plc|gmbh|sa|ag|fund|ventures)\b/i;
+
+const GENERIC_ORG_PREFIX =
+	/^(first|1st|second|2nd|national|state|community|united|american|new|old|east|west|north|south|central|city|town|county|regional)\b/i;
+
+const GENERIC_ORG_SUFFIX =
+	/^(bank|trust|church|school|llc|inc|corp|company|co|group|holdings|partners|fund|credit|union|federal|savings)\b/i;
+
+/** Very common US given names — couple street address when present. */
+const COMMON_FIRST = new Set(
+	[
+		'james', 'john', 'robert', 'michael', 'william', 'david', 'richard', 'joseph', 'thomas', 'charles',
+		'mary', 'patricia', 'jennifer', 'linda', 'elizabeth', 'barbara', 'susan', 'jessica', 'sarah', 'karen',
+		'christopher', 'daniel', 'matthew', 'anthony', 'mark', 'donald', 'steven', 'paul', 'andrew', 'joshua',
+		'kenneth', 'kevin', 'brian', 'george', 'timothy', 'ronald', 'edward', 'jason', 'jeffrey', 'ryan',
+		'jacob', 'gary', 'nicholas', 'eric', 'jonathan', 'stephen', 'larry', 'justin', 'scott', 'brandon',
+		'benjamin', 'samuel', 'raymond', 'gregory', 'frank', 'alexander', 'patrick', 'jack', 'dennis', 'jerry',
+		'nancy', 'betty', 'margaret', 'sandra', 'ashley', 'kimberly', 'emily', 'donna', 'michelle', 'dorothy',
+		'carol', 'amanda', 'melissa', 'deborah', 'stephanie', 'rebecca', 'sharon', 'laura', 'cynthia', 'kathleen',
+		'amy', 'angela', 'shirley', 'anna', 'brenda', 'pamela', 'emma', 'nicole', 'helen', 'samantha',
+		'chris', 'mike', 'jim', 'bob', 'bill', 'joe', 'tom', 'dan', 'steve', 'jeff',
+	].map((s) => s.toLowerCase()),
+);
 
 /** Expand CA/US postal abbreviations used in profile_locations.state. */
 export const STATE_EXPAND: Record<string, string> = {
@@ -63,6 +133,18 @@ export const STATE_EXPAND: Record<string, string> = {
 	YT: 'Yukon',
 	NU: 'Nunavut',
 	CA: 'Canada',
+	// US
+	AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CO: 'Colorado',
+	CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii',
+	ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas',
+	KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts',
+	MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana',
+	NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico',
+	NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma',
+	OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina',
+	SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont',
+	VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming',
+	DC: 'District of Columbia',
 };
 
 export function expandStateCode(codeOrName: string | null | undefined): string | undefined {
@@ -70,7 +152,6 @@ export function expandStateCode(codeOrName: string | null | undefined): string |
 	if (!raw) return undefined;
 	const upper = raw.toUpperCase();
 	if (STATE_EXPAND[upper]) return STATE_EXPAND[upper];
-	// Already a full name
 	return raw;
 }
 
@@ -79,13 +160,130 @@ export function detectEntityMode(input: SeedInput): SeedEntityMode {
 	return CORP_REGEX.test(input.name) ? 'corporate' : 'person';
 }
 
+/**
+ * True when the name needs geo/state context in queries.
+ * Distinctive multi-token names (Goodland Academy) stay false → bare-name OK.
+ */
+export function entityNameIsGeneric(name: string): boolean {
+	const n = String(name || '').trim();
+	if (!n) return true;
+	if (/^[A-Z0-9.&-]{1,5}$/.test(n) && !/\s/.test(n)) return true;
+	const tokens = n.replace(/[.,]/g, ' ').split(/\s+/).filter(Boolean);
+	if (tokens.length <= 1) return true;
+	if (GENERIC_ORG_PREFIX.test(n) && tokens.length <= 3) return true;
+	if (
+		tokens.length === 2 &&
+		GENERIC_ORG_SUFFIX.test(tokens[1]) &&
+		(tokens[0].length <= 4 || GENERIC_ORG_PREFIX.test(tokens[0]))
+	) {
+		return true;
+	}
+	return false;
+}
+
+
+/** Jr / Sr / II / III generational suffix (aligned with alignmentMergeGates). */
+export function extractGenerationalSuffix(name: string): string | null {
+	const m = String(name || '').match(
+		/,?\s*\b(jr\.?|sr\.?|ii|iii|iv|2nd|3rd|4th)\s*$/i,
+	);
+	if (!m) return null;
+	const t = m[1].toLowerCase().replace(/\./g, '');
+	if (t === '2nd') return 'ii';
+	if (t === '3rd') return 'iii';
+	if (t === '4th') return 'iv';
+	return t;
+}
+
+/** Strip trailing Jr/Sr/II… so surname parsing does not treat "Jr." as last name. */
+export function stripGenerationalSuffix(name: string): string {
+	return String(name || '')
+		.replace(/,?\s*\b(jr\.?|sr\.?|ii|iii|iv|2nd|3rd|4th)\s*$/i, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/** Minus-operator spellings Google/Bing accept for a canonical suffix key. */
+/** Compact Google minus spellings — jr/sr dotted pair; roman numerals as II/III/IV. */
+function minusSpellingsForSuffix(canon: string): string[] {
+	switch (canon) {
+		case 'jr':
+			return ['jr', 'jr.'];
+		case 'sr':
+			return ['sr', 'sr.'];
+		case 'ii':
+			return ['II'];
+		case 'iii':
+			return ['III'];
+		case 'iv':
+			return ['IV'];
+		default:
+			return [canon];
+	}
+}
+
+/**
+ * Candidate generation excludes for *pointed* searches only (not a blanket name rule).
+ * Populated from known other-generation relatives/aliases: jr / sr / II / III / IV.
+ * Kept on seedVars; applied only to a small pointed-query subset when disambiguation is needed.
+ */
+export function buildGenerationalExcludeTerms(
+	ownName: string,
+	relatedNames: string[] = [],
+): string[] {
+	const own = extractGenerationalSuffix(ownName);
+	const related = new Set<string>();
+	for (const n of relatedNames) {
+		const s = extractGenerationalSuffix(n);
+		if (s && s !== own) related.add(s);
+	}
+	// Only suffixes actually present on related people — never invent a jr/sr stack.
+	const out: string[] = [];
+	for (const canon of ['jr', 'sr', 'ii', 'iii', 'iv'] as const) {
+		if (!related.has(canon) || own === canon) continue;
+		for (const sp of minusSpellingsForSuffix(canon)) out.push(sp);
+	}
+	return Array.from(new Set(out.map((t) => String(t).trim()).filter(Boolean)));
+}
+
+/** Format terms as Google-style minus operators: `-jr -jr.`. */
+export function formatSearchExcludes(terms: string[] | undefined | null): string {
+	const seen = new Set<string>();
+	const parts: string[] = [];
+	for (const raw of terms || []) {
+		let t = String(raw || '')
+			.trim()
+			.replace(/^-/, '');
+		if (!t || t.length > 40) continue;
+		// Romans stay II/III/IV; jr/sr stay lowercase with optional dot
+		if (/^(ii|iii|iv)$/i.test(t)) t = t.toUpperCase();
+		else t = t.toLowerCase();
+		const key = t.toLowerCase();
+		if (seen.has(key)) continue;
+		if (/^(or|and|not)$/i.test(t)) continue;
+		seen.add(key);
+		parts.push(/\s/.test(t) ? `-"${t}"` : `-${t}`);
+	}
+	return parts.join(' ');
+}
+
+export function personNameLooksCommon(fullName: string): boolean {
+	const { first, last, parts } = parsePersonName(fullName);
+	if (!first || !last) return true;
+	if (parts.length <= 2 && COMMON_FIRST.has(first.toLowerCase())) return true;
+	if (last.length <= 4 && COMMON_FIRST.has(first.toLowerCase())) return true;
+	return false;
+}
+
 function parsePersonName(fullName: string) {
-	const parts = fullName.trim().split(/\s+/).filter(Boolean);
+	const stripped = stripGenerationalSuffix(fullName);
+	const parts = stripped.split(/\s+/).filter(Boolean);
 	const first = parts[0] || '';
 	const last = parts.length > 1 ? parts[parts.length - 1] : '';
 	const middle = parts.length > 2 ? parts.slice(1, -1).join(' ') : '';
 	const middleInitial = middle ? middle[0] : '';
-	return { full: fullName.trim(), first, middle, middleInitial, last, parts };
+	// Keep original full (with Jr/Sr) for exact-match queries; variants use stripped stem.
+	return { full: fullName.trim(), first, middle, middleInitial, last, parts, stem: stripped };
 }
 
 /** Name spellings / orderings to try in search (exact full name is only one variant). */
@@ -103,7 +301,6 @@ export function personNameVariants(fullName: string): string[] {
 	push(`${last}, ${first}`);
 	if (middleInitial) push(`${last}, ${first} ${middleInitial}.`);
 	push(last);
-	// Initialisms: E. T. Clairmont / E. Clairmont
 	if (first && last) push(`${first[0]}. ${last}`);
 	if (first && middleInitial && last) push(`${first[0]}. ${middleInitial}. ${last}`);
 	return Array.from(new Set(out));
@@ -112,12 +309,13 @@ export function personNameVariants(fullName: string): string[] {
 function primaryState(input: SeedInput): string {
 	if (input.addressState?.trim()) return expandStateCode(input.addressState) || input.addressState.trim();
 	const geo = `${input.geo || ''} ${input.addressHint || ''}`.trim();
-	// Prefer expanded province / country names already in geo
 	const hit = geo.match(
-		/\b(Saskatchewan|Manitoba|Alberta|British Columbia|Ontario|Quebec|Switzerland|Germany|France|United Kingdom|England|Scotland|Ireland|Australia|Japan|China|Mexico|Brazil|India)\b/i,
+		/\b(Saskatchewan|Manitoba|Alberta|British Columbia|Ontario|Quebec|Switzerland|Germany|France|United Kingdom|England|Scotland|Ireland|Australia|Japan|China|Mexico|Brazil|India|Oklahoma|Texas|California|New York|Florida|Colorado|Arizona|Washington|Oregon|Missouri|Arkansas|Louisiana|Kansas|Nebraska)\b/i,
 	);
 	if (hit) return hit[1];
-	const code = geo.match(/\b(SK|MB|AB|BC|ON|QC|CH|DE|FR|UK|GB|AU|JP|MX)\b/i);
+	const code = geo.match(
+		/\b(SK|MB|AB|BC|ON|QC|CH|DE|FR|UK|GB|AU|JP|MX|OK|TX|CA|NY|FL|CO|AZ|WA|OR|MO|AR|LA|KS|NE|IL|OH|PA|GA|NC|VA|TN|MI|WI|MN|IN|NJ|MA|MD|SC|AL|KY|IA|UT|NV|NM|MS|CT|WV|ID|HI|NH|ME|RI|MT|DE|SD|ND|AK|VT|WY|DC)\b/i,
+	);
 	if (code) {
 		const c = code[1].toUpperCase();
 		if (c === 'CH') return 'Switzerland';
@@ -129,15 +327,23 @@ function primaryState(input: SeedInput): string {
 		if (c === 'MX') return 'Mexico';
 		return expandStateCode(code[1]) || code[1];
 	}
-	// City, Country raw lines (e.g. "Zurich, Switzerland")
 	const countryTail = geo.match(/,\s*([A-Za-z][A-Za-z .\-]{2,40})\s*$/);
 	if (countryTail) return countryTail[1].trim();
 	const first = geo.split(/[,\s]+/).filter(Boolean)[0];
 	if (first && first.length >= 3 && !/^(the|and|of)$/i.test(first)) {
 		return expandStateCode(first) || first;
 	}
-	// Do NOT invent Canada — empty geo means rely on secondaryTarget / contextHints instead.
 	return '';
+}
+
+/** Prefer 2-letter abbrev when we know it (keeps queries short). */
+function stateAbbrev(input: SeedInput, expanded: string): string {
+	const raw = String(input.addressState || '').trim().toUpperCase();
+	if (/^[A-Z]{2}$/.test(raw) && STATE_EXPAND[raw]) return raw;
+	for (const [code, name] of Object.entries(STATE_EXPAND)) {
+		if (name.toLowerCase() === expanded.toLowerCase()) return code;
+	}
+	return expanded;
 }
 
 function contextAnchors(input: SeedInput): string[] {
@@ -157,6 +363,77 @@ function contextAnchors(input: SeedInput): string[] {
 	return Array.from(new Set(hints.map((h) => h.trim()).filter(Boolean)));
 }
 
+function quote(s: string): string {
+	return `"${String(s || '').replace(/"/g, '').trim()}"`;
+}
+
+/** Couple entity with a single keyword (no OR trees). */
+function couple(entity: string, keyword: string, geo?: string): string {
+	const parts = [quote(entity), keyword.trim()];
+	if (geo) parts.push(quote(geo));
+	return parts.filter(Boolean).join(' ');
+}
+
+function collectStrictIds(input: SeedInput): SeedStrictId[] {
+	const out: SeedStrictId[] = [];
+	const seen = new Set<string>();
+	const push = (scheme: string, value: string) => {
+		const v = String(value || '').trim();
+		if (!v || seen.has(v.toLowerCase())) return;
+		seen.add(v.toLowerCase());
+		out.push({ scheme, value: v });
+	};
+	for (const s of input.strictIds || []) {
+		if (s?.value) push(s.scheme || 'id', s.value);
+	}
+	if (input.sourceId) push('source_id', input.sourceId);
+	return out;
+}
+
+/** Corporate keyword singles — long forms are matched in result/crawl scans. */
+const CORP_KEYWORDS = [
+	// ownership / control (was beneficial ownership / Schedule 13D|G)
+	'owner',
+	'trustee',
+	'13D',
+	'13G',
+	'13F',
+	// structure
+	'subsidiary',
+	'affiliate',
+	'parent',
+	'Exhibit',
+	'SPV',
+	'DBA',
+	'FKA',
+	'acquired',
+	'merger',
+	// people / governance
+	'director',
+	'agent',
+	'founder',
+	'partner',
+	'officer',
+	// capital / contracts (was prime broker / master agreement)
+	'broker',
+	'agree',
+	'lender',
+	'guarantor',
+	'venture',
+	// filings / enforcement
+	'10-K',
+	'ADV',
+	'complaint',
+	'plaintiff',
+	'defendant',
+	// deeds (short)
+	'deed',
+	'mortgage',
+	'grantor',
+	'parcel',
+	'UCC',
+] as const;
+
 /** Build ≤36 deduplicated SearX queries for seed stage. */
 export function buildSeedQueries(input: SeedInput): {
 	mode: SeedEntityMode;
@@ -165,6 +442,7 @@ export function buildSeedQueries(input: SeedInput): {
 	const mode = detectEntityMode(input);
 	const queries: string[] = [];
 	const id = input.sourceId?.trim();
+	const strictIds = collectStrictIds(input);
 
 	if (mode === 'person') {
 		const { full, first, middleInitial, last } = parsePersonName(input.name);
@@ -201,6 +479,25 @@ export function buildSeedQueries(input: SeedInput): {
 		if (input.addressHint) {
 			const addrShort = input.addressHint.replace(/\s+/g, ' ').trim().slice(0, 80);
 			queries.push(`"${last}" "${addrShort}"`, `"${shortName}" "${addrShort}"`);
+		}
+		// Full street address coupling — esp. common names (clean merges / fewer alignments)
+		const street =
+			String(input.fullStreetAddress || '').trim() ||
+			(/^\d/.test(String(input.addressHint || '').trim()) ? String(input.addressHint).trim() : '');
+		const streetShort = street ? street.replace(/\s+/g, ' ').slice(0, 90) : '';
+		const commonPerson = personNameLooksCommon(input.name);
+		if (streetShort) {
+			queries.push(
+				`"${shortName}" "${streetShort}"`,
+				`"${full}" "${streetShort}"`,
+				`"${last}" "${streetShort}"`,
+			);
+			if (commonPerson) {
+				// Prefer address-disambiguated hits; still keep light geo name queries above
+				for (const v of variants.slice(0, 2)) {
+					queries.push(`"${v}" "${streetShort}"`);
+				}
+			}
 		}
 
 		// Bucket 2: Heritage wall / Métis ONLY when wallish
@@ -263,9 +560,34 @@ export function buildSeedQueries(input: SeedInput): {
 			);
 		}
 
-		// Bucket 5: IDs / bridges / bare variant fallbacks
+		// Pointed generation minuses — ONLY when needed (common name / no street), never blanket.
+		// Toolkit: -jr -jr. / -sr -sr. / -II / -III / -IV from known relatives (excludeTerms).
+		{
+			const minus = formatSearchExcludes(input.excludeTerms);
+			const needPointed =
+				Boolean(minus) &&
+				(personNameLooksCommon(input.name) || !String(input.fullStreetAddress || '').trim());
+			if (needPointed) {
+				const geoBit = geoToken ? ` "${geoToken}"` : '';
+				queries.push(
+					`"${shortName}"${geoBit} ${minus}`,
+					`"${full}"${geoBit} ${minus}`,
+					`"${last}, ${first}"${geoBit} ${minus}`,
+				);
+				if (input.secondaryTarget) {
+					queries.push(`"${shortName}" "${input.secondaryTarget}" ${minus}`);
+				}
+			}
+		}
+
+		// Bucket 5: IDs / bridges / bare variant fallbacks (alternate strict IDs one-per-query)
 		if (id) {
 			queries.push(`"${last}" "${id}"`, `"${id}"`, `"${shortName}" "${id}"`);
+		}
+		for (const sid of (input.strictIds || []).slice(0, 6)) {
+			const v = String(sid.value || '').trim();
+			if (!v || (id && v === id)) continue;
+			queries.push(`"${shortName}" "${v}"`, `"${last}" "${v}"`, v);
 		}
 		if (input.secondaryTarget) {
 			queries.push(`"${shortName}" "${input.secondaryTarget}"`, `"${last}" "${input.secondaryTarget}"`);
@@ -274,74 +596,61 @@ export function buildSeedQueries(input: SeedInput): {
 	} else {
 		const entity = input.name.trim();
 		const coreName = entity.replace(CORP_REGEX, '').replace(/[.,]/g, '').trim() || entity;
-		const regGeo = input.addressState || input.geo || '';
+		const generic = entityNameIsGeneric(entity);
+		const state = primaryState(input);
+		const stateShort = state ? stateAbbrev(input, state) : '';
+		const geoCouple = generic ? stateShort || state || (input.geo || '').trim() || undefined : undefined;
 
-		queries.push(
-			`"${entity}" ("subsidiary of" OR "wholly owned" OR "parent company")`,
-			`"${entity}" ("subsidiaries" OR "affiliates" OR "holding company")`,
-			`"${entity}" "Exhibit 21"`,
-			`"${entity}" ("doing business as" OR "formerly known as" OR "f/k/a")`,
-			`"${entity}" ("beneficial owner" OR "majority shareholder" OR "ownership")`,
-			`"${coreName}" ("corporate structure" OR "organizational chart")`,
-			`"${entity}" ("acquired by" OR "merger" OR "spin-off")`,
-			`"${entity}" ("Schedule 13D" OR "Schedule 13G")`,
-			`"${entity}" "Form 10-K" "subsidiaries"`,
-			`"${entity}" ("special purpose vehicle" OR "SPV")`,
-		);
-
-		queries.push(
-			`"${entity}" ("board of directors" OR "managing director")`,
-			`"${entity}" ("registered agent" OR "signatory" OR "trustee")`,
-			`"${entity}" ("chief executive" OR "founder" OR "general partner")`,
-			`"${coreName}" ("interlocking" OR "board member")`,
-			`"${entity}" ("Form D" OR "Form ADV")`,
-			`"${entity}" "beneficial ownership"`,
-			`"${entity}" "executive officer"`,
-			`"${entity}" "authorized representative"`,
-		);
-
-		queries.push(
-			`"${entity}" ("joint venture" OR "strategic partnership")`,
-			`"${entity}" ("credit facility" OR "lender" OR "guarantor")`,
-			`"${entity}" ("underwriter" OR "custodian" OR "prime broker")`,
-			`"${entity}" ("counterparty" OR "clearing" OR "syndicate")`,
-			`"${entity}" ("13F" OR "institutional holdings")`,
-			`"${entity}" ("consent order" OR "enforcement" OR "complaint")`,
-			`"${entity}" ("v." OR "plaintiff" OR "defendant")`,
-			`"${entity}" ("master agreement" OR "indenture")`,
-		);
-
-		queries.push(
-			`"${entity}" ("subsidiaries" OR "Exhibit 21") filetype:pdf`,
-			`"${entity}" ("credit agreement" OR "facility") filetype:pdf`,
-			`"${entity}" ("beneficial owner" OR "shareholder") filetype:pdf`,
-			`"${entity}" ("consent order" OR "filing") filetype:pdf`,
-		);
-		if (id) {
-			queries.push(`"${entity}" "${id}"`, `"${coreName}" "${id}"`, `"${id}"`);
+		// Distinctive names: bare entity first
+		if (!generic) {
+			queries.push(quote(entity), quote(coreName), `intitle:${quote(coreName)}`);
+		} else if (geoCouple) {
+			queries.push(`${quote(entity)} ${quote(geoCouple)}`, `${quote(coreName)} ${geoCouple}`);
+		} else {
+			queries.push(quote(entity));
 		}
+
+		// Alternate strict IDs — never OR them together
+		for (const sid of strictIds.slice(0, 8)) {
+			const label =
+				sid.scheme === 'finra_crd'
+					? `CRD ${sid.value}`
+					: sid.scheme === 'sec_cik' || sid.scheme === 'cik'
+						? `CIK ${sid.value}`
+						: sid.scheme === 'lei'
+							? sid.value
+							: sid.scheme === 'irs_ein' || sid.scheme === 'ein'
+								? `EIN ${sid.value}`
+								: sid.value;
+			queries.push(`${quote(entity)} ${label}`, label);
+		}
+
+		// One keyword per query (no OR trees)
+		for (const kw of CORP_KEYWORDS) {
+			queries.push(couple(entity, kw, geoCouple));
+		}
+
+
 		if (input.secondaryTarget) {
-			queries.push(
-				`"${entity}" "${input.secondaryTarget}"`,
-				`"${coreName}" "${input.secondaryTarget}"`,
-			);
+			queries.push(`${quote(entity)} ${quote(input.secondaryTarget)}`);
+			queries.push(couple(entity, 'owner', input.secondaryTarget));
 		}
-		if (regGeo) {
-			queries.push(`"${entity}" "${regGeo}" ("registry" OR "incorporation")`);
+
+		if (geoCouple) {
+			queries.push(couple(entity, 'registry', geoCouple));
+			queries.push(couple(entity, 'deed', geoCouple));
 		}
-		queries.push(`"${entity}"`, `intitle:"${coreName}"`);
 	}
 
-	// Person SearX: strip Spokeo / Whitepages / people-finder noise (loose & fraud-prone).
 	const siteExcludes =
-		mode === 'person'
-			? PERSON_SEARCH_SITE_EXCLUDES.map((d) => `-site:${d}`).join(' ')
-			: '';
+		mode === 'person' ? PERSON_SEARCH_SITE_EXCLUDES.map((d) => `-site:${d}`).join(' ') : '';
+	// Generation minuses are NOT applied to every name query — only the pointed
+	// subset pushed above when disambiguation is needed (see excludeTerms / seedVars).
 	const uniqueQueries = Array.from(
 		new Set(
 			queries
 				.map((q) => q.replace(/\s+/g, ' ').trim())
-				.filter(Boolean)
+				.filter((q) => q.length >= 3)
 				.map((q) => (siteExcludes && !q.includes('-site:') ? `${q} ${siteExcludes}` : q)),
 		),
 	).slice(0, 36);

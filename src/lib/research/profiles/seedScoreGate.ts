@@ -116,6 +116,7 @@ function geoTokens(input: {
 	geo?: string;
 	addressState?: string;
 	addressHint?: string;
+	fullStreetAddress?: string;
 	contextHints?: string[];
 }): string[] {
 	const bits: string[] = [];
@@ -130,11 +131,16 @@ function geoTokens(input: {
 	for (const part of String(input.geo || '').split(/[\s,/|]+/)) push(part);
 	for (const h of input.contextHints || []) push(h);
 	// Pull province/city words from raw address
-	const addr = String(input.addressHint || '');
+	const addr = `${input.addressHint || ''} ${input.fullStreetAddress || ''}`.trim();
 	for (const m of addr.matchAll(
 		/\b(Saskatchewan|Manitoba|Alberta|Saskatoon|Canada|Métis|Metis|Gabriel Dumont|GDI)\b/gi,
 	)) {
 		push(m[1]);
+	}
+	// City / ZIP-ish tokens from street lines (Google often echoes street+city)
+	for (const part of addr.split(/[,\n]/).map((s) => s.trim()).filter(Boolean)) {
+		if (/^\d{5}(-\d{4})?$/.test(part)) push(part.slice(0, 5));
+		else if (part.length >= 3 && !/^\d/.test(part)) push(part.split(/\s+/)[0]);
 	}
 	// Expand any 2-letter codes present
 	for (const [code, name] of Object.entries(STATE_EXPAND)) {
@@ -146,7 +152,7 @@ function geoTokens(input: {
 		new Set(
 			bits
 				.map((b) => b.toLowerCase())
-				.filter((b) => b.length > 1 && !/^(ca|us|the|and|of)$/i.test(b)),
+				.filter((b) => b.length > 1 && !/^(ca|us|the|and|of|st|ave|rd|dr|ln|ct)$/i.test(b)),
 		),
 	);
 }
@@ -156,10 +162,14 @@ export function scoreAndFilterSeedResults(
 	input: {
 		name: string;
 		sourceId?: string;
+		strictIds?: Array<{ scheme: string; value: string }>;
 		geo?: string;
 		addressState?: string;
 		addressHint?: string;
+		fullStreetAddress?: string;
 		contextHints?: string[];
+		secondaryTarget?: string;
+		excludeTerms?: string[];
 	},
 	mode: 'person' | 'corporate',
 	minScore = 15,
@@ -204,6 +214,40 @@ export function scoreAndFilterSeedResults(
 				score += 35;
 				signals.push('exact_source_id');
 			}
+		}
+
+		// Strict IDs kept as decision vars (Google / multi-engine hits often cite CRD/CIK/EIN)
+		for (const sid of input.strictIds || []) {
+			const v = String(sid.value || '').trim().toLowerCase();
+			if (!v || v.length < 3) continue;
+			if (textLower.includes(v) || urlLower.includes(v)) {
+				score += 28;
+				signals.push(`strict_id:${sid.scheme || 'id'}`);
+			}
+		}
+
+		// Full street — strong person disambiguation when Google returns directory/deed pages
+		const street = String(input.fullStreetAddress || '').trim();
+		if (street.length >= 8) {
+			const streetLower = street.toLowerCase();
+			const streetCore = streetLower.split(',')[0].trim();
+			const house = streetCore.match(/^(\d+[\w-]*)/)?.[1];
+			if (textLower.includes(streetLower) || textLower.includes(streetCore)) {
+				score += 26;
+				signals.push('full_street');
+			} else if (house && house.length >= 2 && textLower.includes(house)) {
+				const road = streetCore.replace(/^\d+[\w-]*\s+/, '').trim();
+				if (road.length >= 4 && textLower.includes(road)) {
+					score += 18;
+					signals.push('street_house_road');
+				}
+			}
+		}
+
+		const secondary = String(input.secondaryTarget || '').trim().toLowerCase();
+		if (secondary.length >= 3 && (textLower.includes(secondary) || urlLower.includes(secondary.replace(/\s+/g, '')))) {
+			score += 16;
+			signals.push('secondary_target');
 		}
 
 		// 2. Address / state / geo tokens (Saskatchewan beats bare SK)
@@ -296,20 +340,38 @@ export function scoreAndFilterSeedResults(
 				score += 22;
 				signals.push('regulatory_or_graph_domain');
 			}
+			// Long forms scored here (queries stay short: owner / 13D / broker / agree).
 			const corpTerms = [
 				'subsidiary',
 				'wholly owned',
+				'affiliate',
+				'parent company',
 				'exhibit 21',
 				'beneficial owner',
+				'beneficial ownership',
+				'majority shareholder',
 				'schedule 13d',
+				'schedule 13g',
+				'13d',
+				'13g',
+				'13f',
 				'joint venture',
 				'credit facility',
 				'registered agent',
 				'managing director',
 				'underwriter',
 				'custodian',
+				'prime broker',
+				'master agreement',
+				'indenture',
 				'consent order',
 				'formerly known as',
+				'trustee',
+				'grantor',
+				'grantee',
+				'mortgage',
+				'deed',
+				'parcel',
 			];
 			for (const term of corpTerms) {
 				if (textLower.includes(term)) {
@@ -319,8 +381,12 @@ export function scoreAndFilterSeedResults(
 			}
 		}
 
-		// Person hits need a name token (surname/given) or source-id — context alone is not enough
-		const hasSourceSignal = signals.includes('exact_source_id');
+		// Person hits need a name token, source/strict id, or street — context alone is not enough
+		const hasSourceSignal =
+			signals.includes('exact_source_id') ||
+			signals.some((s) => s.startsWith('strict_id:')) ||
+			signals.includes('full_street') ||
+			signals.includes('street_house_road');
 		if (
 			mode === 'person' &&
 			!hasLast &&

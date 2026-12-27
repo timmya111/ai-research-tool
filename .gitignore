@@ -122,3 +122,6 @@ scripts/data/syrian_jewish_us_communities_roster_2026-12-26.json
 scripts/data/usni-flag-list-may-2012-officers.json
 scripts/data/welsh_american_roster_2026-12-26.json
 scripts/data/yugoslav_american_roster_2026-12-26.json
+scripts/mav61_batch_crop.py
+scripts/murray67_batch_crop.py
+scripts/murray67_refine_crops.py

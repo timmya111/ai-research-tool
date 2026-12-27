@@ -11,11 +11,14 @@ import {
 } from '@/lib/research/profiles/stagingDb';
 import type { ProfileDetail } from '@/lib/research/profiles/types';
 import {
+	buildGenerationalExcludeTerms,
 	buildSeedQueries,
 	detectEntityMode,
 	expandStateCode,
+	seedDecisionVars,
 	type SeedInput,
 	type SeedEntityMode,
+	type SeedDecisionVars,
 } from '@/lib/research/profiles/seedQueryBuilder';
 import {
 	scoreAndFilterSeedResults,
@@ -31,6 +34,8 @@ export type SeedPipelineResult = {
 	ok: boolean;
 	stage: 'seed';
 	detectedMode: SeedEntityMode;
+	/** Decision vars kept available for search scoring / preferHosts / follow-ups. */
+	seedVars: SeedDecisionVars;
 	queriesExecuted: number;
 	queries: string[];
 	rawHitCount: number;
@@ -75,6 +80,20 @@ export function seedInputFromProfileDetail(
 	}
 
 	const ids = detail.identifiers || [];
+	const STRICT_SCHEMES = new Set([
+		'finra_crd',
+		'sec_cik',
+		'cik',
+		'lei',
+		'irs_ein',
+		'ein',
+		'nmls',
+		'sec_bd',
+		'sec_ia',
+		'source_id',
+		'fdic_cert',
+		'rssd',
+	]);
 	const pickId = (): string | undefined => {
 		const prefer = [
 			ids.find((i) => /^gdi-metis-wall:/i.test(String(i.value || ''))),
@@ -88,6 +107,26 @@ export function seedInputFromProfileDetail(
 	};
 
 	const sourceId = pickId();
+	const strictIds = (() => {
+		const out: Array<{ scheme: string; value: string }> = [];
+		const seen = new Set<string>();
+		for (const i of ids) {
+			const scheme = String(i.scheme || '').trim();
+			const value = String(i.value || '').trim();
+			if (!value || seen.has(value.toLowerCase())) continue;
+			if (!STRICT_SCHEMES.has(scheme) && !/^gdi-metis-wall:/i.test(value)) continue;
+			seen.add(value.toLowerCase());
+			out.push({ scheme: scheme || 'source_id', value });
+		}
+		return out.slice(0, 10);
+	})();
+	const fullStreetAddress = (() => {
+		for (const l of locs) {
+			const raw = String(l.raw || '').trim();
+			if (raw.length >= 12 && /^\d/.test(raw)) return raw;
+		}
+		return undefined;
+	})();
 	const isGdiWall =
 		Boolean(meta.metisFamilyHistoryCandidate === true || meta.gdiMetisVeteran) ||
 		/^gdi-metis-wall:/i.test(String(sourceId || ''));
@@ -182,15 +221,42 @@ export function seedInputFromProfileDetail(
 	if (!secondary && firmHits?.length) secondary = firmHits[0];
 	if (!secondary && /general motors|\bGM\b/i.test(summary)) secondary = 'General Motors';
 
+	// Related names for Jr/Sr minus decisions (aliases + family / same-surname peers).
+	const relatedNames: string[] = [];
+	for (const a of detail.aliases || []) {
+		const al = String(a.alias || '').trim();
+		if (al && al.toLowerCase() !== String(p.name || '').toLowerCase()) relatedNames.push(al);
+	}
+	for (const l of detail.links || []) {
+		const peerIsPerson =
+			(l.fromProfileId === p.id && l.toType === 'person') ||
+			(l.toProfileId === p.id && l.fromType === 'person');
+		if (!peerIsPerson) continue;
+		const rel = String(l.relationType || '');
+		const role = String(l.roleLabel || '');
+		const familyish =
+			rel === 'family_or_associate' ||
+			/father|mother|son|daughter|parent|child|sibling|brother|sister|spouse|jr|sr|senior|junior/i.test(
+				`${rel} ${role}`,
+			);
+		if (!familyish) continue;
+		const peerName = l.fromProfileId === p.id ? l.toName : l.fromName;
+		if (peerName && String(peerName).trim()) relatedNames.push(String(peerName).trim());
+	}
+	const excludeTerms = buildGenerationalExcludeTerms(p.name, relatedNames);
+
 	return {
 		name: p.name,
 		entityType,
 		sourceId,
+		strictIds: strictIds.length ? strictIds : undefined,
+		fullStreetAddress,
 		geo,
 		addressState,
 		addressHint,
 		contextHints: [...new Set(contextHints.map((h) => h.trim()).filter(Boolean))],
 		secondaryTarget: secondary,
+		excludeTerms: excludeTerms.length ? excludeTerms : undefined,
 	};
 }
 
@@ -278,16 +344,10 @@ export async function runSeedPipeline(
 
 		const rawResults = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
 		opts?.onProgress?.({ phase: 'score', detail: 'Scoring / filtering hits…' });
+		const decisionVars = seedDecisionVars(input);
 		const topScored = scoreAndFilterSeedResults(
 			rawResults,
-			{
-				name: input.name,
-				sourceId: input.sourceId,
-				geo: input.geo,
-				addressState: input.addressState,
-				addressHint: input.addressHint,
-				contextHints: input.contextHints,
-			},
+			decisionVars,
 			mode,
 			opts?.minScore ?? 15,
 		);
@@ -378,6 +438,7 @@ export async function runSeedPipeline(
 			ok: true,
 			stage: 'seed',
 			detectedMode: mode,
+			seedVars: decisionVars,
 			queriesExecuted: queries.length,
 			queries,
 			rawHitCount: rawResults.length,
@@ -404,6 +465,7 @@ export async function runSeedPipeline(
 			ok: false,
 			stage: 'seed',
 			detectedMode: detectEntityMode(input),
+			seedVars: seedDecisionVars(input),
 			queriesExecuted: queries.length,
 			queries,
 			rawHitCount: 0,

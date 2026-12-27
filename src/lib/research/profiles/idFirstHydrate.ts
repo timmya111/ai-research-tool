@@ -431,16 +431,21 @@ export function buildSearchBuckets(card: IdFirstAnchorCard): IdFirstSearchQuery[
 	if (ids.lei) push('id_exact', `${ids.lei} LEI GLEIF`);
 	if (ids.okMl) push('id_exact', `${ids.okMl} Oklahoma NMLS`);
 
-	// Buckets B–D — name (+ former) variants; simple keyword lists travel better on SearXNG
+	// Buckets B–D — one keyword per query (long forms scored in hit text, not SearX OR trees)
 	for (const name of nameVariants(card)) {
 		const qn = quoteName(name);
-		push('gov_registry', withGeo(card, `${qn} FINRA BrokerCheck`), name);
-		push('gov_registry', withGeo(card, `${qn} AdviserInfo "Form ADV" EDGAR SEC`), name);
-		push('gov_registry', withGeo(card, `${qn} "Secretary of State" SOS NMLS`), name);
-		push('deeds_and_public', withGeo(card, `${qn} deed mortgage grantor grantee`), name);
-		push('deeds_and_public', withGeo(card, `${qn} "county recorder" lien UCC parcel`), name);
-		push('court_and_news', withGeo(card, `${qn} lawsuit docket arbitration FINRA`), name);
-		push('court_and_news', withGeo(card, `${qn} subsidiary acquired merger "press release"`), name);
+		if (!card.nameIsGeneric) {
+			push('gov_registry', qn, name);
+		}
+		for (const kw of ['BrokerCheck', 'ADV', 'SOS', 'NMLS', 'EDGAR'] as const) {
+			push('gov_registry', withGeo(card, `${qn} ${kw}`), name);
+		}
+		for (const kw of ['deed', 'mortgage', 'grantor', 'parcel', 'UCC', 'lien'] as const) {
+			push('deeds_and_public', withGeo(card, `${qn} ${kw}`), name);
+		}
+		for (const kw of ['lawsuit', 'docket', 'arbitration', 'subsidiary', 'acquired', 'merger', 'owner', 'trustee', 'broker', 'agree', '13D', '13G'] as const) {
+			push('court_and_news', withGeo(card, `${qn} ${kw}`), name);
+		}
 	}
 
 	// Cap total queries to keep runs bounded
