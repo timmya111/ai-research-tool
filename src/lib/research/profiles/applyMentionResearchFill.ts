@@ -199,6 +199,36 @@ function cleanMentionName(raw: string): string {
  * firm (or other) profiles — e.g. "non-Indians against Indian victims".
  * Real orgs with Inc/LLC/Agency/etc. are allowed through.
  */
+
+/** OKCR / clerk deed heading chips — never mint as firm stubs from bold Timeline text. */
+export function looksLikeLandRecordInstrumentLabel(name: string): boolean {
+	const n = String(name || '').replace(/\s+/g, ' ').trim();
+	if (!n) return false;
+	// OKCR instrument I-YYYY-N (and common TX-style long numeric ids next to doc types)
+	if (/\bI-\d{4}-\d+\b/i.test(n)) return true;
+	// State · County: DOC TYPE … / County: …
+	if (
+		/\bCounty\s*:/i.test(n) &&
+		/\b(?:REL(?:\s+MTG)?|ASSN\s+MTG|MEC\s+LIEN|PAR\s+REL|WARRANTY\s+DEED|QUIT\s*CLAIM|MTG|WD|EASE|RELEASE|LIEN|DEED|FILING|TAX\s+WAR|IRS\s+LIEN|RENTS|UNEMP)\b/i.test(
+			n,
+		)
+	) {
+		return true;
+	}
+	if (/[·•].*\bCounty\b/i.test(n)) return true;
+	// Doc-type + year/instrumentish tail without a legal-entity suffix
+	if (
+		/^(?:REL(?:\s+MTG)?|ASSN\s+MTG|MEC\s+LIEN|PAR\s+REL|MTG|WD|EASE|RELEASE|TAX\s+WAR|IRS\s+LIEN)\b/i.test(
+			n,
+		) &&
+		/\d{4}/.test(n) &&
+		!/\b(?:Inc\.?|LLC|Ltd\.?|Corp\.?|Company|Holdings|Bank|Trust)\b/i.test(n)
+	) {
+		return true;
+	}
+	return false;
+}
+
 export function looksLikeDefinitionOrCategoryPhrase(name: string): boolean {
 	const n = String(name || '').replace(/\s+/g, ' ').trim();
 	if (!n) return false;
@@ -245,6 +275,7 @@ function isValidMentionName(name: string): boolean {
 	// "$1.4B" / "1.4 billion" valuation chips — never mint firm:1-4b
 	if (looksLikeMoneyOrMetricAmountName(name)) return false;
 	if (looksLikeDefinitionOrCategoryPhrase(name)) return false;
+	if (looksLikeLandRecordInstrumentLabel(name)) return false;
 	if (looksLikeSectionOrPlaceLabel(name)) return false;
 	// Reject "Sep 1976" / "Jul 2002" / bare years / "Pre-2016" / "Mid-2016" — timeline labels, not firms
 	if (looksLikeCalendarDateName(name)) return false;
@@ -288,7 +319,9 @@ function isValidMentionName(name: string): boolean {
  * headings (`#### Entity type…`) and bold lead-in labels (`**Satellite & cable channels.**`).
  */
 export function stripMentionFanOutNoise(content: string): string {
-	return String(content || '')
+	// Timeline / Land Deeds rails bold instrument headings — never fan those out as firms.
+	let text = String(content || '').replace(/^##\s+(?:Timeline|Land Deeds?)\b[\s\S]*$/im, ' ');
+	return text
 		.replace(/^#{1,6}\s+.*$/gm, ' ')
 		.replace(/^\*\*[^*]{1,120}\*\*\.?\s*$/gm, ' ')
 		.replace(/\n{3,}/g, '\n\n');
@@ -325,8 +358,12 @@ export function extractMentionCandidatesFromContent(
 	content: string,
 	opts?: { max?: number },
 ): MentionCandidate[] {
-	const text = stripMentionFanOutNoise(content);
-	if (!text.trim()) return [];
+	const raw = String(content || '');
+	const timelineIdx = raw.search(/^##\s+(?:Timeline|Land Deeds?)\b/im);
+	const leadBody = timelineIdx >= 0 ? raw.slice(0, timelineIdx) : raw;
+	const text = stripMentionFanOutNoise(raw);
+	const prose = stripMentionFanOutNoise(leadBody);
+	if (!text.trim() && !prose.trim()) return [];
 	const max = Math.max(1, Math.min(40, opts?.max ?? 15));
 	const out: MentionCandidate[] = [];
 	const seen = new Set<string>();
@@ -354,8 +391,10 @@ export function extractMentionCandidatesFromContent(
 		push(pretty, 'slug', slug);
 	}
 
-	for (const m of text.matchAll(/\*\*([^*]{2,100}?)\*\*/g)) {
+	// Bold chips only from lead/body above ## Timeline (deed headers live in the rail).
+	for (const m of prose.matchAll(/\*\*([^*]{2,100}?)\*\*/g)) {
 		const inner = m[1]!.trim();
+		if (looksLikeLandRecordInstrumentLabel(inner)) continue;
 		// Skip dated bullets / label: value / section lead-ins
 		if (/^\d{4}/.test(inner)) continue;
 		// Skip temporal period chips used as timeline headings (Pre-2016, Mid-2016, H1 2017…)
@@ -368,7 +407,7 @@ export function extractMentionCandidatesFromContent(
 		push(inner, 'bold');
 	}
 
-	for (const m of text.matchAll(LEGAL_ENTITY_RE)) {
+	for (const m of prose.matchAll(LEGAL_ENTITY_RE)) {
 		push(m[1]!, 'legal_entity');
 	}
 
