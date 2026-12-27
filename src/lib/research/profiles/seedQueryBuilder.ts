@@ -9,6 +9,12 @@
  * Distinctive names (e.g. Goodland Academy) may search alone; generic names
  * couple state/abbrev. Common persons with a full street address couple that
  * address. Firms alternate strict IDs (CRD / CIK / EIN / LEI / …) one per query.
+ *
+ * Proximity: Google undocumented `Term1 AROUND(X) Term2` (all caps, no space
+ * before '(') trims noise when two common terms co-occur far apart on long pages.
+ * Reliability varies (semantic overrides / stop-word counting / quiet degradation)
+ * — use it to adjust results just enough, not for legal-grade precision.
+ * Local profiles FTS mirrors this via SQLite FTS5 `NEAR/X` (see normalize.ts).
  */
 
 /** Keep in sync with PEOPLE_FINDER_DOMAINS in parcelDeedHydrate.ts (no import cycle). */
@@ -367,11 +373,70 @@ function quote(s: string): string {
 	return `"${String(s || '').replace(/"/g, '').trim()}"`;
 }
 
-/** Couple entity with a single keyword (no OR trees). */
-function couple(entity: string, keyword: string, geo?: string): string {
-	const parts = [quote(entity), keyword.trim()];
-	if (geo) parts.push(quote(geo));
-	return parts.filter(Boolean).join(' ');
+/** Default Google AROUND distance — short window; bump only when phrases need room. */
+export const DEFAULT_AROUND_DISTANCE = 4;
+
+/**
+ * Google proximity operator. Undocumented; reliability varies — semantic overrides,
+ * stop-word/HTML counting quirks, quiet degradation. Syntax must be `AROUND(X)`
+ * in all caps with no space before the parenthesis.
+ *
+ * Examples:
+ *   aroundTerms('Apple', 'lawsuit', 4)
+ *   aroundTerms('climate change', 'economic impact', 5)  // phrases get quotes
+ */
+export function aroundTerms(a: string, b: string, distance = DEFAULT_AROUND_DISTANCE): string {
+	const left = String(a || '').replace(/"/g, '').trim();
+	const right = String(b || '').replace(/"/g, '').trim();
+	if (!left || !right) return [left, right].filter(Boolean).join(' ');
+	const x = Math.max(1, Math.min(20, Math.floor(Number(distance) || DEFAULT_AROUND_DISTANCE)));
+	const qLeft = /\s/.test(left) || /[^A-Za-z0-9.-]/.test(left) ? `"${left}"` : left;
+	const qRight = /\s/.test(right) || /[^A-Za-z0-9.-]/.test(right) ? `"${right}"` : right;
+	// Prefer quotes on entity names always when multi-token; single tokens stay bare.
+	const L = /\s/.test(left) ? `"${left}"` : qLeft;
+	const R = /\s/.test(right) ? `"${right}"` : qRight;
+	return `${L} AROUND(${x}) ${R}`;
+}
+
+/** High-signal corp keywords that benefit from proximity (noise cut) over bare adjacency. */
+const CORP_AROUND: ReadonlyArray<{ kw: string; x: number }> = [
+	{ kw: 'owner', x: 5 },
+	{ kw: 'trustee', x: 5 },
+	{ kw: 'subsidiary', x: 6 },
+	{ kw: 'director', x: 5 },
+	{ kw: 'founder', x: 5 },
+	{ kw: 'acquired', x: 5 },
+	{ kw: 'merger', x: 5 },
+	{ kw: 'deed', x: 4 },
+	{ kw: 'mortgage', x: 4 },
+	{ kw: 'ADV', x: 4 },
+	{ kw: 'complaint', x: 5 },
+	{ kw: 'plaintiff', x: 5 },
+];
+
+const CORP_AROUND_DIST: Record<string, number> = Object.fromEntries(
+	CORP_AROUND.map((r) => [r.kw.toLowerCase(), r.x]),
+);
+
+/** Couple entity with a single keyword (no OR trees). Optional AROUND(X) for noise trim. */
+function couple(
+	entity: string,
+	keyword: string,
+	geo?: string,
+	opts?: { around?: number | boolean },
+): string {
+	const kw = keyword.trim();
+	const aroundOpt = opts?.around;
+	const aroundX =
+		aroundOpt === true
+			? CORP_AROUND_DIST[kw.toLowerCase()] ?? DEFAULT_AROUND_DISTANCE
+			: typeof aroundOpt === 'number'
+				? aroundOpt
+				: null;
+	const base =
+		aroundX != null ? aroundTerms(entity, kw, aroundX) : [quote(entity), kw].filter(Boolean).join(' ');
+	if (geo) return `${base} ${quote(geo)}`;
+	return base;
 }
 
 function collectStrictIds(input: SeedInput): SeedStrictId[] {
@@ -597,12 +662,17 @@ export function buildSeedQueries(input: SeedInput): {
 		const entity = input.name.trim();
 		const coreName = entity.replace(CORP_REGEX, '').replace(/[.,]/g, '').trim() || entity;
 		const generic = entityNameIsGeneric(entity);
+		const nameTokens = entity.replace(/[.,]/g, ' ').split(/\s+/).filter(Boolean);
+		/** Distinctive 3+ word names (e.g. DURANT PARTNERS LLC): bare quoted name only. */
+		const bareNameOnly = !generic && nameTokens.length >= 3;
 		const state = primaryState(input);
 		const stateShort = state ? stateAbbrev(input, state) : '';
 		const geoCouple = generic ? stateShort || state || (input.geo || '').trim() || undefined : undefined;
 
-		// Distinctive names: bare entity first
-		if (!generic) {
+		// Distinctive names: bare entity first; 3+ words stay on that single term
+		if (bareNameOnly) {
+			queries.push(quote(entity));
+		} else if (!generic) {
 			queries.push(quote(entity), quote(coreName), `intitle:${quote(coreName)}`);
 		} else if (geoCouple) {
 			queries.push(`${quote(entity)} ${quote(geoCouple)}`, `${quote(coreName)} ${geoCouple}`);
@@ -625,20 +695,31 @@ export function buildSeedQueries(input: SeedInput): {
 			queries.push(`${quote(entity)} ${label}`, label);
 		}
 
-		// One keyword per query (no OR trees)
-		for (const kw of CORP_KEYWORDS) {
-			queries.push(couple(entity, kw, geoCouple));
-		}
+		// Keyword couples only when the bare name is not distinctive enough alone.
+		// High-signal kws use AROUND(X) to cut long-page noise (reliability varies).
+		if (!bareNameOnly) {
+			for (const kw of CORP_KEYWORDS) {
+				const aroundX = CORP_AROUND_DIST[kw.toLowerCase()];
+				queries.push(
+					aroundX != null
+						? couple(entity, kw, geoCouple, { around: aroundX })
+						: couple(entity, kw, geoCouple),
+				);
+			}
 
+			if (input.secondaryTarget) {
+				queries.push(aroundTerms(entity, input.secondaryTarget, 5));
+				queries.push(`${quote(entity)} ${quote(input.secondaryTarget)}`);
+				queries.push(couple(entity, 'owner', input.secondaryTarget, { around: 5 }));
+			}
 
-		if (input.secondaryTarget) {
-			queries.push(`${quote(entity)} ${quote(input.secondaryTarget)}`);
-			queries.push(couple(entity, 'owner', input.secondaryTarget));
-		}
-
-		if (geoCouple) {
-			queries.push(couple(entity, 'registry', geoCouple));
-			queries.push(couple(entity, 'deed', geoCouple));
+			if (geoCouple) {
+				queries.push(couple(entity, 'registry', geoCouple, { around: 5 }));
+				queries.push(couple(entity, 'deed', geoCouple, { around: 4 }));
+			}
+		} else if (input.secondaryTarget) {
+			// Distinctive 3+ word firms: bare name first; one proximity bridge when useful
+			queries.push(aroundTerms(entity, input.secondaryTarget, 5));
 		}
 	}
 

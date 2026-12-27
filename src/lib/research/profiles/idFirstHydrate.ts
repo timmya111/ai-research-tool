@@ -387,6 +387,18 @@ export function buildAnchorCard(detail: ProfileDetail): IdFirstAnchorCard {
 	};
 }
 
+
+/** Google AROUND(X) — undocumented; reliability varies. Prefer for noise trim. */
+function aroundQuery(a: string, b: string, distance = 4): string {
+	const left = String(a || '').replace(/"/g, '').trim();
+	const right = String(b || '').replace(/"/g, '').trim();
+	if (!left || !right) return [left, right].filter(Boolean).join(' ');
+	const x = Math.max(1, Math.min(20, Math.floor(distance)));
+	const L = /\s/.test(left) ? `"${left}"` : left;
+	const R = /\s/.test(right) ? `"${right}"` : right;
+	return `${L} AROUND(${x}) ${R}`;
+}
+
 function quoteName(name: string): string {
 	return `"${String(name || '').replace(/"/g, '').trim()}"`;
 }
@@ -432,11 +444,15 @@ export function buildSearchBuckets(card: IdFirstAnchorCard): IdFirstSearchQuery[
 	if (ids.okMl) push('id_exact', `${ids.okMl} Oklahoma NMLS`);
 
 	// Buckets B–D — one keyword per query (long forms scored in hit text, not SearX OR trees)
+	// Distinctive 3+ word names: bare quoted term only (no keyword couples).
 	for (const name of nameVariants(card)) {
 		const qn = quoteName(name);
+		const nameTokens = name.replace(/[.,]/g, ' ').split(/\s+/).filter(Boolean);
+		const bareNameOnly = !card.nameIsGeneric && nameTokens.length >= 3;
 		if (!card.nameIsGeneric) {
 			push('gov_registry', qn, name);
 		}
+		if (bareNameOnly) continue;
 		for (const kw of ['BrokerCheck', 'ADV', 'SOS', 'NMLS', 'EDGAR'] as const) {
 			push('gov_registry', withGeo(card, `${qn} ${kw}`), name);
 		}
@@ -444,7 +460,12 @@ export function buildSearchBuckets(card: IdFirstAnchorCard): IdFirstSearchQuery[
 			push('deeds_and_public', withGeo(card, `${qn} ${kw}`), name);
 		}
 		for (const kw of ['lawsuit', 'docket', 'arbitration', 'subsidiary', 'acquired', 'merger', 'owner', 'trustee', 'broker', 'agree', '13D', '13G'] as const) {
-			push('court_and_news', withGeo(card, `${qn} ${kw}`), name);
+			const aroundable = new Set(['lawsuit', 'subsidiary', 'acquired', 'merger', 'owner', 'trustee']);
+			const q =
+				aroundable.has(kw) && !card.nameIsGeneric
+					? withGeo(card, aroundQuery(name, kw, kw === 'subsidiary' ? 6 : 5))
+					: withGeo(card, `${qn} ${kw}`);
+			push('court_and_news', q, name);
 		}
 	}
 

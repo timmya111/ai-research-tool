@@ -7132,7 +7132,7 @@ type SummaryLandDeedPresentation = {
 
 /** OKCR / PublicSearch instrument-type tokens for Land deed type tags. */
 const LAND_DEED_DOC_TYPE_RE =
-	/\b(Construction\s+Mtg|Release\s+Of\s+Mortgage|Partial\s+Release|Release\s+Mortgage|PAR\s+REL|REL\s+MTG|MOD\s+MTG|MEC\s+LIEN|ASSUMPTION(?:\s+(?:WD|AGRE))?|FORECLOS|ASSGMENT|Modification|Assignment|Subordination|Agreement|Waiver|Mortgage|Release|POA|Fixture\s+Filing|Filing|Deed\s+Of\s+Trust|Warranty\s+Deed|Quitclaim|QCD|WD|MTG|REL|DEED)\b/i;
+	/\b(Construction\s+Mtg|Release\s+Of\s+Mortgage|Partial\s+Release|Release\s+Mortgage|Assignment\s+Of\s+Rents|PAR\s+REL|REL\s+MTG|MOD\s+MTG|MEC\s+LIEN|ASSUMPTION(?:\s+(?:WD|AGRE))?|FORECLOS|ASSGMENT|RENTS|Modification|Assignment|Subordination|Agreement|Waiver|Mortgage|Release|POA|Fixture\s+Filing|Filing|Deed\s+Of\s+Trust|Warranty\s+Deed|Quitclaim|QCD|WD|MTG|REL|DEED)\b/i;
 
 function extractLandDeedDocType(...blobs: Array<string | null | undefined>): string | null {
 	for (const blob of blobs) {
@@ -7140,7 +7140,7 @@ function extractLandDeedDocType(...blobs: Array<string | null | undefined>): str
 		if (m?.[1]) {
 			const t = m[1].replace(/\s+/g, ' ').trim();
 			// Title-case multi-word; keep short ALLCAPS codes
-			if (/^(QCD|WD|MTG|POA|REL|PAR REL|REL MTG|MOD MTG|MEC LIEN|FORECLOS|ASSGMENT)$/i.test(t)) return t.toUpperCase().replace(/\s+/g, ' ');
+			if (/^(QCD|WD|MTG|POA|REL|PAR REL|REL MTG|MOD MTG|MEC LIEN|FORECLOS|ASSGMENT|RENTS)$/i.test(t)) return t.toUpperCase().replace(/\s+/g, ' ');
 			return t.replace(/\b\w/g, (c) => c.toUpperCase());
 		}
 	}
@@ -7261,54 +7261,137 @@ function extractDeedPartiesFromSummary(summary: string): {
 	return { parties: null, bookPages, docType };
 }
 
-/** Normalize TX PublicSearch "Subdivision- Name: X Lot: Y Block: Z" into mappable parcels. */
+/** Clean Collin/Dallas-style subdivision name (path, city+year+volume tails). */
+function cleanTxSubdivisionNameClient(raw: string): string {
+	let name = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!name) return '';
+	if (name.includes('/')) name = name.split('/')[0]!.trim();
+	name = name
+		.replace(/\s+(?:19|20)\d{2}(?:\s+\d{1,6}(?:\s*[-–—]\s*\d{1,6})?)?\s*$/g, '')
+		.trim();
+	name = name
+		.replace(
+			/\b(ADDITION|ADDN\.?|ESTATES?|HOMESITES?|HOMES|PLAT|SUBDIVISION|VILLAGE|CROSSING|PARK)\s+[A-Z][A-Za-z.'-]{1,24}$/i,
+			'$1',
+		)
+		.trim();
+	return name.replace(/\s+/g, ' ').trim();
+}
+
+/** Normalize TX PublicSearch "Subdivision: Name Lot: Y Block: Z" into mappable parcels (keep subdivision). */
 function normalizeTxSubdivisionParcels(legal: string): string[] {
-	const text = normalizeDeedLegalDescription(legal);
+	const text = normalizeDeedLegalDescription(legal)
+		.replace(/\s*,?\s*Reference\s*[-–—:]\s*[^;]*/gi, '')
+		.trim();
 	if (!text) return [];
 	const out: string[] = [];
 	const re =
-		/Subdivision\s*:?\s*(?:Name\s*:)?\s*(.+?)\s+Lot:\s*([A-Za-z0-9-]+)\s+Block:\s*([A-Za-z0-9-]+)(?:\s+CBLK:\s*([A-Za-z0-9-]+))?/gi;
+		/Subdivision\s*:?\s*(?:Name\s*:)?\s*(.+?)\s+Lot\s*:?\s*([A-Za-z0-9-]+)(?:\s*,?\s*Block\s*:?\s*([A-Za-z0-9-]+))?(?:\s+CBLK:\s*([A-Za-z0-9-]+))?(?:\s+Section:\s*([A-Za-z0-9-]+))?/gi;
 	let m: RegExpExecArray | null;
 	while ((m = re.exec(text))) {
-		const name = String(m[1] || '')
-			.replace(/\s+/g, ' ')
-			.replace(/,\s*$/, '')
-			.trim();
+		const name = cleanTxSubdivisionNameClient(String(m[1] || '').replace(/,\s*$/, ''));
 		const lot = String(m[2] || '').trim();
-		const block = String(m[3] || '').trim();
+		const block = String(m[3] || m[4] || '').trim();
+		const section = String(m[5] || '').trim();
 		if (!name || !lot) continue;
-		out.push(`${name} Lot ${lot} Block ${block}`.replace(/\s+/g, ' ').trim());
+		const bits = [name, `Lot ${lot}`];
+		if (block) bits.push(`Block ${block}`);
+		if (section) bits.push(`Section ${section}`);
+		out.push(bits.join(' ').replace(/\s+/g, ' ').trim());
 		if (out.length > 24) break;
 	}
-	// Sub/Con: NAME Lot: N Block: M Section: S (Hays / Kendall style)
-	if (!out.length) {
-		const subCon =
-			/Subdivision\s*:\s*(.+?)\s+Lot:\s*([A-Za-z0-9-]+)\s+Block:\s*([A-Za-z0-9-]+)(?:\s+Section:\s*([A-Za-z0-9-]+))?/gi;
-		while ((m = subCon.exec(text))) {
-			const name = String(m[1] || '')
-				.replace(/\s+/g, ' ')
-				.trim();
-			const lot = String(m[2] || '').trim();
-			const block = String(m[3] || '').trim();
-			const section = String(m[4] || '').trim();
-			if (!name || !lot) continue;
-			out.push(
-				`${name} Lot ${lot} Block ${block}${section ? ` Section ${section}` : ''}`.replace(/\s+/g, ' ').trim(),
-			);
-			if (out.length > 24) break;
+	return out;
+}
+
+/** TX PublicSearch / Grayson: strip Survey- Name: and keep name + Survey: N + Acres: N. */
+function normalizeTxSurveyParcels(legal: string): string[] {
+	const text = normalizeDeedLegalDescription(legal).trim();
+	if (!text) return [];
+	if (/\bLOT\s*:/i.test(text) && /Subdivision/i.test(text)) return [];
+	const out: string[] = [];
+	const chunks = text.split(/\s*;\s*/).map((c) => c.trim()).filter(Boolean);
+	const re =
+		/^(.+?)(?:\s+Survey\s*:\s*(\d{1,6}))?(?:\s+Acres\s*:\s*(PT\s*)?([\d.]+))?\.?\s*$/i;
+	for (const chunk of chunks) {
+		if (/^Survey-\s*\.?$/i.test(chunk)) continue;
+		const m = chunk.match(re);
+		if (!m) continue;
+		const name = String(m[1] || '').replace(/\s+/g, ' ').trim();
+		if (!name || /^Subdivision\b/i.test(name)) continue;
+		const surveyNumber = m[2] ? String(m[2]).trim() : '';
+		const acresPartial = Boolean(m[3]);
+		const acresRaw = m[4] ? String(m[4]).trim() : '';
+		const hasSurveySignal =
+			/\b(?:SUR|SURVEY|SRVY|SY)\b/i.test(name) || Boolean(surveyNumber) || Boolean(acresRaw);
+		if (!hasSurveySignal) continue;
+		const bits = [name];
+		if (surveyNumber) bits.push(`Survey: ${surveyNumber}`);
+		if (acresRaw) bits.push(`Acres: ${acresPartial ? `PT ${acresRaw}` : acresRaw}`);
+		out.push(bits.join(' ').replace(/\s+/g, ' ').trim());
+		if (out.length > 24) break;
+	}
+	return out;
+}
+
+/** Prefer structured metadata.parcels labels (subdivision/display) over raw Legal re-split. */
+function parcelLabelsFromDeedMetadata(meta: Record<string, unknown> | null | undefined): string[] {
+	const parcels = meta?.parcels;
+	if (!Array.isArray(parcels) || !parcels.length) return [];
+	const out: string[] = [];
+	for (const raw of parcels) {
+		if (!raw || typeof raw !== 'object') continue;
+		const p = raw as Record<string, unknown>;
+		const display = String(p.display || '').replace(/\s+/g, ' ').trim();
+		if (display) {
+			out.push(display);
+			continue;
 		}
+		const subdiv = String(p.subdivision || '').replace(/\s+/g, ' ').trim();
+		const block = String(p.block || '').replace(/\s+/g, ' ').trim();
+		const lot = String(p.lot || '').replace(/\s+/g, ' ').trim();
+		const lotEnd = String(p.lotEnd || '').replace(/\s+/g, ' ').trim();
+		const aliquot = String(p.aliquot || '').replace(/\s+/g, ' ').trim();
+		const section = p.section != null ? String(p.section).trim() : '';
+		const township = String(p.township || '').trim();
+		const range = String(p.range || '').trim();
+		if (subdiv && (lot || block)) {
+			const lotBit = lotEnd && lot ? `Lots ${lot}-${lotEnd}` : lot ? `Lot ${lot}` : '';
+			out.push([subdiv, block ? `Block ${block}` : '', lotBit].filter(Boolean).join(', '));
+			continue;
+		}
+		if (section && township && range) {
+			out.push(
+				`S${section} T${township} R${range}${aliquot ? ` ${aliquot}` : ''}${
+					p.partial ? ' Partial' : ''
+				}`.trim(),
+			);
+			continue;
+		}
+		const surveyName = String(p.surveyName || '').replace(/\s+/g, ' ').trim();
+		const surveyNumber = p.surveyNumber != null ? String(p.surveyNumber).trim() : '';
+		const acresRaw =
+			p.acresRaw != null ? String(p.acresRaw).trim() : p.acres != null ? String(p.acres) : '';
+		if (surveyName) {
+			const bits = [surveyName];
+			if (surveyNumber) bits.push(`Survey: ${surveyNumber}`);
+			if (acresRaw) bits.push(`Acres: ${p.acresPartial ? `PT ${acresRaw}` : acresRaw}`);
+			out.push(bits.join(' ').replace(/\s+/g, ' ').trim());
+		}
+		if (out.length > 24) break;
 	}
 	return out;
 }
 
 /** Split a Legal line into individually mappable PLSS / lot parcels. */
 function splitDeedLegalParcels(legal: string): string[] {
-	const text = String(legal || '')
-		.replace(/\s+/g, ' ')
-		.trim();
+	const text = normalizeDeedLegalDescription(legal);
 	if (!text) return [];
 	const txSubdiv = normalizeTxSubdivisionParcels(text);
 	if (txSubdiv.length) return txSubdiv;
+	const txSurvey = normalizeTxSurveyParcels(text);
+	if (txSurvey.length) return txSurvey;
 	PLSS_LAND_AREA_RE.lastIndex = 0;
 	const hits: string[] = [];
 	let m: RegExpExecArray | null;
@@ -22295,7 +22378,13 @@ export default function ProfilesClient({
 																								.trim(),
 																						)
 																					: null;
-																				const parcels = legalRaw ? splitDeedLegalParcels(legalRaw) : [];
+																				const metaParcelLabels = parcelLabelsFromDeedMetadata(
+																					(entry.metadata as Record<string, unknown> | null) || null,
+																				);
+																				const parcels =
+																					metaParcelLabels.length ? metaParcelLabels
+																				: legalRaw ? splitDeedLegalParcels(legalRaw)
+																				: [];
 																				const deedState =
 																					deedStateFromEntry({
 																						title: displayTitle,

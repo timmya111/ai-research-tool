@@ -162,6 +162,9 @@ export function isTruncatedPartyName(raw: string): boolean {
 	const s = String(raw || '').trim();
 	if (!s) return true;
 	if (/,\s*$/.test(s)) return true;
+	// OKCR index truncation markers — never treat as a finished party roster
+	if (/\b\d+\s+more(?:…|\.\.\.)/i.test(s)) return true;
+	if (/^\d+\s+more(?:…|\.\.\.)\s*$/i.test(s)) return true;
 	if (/\b(?:BANCF|JPMORGAN CHASE BAN|BANK OF AMERIC|WELLS FAR)$/i.test(s)) return true;
 	if (s.length <= 3) return true;
 	return false;

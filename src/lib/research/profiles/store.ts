@@ -74,6 +74,7 @@ function isNewsRssHistoricProfile(
 	return corpora.some((c) => /news[_-]?rss/i.test(String(c || '')));
 }
 import {
+	buildProximityFtsQuery,
 	buildSafeFtsQuery,
 	buildStrictFtsQuery,
 	extractFinraCrdFromSearchQuery,
@@ -177,6 +178,19 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
 	} catch {
 		return fallback;
 	}
+}
+
+
+function corpusSourceTags(corpus: string | null | undefined): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const part of String(corpus || '').split(/\s*,\s*/)) {
+		const tag = part.trim();
+		if (!tag || seen.has(tag)) continue;
+		seen.add(tag);
+		out.push(tag);
+	}
+	return out;
 }
 
 function rowToProfile(r: Record<string, unknown>): Profile {
@@ -4514,6 +4528,8 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		} else {
 			const textQ = q;
 			const fts = buildStrictFtsQuery(textQ) || buildSafeFtsQuery(textQ);
+			// Proximity (FTS5 NEAR) — local analogue of Google AROUND(X); trims far co-occurrence noise.
+			const ftsNear = buildProximityFtsQuery(textQ, 4);
 			const normQ = normalizeText(textQ);
 			const compactQ = textQ.toLowerCase().replace(/\s+/g, '');
 			if (fts && normQ) {
@@ -4530,6 +4546,17 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 					)`,
 				);
 				unionParams.push(fts);
+				if (ftsNear && ftsNear !== fts && /\sNEAR\//.test(ftsNear)) {
+					unionParts.push(
+						`SELECT rowid FROM (
+							SELECT rowid FROM profiles_fts
+							WHERE profiles_fts MATCH ?
+							ORDER BY bm25(profiles_fts)
+							LIMIT ${FTS_CANDIDATE_CAP}
+						)`,
+					);
+					unionParams.push(ftsNear);
+				}
 				unionParts.push(
 					`SELECT rowid FROM profiles WHERE normalized_name >= ? AND normalized_name < ?`,
 				);
@@ -5551,7 +5578,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		const peerId = isOut ? l.toProfileId : l.fromProfileId;
 		const existing = linkByPeer.get(peerId);
 		if (!existing) {
-			linkByPeer.set(peerId, { ...l, sources: [l.sourceCorpus] });
+			linkByPeer.set(peerId, { ...l, sources: corpusSourceTags(l.sourceCorpus) });
 			continue;
 		}
 		const existOut = existing.fromProfileId === profile.id;
@@ -5669,8 +5696,8 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 		winner.confidence = Math.max(winner.confidence, loser.confidence);
 		winner.evidenceNote = mergeEvidenceNotes(winner.evidenceNote, loser.evidenceNote);
 		const mergedSources = new Set<string>([
-			...(existing.sources || [existing.sourceCorpus]),
-			l.sourceCorpus,
+			...(existing.sources || corpusSourceTags(existing.sourceCorpus)),
+			...corpusSourceTags(l.sourceCorpus),
 		]);
 		winner.sources = [...mergedSources];
 		linkByPeer.set(peerId, winner);

@@ -266,3 +266,29 @@ Led a **2016** buyout of **Constellis**. Constellis later completed a **Septembe
 - Prefer ISO-ish dates (`YYYY-MM-DD` / `YYYY-MM` / `YYYY`) over prose months when curing into `timeline_entries.event_date`
 - Soft peers, collision fences, and portfolio security notes: keep out of confirmed ownership edges; use `affiliated_with` / observation rows or summary side-sections
 - Person cards: same Timeline bullet shape; employment mirrors stay on Employment History unless `skipEmploymentSpanSync`
+
+
+
+
+Google Search Core Search Operators (Query Variables)
+
+• Exact phrase ("..."): Forces matches for those exact words in order (e.g., "renewable energy").
+• Exclude (-): Drops pages containing a word, site, or operator (e.g., jaguar -car).
+• Site / domain (site:): Restricts results to a domain, URL, or path (e.g., site:npr.org).
+• File type (filetype:): Targets specific formats like PDFs, DOCs, or RTFs (e.g., filetype:pdf budget).
+• Boolean logic (OR / |, ( )): Matches either term and groups clauses (e.g., (solar OR wind) tax).
+• Date bounds (before: / after:): Filters by date/year (e.g., after:2024-01-01).
+• Page targets (intitle:, allintitle:, inurl:, allinurl:, intext:, allintext:): Looks for terms in titles, URLs, or body text.
+• Proximity (AROUND(X)): Finds terms within X words of each other (reliability varies).
+• Image-specific (imagesize:, src:): Filters Google Images by dimensions or source URL.
+• Quick tools (define:, weather:, stocks:, map:, source:, in): Triggers built-in answers or news-source filters.
+
+Syntax & Caveats
+
+• Keep no space after colons or minus signs (use site:example.com, not site: example.com).
+• Use uppercase OR (or |) for Boolean alternation.
+• Older commands like cache:, link:, related:, info:, and daterange: are largely deprecated or inconsistent; treat AROUND(X) and numeric .. ranges as best-effort.
+
+URL Parameters & UI Filters
+
+If you're tweaking result links or building bookmarks rather than typing operators, SEO references also track query-string flags (such as as_eq, as_qdr, and as_rights), though Google's UI and Google Advanced Search are usually more predictable. For full syntax notes, see Refine Google searches - Google Search Help, Debugging with Google Search Operators, and Ahrefs' Google Search Operators guide.

@@ -393,14 +393,20 @@ export function normalizeDeedLegalDescription(legal: string | null | undefined):
 		.replace(/\bSub(?:division)?\s*\/\s*Con\b/gi, 'Subdivision')
 		.replace(/\bSubdivision\s*[-–—]\s*Name\s*:/gi, 'Subdivision:')
 		.replace(/\bSub\/Con\s*:/gi, 'Subdivision:')
+		// TX PublicSearch / Grayson-style: drop clerk "Survey- Name:" wrapper; keep the text.
+		.replace(/\bSurvey-\s*Name\s*:\s*/gi, '')
+		.replace(/\bSurvey-\s*(?=Acres\s*:)/gi, '')
 		.replace(/,\s*,+/g, ',')
 		.replace(/\.\s*,/g, ',')
 		.replace(/\s{2,}/g, ' ')
 		.replace(/\s+([,;])/g, '$1')
 		.trim();
-	// Drop trailing incomplete tokens like "Reference -" / "Subdivi."
+	// Drop trailing Reference - … and incomplete tokens like "Subdivi."
+	s = s.replace(/\s*,?\s*Reference\s*[-–—:]\s*.*$/i, '').trim();
 	s = s.replace(/\b(?:Reference|Subdivision|Lot|Block|Section)\s*[-–—:]?\s*$/i, '').trim();
 	s = s.replace(/\bSubdivi\.?$/i, '').trim();
+	s = s.replace(/;?\s*Survey-\s*\.?\s*$/i, '').trim();
+	s = s.replace(/\bSurvey-\s*\.?\s*$/i, '').trim();
 	return s.slice(0, 480);
 }
 

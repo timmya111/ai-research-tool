@@ -181,8 +181,56 @@ CREATE INDEX IF NOT EXISTS idx_bank_lineage_type
 	if (!instColNames.has('legal_kind')) {
 		db.exec(`ALTER TABLE deed_instruments ADD COLUMN legal_kind TEXT`);
 	}
+	if (!instColNames.has('verification_state')) {
+		db.exec(`ALTER TABLE deed_instruments ADD COLUMN verification_state TEXT`);
+	}
+	if (!instColNames.has('content_hash')) {
+		db.exec(`ALTER TABLE deed_instruments ADD COLUMN content_hash TEXT`);
+	}
+	if (!instColNames.has('locked')) {
+		db.exec(`ALTER TABLE deed_instruments ADD COLUMN locked INTEGER NOT NULL DEFAULT 0`);
+	}
 	db.exec(`CREATE INDEX IF NOT EXISTS idx_deed_inst_partial ON deed_instruments(is_partial_legal)`);
 	db.exec(`CREATE INDEX IF NOT EXISTS idx_deed_inst_legal_kind ON deed_instruments(legal_kind)`);
+	db.exec(`CREATE INDEX IF NOT EXISTS idx_deed_inst_verification ON deed_instruments(verification_state)`);
+	db.exec(`
+CREATE TABLE IF NOT EXISTS deed_parcels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument_uid TEXT NOT NULL REFERENCES deed_instruments(instrument_uid) ON DELETE CASCADE,
+  canonical_key TEXT,
+  system TEXT NOT NULL,
+  display TEXT,
+  subdivision TEXT,
+  block TEXT,
+  lot TEXT,
+  lot_end TEXT,
+  lot_range_json TEXT,
+  is_contiguous_range INTEGER NOT NULL DEFAULT 0,
+  is_partial INTEGER NOT NULL DEFAULT 0,
+  section_num TEXT,
+  township TEXT,
+  range_dir TEXT,
+  aliquot TEXT,
+  acres REAL,
+  payload_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_deed_parcels_uid ON deed_parcels(instrument_uid);
+CREATE INDEX IF NOT EXISTS idx_deed_parcels_key ON deed_parcels(canonical_key);
+CREATE INDEX IF NOT EXISTS idx_deed_parcels_subdiv ON deed_parcels(subdivision);
+
+CREATE TABLE IF NOT EXISTS deed_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  instrument_uid TEXT NOT NULL REFERENCES deed_instruments(instrument_uid) ON DELETE CASCADE,
+  source_kind TEXT NOT NULL,
+  source_url TEXT,
+  content_hash TEXT,
+  fetched_at TEXT NOT NULL,
+  raw_json TEXT,
+  verification_state TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_deed_sources_uid ON deed_sources(instrument_uid);
+CREATE INDEX IF NOT EXISTS idx_deed_sources_hash ON deed_sources(content_hash);
+`);
 	const seeded = seedBankLineage(db);
 	clearBankLineageCache();
 	db.prepare(

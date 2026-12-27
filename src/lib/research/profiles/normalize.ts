@@ -3213,6 +3213,28 @@ export function buildStrictFtsQuery(query: string): string {
 	return unique.map((t) => `"${t}"`).join(" AND ");
 }
 
+/**
+ * Local FTS5 proximity — mirrors Google AROUND(X) for profiles search.
+ * `"a" NEAR/X "b"` requires terms within X tokens (order-flexible in FTS5).
+ * Use to trim hits where tokens co-occur far apart in long name/summary blobs.
+ */
+export function buildProximityFtsQuery(
+	query: string,
+	distance = 4,
+): string {
+	const rawTokens = String(query || '')
+		.replace(/["'*^(){}[\]:]/g, ' ')
+		.split(/[^a-zA-Z0-9-]+/)
+		.map((t) => t.trim())
+		.filter((t) => t.length >= 2);
+	const filtered = rawTokens.filter((t) => !FTS_STOPWORDS.has(t.toLowerCase()));
+	const tokens = [...new Set(filtered.length > 0 ? filtered : rawTokens)].slice(0, 6);
+	if (tokens.length < 2) return tokens.length === 1 ? `"${tokens[0]}"` : '';
+	const x = Math.max(1, Math.min(20, Math.floor(Number(distance) || 4)));
+	// Chain NEAR across tokens: "a" NEAR/4 "b" NEAR/4 "c"
+	return tokens.map((t) => `"${t}"`).join(` NEAR/${x} `);
+}
+
 export function buildSafeFtsQuery(query: string): string {
 	const rawTokens = String(query || '')
 		.replace(/["'*^(){}[\]:]/g, ' ')
