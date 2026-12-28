@@ -87,8 +87,11 @@ import type {
 import { LOCATION_ROLES } from '@/lib/research/profiles/types';
 import {
 	cleanDeedPartyName,
+	extractDeedIndexRefs,
+	isPlaceholderDeedLegal,
 	formatDeedCountyLabel,
 	formatDeedHeading,
+	formatDeedIndexRefsBit,
 	hasDeedStatePlacePrefix,
 	inferDeedStateFromCountyInstrument,
 	isOkcrInstrumentId,
@@ -2154,6 +2157,16 @@ function truncateDisplayUrl(raw: string, maxLen = 56): string {
 }
 
 /** BrokerCheck individual/firm HTML pages — redundant when a CRD identifier (or header CRD tag) is already shown. */
+/** Real-estate listing aggregators — 403 / bot-blocked; never show as Sources hosts. */
+function isBlockedListingHostUrl(raw: string): boolean {
+	const host = hostnameFromUrl(raw);
+	if (!host) return false;
+	// Listing aggregators + national UMC portal + libraryhost archives — not local Sources.
+	return /(?:^|\.)(?:zillow|redfin|realtor|trulia)\.com$|(?:^|\.)umc\.org$|(?:^|\.)libraryhost\.com$/i.test(
+		host,
+	);
+}
+
 function isBrokerCheckHostUrl(raw: string): boolean {
 	const host = hostnameFromUrl(raw);
 	if (!host) return false;
@@ -2163,6 +2176,7 @@ function isBrokerCheckHostUrl(raw: string): boolean {
 function sourceLabelFromUrl(raw: string): string | null {
 	const host = hostnameFromUrl(raw);
 	if (!host) return null;
+	if (isBlockedListingHostUrl(raw)) return null;
 	if (host.includes('wikipedia.org')) return 'wikipedia';
 	if (host.includes('wikidata.org')) return 'wikidata';
 	if (host.includes('youtube.com') || host === 'youtu.be') return 'youtube';
@@ -5212,6 +5226,17 @@ function getFlagLabel(code: string): string {
 }
 
 /** Compact display / input canonical form: MM-DD-YYYY (partial → MM-YYYY or YYYY). */
+
+/** Humanize enrich/hydrate wall time for the Enrichment results chip. */
+function formatEnrichDurationMs(ms: number | null | undefined): string {
+	const n = Math.max(0, Math.round(Number(ms) || 0));
+	const totalSec = Math.floor(n / 1000);
+	const m = Math.floor(totalSec / 60);
+	const s = totalSec % 60;
+	if (m <= 0) return `${s}s`;
+	return `${m}m ${s}s`;
+}
+
 function formatDisplayDateShort(iso?: string | null): string {
 	const raw = String(iso || '').trim();
 	if (!raw) return '';
@@ -7223,11 +7248,14 @@ function extractDeedPartiesFromSummary(summary: string): {
 		null;
 	const bookPages =
 		(() => {
+			const refs = extractDeedIndexRefs(raw);
+			const indexBit = formatDeedIndexRefsBit(refs);
+			if (indexBit) return indexBit;
 			const book = raw.match(/\bBook:\s*([0-9][\d\s-]*)/i)?.[1]?.replace(/\s+/g, ' ').trim();
 			const pages = raw.match(/\bPages?:\s*([0-9][\d\s-]*)/i)?.[1]?.replace(/\s+/g, ' ').trim();
 			if (book && pages) return `Book ${book}, Pages ${pages}`;
 			if (book) return `Book ${book}`;
-			return null;
+			return indexBit || null;
 		})() || null;
 	const cleaned = parseCleanDeedParties(raw);
 	if (cleaned.grantor || cleaned.grantee) {
@@ -7267,6 +7295,14 @@ function cleanTxSubdivisionNameClient(raw: string): string {
 		.replace(/\s+/g, ' ')
 		.trim();
 	if (!name) return '';
+	// Drop nested PublicSearch debris that leaked into the name capture.
+	name = name
+		.replace(/\bCITY\s*:\s*[^;,.]*/gi, '')
+		.replace(/^[-–—·•,;\s]+/, '')
+		.replace(/\bSubdivision\s*[-–—:]?\s*(?:Name\s*:)?\s*/gi, '')
+		.replace(/^(?:Name\s*:)\s*/i, '')
+		.replace(/\s+/g, ' ')
+		.trim();
 	if (name.includes('/')) name = name.split('/')[0]!.trim();
 	name = name
 		.replace(/\s+(?:19|20)\d{2}(?:\s+\d{1,6}(?:\s*[-–—]\s*\d{1,6})?)?\s*$/g, '')
@@ -7284,22 +7320,37 @@ function cleanTxSubdivisionNameClient(raw: string): string {
 function normalizeTxSubdivisionParcels(legal: string): string[] {
 	const text = normalizeDeedLegalDescription(legal)
 		.replace(/\s*,?\s*Reference\s*[-–—:]\s*[^;]*/gi, '')
+		.replace(/\bCITY\s*:\s*[^;,.]*/gi, '')
+		.replace(/;?\s*Subdivision\s*[-–—]?\s*(?:CITY|TOWN|COUNTY)\s*:?\s*[^;]*/gi, '')
+		.replace(/;\s*;+/g, ';')
 		.trim();
 	if (!text) return [];
 	const out: string[] = [];
+	// Prefer semicolon chunks so CITY/orphan stubs cannot glue into the next Name.
+	const chunks = text
+		.split(/\s*;\s*/)
+		.map((c) => c.trim())
+		.filter(Boolean);
+	const scan = chunks.length > 1 ? chunks : [text];
 	const re =
-		/Subdivision\s*:?\s*(?:Name\s*:)?\s*(.+?)\s+Lot\s*:?\s*([A-Za-z0-9-]+)(?:\s*,?\s*Block\s*:?\s*([A-Za-z0-9-]+))?(?:\s+CBLK:\s*([A-Za-z0-9-]+))?(?:\s+Section:\s*([A-Za-z0-9-]+))?/gi;
-	let m: RegExpExecArray | null;
-	while ((m = re.exec(text))) {
-		const name = cleanTxSubdivisionNameClient(String(m[1] || '').replace(/,\s*$/, ''));
-		const lot = String(m[2] || '').trim();
-		const block = String(m[3] || m[4] || '').trim();
-		const section = String(m[5] || '').trim();
-		if (!name || !lot) continue;
-		const bits = [name, `Lot ${lot}`];
-		if (block) bits.push(`Block ${block}`);
-		if (section) bits.push(`Section ${section}`);
-		out.push(bits.join(' ').replace(/\s+/g, ' ').trim());
+		/Subdivision\s*[-–—:]?\s*(?:Name\s*:)?\s*(.+?)\s+Lot\s*:?\s*([A-Za-z0-9-]+)(?:\s*,?\s*Block\s*:?\s*([A-Za-z0-9-]+))?(?:\s+CBLK:\s*([A-Za-z0-9-]+))?(?:\s+Section:\s*([A-Za-z0-9-]+))?/gi;
+	for (const chunk of scan) {
+		re.lastIndex = 0;
+		let m: RegExpExecArray | null;
+		while ((m = re.exec(chunk))) {
+			const name = cleanTxSubdivisionNameClient(String(m[1] || '').replace(/,\s*$/, ''));
+			const lot = String(m[2] || '').trim();
+			const block = String(m[3] || m[4] || '').trim();
+			const section = String(m[5] || '').trim();
+			if (!name || !lot) continue;
+			if (/^(?:CITY|TOWN|COUNTY|SURVEY)$/i.test(name)) continue;
+			const bits = [name, `Lot ${lot}`];
+			if (block) bits.push(`Block ${block}`);
+			if (section) bits.push(`Section ${section}`);
+			const label = bits.join(' ').replace(/\s+/g, ' ').trim();
+			if (!out.some((x) => x.toLowerCase() === label.toLowerCase())) out.push(label);
+			if (out.length > 24) break;
+		}
 		if (out.length > 24) break;
 	}
 	return out;
@@ -7470,18 +7521,33 @@ function parseSummaryLandDeedPresentation(text: string): SummaryLandDeedPresenta
 		)
 		.trim();
 	// OK pins use "· Legal:"; TX survey pins use "· Survey:"; older TX used "— Legal:".
-	const legalMatch = withoutDate.match(/\s*(?:[·•]|[—–\-])\s*(Legal|Survey):\s*(.+)$/i);
+	const legalMatch = withoutDate.match(/\s*(?:[·•]|[—–\-])\s*(Legal|Survey|Record):\s*(.+)$/i);
 	const legalLabel: 'Survey' | 'Legal' =
 		legalMatch && /^survey$/i.test(legalMatch[1] || '') ? 'Survey' : 'Legal';
-	const legal = legalMatch
-		? normalizeDeedLegalDescription(
-				String(legalMatch[2] || '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'),
-			) || null
-		: null;
-	if (legalMatch) withoutDate = withoutDate.slice(0, legalMatch.index).trim();
+	const isRecordLabel = Boolean(legalMatch && /^record$/i.test(legalMatch[1] || ''));
+	let legal: string | null = null;
+	let indexRefsBit: string | null = null;
+	if (legalMatch) {
+		const legalRaw = String(legalMatch[2] || '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+		const refs = extractDeedIndexRefs(legalRaw);
+		indexRefsBit = formatDeedIndexRefsBit(refs) || null;
+		if (isRecordLabel) {
+			// Persisted Record: GF / Inst / Book — never treat as parcel Legal.
+			if (!indexRefsBit) indexRefsBit = legalRaw.replace(/\s+/g, ' ').trim() || null;
+			legal = null;
+		} else {
+			// Only peel when index refs were found — otherwise remainder mangles Lot:/Name: colons.
+			const hasIndexRefs = refs.pairs.length > 0;
+			const remainder = hasIndexRefs ? refs.remainder : legalRaw;
+			legal = normalizeDeedLegalDescription(remainder) || null;
+			if (legal && isPlaceholderDeedLegal(legal)) legal = null;
+		}
+		withoutDate = withoutDate.slice(0, legalMatch.index).trim();
+	}
 	const bookMatch = withoutDate.match(/\s*(?:[·•]|[—–\-])\s*(Book\s+\d[\d\s\-]*(?:,\s*Pages?\s+[\d\s\-]+)?)\s*$/i);
-	const bookPages = bookMatch ? bookMatch[1]!.replace(/\s+/g, ' ').trim() : null;
+	let bookPages = bookMatch ? bookMatch[1]!.replace(/\s+/g, ' ').trim() : null;
 	if (bookMatch) withoutDate = withoutDate.slice(0, bookMatch.index).trim();
+	if (!bookPages && indexRefsBit) bookPages = indexRefsBit;
 	// Prefer "Oklahoma · Beckham County" / "Texas · Dallas County" place prefix.
 	const placePrefix = withoutDate.match(
 		/^((?:Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|District of Columbia)\s*[·•]\s*[^·:]+\sCounty)\b/i,
@@ -7711,7 +7777,6 @@ function TimelineEntryMarkdown({ text, className }: { text: string; className?: 
 					<p className='p-tl-point__summary p-summary-tl-deed__legal'>
 						<span className='p-summary-tl-deed__legal-label'>Record</span>{' '}
 						<span className='p-summary-tl-deed__book'>{deed.bookPages}</span>
-						<span className='p-summary-tl-deed__legal-note'> · no parcel on recorder index</span>
 					</p>
 				:	null}
 				{citation ?
@@ -10560,8 +10625,6 @@ export default function ProfilesClient({
 	const timelineAbortRef = useRef<AbortController | null>(null);
 	/** CRDs already offered to /api/profiles/finra-sync this session (avoid loops on Redis stubs). */
 	const finraHydrateAttemptedRef = useRef<Set<string>>(new Set());
-	/** CRDs already live-validated into Redis this session (BrokerCheck/AdviserInfo shells). */
-	const finraValidateAttemptedRef = useRef<Set<string>>(new Set());
 	const [detail, setDetail] = useState<ProfileDetail | null>(null);
 	const [loadingDetail, setLoadingDetail] = useState(false);
 	const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'alignments'>('overview');
@@ -12727,11 +12790,41 @@ export default function ProfilesClient({
 		}
 	}, []);
 
-	// Do NOT re-import /api/profiles/left-rail-unread on reload.
-	// That path called markHydratedUnread → fetchHydrationFinishedCard(bumpToTop) for every
-	// server-flagged row (hundreds), which prepended purple pins and animated the left rail.
-	// Purple after refresh comes from localStorage restore above; live hydrate/fill-all still
-	// calls markHydratedUnread during the session.
+	// Do NOT re-import unfiltered /api/profiles/left-rail-unread on reload
+	// (hundreds of milestone pins). Exception: cron CRD discoveries (`source=crd-gap-scan`)
+	// are intentionally imported → purple + top of left rail until opened.
+	useEffect(() => {
+		if (mainView !== 'profile' && mainView !== 'tree') return;
+		let cancelled = false;
+		const pullCrdDiscoveries = async () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			try {
+				const res = await fetch('/api/profiles/left-rail-unread?source=crd-gap-scan&limit=80', {
+					cache: 'no-store',
+				});
+				const data = (await res.json()) as {
+					ok?: boolean;
+					rows?: Array<{ id?: string; slug?: string }>;
+				};
+				if (cancelled || !res.ok || !data?.ok || !Array.isArray(data.rows)) return;
+				const keys = data.rows.flatMap((r) => [r.id, r.slug].filter(Boolean) as string[]);
+				if (keys.length) markHydratedUnread(keys);
+			} catch {
+				/* non-fatal */
+			}
+		};
+		void pullCrdDiscoveries();
+		const interval = window.setInterval(() => void pullCrdDiscoveries(), 60_000);
+		const onVisible = () => {
+			if (document.visibilityState === 'visible') void pullCrdDiscoveries();
+		};
+		document.addEventListener('visibilitychange', onVisible);
+		return () => {
+			cancelled = true;
+			window.clearInterval(interval);
+			document.removeEventListener('visibilitychange', onVisible);
+		};
+	}, [mainView, markHydratedUnread]);
 
 	// Remember the type tab (All Profiles, People, …) across browser refresh.
 	useEffect(() => {
@@ -13285,8 +13378,8 @@ export default function ProfilesClient({
 		};
 	}, [detail?.profile?.id, detail?.profile?.slug, detailFinraCrd, mainView, loadDetail, loadTimeline]);
 
-	// Ensure Redis has BrokerCheck/AdviserInfo shells for every CRD profile (no manual Hydrate),
-	// then sync FINRA/SEC header scopes + District/Type/State/Size from Redis/mirror.
+	// Initial CRD load: Redis/disk cache only (no live BrokerCheck/AdviserInfo on select).
+	// Live freshness is explicit Hydrate / finra-sync with force, or cron gap-scan.
 	useEffect(() => {
 		if (!detail?.profile?.id || mainView !== 'profile' || !detailFinraCrd) return;
 		const pType = detail.profile.profileType;
@@ -13298,42 +13391,18 @@ export default function ProfilesClient({
 		const hasIa = Boolean(ia && ia !== 'NOT IN SCOPE');
 		const scopesComplete =
 			pType === 'person' ? hasBc || hasIa : hasBc && hasIa;
-		const validateKey = `validate:${pType}:${detailFinraCrd}`;
 		const syncKey = `${pType}:${detailFinraCrd}:${hasBc ? 'bc' : 'nobc'}:${hasIa ? 'ia' : 'noia'}`;
-		const needValidate = !finraValidateAttemptedRef.current.has(validateKey);
 		const needSync = !scopesComplete && !finraHydrateAttemptedRef.current.has(syncKey);
-		if (!needValidate && !needSync) return;
-		if (needValidate) finraValidateAttemptedRef.current.add(validateKey);
-		if (needSync) finraHydrateAttemptedRef.current.add(syncKey);
+		if (!needSync) return;
+		finraHydrateAttemptedRef.current.add(syncKey);
 		let cancelled = false;
 		const profileKey = detail.profile.slug || detail.profile.id;
 		void (async () => {
 			try {
-				let redisWrote = false;
-				if (needValidate) {
-					const vBody =
-						pType === 'firm'
-							? { firmCrd: detailFinraCrd }
-							: { individualCrd: detailFinraCrd };
-					const vRes = await fetch('/api/profiles/finra-validate', {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify(vBody),
-					});
-					const vData = (await vRes.json()) as {
-						ok?: boolean;
-						validation?: { redisWrites?: Record<string, string>; redisFound?: boolean };
-					};
-					if (cancelled) return;
-					const writes = vData?.validation?.redisWrites || {};
-					redisWrote = Object.values(writes).some((s) => String(s).startsWith('written'));
-				}
-				if (cancelled) return;
-				if (!needSync && !redisWrote) return;
 				const body =
 					pType === 'firm'
-						? { firmCrd: detailFinraCrd, force: redisWrote }
-						: { individualCrd: detailFinraCrd, force: redisWrote };
+						? { firmCrd: detailFinraCrd, cacheOnly: true, force: false }
+						: { individualCrd: detailFinraCrd, cacheOnly: true, force: false };
 				const res = await fetch('/api/profiles/finra-sync', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -16037,16 +16106,35 @@ export default function ProfilesClient({
 				tag: `enrich-${enrichKey}`,
 			});
 		} catch (e: unknown) {
-			setAutoResearchWatchKey(null);
-			setEnrichingKey(null);
-			enrichingKeyRef.current = null;
-			setError(e instanceof Error ? e.message : String(e));
-			void notifyJobComplete({
-				title: 'Enrichment failed',
-				body: e instanceof Error ? e.message : String(e),
-				url: typeof window !== 'undefined' ? window.location.pathname : '/profiles',
-				tag: `enrich-fail-${enrichKey}`,
-			});
+			const msg = e instanceof Error ? e.message : String(e);
+			// Browser / proxy often aborts long enrich POSTs (~60s) as "Failed to fetch"
+			// while Next `after()` keeps Hydrate running. Keep the watch chip alive.
+			const likelyBackgroundContinues =
+				/failed to fetch|networkerror|load failed|aborted|the operation was aborted/i.test(msg);
+			if (likelyBackgroundContinues) {
+				setAutoResearchWatchKey(enrichKey);
+				setError(null);
+				setBanner(
+					'Hydrate request dropped (network) — deep research may still be running in the background. Watch the status chip.',
+				);
+				void notifyJobComplete({
+					title: 'Enrichment continuing in background',
+					body: 'Connection dropped; Timeline densify may still be running.',
+					url: typeof window !== 'undefined' ? window.location.pathname : '/profiles',
+					tag: `enrich-bg-${enrichKey}`,
+				});
+			} else {
+				setAutoResearchWatchKey(null);
+				setEnrichingKey(null);
+				enrichingKeyRef.current = null;
+				setError(msg);
+				void notifyJobComplete({
+					title: 'Enrichment failed',
+					body: msg,
+					url: typeof window !== 'undefined' ? window.location.pathname : '/profiles',
+					tag: `enrich-fail-${enrichKey}`,
+				});
+			}
 		} finally {
 			setEnriching(false);
 			setEnrichingKey(null);
@@ -18875,7 +18963,7 @@ export default function ProfilesClient({
 																									<span>
 																										{(enriching || openAutoResearchBusy)
 																											? 'Hydrate · live'
-																											: `Enrichment results (${lastEnrichReport.durationMs}ms)`}
+																											: `Enrichment results (${formatEnrichDurationMs(lastEnrichReport.durationMs)})`}
 																										: {lastEnrichReport.validatedSources} validated ·{' '}
 																										{lastEnrichReport.heldNameOnlyNotes} name-only note(s) held back
 																									</span>
@@ -19539,7 +19627,7 @@ export default function ProfilesClient({
 														((wikiNorm && normalizeHref(preferredWebsiteRaw!) === wikiNorm) || (wikiHost && preferredWebsiteHostRaw && preferredWebsiteHostRaw === wikiHost));
 													const isBrokerCheckWebsite = Boolean(preferredWebsiteRaw && finraCrd && isBrokerCheckHostUrl(preferredWebsiteRaw));
 													const preferredWebsite =
-														isNewsRssHistoric || isDupWikiWebsite || isBrokerCheckWebsite ? null : preferredWebsiteRaw;
+														isNewsRssHistoric || isDupWikiWebsite || isBrokerCheckWebsite || isBlockedListingHostUrl(preferredWebsiteRaw || '') ? null : preferredWebsiteRaw;
 													const preferredWebsiteHost = preferredWebsite ? hostnameFromUrl(preferredWebsite) : null;
 													const preferredWebsiteNorm = preferredWebsite ? normalizeHref(preferredWebsite) : '';
 													// Drop URL chips already covered by the Wikipedia meta entry or the profile's own website.
@@ -19557,6 +19645,7 @@ export default function ProfilesClient({
 														if (preferredWebsiteNorm && normalizeHref(href) === preferredWebsiteNorm) return false;
 														// CRD identifier + header CRD tag are enough; drop redundant BrokerCheck host chips.
 														if (finraCrd && isBrokerCheckHostUrl(href)) return false;
+														if (isBlockedListingHostUrl(href)) return false;
 														const host = hostnameFromUrl(href);
 														if (host && seenUrlHosts.has(host)) return false;
 														if (host) seenUrlHosts.add(host);
@@ -19568,6 +19657,7 @@ export default function ProfilesClient({
 														const pushDomain = (raw: string | null | undefined) => {
 															const host = hostnameFromUrl(String(raw || ''));
 															if (!host || seenDomains.has(host)) return;
+															if (isBlockedListingHostUrl(String(raw || ''))) return;
 															seenDomains.add(host);
 															newsDomainLabels.push(host);
 														};
@@ -20361,7 +20451,7 @@ export default function ProfilesClient({
 												:	null}
 
 												{/* Connected Profiles — Historic Events & Regions fold into Timeline only on
-												    historic_event / region / structure cards; firm/person/… keep them here. */}
+												    historic_event / region / structure cards (still listed while Edit so Remove works); firm/person/… keep them here. */}
 												{(() => {
 													const empPeerIds = new Set(
 														detail.profile.profileType === 'person' ? detail.employmentHistory.map((e) => e.orgProfileId).filter((x): x is string => Boolean(x)) : [],
@@ -20397,6 +20487,7 @@ export default function ProfilesClient({
 															const peerType = (l.fromProfileId === detail.profile.id ? l.toType : l.fromType) || 'firm';
 															if (
 																foldHistoricPeersAway &&
+																!profileEditing &&
 																(peerType === 'historic_event' || peerType === 'region' || peerType === 'structure')
 															) {
 																return false;
@@ -22366,8 +22457,21 @@ export default function ProfilesClient({
 																						?.replace(/\s+/g, ' ')
 																						.trim() ||
 																					'';
-												const legalRaw = metaLegal || legalFromLabel || legalFromLocation || '';
-																				const extracted = extractDeedPartiesFromSummary(displaySummary || '');
+												const legalCandidate = metaLegal || legalFromLabel || legalFromLocation || '';
+												const legalRefs = extractDeedIndexRefs(legalCandidate);
+												const legalIndexBit = formatDeedIndexRefsBit(legalRefs) || '';
+												const legalRaw =
+													normalizeDeedLegalDescription(
+														legalRefs.remainder ||
+															(!legalRefs.pairs.length
+																? legalCandidate
+																: ''),
+													) || '';
+												const extractedBase = extractDeedPartiesFromSummary(displaySummary || '');
+												const extracted = {
+													...extractedBase,
+													bookPages: extractedBase.bookPages || legalIndexBit || null,
+												};
 																				// Never leave "Legal: S30…" inside the parties line — that text is
 																				// highlight-only and looks clickable but does not open Maps.
 																				const partySummary = extracted.parties
@@ -22481,8 +22585,7 @@ export default function ProfilesClient({
 																							<p className='p-tl-point__summary p-summary-tl-deed__legal'>
 																								<span className='p-summary-tl-deed__legal-label'>Record</span>{' '}
 																								<span className='p-summary-tl-deed__book'>{extracted.bookPages}</span>
-																								<span className='p-summary-tl-deed__legal-note'> · no parcel on recorder index</span>
-																							</p>
+																																									</p>
 																						:	null}
 																					</>
 																				);

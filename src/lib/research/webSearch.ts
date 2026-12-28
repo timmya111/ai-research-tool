@@ -87,6 +87,115 @@ function rankBoost(url: string, preferHosts: string[]): number {
 	return boost;
 }
 
+
+/** Listing aggregators / national UMC / libraryhost archives — never keep in search hits. */
+function isBlockedListingHost(url: string): boolean {
+	const host = hostOf(url);
+	if (!host) return false;
+	if (/(?:^|\.)(?:zillow|redfin|realtor|trulia)\.com$|(?:^|\.)umc\.org$|(?:^|\.)libraryhost\.com$/i.test(host)) {
+		return true;
+	}
+	if (
+		host === "unitedstateszipcodes.org" ||
+		host.endsWith(".unitedstateszipcodes.org") ||
+		host === "zip-codes.com" ||
+		host.endsWith(".zip-codes.com") ||
+		host.endsWith("rs-online.com")
+	) {
+		return true;
+	}
+	return false;
+}
+
+/** Weather, consumer news, and opinion/editorial paths — never keep in search hits. */
+function isBlockedWeatherNewsOpinion(url: string): boolean {
+	const host = hostOf(url);
+	if (!host) return false;
+	if (
+		/(?:^|\.)(?:accuweather|wunderground|weatherbug|weatherchannel|openweathermap|foreca|weatheratlas)\.(?:com|io)$/i.test(
+			host,
+		) ||
+		host === 'weather.com' ||
+		host === 'weather.gov' ||
+		host === 'timeanddate.com'
+	) {
+		return true;
+	}
+	if (
+		/(?:^|\.)(?:cnn|foxnews|msnbc|nbcnews|cbsnews|nytimes|washingtonpost|usatoday|latimes|chicagotribune|nypost|theguardian|dailymail|huffpost|politico|thehill|axios|vox|slate|salon|buzzfeed|newsweek|tmz|apnews|reuters|bloomberg|cnbc|forbes|businessinsider|dallasnews|star-telegram|chron|npr|pbs)\.(?:com|org|co\.uk)$/i.test(
+			host,
+		) ||
+		/(?:^|\.)bbc\.(?:com|co\.uk)$/i.test(host) ||
+		host === 'msn.com' ||
+		host === 'news.yahoo.com' ||
+		host === 'news.google.com' ||
+		host === 'time.com' ||
+		host === 'people.com' ||
+		host === 'abcnews.go.com'
+	) {
+		return true;
+	}
+	try {
+		const path = new URL(url).pathname.toLowerCase();
+		if (
+			/\/(?:opinion|opinions|editorial|editorials|op-ed|oped|column|columns|columnist|commentary|guest-essay|letters-to-the-editor)(?:\/|$)/i.test(
+				path,
+			)
+		) {
+			return true;
+		}
+		if (/\/(?:weather|forecast|hourly-weather|radar)(?:\/|$)/i.test(path)) {
+			return true;
+		}
+	} catch {
+		/* ignore */
+	}
+	return false;
+}
+
+/** Shopping / product storefronts / ad networks — never keep in search hits. */
+function isBlockedShoppingAds(url: string): boolean {
+	const host = hostOf(url);
+	if (!host) return false;
+	if (host === 'mead.com' || host.endsWith('.mead.com')) return true;
+	if (
+		/(?:^|\.)(?:amazon|ebay|walmart|target|etsy|aliexpress|alibaba|wish|shein|temu|bestbuy|homedepot|lowes|wayfair|overstock|newegg|costco|samsclub|craigslist|offerup|mercari|poshmark|shopify|myshopify)\.(?:com|net|org)$/i.test(
+			host,
+		)
+	) {
+		return true;
+	}
+	if (
+		/(?:^|\.)(?:doubleclick|googlesyndication|googleadservices|adsense|taboola|outbrain|criteo|amazon-adsystem)\.(?:com|net)$/i.test(
+			host,
+		) ||
+		host === 'advertising.com'
+	) {
+		return true;
+	}
+	try {
+		const path = new URL(url).pathname.toLowerCase();
+		if (
+			/\/(?:shop|shopping|store|stores|product|products|catalog|cart|checkout|buy|order|orders|marketplace|ads?|advert|advertising|sponsored|promo)(?:\/|$)/i.test(
+				path,
+			)
+		) {
+			return true;
+		}
+	} catch {
+		/* ignore */
+	}
+	return false;
+}
+
+function isBlockedSearchHitUrl(url: string): boolean {
+	return (
+		isBlockedListingHost(url) ||
+		isBlockedWeatherNewsOpinion(url) ||
+		isBlockedShoppingAds(url)
+	);
+}
+
 export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 	ok: boolean;
 	query: string;
@@ -216,6 +325,7 @@ export async function searchWeb(args: WebSearchArgs = {}): Promise<{
 			const href = String(r.url || r.href || '').trim();
 			const title = String(r.title || '').trim();
 			if (!href || !/^https?:\/\//i.test(href)) continue;
+			if (isBlockedSearchHitUrl(href)) continue;
 			const snippet = String(r.content || r.snippet || r.description || '')
 				.replace(/\s+/g, ' ')
 				.trim()
@@ -316,14 +426,16 @@ async function tryOllamaCloudSearch(
 	if (!ollamaCloudWebEnabled()) return null;
 	const cloud = await ollamaWebSearch(query, Math.min(10, limit));
 	if (!cloud.ok || !cloud.hits.length) return null;
-	const mapped: Array<WebSearchHit & { _rank: number }> = cloud.hits.map((h) => ({
-		title: h.title,
-		url: h.url,
-		snippet: h.content.slice(0, 600),
-		engine: 'ollama_cloud',
-		score: null,
-		_rank: rankBoost(h.url, preferHosts) + Math.min(4, Math.floor(h.content.length / 400)),
-	}));
+	const mapped: Array<WebSearchHit & { _rank: number }> = cloud.hits
+		.filter((h) => !isBlockedSearchHitUrl(h.url))
+		.map((h) => ({
+			title: h.title,
+			url: h.url,
+			snippet: h.content.slice(0, 600),
+			engine: 'ollama_cloud',
+			score: null,
+			_rank: rankBoost(h.url, preferHosts) + Math.min(4, Math.floor(h.content.length / 400)),
+		}));
 	mapped.sort((a, b) => b._rank - a._rank);
 	const hits: WebSearchHit[] = mapped.slice(0, limit).map(({ _rank: _r, ...h }) => h);
 	const nonWikipediaHits = hits.filter((h) => !isWikipediaFamilyHost(h.url)).length;

@@ -262,6 +262,14 @@ export function looksLikeDefinitionOrCategoryPhrase(name: string): boolean {
 	return false;
 }
 
+function looksLikeDomainOrUrlName(name: string): boolean {
+	const n = String(name || '').replace(/\s+/g, '').trim();
+	if (!n) return false;
+	if (/^https?:\/\//i.test(n)) return true;
+	if (/^(?:www\.)?[a-z0-9-]+\.(?:com|org|net|gov|edu|io|co|uk|info)(?:\/.*)?$/i.test(n)) return true;
+	return false;
+}
+
 function isValidMentionName(name: string): boolean {
 	if (!name || name.length < 3 || name.length > 90) return false;
 	const lower = name.toLowerCase().trim();
@@ -291,6 +299,7 @@ function isValidMentionName(name: string): boolean {
 	}
 	if (/^(?:a|an|the|and|of|or|to|for|from|with|by|not|nor|but|if|as|at|in|on)\b/i.test(name)) return false;
 	if (/^https?:\/\//i.test(name)) return false;
+	if (looksLikeDomainOrUrlName(name)) return false;
 	// Avoid pure labels like "CIF / NIF"
 	if (/^[A-Z]{2,6}(?:\s*\/\s*[A-Z]{2,6})+$/.test(name)) return false;
 	// National IDs / tax codes / bare CRDs (e.g. B50595743, 7824576)
@@ -321,9 +330,15 @@ function isValidMentionName(name: string): boolean {
 export function stripMentionFanOutNoise(content: string): string {
 	// Timeline / Land Deeds rails bold instrument headings — never fan those out as firms.
 	let text = String(content || '').replace(/^##\s+(?:Timeline|Land Deeds?)\b[\s\S]*$/im, ' ');
+	// Drop markdown links / bare URLs before bold scrapers (keeps label text only).
+	text = text
+		.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+		.replace(/https?:\/\/[^\s)\]"']+/gi, ' ');
 	return text
 		.replace(/^#{1,6}\s+.*$/gm, ' ')
 		.replace(/^\*\*[^*]{1,120}\*\*\.?\s*$/gm, ' ')
+		// Instrument / filing codes are not entities (I-2026-…, Book/Page chips).
+		.replace(/\bI-\d{4}-\d+\b/gi, ' ')
 		.replace(/\n{3,}/g, '\n\n');
 }
 

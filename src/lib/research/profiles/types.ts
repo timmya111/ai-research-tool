@@ -93,6 +93,12 @@ export type IdentifierScheme =
 	| 'tx_sos_file'
 	| 'tx_taxpayer'
 	| 'ok_sos_file'
+	/** Oklahoma Funeral Board establishment license number. */
+	| 'ok_funeral_est'
+	/** Texas Funeral Service Commission establishment / facility license number. */
+	| 'tx_funeral_est'
+	/** Google Places API place_id — stable across funeral-home rebrand/merge. */
+	| 'google_place_id'
 	/** CUSIP security identifier (entity / security matching). */
 	| 'cusip'
 	| 'ror'

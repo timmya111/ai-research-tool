@@ -860,10 +860,14 @@ function normalizeJsonlDeedRecord(rec: Record<string, unknown>): {
 		asLegalList(rec.legalDescription).join('; ') ||
 		asLegalList(rec.legals).join('; ') ||
 		'';
-	const book =
+	let book =
 		String(rec.bookVolumePage || '').trim() ||
 		[rec.book, rec.page].filter((x) => x != null && String(x).trim()).join('/') ||
-		undefined;
+		'';
+	// TX PublicSearch sentinel --/--/-- is not a recording Book/Page (plat Reference is separate).
+	if (!book || /^(?:--\/--\/--|n\/?a|none|unknown|—|-|\.|\/)$/i.test(book) || /^-+\/-+\/-+$/.test(book)) {
+		book = '';
+	}
 	return {
 		docId,
 		instrument,

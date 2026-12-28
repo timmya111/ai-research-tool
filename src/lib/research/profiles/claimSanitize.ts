@@ -67,6 +67,37 @@ export function restoreInternalProfileMarkdownLinks(text: string): string {
 	return t;
 }
 
+/**
+ * Deterministic scrub before DB writes: drop invented external markdown links / bare URLs
+ * while keeping relative `/profiles/...` links (and google→internal restorations already done).
+ * Keeps the visible label from `[label](http...)`; strips bare https?://\S+.
+ */
+export function scrubInventedExternalLinks(text: string): string {
+	let t = String(text || '');
+	if (!t) return t;
+	// First restore any google.com/search?q=/profiles wrappers → relative paths.
+	t = restoreInternalProfileMarkdownLinks(t);
+	// [label](https://external...) → label  (keep relative /profiles and same-origin paths)
+	t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/gi, (_m, label: string, url: string) => {
+		const u = String(url || '');
+		if (/\/profiles\//i.test(u)) {
+			// Absolute URL that still points at an internal profiles path — collapse to relative.
+			const pathHit = u.match(/(\/profiles\/[\w:-]+(?:\/[\w.:-]+)*)/i);
+			if (pathHit) return `[${label}](${pathHit[1]})`;
+		}
+		return String(label || '').trim();
+	});
+	// Bare external URLs. Keep /profiles paths; drop the rest (markdown-wrapped already handled).
+	t = t.replace(/https?:\/\/[^\s)\]"']+/gi, (url: string) => {
+		if (/\/profiles\//i.test(url)) {
+			const pathHit = url.match(/(\/profiles\/[\w:-]+(?:\/[\w.:-]+)*)/i);
+			return pathHit ? pathHit[1]! : '';
+		}
+		return '';
+	});
+	return t.replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
+}
+
 export function isContaminatedClaim(text: string): boolean {
 	return CONTAMINATION_RE.test(String(text || ''));
 }
@@ -314,7 +345,7 @@ export function extractLeadOnlyForEvidence(summary: string, maxLen = 4000): stri
 }
 
 export function sanitizeLeadText(text: string, fallbackName: string): string {
-	let t = stripNestedOverviewMarkup(decodeHtmlEntities(text));
+	let t = scrubInventedExternalLinks(stripNestedOverviewMarkup(decodeHtmlEntities(text)));
 	// Drop trailing ", null." fragments left after JSON nulls were stringified.
 	t = t.replace(/,\s*null\.?/gi, '.').replace(/\s{2,}/g, ' ').trim();
 	t = t.replace(/\.\s*\./g, '.').trim();
@@ -334,7 +365,7 @@ export function sanitizeLeadText(text: string, fallbackName: string): string {
 }
 
 export function sanitizeMilestoneClaim(text: string, maxLen = 500): string {
-	let t = stripNestedOverviewMarkup(decodeHtmlEntities(text));
+	let t = scrubInventedExternalLinks(stripNestedOverviewMarkup(decodeHtmlEntities(text)));
 	t = t.replace(/,\s*null\.?/gi, '.').replace(/\s{2,}/g, ' ').trim();
 	t = stripRedundantDatePrefixFromClaim(t);
 	t = dedupeRepeatedPlaceInProse(t);

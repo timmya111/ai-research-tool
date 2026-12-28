@@ -3215,7 +3215,7 @@ export function buildStrictFtsQuery(query: string): string {
 
 /**
  * Local FTS5 proximity — mirrors Google AROUND(X) for profiles search.
- * `"a" NEAR/X "b"` requires terms within X tokens (order-flexible in FTS5).
+ * Node sqlite (3.54.x) rejects infix `NEAR/N`; use function form `NEAR("a" "b", N)`.
  * Use to trim hits where tokens co-occur far apart in long name/summary blobs.
  */
 export function buildProximityFtsQuery(
@@ -3231,8 +3231,8 @@ export function buildProximityFtsQuery(
 	const tokens = [...new Set(filtered.length > 0 ? filtered : rawTokens)].slice(0, 6);
 	if (tokens.length < 2) return tokens.length === 1 ? `"${tokens[0]}"` : '';
 	const x = Math.max(1, Math.min(20, Math.floor(Number(distance) || 4)));
-	// Chain NEAR across tokens: "a" NEAR/4 "b" NEAR/4 "c"
-	return tokens.map((t) => `"${t}"`).join(` NEAR/${x} `);
+	// Function-form NEAR: NEAR("a" "b" "c", 4) — infix NEAR/4 is a syntax error on Node sqlite.
+	return `NEAR(${tokens.map((t) => `"${t}"`).join(' ')}, ${x})`;
 }
 
 export function buildSafeFtsQuery(query: string): string {

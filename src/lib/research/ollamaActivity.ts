@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
 	buildOllamaActiveProfiles,
 	type OllamaActiveProfile,
@@ -23,6 +24,7 @@ import type {
 	OllamaLoadedModel,
 } from '@/lib/research/ollamaActivityTypes';
 import { getLiveCrawlSnapshot } from '@/lib/research/liveCrawlLog';
+import { getProfilesDbPath } from '@/lib/research/profiles/paths';
 
 export type { OllamaActiveProfile, OllamaActiveWorkItem };
 
@@ -238,6 +240,51 @@ function requestResearchFillAllStopFile(): void {
 }
 
 /**
+ * Dismiss sticky profile `metadata.autoResearch` queued/running rows left after Stop
+ * clears in-app tasks. Without this, ProfileResearchStatusChip keeps showing
+ * "Step 0/6 · Queued — Hydrate continues in background" after Stop.
+ */
+export function dismissStickyAutoResearchOnStop(reason = 'stop-all-ollama-work'): number {
+	try {
+		// Dedicated short-lived handle — do not borrow the long-lived getProfilesDb() singleton
+		// (avoid migrate/pragma side effects from the status-strip Stop path).
+		const db = new DatabaseSync(getProfilesDbPath());
+		db.exec('PRAGMA busy_timeout=60000');
+		const now = new Date().toISOString();
+		const result = db
+			.prepare(
+				`UPDATE profiles
+         SET metadata_json = json_set(
+           json_set(
+             json_set(
+               json_set(COALESCE(metadata_json, '{}'), '$.autoResearch.status', 'dismissed'),
+               '$.autoResearch.error', NULL
+             ),
+             '$.autoResearch.dismissedAt', ?
+           ),
+           '$.autoResearch.dismissedReason', ?
+         ),
+         updated_at = datetime('now')
+         WHERE json_extract(metadata_json, '$.autoResearch.status') IN ('queued', 'running')`,
+			)
+			.run(now, reason);
+		const changes = Number(result?.changes || 0);
+		try {
+			db.close();
+		} catch {
+			/* ignore */
+		}
+		return changes;
+	} catch (e) {
+		console.error(
+			'[ollamaActivity] dismissStickyAutoResearchOnStop failed',
+			e instanceof Error ? e.message : String(e),
+		);
+		return 0;
+	}
+}
+
+/**
  * Status-strip Stop: clear in-app tasks, write fill-all STOP, and SIGTERM/SIGKILL
  * alive worker PIDs from `/tmp/ai-research-ollama-monitors`.
  */
@@ -247,10 +294,12 @@ export function stopAllOllamaWork(): {
 	signaledPids: number[];
 	killedPids: number[];
 	stopGeneration: number;
+	dismissedAutoResearch: number;
 } {
 	requestResearchFillAllStopFile();
 	const stopGeneration = bumpResearchStopGeneration(); // also latches until explicit R&F
 	const clearedTasks = clearAllOllamaActivities();
+	const dismissedAutoResearch = dismissStickyAutoResearchOnStop('stop-all-ollama-work');
 	const workers = listBackgroundWorkers();
 	const signaledPids: number[] = [];
 	const killedPids: number[] = [];
@@ -329,7 +378,7 @@ export function stopAllOllamaWork(): {
 	}
 
 	invalidateActivitySnapshotCache();
-	return { ok: true, clearedTasks, signaledPids, killedPids, stopGeneration };
+	return { ok: true, clearedTasks, signaledPids, killedPids, stopGeneration, dismissedAutoResearch };
 }
 
 /** PIDs of llama-server runners parented by `ollama serve` (or matching the binary). */

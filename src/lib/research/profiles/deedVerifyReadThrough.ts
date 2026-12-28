@@ -53,6 +53,13 @@ import {
 	type TxSurveyParcelParse,
 } from '@/lib/research/profiles/deedLegalKind';
 import { okcrLookupInstrument, partitionOkcrParties, type OkcrInstrumentHit } from '@/lib/research/profiles/okcrApi';
+import {
+	assessTxPublicsearchIndexThinness,
+	fetchLiveTxPublicsearchSnapshot,
+	isBlankTxBookVolumePage,
+	type TxPublicsearchIndexRecord,
+	type TxPublicsearchLiveSnapshot,
+} from '@/lib/research/profiles/txPublicsearchLive';
 import { buildDeedInstrumentDedupeKey, formatDeedHeading } from '@/lib/research/profiles/deedPlaceInfer';
 import { buildDenseDeedSummary } from '@/lib/research/profiles/deedDenseSummary';
 import {
@@ -105,7 +112,7 @@ export type LocalDeedRecord = {
 };
 
 export type LiveDeedSnapshot = {
-	source: 'okcr_api' | 'knowledge_cache' | 'manual';
+	source: 'okcr_api' | 'knowledge_cache' | 'manual' | 'tx_publicsearch_doc' | 'tx_publicsearch_flare' | 'tx_publicsearch_blocked';
 	fetchedAt: string;
 	contentHash: string;
 	sourceUrl: string | null;
@@ -204,7 +211,8 @@ export function assessDeedCompleteness(
 	const truncatedLegal = isTruncatedLegalRaw(legal);
 	if (!legal) missing.push('legal_raw');
 	else if (truncatedLegal) missing.push('legal_raw_truncated');
-	if (!String(row.bookPage || '').trim()) missing.push('book_page');
+	const bookPage = String(row.bookPage || '').trim();
+	if (!bookPage || isBlankTxBookVolumePage(bookPage)) missing.push('book_page');
 	if (!String(row.sourceUrl || '').trim() && !String(row.contentHash || '').trim()) {
 		missing.push('source_url_or_hash');
 	}
@@ -746,6 +754,28 @@ export function lookupKnowledgeOkcrSnapshot(opts: {
 	}
 }
 
+
+function txLiveSnapshotToLive(snap: TxPublicsearchLiveSnapshot): LiveDeedSnapshot {
+	return {
+		source: snap.source,
+		fetchedAt: snap.fetchedAt,
+		contentHash: snap.contentHash,
+		sourceUrl: snap.sourceUrl,
+		instrumentType: snap.instrumentType,
+		bookPage: snap.bookPage,
+		recordedDate: snap.recordedDate,
+		legalRaw: snap.legalRaw,
+		parties: snap.parties,
+		raw: {
+			...(typeof snap.raw === 'object' && snap.raw ? (snap.raw as Record<string, unknown>) : { value: snap.raw }),
+			clerkPdf: snap.clerkPdf,
+			relatedInstrument: snap.relatedInstrument,
+			instrumentDate: snap.instrumentDate,
+			pageCount: snap.pageCount,
+		},
+	};
+}
+
 export async function fetchLiveOkcrSnapshot(opts: {
 	county: string;
 	instrumentNumber: string;
@@ -1145,6 +1175,47 @@ export async function verifyDeedReadThrough(
 				/* keep knowledge/local */
 			}
 		}
+		// TX PublicSearch JSONL is metadata-only — when thin/incomplete, hit clerk /doc/{id}.
+		if (st === 'TX' && !opts.offline && (!live || live.source === 'manual')) {
+			try {
+				const rawLocal = (local?.rawJson && typeof local.rawJson === 'object'
+					? (local.rawJson as Record<string, unknown>)
+					: null);
+				const indexRec = (rawLocal?.publicsearchIndex || rawLocal?.indexRecord || rawLocal) as
+					| TxPublicsearchIndexRecord
+					| null;
+				const thin = assessTxPublicsearchIndexThinness(
+					indexRec && typeof indexRec === 'object' ? indexRec : {
+						docNumber: instrumentNumber,
+						docType: local?.instrumentType,
+						bookVolumePage: local?.bookPage,
+						instrumentDate: local?.instrumentDate,
+						legalDescription: local?.legalRaw ? [local.legalRaw] : [],
+						id: null,
+					},
+				);
+				if (thin.thin || !completeness.complete) {
+					const host =
+						String((rawLocal as any)?.host || (rawLocal as any)?.publicsearchHost || '').trim() ||
+						(String(county).toLowerCase().includes('dallas')
+							? 'dallas.tx.publicsearch.us'
+							: `${String(county).toLowerCase().replace(/\s+county$/i, '').replace(/[^a-z0-9]+/g, '')}.tx.publicsearch.us`);
+					const txLive = await fetchLiveTxPublicsearchSnapshot({
+						host,
+						portalId: thin.portalId,
+						docNumber: instrumentNumber,
+						indexRecord: indexRec && typeof indexRec === 'object' ? indexRec : null,
+						fetchImpl: opts.fetchImpl,
+						offline: opts.offline,
+					});
+					if (txLive) {
+						live = txLiveSnapshotToLive(txLive);
+					}
+				}
+			} catch {
+				/* keep local */
+			}
+		}
 	}
 
 	const conflicts = local && live ? compareLocalVsLive(local, live) : [];
@@ -1179,6 +1250,15 @@ export async function verifyDeedReadThrough(
 	} else if (local && completeness.complete) {
 		verificationState = 'local_only';
 	} else {
+		verificationState = 'incomplete';
+	}
+	// TX clerk CF / thin index with no live Summary stays incomplete (not local_only).
+	if (
+		st === 'TX' &&
+		live &&
+		(live.source === 'tx_publicsearch_blocked' ||
+			(live.raw && typeof live.raw === 'object' && (live.raw as any).clerkPdf === 'pending_cloudflare'))
+	) {
 		verificationState = 'incomplete';
 	}
 

@@ -53,6 +53,72 @@ export function urlPreferenceScore(raw: string): number {
 	const host = hostnameOfUrl(raw);
 	if (!host) return 0;
 	if (host === 'localhost' || host.startsWith('127.') || host.endsWith('.local')) return 0;
+	// Google product help / mail — never promote as entity website.
+	if (
+		host === 'support.google.com' ||
+		host === 'mail.google.com' ||
+		host === 'accounts.google.com' ||
+		host === 'docs.google.com' ||
+		host === 'drive.google.com'
+	) {
+		return 0;
+	}
+	// Tourist guides — often inaccurate for research; never promote as website.
+	if (host === 'lonelyplanet.com' || host.endsWith('.lonelyplanet.com')) {
+		return 0;
+	}
+	// Real-estate listing aggregators — often 403; never promote as website.
+	if (/(?:^|\.)(?:zillow|redfin|realtor|trulia)\.com$/i.test(host)) {
+		return 0;
+	}
+	// Weather / consumer news — never promote as website.
+	if (
+		/(?:^|\.)(?:accuweather|wunderground|weatherbug|cnn|foxnews|msnbc|nbcnews|cbsnews|nytimes|washingtonpost|usatoday|latimes|nypost|theguardian|reuters|bloomberg|cnbc|forbes|apnews|politico|axios|dallasnews|star-telegram|chron|npr)\.(?:com|org|co\.uk)$/i.test(
+			host,
+		) ||
+		host === 'weather.com' ||
+		host === 'weather.gov' ||
+		host === 'msn.com' ||
+		host === 'bbc.com' ||
+		host === 'time.com'
+	) {
+		return 0;
+	}
+	try {
+		const path = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).pathname.toLowerCase();
+		if (
+			/\/(?:opinion|opinions|editorial|op-ed|oped|column|columns|columnist|commentary|guest-essay)(?:\/|$)/i.test(
+				path,
+			) ||
+			/\/(?:weather|forecast|hourly-weather|radar)(?:\/|$)/i.test(path)
+		) {
+			return 0;
+		}
+	} catch {
+		/* ignore */
+	}
+	// Brand storefront / shopping / ads — never promote as website.
+	if (
+		host === 'mead.com' ||
+		host.endsWith('.mead.com') ||
+		/(?:^|\.)(?:amazon|ebay|walmart|target|etsy|aliexpress|shein|temu|bestbuy|homedepot|lowes|wayfair|shopify|myshopify|craigslist|doubleclick|googlesyndication|taboola|outbrain|criteo|amazon-adsystem)\.(?:com|net|org)$/i.test(
+			host,
+		)
+	) {
+		return 0;
+	}
+	try {
+		const shopPath = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).pathname.toLowerCase();
+		if (
+			/\/(?:shop|shopping|store|product|products|catalog|cart|checkout|buy|marketplace|ads?|advert|advertising|sponsored)(?:\/|$)/i.test(
+				shopPath,
+			)
+		) {
+			return 0;
+		}
+	} catch {
+		/* ignore */
+	}
 	// People-finder / data-broker pages are loose & fraud-prone — never promote as website.
 	if (
 		/(?:^|\.)(?:spokeo|whitepages|beenverified|truepeoplesearch|fastpeoplesearch|radaris|mylife|intelius|peoplefinders|peoplefinder|ussearch|instantcheckmate|cyberbackgroundchecks|officialusa)\.com$/i.test(
@@ -62,7 +128,24 @@ export function urlPreferenceScore(raw: string): number {
 		return 0;
 	}
 	if (host.includes('finra-sec-data-visualizer')) return 5;
-	if (host.includes('wikipedia.org') || host.includes('wikidata.org')) return 30;
+	// Encyclopedia / academic citations — keep as Sources identifiers; never Website ↗.
+	if (host.includes('wikipedia.org') || host.includes('wikidata.org')) return 0;
+	if (
+		host.includes('jstor.org') ||
+		host.includes('ebsco.com') ||
+		host.includes('ebscohost.com') ||
+		host.includes('time.graphics') ||
+		host.includes('propublica.org')
+	) {
+		return 0;
+	}
+	// PDF attachments are sources, not entity websites.
+	try {
+		const path = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).pathname.toLowerCase();
+		if (/\.pdf$/i.test(path)) return 0;
+	} catch {
+		/* ignore */
+	}
 	if (
 		host.includes('youtube.com') ||
 		host === 'youtu.be' ||

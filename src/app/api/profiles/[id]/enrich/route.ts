@@ -28,6 +28,7 @@ import type { EnrichProcessStep, EnrichSourceOutcome } from '@/lib/research/prof
 import {
 	clearResearchStopLatch,
 	finishOllamaActivity,
+	isResearchStopLatched,
 	startOllamaActivity,
 	updateOllamaActivity,
 } from '@/lib/research/ollamaActivity';
@@ -200,74 +201,18 @@ export async function POST(request: Request, context: Ctx) {
 		}
 
 
-		// Last Hydrate sync stage: dual-mode SearX seed (feeds Overview densify in after()).
+		// SearX seed moved into after() with auto-research — keeping it sync made
+		// Hydrate POSTs run ~60s+ and browsers report "Failed to fetch" while the
+		// server was still healthy. Queue stamp + fast response; seed still feeds densify.
 		const includeWebSearch = body.includeWebSearch !== false;
 		if (includeWebSearch) {
-			const activityId = `web_search:${profileId}`;
-			try {
-				const curWs = getProfileDetail(profileId);
-				if (curWs?.profile?.id) {
-					startOllamaActivity({
-						id: activityId,
-						kind: 'auto_research',
-						title: `Web search: ${curWs.profile.name}`,
-						step: 'Hydrate · SearX seed (last stage)',
-						stepNumber: 1,
-						totalSteps: 1,
-						targetSlug: curWs.profile.slug || null,
-					});
-					const seedInput = seedInputFromProfileDetail(curWs);
-					const seed = await runSeedPipeline(seedInput, {
-						profileId,
-						slug: curWs.profile.slug,
-						persistStaging: true,
-						maxPdfScrapes: 3,
-						onProgress: (info) => {
-							const frac =
-								info.done != null && info.total ? ` ${info.done}/${info.total}` : '';
-							const detail = info.detail ? ` · ${info.detail}` : '';
-							updateOllamaActivity(activityId, {
-								step: `Hydrate · ${info.phase}${frac}${detail}`,
-							});
-						},
-					});
-					const topBits = (seed.bannerTopScored || [])
-						.slice(0, 3)
-						.map((h) => `[${h.score}] ${(h.title || h.url || '').slice(0, 40)}`)
-						.join(' · ');
-					const edgesN = Array.isArray(seed.extractedGraphEdges) ? seed.extractedGraphEdges.length : 0;
-					const scoredN = seed.bannerTopScored?.length || 0;
-					const status: EnrichSourceOutcome['status'] =
-						!seed.ok ? 'error'
-						: scoredN > 0 || edgesN > 0 ? 'merged'
-						: 'not_found';
-					report.outcomes.push({
-						source: 'web_search',
-						status,
-						candidateTitle: curWs.profile.name,
-						fieldsUpdated: [],
-						countsAdded: emptyOutcomeCounts(),
-						note: seed.ok
-							? `Seed · ${seed.detectedMode} · ${seed.queriesExecuted}q · ${seed.rawHitCount} raw → ${scoredN} scored · ${edgesN} LEAD edges · ${seed.durationMs}ms${topBits ? ` — ${topBits}` : ''}`
-							: seed.error || 'Web search seed failed',
-					});
-					if (status === 'merged') report.validatedSources += 1;
-					updateOllamaActivity(activityId, {
-						step: seed.ok
-							? `Hydrate · seed done · ${scoredN} scored · ${edgesN} LEAD`
-							: seed.error || 'seed failed',
-					});
-					finishOllamaActivity(activityId);
-				}
-			} catch (e: unknown) {
-				report.outcomes.push({
-					source: 'web_search',
-					status: 'error',
-					fieldsUpdated: [],
-					countsAdded: emptyOutcomeCounts(),
-					note: e instanceof Error ? e.message : String(e),
-				});
-			}
+			report.outcomes.push({
+				source: 'web_search',
+				status: 'not_found',
+				fieldsUpdated: [],
+				countsAdded: emptyOutcomeCounts(),
+				note: 'SearX seed scheduled in background (with auto-research).',
+			});
 		}
 
 
@@ -404,7 +349,118 @@ export async function POST(request: Request, context: Ctx) {
 				});
 			}
 			after(async () => {
+				const activityIdMain = `auto_research:${profileId}`;
+				const abortIfStopped = (phase: string): boolean => {
+					if (!isResearchStopLatched()) return false;
+					console.info('[enrich] background aborted — stop latched', profileId, phase);
+					try {
+						finishOllamaActivity(activityIdMain);
+						finishOllamaActivity(`web_search:${profileId}`);
+					} catch {
+						/* ignore */
+					}
+					try {
+						const cur = getProfileDetail(profileId);
+						const prevAr =
+							cur?.profile?.metadata &&
+							typeof cur.profile.metadata === 'object' &&
+							(cur.profile.metadata as { autoResearch?: Record<string, unknown> }).autoResearch
+								? {
+										...((cur.profile.metadata as { autoResearch?: Record<string, unknown> })
+											.autoResearch || {}),
+									}
+								: {};
+						if (prevAr.status === 'queued' || prevAr.status === 'running') {
+							updateProfileFields(
+								profileId,
+								{
+									metadata: {
+										...(cur?.profile.metadata || {}),
+										autoResearch: {
+											...prevAr,
+											status: 'dismissed',
+											error: null,
+											dismissedAt: new Date().toISOString(),
+											dismissedReason: 'stop-latched-before-background-hydrate',
+											currentStep: 'Stopped by user',
+										},
+									},
+								},
+								undefined,
+								{ sourceCorpus: 'enrich-route-stop', skipAutoResearch: true },
+							);
+						}
+					} catch {
+						/* best-effort dismiss */
+					}
+					return true;
+				};
 				try {
+					if (abortIfStopped('before-searx')) return;
+					// SearX seed first so Overview densify in the pipeline can use staging hits.
+					if (includeWebSearch) {
+						const activityId = `web_search:${profileId}`;
+						try {
+							const curWs = getProfileDetail(profileId);
+							if (curWs?.profile?.id) {
+								startOllamaActivity({
+									id: activityId,
+									kind: 'auto_research',
+									title: `Web search: ${curWs.profile.name}`,
+									step: 'Hydrate · SearX seed',
+									stepNumber: 1,
+									totalSteps: 1,
+									targetSlug: curWs.profile.slug || null,
+								});
+								const seedInput = seedInputFromProfileDetail(curWs);
+								const seed = await runSeedPipeline(seedInput, {
+									profileId,
+									slug: curWs.profile.slug,
+									persistStaging: true,
+									maxPdfScrapes: 3,
+									onProgress: (info) => {
+										if (isResearchStopLatched()) return;
+										const frac =
+											info.done != null && info.total ? ` ${info.done}/${info.total}` : '';
+										const detail = info.detail ? ` · ${info.detail}` : '';
+										updateOllamaActivity(activityId, {
+											step: `Hydrate · ${info.phase}${frac}${detail}`,
+										});
+									},
+								});
+								if (abortIfStopped('after-searx')) return;
+								const scoredN = seed.bannerTopScored?.length || 0;
+								const edgesN = Array.isArray(seed.extractedGraphEdges)
+									? seed.extractedGraphEdges.length
+									: 0;
+								updateOllamaActivity(activityId, {
+									step: seed.ok
+										? `Hydrate · seed done · ${scoredN} scored · ${edgesN} LEAD`
+										: seed.error || 'seed failed',
+								});
+								finishOllamaActivity(activityId);
+								console.info(
+								'[enrich] background searx seed',
+								profileId,
+								seed.ok
+									? `${seed.detectedMode} scored=${scoredN} edges=${edgesN} ${seed.durationMs}ms`
+									: seed.error || 'failed',
+								);
+							}
+						} catch (e: unknown) {
+							console.error(
+								'[enrich] background searx seed failed',
+								profileId,
+								e instanceof Error ? e.message : String(e),
+							);
+							try {
+								finishOllamaActivity(activityId);
+							} catch {
+								/* ignore */
+							}
+						}
+					}
+					if (abortIfStopped('before-pipeline')) return;
 					const result = await runAutoProfileResearchPipeline(profileId, {
 						trigger: 'manual',
 						force: true,
@@ -425,6 +481,7 @@ export async function POST(request: Request, context: Ctx) {
 						e instanceof Error ? e.message : String(e),
 					);
 				}
+				if (abortIfStopped('before-fanout')) return;
 				if (fanOutMentions) {
 					try {
 						console.info('[enrich] mention fan-out peers', profileId, mentionFanOutPreview?.peerIdsQueued?.length || 0);
@@ -449,6 +506,7 @@ export async function POST(request: Request, context: Ctx) {
 					}
 				}
 				if (!scheduleLegalDocs) return;
+				if (abortIfStopped('before-legal-docs')) return;
 				try {
 					const legal = await ingestLegalDocsForProfile(profileId, {
 						sources: ['cfpb', 'govinfo', 'oscn'],

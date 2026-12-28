@@ -12,8 +12,11 @@ import { getProfilesDeedsDb } from '@/lib/research/profiles/deedsDb';
 import { extractDeedInstrumentId } from '@/lib/research/profiles/landDeedLinkGuards';
 import { normalizeText } from '@/lib/research/profiles/normalize';
 import {
+	extractDeedIndexRefs,
 	formatDeedCountyLabel,
 	formatDeedHeading,
+	formatDeedIndexRefsBit,
+	isPlaceholderDeedLegal,
 	inferDeedStateFromCountyInstrument,
 	isOkcrInstrumentId,
 	isTexasStyleInstrumentId,
@@ -24,8 +27,11 @@ import {
 export {
 	buildDeedInstrumentDedupeKey,
 	DEED_STATE_NAMES,
+	extractDeedIndexRefs,
 	formatDeedCountyLabel,
 	formatDeedHeading,
+	formatDeedIndexRefsBit,
+	isPlaceholderDeedLegal,
 	hasDeedStatePlacePrefix,
 	isBareCountyDeedTitle,
 	normalizeDeedStateCode,
@@ -334,24 +340,39 @@ export function extractDeedLegal(summary: string): string {
 		raw.match(/^(?:Legal|Survey):\s*(.+)$/im) ||
 		raw.match(/(?:[·•]|[—–\-])\s*(?:Legal|Survey):\s*(.+)$/im) ||
 		raw.match(/\b(?:Legal|Survey):\s*(.+?)(?:\s*[—–·•]\s*Filing fees:|\s*$)/im);
-	const legal = String(m?.[1] || '')
+	const legalRaw = String(m?.[1] || '')
 		.replace(/\s+/g, ' ')
 		.trim();
-	if (!legal || /^unknown$/i.test(legal) || /^long description$/i.test(legal) || /^see instrument$/i.test(legal)) {
+	if (!legalRaw || /^unknown$/i.test(legalRaw) || /^long description$/i.test(legalRaw) || /^see instrument$/i.test(legalRaw)) {
 		return '';
 	}
+	// GF / Doc Ref / Inst / Book / Page are index refs — not parcel Legal text.
+	const refs = extractDeedIndexRefs(legalRaw);
+	const legal = refs.remainder;
+	if (!legal) return '';
+	if (/^(?:unknown|long description|see instrument)$/i.test(legal)) return '';
 	return legal.slice(0, 320);
 }
 
 /** Book / Pages from a filing summary (shown when Legal is absent on the recorder index). */
 export function extractDeedBookPages(summary: string): string {
+	const raw = String(summary || '');
+	// Prefer structured GF/Doc Ref/Inst/Book/Page when present (often inside Legal:).
+	const legalM =
+		raw.match(/^(?:Legal|Survey):\s*(.+)$/im) ||
+		raw.match(/(?:[·•]|[—–\-])\s*(?:Legal|Survey):\s*(.+)$/im) ||
+		raw.match(/\b(?:Legal|Survey):\s*(.+?)(?:\s*[—–·•]\s*Filing fees:|\s*$)/im);
+	const fromLegal = extractDeedIndexRefs(String(legalM?.[1] || raw));
+	const bit = formatDeedIndexRefsBit(fromLegal);
+	if (bit) return bit;
+
 	const book =
-		String(summary || '').match(/^Book:\s*(.+)$/im)?.[1]?.trim() ||
-		String(summary || '').match(/\bBook\s+(\d[\d\s-]*)/i)?.[1]?.trim() ||
+		raw.match(/^Book:\s*(.+)$/im)?.[1]?.trim() ||
+		raw.match(/\bBook\s+(\d[\d\s-]*)/i)?.[1]?.trim() ||
 		'';
 	const pages =
-		String(summary || '').match(/^Pages:\s*(.+)$/im)?.[1]?.trim() ||
-		String(summary || '').match(/\bPages?\s+(\d[\d\s-]*)/i)?.[1]?.trim() ||
+		raw.match(/^Pages:\s*(.+)$/im)?.[1]?.trim() ||
+		raw.match(/\bPages?\s+(\d[\d\s-]*)/i)?.[1]?.trim() ||
 		'';
 	const bookClean = book.replace(/,?\s*Pages?\s+.*/i, '').replace(/\s+/g, ' ').trim();
 	const pagesClean = pages.replace(/\s+/g, ' ').trim();

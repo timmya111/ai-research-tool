@@ -262,6 +262,7 @@ function glyph(kind: TermKind): string {
 		case 'kept':
 			return '✓';
 		case 'drop':
+			return '⚠';
 		case 'error':
 			return '✗';
 		case 'fetch':

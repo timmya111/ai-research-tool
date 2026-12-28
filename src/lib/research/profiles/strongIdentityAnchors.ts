@@ -596,43 +596,11 @@ export function buildStrongAnchorDeepenQueries(
 
 	for (const a of primary) {
 		if (out.length >= limit) break;
-		if (a.kind === 'finra_crd') {
-			out.push({
-				q: `${quoted} CRD ${a.value} FINRA OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
-				preferKind: 'website',
-				anchorKind: a.kind,
-			});
-			out.push({
-				q: `"CRD ${a.value}" OR "CRD#${a.value}" ${loc}`.replace(/\s+/g, ' ').trim(),
-				preferKind: 'website',
-				anchorKind: a.kind,
-			});
-			out.push({
-				q: `site:brokercheck.finra.org ${a.value} OR "CRD ${a.value}"`.replace(/\s+/g, ' ').trim(),
-				preferKind: 'website',
-				anchorKind: a.kind,
-			});
-			out.push({
-				q: `site:adviserinfo.sec.gov ${a.value} OR "CRD# ${a.value}"`.replace(/\s+/g, ' ').trim(),
-				preferKind: 'website',
-				anchorKind: a.kind,
-			});
-			out.push({
-				q: `${quoted} CRD ${a.value} ("Form U4" OR "Form U5" OR disclosure OR "Customer Dispute" OR "Series 7" OR "Series 66" OR "registered representative")`.replace(
-					/\s+/g,
-					' ',
-				).trim(),
-				preferKind: 'website',
-				anchorKind: a.kind,
-			});
-			out.push({
-				q: `"CRD ${a.value}" OR "CRD#${a.value}" filetype:pdf BrokerCheck OR FINRA OR "Form BD"`.replace(
-					/\s+/g,
-					' ',
-				).trim(),
-				preferKind: 'pdf',
-				anchorKind: a.kind,
-			});
+		// FINRA CRD is local: BrokerCheck/AdviserInfo shells + OCR live on the card.
+		// Do not deepen-search the public web for CRD/BrokerCheck — select-time
+		// finra-validate / finra-sync refreshes regulatory APIs without web crawl.
+		if (a.kind === 'finra_crd' || a.kind === 'firm_crd') {
+			continue;
 		} else if (a.kind === 'sec_cik') {
 			out.push({
 				q: `CIK ${a.value} ${quoted} SEC OR EDGAR OR 10-K OR 10-Q`.replace(/\s+/g, ' ').trim(),

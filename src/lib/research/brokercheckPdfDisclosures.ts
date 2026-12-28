@@ -373,6 +373,8 @@ export async function loadBrokercheckPdfDisclosures(input: {
 	crd: string;
 	crdKind: 'individual' | 'firm';
 	forceRefresh?: boolean;
+	/** When true, only use on-disk PDF/txt — never download from BrokerCheck. */
+	cacheOnly?: boolean;
 }): Promise<BrokercheckPdfDisclosureResult> {
 	const crd = String(input.crd || '').replace(/\D/g, '');
 	const crdKind = input.crdKind;
@@ -401,6 +403,14 @@ export async function loadBrokercheckPdfDisclosures(input: {
 			if (!input.forceRefresh && fs.existsSync(pdfPath)) {
 				buf = fs.readFileSync(pdfPath);
 				fromCache = true;
+			} else if (input.cacheOnly) {
+				return {
+					ok: false,
+					pdfUrl: url,
+					fromCache: false,
+					events: [],
+					error: 'cache_only_miss',
+				};
 			} else {
 				buf = await downloadPdf(url);
 				fs.writeFileSync(pdfPath, buf);

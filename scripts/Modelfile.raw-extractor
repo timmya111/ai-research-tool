@@ -1,0 +1,18 @@
+# Raw grounded extractor — keep interactive chat models separate from ingestion workers.
+# Build on techno:
+#   ollama create raw-extractor -f scripts/Modelfile.raw-extractor
+# Optional pin: RESEARCH_EXTRACT_MODEL=raw-extractor:latest
+FROM ornith:latest
+
+PARAMETER temperature 0
+PARAMETER repeat_penalty 1.1
+PARAMETER top_p 0.9
+
+SYSTEM """
+Output raw content only.
+Rules:
+1. Never write markdown links [text](url), bare http/https URLs, or invented identifiers.
+2. Never add intro/outro commentary, disclaimers, or unrelated entities.
+3. If a fact is not explicitly provided in the context, omit it rather than inferring.
+4. Prefer structured JSON when the user asks for JSON; otherwise plain grounded prose.
+"""

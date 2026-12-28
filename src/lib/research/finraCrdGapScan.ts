@@ -5,8 +5,9 @@
  * under redis://127.0.0.1:6379. Writes a report/queue under `.data/finra-crd-scan/`.
  *
  * Cron discovers new/higher CRDs and sequential gaps only — it does **not** re-validate
- * known CRDs. Live BrokerCheck / AdviserInfo checks for known firm/person profiles
- * happen on profile click (`validate*RedisAgainstLiveApis`).
+ * known CRDs. Live hits are written to Redis, ingested into profiles, and marked
+ * `leftRailUnreadAt` / `leftRailUnreadSource=crd-gap-scan` for purple left-rail pins.
+ * Initial profile select stays Redis-cache-only; explicit refresh/validate still hits live.
  *
  * Policy aligned with visualizer
  * `finra-sec-data-visualizer-canvas/.github/instructions/upstash-redis-and-crd-check.instructions.md`:
@@ -22,6 +23,16 @@ import {
 	upsertLiveHitsShellToRedis,
 	type RedisLiveWriteStatus,
 } from '@/lib/research/finraRedis';
+import {
+	ingestFirmDetailsFromVisualizer,
+	ingestIndividualFromVisualizer,
+} from '@/lib/research/finraVisualizerMirror';
+import {
+	findSameKindFinraCrdHolder,
+	getProfile,
+	updateProfileFields,
+	upsertProfile,
+} from '@/lib/research/profiles/store';
 
 /** Firm CRDs above this are treated as pollution (individual IDs leaked into firm lists). */
 export const MAX_VALID_FIRM_CRD = 999_999;
@@ -66,9 +77,24 @@ export type FinraCrdGapScanReport = {
 	individual: KindInventory;
 	liveProbe?: {
 		checked: number;
-		liveHits: Array<{ kind: CrdKind; crd: number; name: string | null; source: string }>;
+		liveHits: Array<{
+			kind: CrdKind;
+			crd: number;
+			name: string | null;
+			source: string;
+			profileId?: string | null;
+			profileSlug?: string | null;
+		}>;
 		liveMisses: Array<{ kind: CrdKind; crd: number }>;
 		errors: Array<{ kind: CrdKind; crd: number; error: string }>;
+		/** Profiles promoted + marked leftRailUnread for purple left-rail pins. */
+		promoted?: Array<{
+			kind: CrdKind;
+			crd: number;
+			profileId: string;
+			profileSlug: string;
+			name: string | null;
+		}>;
 	};
 	paths: {
 		latestJson: string;
@@ -320,6 +346,89 @@ async function probeLiveCrd(
 	return { hit: false, name: null, source: '', redisWrites };
 }
 
+const LEFT_RAIL_UNREAD_SOURCE = 'crd-gap-scan';
+
+/**
+ * Ensure a profile exists for a newly discovered CRD and mark it purple in the left rail
+ * until the user opens it (`leftRailUnreadAt` + source tag for filtered client poll).
+ */
+export async function promoteCrdGapHitToLeftRail(input: {
+	kind: CrdKind;
+	crd: number;
+	name: string | null;
+	ranAt?: string;
+}): Promise<{ profileId: string | null; profileSlug: string | null; name: string | null }> {
+	const clean = String(input.crd || '').replace(/\D/g, '');
+	if (!clean) return { profileId: null, profileSlug: null, name: input.name };
+	const profileType = input.kind === 'firm' ? 'firm' : 'person';
+	const unreadAt = input.ranAt || new Date().toISOString();
+	let profileId: string | null = null;
+	let displayName = input.name;
+
+	try {
+		if (input.kind === 'firm') {
+			const res = await ingestFirmDetailsFromVisualizer(clean, { cacheOnly: true });
+			profileId = res.profileId;
+			if (res.firmName) displayName = res.firmName;
+		} else {
+			const res = await ingestIndividualFromVisualizer(clean, { cacheOnly: true });
+			profileId = res.profileId;
+			if (res.name) displayName = res.name;
+		}
+	} catch {
+		/* alias / ingest races — fall through to holder lookup / thin stub */
+	}
+
+	if (!profileId) {
+		const holder = findSameKindFinraCrdHolder(clean, profileType);
+		if (holder) profileId = holder.id;
+	}
+
+	if (!profileId) {
+		const stubName = (displayName || `CRD# ${clean}`).trim();
+		try {
+			const created = upsertProfile({
+				name: stubName,
+				profileType,
+				status: 'active',
+				summary: '',
+				metadata: {
+					finraCrd: clean,
+					leftRailUnreadAt: unreadAt,
+					leftRailUnreadSource: LEFT_RAIL_UNREAD_SOURCE,
+					discoveredVia: 'finra-crd-gap-scan',
+				},
+			});
+			profileId = created.id;
+		} catch {
+			const holder = findSameKindFinraCrdHolder(clean, profileType);
+			profileId = holder?.id || null;
+		}
+	}
+
+	if (!profileId) return { profileId: null, profileSlug: null, name: displayName };
+
+	updateProfileFields(
+		profileId,
+		{
+			metadata: {
+				finraCrd: clean,
+				leftRailUnreadAt: unreadAt,
+				leftRailUnreadSource: LEFT_RAIL_UNREAD_SOURCE,
+				discoveredVia: 'finra-crd-gap-scan',
+			},
+		},
+		undefined,
+		{ sourceCorpus: 'finra-crd-gap-scan', sourceRecordId: `${input.kind}:${clean}` },
+	);
+	const prof = getProfile(profileId);
+	return {
+		profileId,
+		profileSlug: prof?.slug || null,
+		name: prof?.name || displayName,
+	};
+}
+
 function sleep(ms: number) {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -412,7 +521,14 @@ function renderMarkdown(report: FinraCrdGapScanReport): string {
 		lines.push(`- Checked: ${report.liveProbe.checked}`);
 		lines.push(`- Hits: ${report.liveProbe.liveHits.length}`);
 		for (const h of report.liveProbe.liveHits) {
-			lines.push(`  - ${h.kind} ${h.crd} — ${h.name || '(unnamed)'} via ${h.source}`);
+			const pin =
+				h.profileSlug || h.profileId
+					? ` → purple pin ${h.profileSlug || h.profileId}`
+					: '';
+			lines.push(`  - ${h.kind} ${h.crd} — ${h.name || '(unnamed)'} via ${h.source}${pin}`);
+		}
+		if (report.liveProbe.promoted?.length) {
+			lines.push(`- Promoted to left-rail purple: ${report.liveProbe.promoted.length}`);
 		}
 		lines.push(`- Misses: ${report.liveProbe.liveMisses.length}`);
 		if (report.liveProbe.errors.length) {
@@ -554,6 +670,40 @@ export async function runFinraCrdGapScan(options: FinraCrdGapScanOptions = {}): 
 	}
 
 	const ranAt = new Date().toISOString();
+
+	// Promote live hits → profiles + purple left-rail unread (cache-only ingest from Redis shells).
+	if (probeLive && liveProbe.liveHits.length) {
+		const promoted: NonNullable<NonNullable<FinraCrdGapScanReport['liveProbe']>['promoted']> = [];
+		for (const hit of liveProbe.liveHits) {
+			try {
+				const promo = await promoteCrdGapHitToLeftRail({
+					kind: hit.kind,
+					crd: hit.crd,
+					name: hit.name,
+					ranAt,
+				});
+				hit.profileId = promo.profileId;
+				hit.profileSlug = promo.profileSlug;
+				if (promo.name) hit.name = promo.name;
+				if (promo.profileId && promo.profileSlug) {
+					promoted.push({
+						kind: hit.kind,
+						crd: hit.crd,
+						profileId: promo.profileId,
+						profileSlug: promo.profileSlug,
+						name: promo.name,
+					});
+				}
+			} catch (e: unknown) {
+				liveProbe.errors.push({
+					kind: hit.kind,
+					crd: hit.crd,
+					error: `promote: ${e instanceof Error ? e.message : String(e)}`,
+				});
+			}
+		}
+		liveProbe.promoted = promoted;
+	}
 	const nextState: FinraCrdGapScanState = {
 		updatedAt: ranAt,
 		lastReportAt: ranAt,

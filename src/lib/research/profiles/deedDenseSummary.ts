@@ -6,6 +6,7 @@
 
 import {
 	cleanDeedPartyName,
+	extractDeedIndexRefs,
 	normalizeDeedLegalDescription,
 	splitDeedCoParties,
 } from '@/lib/research/profiles/deedPlaceInfer';
@@ -19,6 +20,10 @@ export type DenseDeedSummaryInput = {
 	/** Book/volume/page string (e.g. "1234/56" or "Book 12, Pages 3-4"). */
 	book?: string | null;
 	pages?: string | null;
+	/** TX PublicSearch guaranty file #. */
+	gf?: string | null;
+	/** Prior instrument / Doc Ref Inst. */
+	inst?: string | null;
 	recorded?: string | null;
 	/** Trailing place/source line, e.g. "Texas · Dallas County · PublicSearch". */
 	placeLabel?: string | null;
@@ -40,6 +45,8 @@ export function landRecordsSummaryDensity(summary: string): number {
 	else if (/\bGrantor:\s*\S+/i.test(s) && /\bGrantee:\s*\S+/i.test(s)) score += 3;
 	if (/\bBook\b/i.test(s) && /\bPages?\b/i.test(s)) score += 2;
 	else if (/\bBook\b/i.test(s) || /^Book:\s*\S+/im.test(s)) score += 1;
+	if (/\bGF\s*:\s*\S+/i.test(s)) score += 1;
+	if (/\bInst(?:rument)?\s*:\s*\S+/i.test(s) || /\bDoc\s*Ref\s*:/i.test(s)) score += 1;
 	if (/\bRecorded:\s*\S+/i.test(s)) score += 1;
 	if (/Exact name match/i.test(s)) score -= 6;
 	if (/on county deed index/i.test(s) && !/\bLegal:\s*\S+/i.test(s)) score -= 2;
@@ -71,7 +78,8 @@ export function preferLandRecordsSummary(
 }
 
 function cleanLegal(legal: string | null | undefined): string {
-	const t = normalizeDeedLegalDescription(legal);
+	const peeled = extractDeedIndexRefs(String(legal || ''));
+	const t = normalizeDeedLegalDescription(peeled.remainder || legal);
 	if (!t || /^unknown$/i.test(t) || /^long description$/i.test(t) || /^see instrument$/i.test(t)) {
 		return '';
 	}
@@ -85,8 +93,12 @@ function cleanPartySide(raw: string | null | undefined): string {
 }
 
 function bookBit(book?: string | null, pages?: string | null): string {
-	const b = String(book || '').trim();
+	let b = String(book || '').trim();
 	const p = String(pages || '').trim();
+	// PublicSearch sentinel — never emit Book: --/--/--
+	if (!b || /^(?:--\/--\/--|n\/?a|none|unknown|—|-|\.|\/)$/i.test(b) || /^-+\/-+\/-+$/.test(b)) {
+		b = '';
+	}
 	if (!b && !p) return '';
 	// Already formatted "Book …"
 	if (/^Book\b/i.test(b)) return b;
@@ -106,8 +118,12 @@ export function buildDenseDeedSummary(input: DenseDeedSummaryInput): string {
 	const docType = String(input.docType || '').trim() || 'Filing';
 	const grantors = cleanPartySide(input.grantors);
 	const grantees = cleanPartySide(input.grantees);
+	const peeled = extractDeedIndexRefs(String(input.legal || ''));
 	const legal = cleanLegal(input.legal);
-	const book = bookBit(input.book, input.pages);
+	const gf = String(input.gf || peeled.gf || '').trim();
+	const docRef = String((input as { docRef?: string | null }).docRef || peeled.docRef || '').trim();
+	const inst = String(input.inst || peeled.inst || '').trim();
+	const book = bookBit(input.book || peeled.book || null, input.pages || peeled.page || null);
 	const recorded = String(input.recorded || '').trim();
 	const place = String(input.placeLabel || '').trim();
 	const partyLine = String(input.partyLine || '').trim();
@@ -123,6 +139,9 @@ export function buildDenseDeedSummary(input: DenseDeedSummaryInput): string {
 		`Type: ${docType}`,
 		partyPair,
 		recorded ? `Recorded: ${recorded}` : null,
+		...(peeled.pairs.length
+			? peeled.pairs.filter((p) => p.key && p.value).map((p) => `${p.key}: ${p.value}`)
+			: [gf ? `GF: ${gf}` : null, docRef ? `Doc Ref: ${docRef}` : null, inst ? `Inst: ${inst}` : null]),
 		book || null,
 		legal
 			? `${/\bSURVEY\b/i.test(legal) && !/\b(?:LOT|BLOCK|L\d+|B\d+)\b/i.test(legal) ? 'Survey' : 'Legal'}: ${legal}`

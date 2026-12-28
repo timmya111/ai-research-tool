@@ -358,12 +358,13 @@ export function readLocalIndividualSnapshot(crd: string): LocalIndividualSnapsho
 }
 
 /**
- * Local-first read of an individual from the read-only FINRA visualizer API.
- * Uses local disk cache if fresh within 24 hours; only calls the live API once per day (or when forceRefresh=true).
+ * Local-first read of an individual from Redis / disk.
+ * Default select path uses cacheOnly (Redis + fresh disk only).
+ * Live BrokerCheck/AdviserInfo only when forceRefresh or cacheOnly is false and Redis misses.
  */
 export async function getCachedOrFetchVisualizerIndividual(
 	crd: string,
-	opts?: { forceRefresh?: boolean; ttlMs?: number },
+	opts?: { forceRefresh?: boolean; ttlMs?: number; cacheOnly?: boolean },
 ): Promise<{
 	snapshot: LocalIndividualSnapshot | null;
 	fromCache: boolean;
@@ -397,6 +398,12 @@ export async function getCachedOrFetchVisualizerIndividual(
 		nodePayload = fromRedis.merged;
 		foundFlag = fromRedis.found;
 		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
+	} else if (opts?.cacheOnly) {
+		// Initial select / Redis-first: never hit live BC/AI.
+		if (prior) {
+			return { snapshot: prior, fromCache: true, changed: false, previousSnapshot: prior };
+		}
+		return { snapshot: null, fromCache: false, changed: false, previousSnapshot: null };
 	} else {
 		const fromLive = await fetchLiveMergedDetail('individual', clean);
 		if (fromLive?.found && fromLive.payload) {
@@ -496,7 +503,7 @@ export type IngestVisualizerIndividualResult = {
  */
 export async function ingestIndividualFromVisualizer(
 	crd: string,
-	opts?: { forceRefresh?: boolean; profileIdOverride?: string | null },
+	opts?: { forceRefresh?: boolean; profileIdOverride?: string | null; cacheOnly?: boolean },
 ): Promise<IngestVisualizerIndividualResult> {
 	const clean = String(crd || '').replace(/\D/g, '');
 	const uiDeepLink = finraApiUrl(`/individual/${clean}`);
@@ -519,8 +526,9 @@ export async function ingestIndividualFromVisualizer(
 
 	const { snapshot, fromCache, changed } = await getCachedOrFetchVisualizerIndividual(clean, {
 		forceRefresh: opts?.forceRefresh,
+		cacheOnly: opts?.cacheOnly,
 	});
-	// Real data path is Redis or live BrokerCheck+IAPD (never Vercel /api/finra/merged).
+	// Real data path is Redis (cacheOnly) or Redis→live BrokerCheck+IAPD (never Vercel /api/finra/merged).
 	const sourceUrl = snapshot?.sourceUrl || `redis:finra|sec:individual:${clean}`;
 
 	if (!snapshot || !snapshot.found || !snapshot.payload) {
@@ -1042,7 +1050,7 @@ function normalizeOwnerPersonName(raw: string): string {
 
 export async function getCachedOrFetchVisualizerFirmDetail(
 	firmCrd: string,
-	opts?: { forceRefresh?: boolean; ttlMs?: number },
+	opts?: { forceRefresh?: boolean; ttlMs?: number; cacheOnly?: boolean },
 ): Promise<{
 	snapshot: LocalFirmDetailSnapshot | null;
 	fromCache: boolean;
@@ -1081,8 +1089,14 @@ export async function getCachedOrFetchVisualizerFirmDetail(
 		node = fromRedis.merged;
 		foundFlag = fromRedis.found;
 		sourceUrl = `redis:${fromRedis.redisKeys.finra}+${fromRedis.redisKeys.sec}`;
+	} else if (opts?.cacheOnly) {
+		// Initial select / Redis-first: never hit live BC/AI.
+		if (prior) {
+			return { snapshot: prior, fromCache: true, changed: false };
+		}
+		return { snapshot: null, fromCache: false, changed: false };
 	} else {
-		// Redis miss: live BrokerCheck + AdviserInfo only (Vercel visualizer disconnected).
+		// Redis miss (explicit refresh path): live BrokerCheck + AdviserInfo only.
 		const live = await fetchLiveMergedFirmDetail(clean);
 		if (live?.found && live.merged) {
 			node = live.merged;
@@ -1583,11 +1597,12 @@ updateProfileFields(
 
 export async function ingestFirmDetailsFromVisualizer(
 	firmCrd: string,
-	opts?: { forceRefresh?: boolean; profileIdOverride?: string | null },
+	opts?: { forceRefresh?: boolean; profileIdOverride?: string | null; cacheOnly?: boolean },
 ): Promise<IngestVisualizerFirmDetailResult> {
 	const clean = String(firmCrd || '').replace(/\D/g, '');
 	const { snapshot, fromCache, changed } = await getCachedOrFetchVisualizerFirmDetail(clean, {
 		forceRefresh: opts?.forceRefresh,
+		cacheOnly: opts?.cacheOnly,
 	});
 	const sourceUrl = snapshot?.sourceUrl || `redis:finra|sec:firm:${clean}`;
 	if (!snapshot || !snapshot.found || !snapshot.payload) {

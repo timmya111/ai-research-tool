@@ -14,7 +14,7 @@
  * before '(') trims noise when two common terms co-occur far apart on long pages.
  * Reliability varies (semantic overrides / stop-word counting / quiet degradation)
  * — use it to adjust results just enough, not for legal-grade precision.
- * Local profiles FTS mirrors this via SQLite FTS5 `NEAR/X` (see normalize.ts).
+ * Local profiles FTS mirrors this via SQLite FTS5 `NEAR("a" "b", X)` (see normalize.ts).
  */
 
 /** Keep in sync with PEOPLE_FINDER_DOMAINS in parcelDeedHydrate.ts (no import cycle). */
@@ -33,6 +33,25 @@ const PERSON_SEARCH_SITE_EXCLUDES = [
 	'instantcheckmate.com',
 	'cyberbackgroundchecks.com',
 	'officialusa.com',
+	'brokercheck.finra.org',
+	'adviserinfo.sec.gov',
+	'finra.org',
+	'zillow.com',
+	'redfin.com',
+	'realtor.com',
+	'trulia.com',
+	'umc.org',
+	'libraryhost.com',
+] as const;
+
+/** Listing aggregators — exclude from corporate SearX too (403 / noise). */
+const CORP_SEARCH_SITE_EXCLUDES = [
+	'zillow.com',
+	'redfin.com',
+	'realtor.com',
+	'trulia.com',
+	'umc.org',
+	'libraryhost.com',
 ] as const;
 
 export type SeedEntityMode = 'person' | 'corporate';
@@ -67,6 +86,8 @@ export type SeedInput = {
 	 * queries when disambiguation is needed, not as a strict rule on every name search.
 	 */
 	excludeTerms?: string[];
+	/** When set (region city/county/state/country), always couple geo into queries + score gate. */
+	placeKind?: 'city' | 'county' | 'state' | 'country' | 'unknown';
 };
 
 export type SeedDecisionVars = {
@@ -80,6 +101,18 @@ export type SeedDecisionVars = {
 	contextHints?: string[];
 	secondaryTarget?: string;
 	excludeTerms?: string[];
+	placeKind?: 'city' | 'county' | 'state' | 'country' | 'unknown';
+	/** Vars discovered from the broad quoted-name-only SearX pass (before ID/geo couples). */
+	harvestedFromBroadSearch?: {
+		strictIds?: SeedStrictId[];
+		geo?: string;
+		addressState?: string;
+		addressHint?: string;
+		fullStreetAddress?: string;
+		secondaryTarget?: string;
+		contextHints?: string[];
+		signals?: string[];
+	};
 };
 
 /** Keep search-decision vars available after query build (score gate / preferHosts / follow-ups). */
@@ -95,6 +128,7 @@ export function seedDecisionVars(input: SeedInput): SeedDecisionVars {
 		contextHints: input.contextHints,
 		secondaryTarget: input.secondaryTarget,
 		excludeTerms: input.excludeTerms,
+		placeKind: input.placeKind,
 	};
 }
 
@@ -161,6 +195,188 @@ export function expandStateCode(codeOrName: string | null | undefined): string |
 	return raw;
 }
 
+
+export type RegionPlaceKind = 'city' | 'county' | 'state' | 'country' | 'unknown';
+
+export type RegionPlaceHints = {
+	kind: RegionPlaceKind;
+	city?: string;
+	county?: string;
+	stateAbbrev?: string;
+	stateFull?: string;
+	country?: string;
+	/** Bare place label without state (e.g. "Belle Isle", "Bryan County"). */
+	placeCore?: string;
+	/** Display couple for queries (e.g. "Belle Isle, Florida"). */
+	displayPlace?: string;
+};
+
+const US_STATE_SLUG_TO_ABBREV: Record<string, string> = {
+	alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA',
+	colorado: 'CO', connecticut: 'CT', delaware: 'DE', florida: 'FL', georgia: 'GA',
+	hawaii: 'HI', idaho: 'ID', illinois: 'IL', indiana: 'IN', iowa: 'IA',
+	kansas: 'KS', kentucky: 'KY', louisiana: 'LA', maine: 'ME', maryland: 'MD',
+	massachusetts: 'MA', michigan: 'MI', minnesota: 'MN', mississippi: 'MS', missouri: 'MO',
+	montana: 'MT', nebraska: 'NE', nevada: 'NV', 'new-hampshire': 'NH', 'new-jersey': 'NJ',
+	'new-mexico': 'NM', 'new-york': 'NY', 'north-carolina': 'NC', 'north-dakota': 'ND',
+	ohio: 'OH', oklahoma: 'OK', oregon: 'OR', pennsylvania: 'PA', 'rhode-island': 'RI',
+	'south-carolina': 'SC', 'south-dakota': 'SD', tennessee: 'TN', texas: 'TX', utah: 'UT',
+	vermont: 'VT', virginia: 'VA', washington: 'WA', 'west-virginia': 'WV', wisconsin: 'WI',
+	wyoming: 'WY', 'district-of-columbia': 'DC',
+};
+
+function titleCaseWords(s: string): string {
+	return String(s || '')
+		.split(/[\s-]+/)
+		.filter(Boolean)
+		.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+		.join(' ');
+}
+
+/**
+ * Parse city / county / state / country from a region profile name + slug
+ * (e.g. region:belle-isle-fl → Belle Isle + FL; region:bryan-county-oklahoma → Bryan County + OK).
+ * Locations/metadata win when present.
+ */
+export function parseRegionPlaceHints(args: {
+	name?: string | null;
+	slug?: string | null;
+	city?: string | null;
+	county?: string | null;
+	state?: string | null;
+	country?: string | null;
+}): RegionPlaceHints {
+	const name = String(args.name || '').replace(/\s+/g, ' ').trim();
+	const slugRaw = String(args.slug || '').trim().toLowerCase();
+	const slug = slugRaw.replace(/^region:/, '');
+
+	let city = String(args.city || '').trim() || undefined;
+	let county = String(args.county || '').trim() || undefined;
+	let stateRaw = String(args.state || '').trim() || undefined;
+	let country = String(args.country || '').trim() || undefined;
+	let kind: RegionPlaceKind = 'unknown';
+
+	if (name) {
+		const countyName = name.match(/^(.+?)\s+County\s*,\s*([A-Za-z .'-]{2,40})$/i);
+		const cityState = name.match(/^(.+?)\s*,\s*([A-Za-z .'-]{2,40})$/);
+		if (countyName) {
+			county = county || `${countyName[1]!.trim()} County`;
+			stateRaw = stateRaw || countyName[2]!.trim();
+			kind = 'county';
+		} else if (cityState) {
+			const left = cityState[1]!.trim();
+			const right = cityState[2]!.trim();
+			const rightIsState =
+				/^[A-Za-z]{2}$/.test(right) ||
+				Boolean(expandStateCode(right)) ||
+				Object.values(STATE_EXPAND).some((v) => v.toLowerCase() === right.toLowerCase());
+			if (rightIsState) {
+				if (/\bCounty\b/i.test(left)) {
+					county = county || left;
+					kind = 'county';
+				} else {
+					city = city || left;
+					kind = 'city';
+				}
+				stateRaw = stateRaw || right;
+			}
+		} else if (!city && !county && !stateRaw) {
+			const asCode = expandStateCode(name);
+			const fromFull = Object.entries(STATE_EXPAND).find(([, v]) => v.toLowerCase() === name.toLowerCase());
+			if (asCode && asCode !== name) {
+				stateRaw = name;
+				kind = 'state';
+			} else if (fromFull) {
+				stateRaw = fromFull[0];
+				kind = 'state';
+			}
+		}
+	}
+
+	if (slug) {
+		const countySlug = slug.match(/^(.+)-county-([a-z]{2})$/) || slug.match(/^(.+)-county-([a-z-]+)$/);
+		const cityState2 = slug.match(/^(.+)-([a-z]{2})$/);
+		if (!county && countySlug) {
+			county = `${titleCaseWords(countySlug[1]!.replace(/-/g, ' '))} County`;
+			stateRaw = stateRaw || countySlug[2]!.replace(/-/g, ' ');
+			kind = kind === 'unknown' ? 'county' : kind;
+		} else if (!city && !county && cityState2) {
+			const st = cityState2[2]!.toUpperCase();
+			if (STATE_EXPAND[st]) {
+				city = city || titleCaseWords(cityState2[1]!.replace(/-/g, ' '));
+				stateRaw = stateRaw || st;
+				kind = kind === 'unknown' ? 'city' : kind;
+			}
+		} else if (!stateRaw && US_STATE_SLUG_TO_ABBREV[slug]) {
+			stateRaw = US_STATE_SLUG_TO_ABBREV[slug];
+			kind = kind === 'unknown' ? 'state' : kind;
+		}
+		if (!country && /^(united-states|usa|us)$/i.test(slug)) {
+			country = 'United States';
+			kind = 'country';
+		}
+	}
+
+	let stateAbbrev = '';
+	let stateFull = '';
+	if (stateRaw) {
+		const upper = stateRaw.toUpperCase();
+		if (STATE_EXPAND[upper]) {
+			stateAbbrev = upper;
+			stateFull = STATE_EXPAND[upper]!;
+		} else {
+			const exp = expandStateCode(stateRaw);
+			if (exp && exp !== stateRaw) {
+				stateFull = exp;
+				for (const [code, nameFull] of Object.entries(STATE_EXPAND)) {
+					if (nameFull.toLowerCase() === exp.toLowerCase()) {
+						stateAbbrev = code;
+						break;
+					}
+				}
+			} else {
+				const slugKey = stateRaw.toLowerCase().replace(/\s+/g, '-');
+				if (US_STATE_SLUG_TO_ABBREV[slugKey]) {
+					stateAbbrev = US_STATE_SLUG_TO_ABBREV[slugKey]!;
+					stateFull = STATE_EXPAND[stateAbbrev] || stateRaw;
+				} else {
+					stateFull = stateRaw;
+				}
+			}
+		}
+	}
+
+	if (kind === 'unknown') {
+		if (city) kind = 'city';
+		else if (county) kind = 'county';
+		else if (stateAbbrev || stateFull) kind = 'state';
+		else if (country) kind = 'country';
+	}
+
+	const placeCore = (city || county || stateFull || country || name.split(',')[0] || '').trim() || undefined;
+	const displayPlace =
+		kind === 'state' || kind === 'country'
+			? stateFull || country || placeCore
+			: placeCore
+				? stateFull
+					? `${placeCore}, ${stateFull}`
+					: stateAbbrev
+						? `${placeCore}, ${stateAbbrev}`
+						: placeCore
+				: undefined;
+
+	return {
+		kind,
+		city,
+		county,
+		stateAbbrev: stateAbbrev || undefined,
+		stateFull: stateFull || undefined,
+		country,
+		placeCore,
+		displayPlace,
+	};
+}
+
 export function detectEntityMode(input: SeedInput): SeedEntityMode {
 	if (input.entityType && input.entityType !== 'auto') return input.entityType;
 	return CORP_REGEX.test(input.name) ? 'corporate' : 'person';
@@ -187,8 +403,31 @@ export function entityNameIsGeneric(name: string): boolean {
 	return false;
 }
 
+/**
+ * Congregation / denomination labels collide across cities (UMC, First Baptist, …).
+ * Always couple city+state into SearX when geo is available — never bare-name-only.
+ */
+export function entityNeedsPlaceCouple(name: string): boolean {
+	const n = String(name || '').trim();
+	if (!n) return false;
+	if (entityNameIsGeneric(n)) return true;
+	if (
+		/\b(church|chapel|parish|congregation|synagogue|mosque|temple|cathedral|basilica|meetinghouse|kingdom hall|ministry|ministries)\b/i.test(
+			n,
+		)
+	) {
+		return true;
+	}
+	if (
+		/\b(united methodist|methodist|baptist|presbyterian|lutheran|episcopal|catholic|pentecostal|assemblies of god|latter[- ]?day|lds|mormon|adventist|nazarene|church of christ|unitarian|disciples of christ)\b/i.test(
+			n,
+		)
+	) {
+		return true;
+	}
+	return false;
+}
 
-/** Jr / Sr / II / III generational suffix (aligned with alignmentMergeGates). */
 export function extractGenerationalSuffix(name: string): string | null {
 	const m = String(name || '').match(
 		/,?\s*\b(jr\.?|sr\.?|ii|iii|iv|2nd|3rd|4th)\s*$/i,
@@ -293,6 +532,272 @@ function parsePersonName(fullName: string) {
 }
 
 /** Name spellings / orderings to try in search (exact full name is only one variant). */
+/**
+ * Address city + closest largest city + largest suburb (all people LinkedIn / directory geo).
+ * Example: Carrollton → (Carrollton OR Dallas OR Plano). Dallas → (Dallas OR Plano).
+ */
+function seedPersonAddressCityAndNearestLarge(
+	city: string,
+	stateAbbrev: string,
+	stateFull: string = '',
+): string {
+	const cityRaw = String(city || '').replace(/"/g, '').trim();
+	const cityKey = cityRaw.toLowerCase().replace(/\./g, '');
+	const st = String(stateAbbrev || '').trim().toUpperCase() || '';
+	/** Suburb / secondary city → single nearest primary city people self-ID. */
+	const nearestLarge: Record<string, string> = {
+		// DFW → Dallas (north / east / central)
+		carrollton: 'Dallas',
+		plano: 'Dallas',
+		frisco: 'Dallas',
+		mckinney: 'Dallas',
+		'mc kinney': 'Dallas',
+		richardson: 'Dallas',
+		garland: 'Dallas',
+		irving: 'Dallas',
+		denton: 'Dallas',
+		allen: 'Dallas',
+		lewisville: 'Dallas',
+		'flower mound': 'Dallas',
+		coppell: 'Dallas',
+		addison: 'Dallas',
+		'farmers branch': 'Dallas',
+		'the colony': 'Dallas',
+		'little elm': 'Dallas',
+		rowlett: 'Dallas',
+		mesquite: 'Dallas',
+		sachse: 'Dallas',
+		wylie: 'Dallas',
+		murphy: 'Dallas',
+		'university park': 'Dallas',
+		'highland park': 'Dallas',
+		'cedar hill': 'Dallas',
+		desoto: 'Dallas',
+		duncanville: 'Dallas',
+		lancaster: 'Dallas',
+		rockwall: 'Dallas',
+		forney: 'Dallas',
+		prosper: 'Dallas',
+		celina: 'Dallas',
+		anna: 'Dallas',
+		melissa: 'Dallas',
+		grapevine: 'Dallas',
+		southlake: 'Dallas',
+		colleyville: 'Dallas',
+		euless: 'Dallas',
+		bedford: 'Dallas',
+		hurst: 'Dallas',
+		// Mid-cities lean Dallas for LinkedIn self-ID
+		arlington: 'Dallas',
+		'grand prairie': 'Dallas',
+		// West / SW DFW → Fort Worth
+		'fort worth': 'Fort Worth',
+		'ft worth': 'Fort Worth',
+		'ft. worth': 'Fort Worth',
+		keller: 'Fort Worth',
+		mansfield: 'Fort Worth',
+		burleson: 'Fort Worth',
+		'north richland hills': 'Fort Worth',
+		'haltom city': 'Fort Worth',
+		weatherford: 'Fort Worth',
+		'trophy club': 'Fort Worth',
+		benbrook: 'Fort Worth',
+		azle: 'Fort Worth',
+		'white settlement': 'Fort Worth',
+		// Houston area
+		'the woodlands': 'Houston',
+		'sugar land': 'Houston',
+		katy: 'Houston',
+		pearland: 'Houston',
+		cypress: 'Houston',
+		spring: 'Houston',
+		'missouri city': 'Houston',
+		conroe: 'Houston',
+		baytown: 'Houston',
+		'league city': 'Houston',
+		'pasadena|tx': 'Houston',
+		// Austin area
+		'round rock': 'Austin',
+		'cedar park': 'Austin',
+		georgetown: 'Austin',
+		pflugerville: 'Austin',
+		leander: 'Austin',
+		kyle: 'Austin',
+		buda: 'Austin',
+		// San Antonio area
+		'new braunfels': 'San Antonio',
+		schertz: 'San Antonio',
+		boerne: 'San Antonio',
+		// OKC area
+		edmond: 'Oklahoma City',
+		norman: 'Oklahoma City',
+		moore: 'Oklahoma City',
+		yukon: 'Oklahoma City',
+		'midwest city': 'Oklahoma City',
+		okc: 'Oklahoma City',
+		// Tulsa area
+		'broken arrow': 'Tulsa',
+		owasso: 'Tulsa',
+		jenks: 'Tulsa',
+		bixby: 'Tulsa',
+		'sand springs': 'Tulsa',
+		// NYC boroughs / satellites
+		brooklyn: 'New York',
+		manhattan: 'New York',
+		queens: 'New York',
+		bronx: 'New York',
+		'staten island': 'New York',
+		'jersey city': 'New York',
+		hoboken: 'New York',
+		newark: 'New York',
+		// LA area
+		'pasadena|ca': 'Los Angeles',
+		'long beach': 'Los Angeles',
+		'santa monica': 'Los Angeles',
+		'glendale|ca': 'Los Angeles',
+		burbank: 'Los Angeles',
+		anaheim: 'Los Angeles',
+		irvine: 'Los Angeles',
+		// Bay Area — San Francisco is the largest self-ID for most; South Bay → San Jose when closer
+		oakland: 'San Francisco',
+		berkeley: 'San Francisco',
+		'palo alto': 'San Francisco',
+		'mountain view': 'San Jose',
+		sunnyvale: 'San Jose',
+		cupertino: 'San Jose',
+		fremont: 'San Jose',
+		// Chicago
+		evanston: 'Chicago',
+		naperville: 'Chicago',
+		schaumburg: 'Chicago',
+		'oak park': 'Chicago',
+		// Denver
+		aurora: 'Denver',
+		boulder: 'Denver',
+		lakewood: 'Denver',
+		centennial: 'Denver',
+		// Seattle
+		bellevue: 'Seattle',
+		redmond: 'Seattle',
+		tacoma: 'Seattle',
+		kirkland: 'Seattle',
+		// Atlanta
+		marietta: 'Atlanta',
+		alpharetta: 'Atlanta',
+		decatur: 'Atlanta',
+		'sandy springs': 'Atlanta',
+		// Phoenix
+		scottsdale: 'Phoenix',
+		tempe: 'Phoenix',
+		mesa: 'Phoenix',
+		chandler: 'Phoenix',
+		'glendale|az': 'Phoenix',
+		// Miami
+		'fort lauderdale': 'Miami',
+		'boca raton': 'Miami',
+		'hollywood beach': 'Miami',
+	};
+	/** Cities that are already the primary metro anchor — no second city. */
+	const alreadyLarge = new Set(
+		[
+			'dallas',
+			'houston',
+			'austin',
+			'san antonio',
+			'oklahoma city',
+			'tulsa',
+			'new york',
+			'nyc',
+			'los angeles',
+			'chicago',
+			'denver',
+			'seattle',
+			'atlanta',
+			'phoenix',
+			'miami',
+			'san francisco',
+			'san jose',
+			'fort worth',
+			'ft worth',
+			'ft. worth',
+		].map((s) => s.toLowerCase()),
+	);
+
+	/** Primary city → largest suburb people also self-ID (LinkedIn / directories). */
+	const largestSuburbByPrimary: Record<string, string> = {
+		Dallas: 'Plano',
+		'Fort Worth': 'Arlington',
+		Houston: 'Pasadena',
+		Austin: 'Round Rock',
+		'San Antonio': 'New Braunfels',
+		'Oklahoma City': 'Norman',
+		Tulsa: 'Broken Arrow',
+		'New York': 'Jersey City',
+		'Los Angeles': 'Long Beach',
+		Chicago: 'Aurora',
+		Denver: 'Aurora',
+		Seattle: 'Tacoma',
+		Atlanta: 'Sandy Springs',
+		Phoenix: 'Mesa',
+		Miami: 'Fort Lauderdale',
+		'San Francisco': 'Oakland',
+		'San Jose': 'Fremont',
+	};
+
+	const fmt = (t: string) => (/^\w+$/.test(t) ? t : `"${t}"`);
+	const uniqPush = (arr: string[], t: string) => {
+		const v = String(t || '').replace(/"/g, '').trim();
+		if (!v) return;
+		if (arr.some((x) => x.toLowerCase() === v.toLowerCase())) return;
+		arr.push(v);
+	};
+	const joinOr = (terms: string[]) => {
+		if (!terms.length) return '';
+		if (terms.length === 1) return terms[0]!;
+		return `(${terms.map(fmt).join(' OR ')})`;
+	};
+
+	if (!cityRaw) {
+		if (st === 'TX' || /texas/i.test(stateFull)) {
+			return joinOr(['Dallas', largestSuburbByPrimary.Dallas!]);
+		}
+		if (st === 'OK' || /oklahoma/i.test(stateFull)) {
+			return joinOr(['Oklahoma City', largestSuburbByPrimary['Oklahoma City']!]);
+		}
+		return String(stateFull || stateAbbrev || '').trim();
+	}
+
+	const canonAnchor: Record<string, string> = {
+		nyc: 'New York',
+		'ft worth': 'Fort Worth',
+		'ft. worth': 'Fort Worth',
+		okc: 'Oklahoma City',
+	};
+
+	if (alreadyLarge.has(cityKey)) {
+		const primary = canonAnchor[cityKey] || cityRaw;
+		const terms: string[] = [];
+		uniqPush(terms, primary);
+		const suburb = largestSuburbByPrimary[primary];
+		if (suburb) uniqPush(terms, suburb);
+		return joinOr(terms);
+	}
+
+	const stKey = st ? `${cityKey}|${st.toLowerCase()}` : '';
+	const large = (stKey && nearestLarge[stKey]) || nearestLarge[cityKey];
+	if (!large) {
+		// Unmapped suburb: city only (do not invent metro soup).
+		return cityRaw;
+	}
+
+	const terms: string[] = [];
+	uniqPush(terms, cityRaw);
+	uniqPush(terms, large);
+	const suburb = largestSuburbByPrimary[large];
+	if (suburb) uniqPush(terms, suburb);
+	return joinOr(terms);
+}
+
 export function personNameVariants(fullName: string): string[] {
 	const { full, first, middle, middleInitial, last } = parsePersonName(fullName);
 	const out: string[] = [];
@@ -499,7 +1004,209 @@ const CORP_KEYWORDS = [
 	'UCC',
 ] as const;
 
-/** Build ≤36 deduplicated SearX queries for seed stage. */
+/**
+ * Broad first-pass query: quoted display name only — no CRD/CIK/EIN/geo/keyword couples.
+ * Person with first+last → `"First Last"` (e.g. "Melissa Plunkett"); firms → full quoted name.
+ */
+export function buildBroadNameOnlyQuery(input: SeedInput): string {
+	const mode = detectEntityMode(input);
+	const raw = String(input.name || '')
+		.replace(/"/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!raw) return '';
+	if (mode === 'person') {
+		const { first, last } = parsePersonName(raw);
+		const short = `${first} ${last}`.trim();
+		if (first && last && short.split(/\s+/).length >= 2) return quote(short);
+	}
+	return quote(raw);
+}
+
+export type HarvestedSeedVars = {
+	strictIds: SeedStrictId[];
+	geo?: string;
+	addressState?: string;
+	addressHint?: string;
+	fullStreetAddress?: string;
+	secondaryTarget?: string;
+	contextHints: string[];
+	signals: string[];
+};
+
+const US_STATE_RE =
+	/\b(Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|District of Columbia)\b/i;
+const US_ST_ABBR_RE =
+	/\b(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b/;
+
+/**
+ * Pull identity / place / org variables out of broad-name search titles, snippets, and URLs
+ * so the follow-up seed queries can couple real discovered anchors (not only card IDs).
+ */
+export function harvestSeedVarsFromSearchHits(
+	hits: Array<{ title?: string; content?: string; url?: string; snippet?: string }>,
+	opts?: { subjectName?: string },
+): HarvestedSeedVars {
+	const out: HarvestedSeedVars = {
+		strictIds: [],
+		contextHints: [],
+		signals: [],
+	};
+	const seenId = new Set<string>();
+	const seenHint = new Set<string>();
+	const pushId = (scheme: string, value: string, signal: string) => {
+		const v = String(value || '').trim();
+		if (!v) return;
+		const key = `${scheme}:${v}`;
+		if (seenId.has(key)) return;
+		seenId.add(key);
+		out.strictIds.push({ scheme, value: v });
+		out.signals.push(signal);
+	};
+	const pushHint = (h: string, signal?: string) => {
+		const t = String(h || '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (t.length < 3 || t.length > 80) return;
+		const low = t.toLowerCase();
+		if (seenHint.has(low)) return;
+		const subj = String(opts?.subjectName || '').toLowerCase();
+		if (subj && (low === subj || subj.includes(low))) return;
+		seenHint.add(low);
+		out.contextHints.push(t);
+		if (signal) out.signals.push(signal);
+	};
+
+	for (const hit of hits.slice(0, 24)) {
+		const title = String(hit.title || '');
+		const body = String(hit.content || hit.snippet || '');
+		const url = String(hit.url || '');
+		const blob = `${title}\n${body}\n${url}`;
+
+		// URL-shaped IDs
+		const bcInd = url.match(/brokercheck\.finra\.org\/(?:individual|person)\/(?:summary\/)?(\d{4,10})/i);
+		if (bcInd) pushId('finra_crd', bcInd[1]!, 'url:brokercheck-individual');
+		const bcFirm = url.match(/brokercheck\.finra\.org\/firm\/(?:summary\/)?(\d{4,10})/i);
+		if (bcFirm) pushId('finra_crd', bcFirm[1]!, 'url:brokercheck-firm');
+		const aiInd = url.match(/adviserinfo\.sec\.gov\/(?:individual|person)\/(?:summary\/)?(\d{4,10})/i);
+		if (aiInd) pushId('finra_crd', aiInd[1]!, 'url:adviserinfo-individual');
+		const aiFirm = url.match(/adviserinfo\.sec\.gov\/firm\/(?:summary\/)?(\d{4,10})/i);
+		if (aiFirm) pushId('finra_crd', aiFirm[1]!, 'url:adviserinfo-firm');
+		const cikUrl = url.match(/[?&]CIK=0*(\d{1,10})\b/i) || url.match(/\/CIK(\d{1,10})\b/i);
+		if (cikUrl) pushId('sec_cik', cikUrl[1]!.padStart(10, '0'), 'url:cik');
+
+		// Text-shaped IDs (never invent — only explicit labels)
+		for (const m of blob.matchAll(/\bCRD[#:\s]*([0-9]{4,10})\b/gi)) {
+			pushId('finra_crd', m[1]!, 'text:crd');
+		}
+		for (const m of blob.matchAll(/\bCIK[#:\s]*0*([0-9]{1,10})\b/gi)) {
+			pushId('sec_cik', m[1]!.padStart(10, '0'), 'text:cik');
+		}
+		for (const m of blob.matchAll(/\b(?:EIN|FEIN|Tax ID)[#:\s]*([0-9]{2}-?[0-9]{7})\b/gi)) {
+			pushId('irs_ein', m[1]!.replace(/-/, ''), 'text:ein');
+		}
+		for (const m of blob.matchAll(/\bLEI[#:\s]*([0-9A-Z]{20})\b/gi)) {
+			pushId('lei', m[1]!, 'text:lei');
+		}
+
+		// City, ST patterns (1–3 title-case tokens; skip long preamble like "Registered in Austin")
+		const citySt = blob.match(
+			/\b([A-Z][a-z]+(?:[\s-][A-Z][a-z]+){0,2}),\s*(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b/,
+		);
+		if (citySt) {
+			const city = citySt[1]!.trim();
+			const st = citySt[2]!.toUpperCase();
+			const noise = /\b(registered|formerly|based|located|inc|llc|corp|company|services)\b/i.test(city);
+			if (!noise) {
+				if (!out.geo) out.geo = `${city}, ${expandStateCode(st) || st}`;
+				if (!out.addressState) out.addressState = expandStateCode(st) || st;
+				pushHint(city, 'text:city');
+				out.signals.push(`geo:${city},${st}`);
+			} else if (!out.addressState) {
+				out.addressState = expandStateCode(st) || st;
+				out.signals.push(`state:${st}`);
+			}
+		} else {
+			const stName = blob.match(US_STATE_RE);
+			if (stName && !out.addressState) {
+				out.addressState = stName[1]!;
+				out.signals.push(`state:${stName[1]}`);
+			} else {
+				const stAb = blob.match(US_ST_ABBR_RE);
+				if (stAb && !out.addressState) {
+					out.addressState = expandStateCode(stAb[1]!) || stAb[1]!;
+					out.signals.push(`state:${stAb[1]}`);
+				}
+			}
+		}
+
+		// Street-ish lines
+		const street = blob.match(
+			/\b(\d{1,6}\s+[A-Z][A-Za-z0-9 .'-]{2,40}\s+(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Way|Pkwy|Parkway|Hwy|Highway)\.?)\b/,
+		);
+		if (street && !out.fullStreetAddress) {
+			out.fullStreetAddress = street[1]!.replace(/\s+/g, ' ').trim();
+			out.signals.push('text:street');
+		}
+
+		// LinkedIn / news "Name - Title at Company" / "at Company"
+		const atCo =
+			title.match(/\bat\s+([A-Z][A-Za-z0-9&.,' -]{2,60}?)(?:\s*[|·•-]|$)/) ||
+			title.match(/\b(?:CEO|President|Director|Partner|Manager|Advisor|Analyst)\s+(?:of|at|,)\s+([A-Z][A-Za-z0-9&.,' -]{2,60})/i);
+		if (atCo) {
+			const co = atCo[1]!.replace(/\s+/g, ' ').trim();
+			if (!out.secondaryTarget) out.secondaryTarget = co;
+			pushHint(co, 'text:employer');
+		}
+
+		// OpenCorporates / company registry hosts → org hint from title
+		if (/opencorporates\.com|sec\.gov|bloomberg\.com|reuters\.com/i.test(url)) {
+			const t = title.split(/[|·•-]/)[0]?.trim();
+			if (t && t.length >= 4) pushHint(t.slice(0, 60), 'host:corp');
+		}
+	}
+
+	if (out.contextHints.length && !out.addressHint) {
+		out.addressHint = out.contextHints[0];
+	}
+	return out;
+}
+
+/** Merge harvested broad-search vars into a SeedInput (card values win when already set). */
+export function mergeHarvestedIntoSeedInput(
+	input: SeedInput,
+	harvested: HarvestedSeedVars,
+): SeedInput {
+	const existingIds = new Set(
+		(input.strictIds || [])
+			.map((s) => `${s.scheme}:${s.value}`)
+			.concat(input.sourceId ? [`source:${input.sourceId}`] : []),
+	);
+	const strictIds = [...(input.strictIds || [])];
+	for (const sid of harvested.strictIds) {
+		const key = `${sid.scheme}:${sid.value}`;
+		if (existingIds.has(key)) continue;
+		// Prefer non-finra_crd for SearX couples; still keep CRD on vars for scoring.
+		existingIds.add(key);
+		strictIds.push(sid);
+	}
+	const contextHints = Array.from(
+		new Set([...(input.contextHints || []), ...harvested.contextHints].map((h) => h.trim()).filter(Boolean)),
+	).slice(0, 12);
+	return {
+		...input,
+		strictIds,
+		sourceId: input.sourceId || harvested.strictIds[0]?.value,
+		geo: input.geo || harvested.geo,
+		addressState: input.addressState || harvested.addressState,
+		addressHint: input.addressHint || harvested.addressHint,
+		fullStreetAddress: input.fullStreetAddress || harvested.fullStreetAddress,
+		secondaryTarget: input.secondaryTarget || harvested.secondaryTarget,
+		contextHints,
+	};
+}
+
+/** Build ≤36 deduplicated SearX queries for seed stage (broad quoted name first). */
 export function buildSeedQueries(input: SeedInput): {
 	mode: SeedEntityMode;
 	queries: string[];
@@ -508,6 +1215,10 @@ export function buildSeedQueries(input: SeedInput): {
 	const queries: string[] = [];
 	const id = input.sourceId?.trim();
 	const strictIds = collectStrictIds(input);
+
+	// Always lead with broad quoted name (no IDs / geo / keywords). Deduped later.
+	const broad = buildBroadNameOnlyQuery(input);
+	if (broad) queries.push(broad);
 
 	if (mode === 'person') {
 		const { full, first, middleInitial, last } = parsePersonName(input.name);
@@ -538,7 +1249,8 @@ export function buildSeedQueries(input: SeedInput): {
 				queries.push(`"${v}" "${geoToken}"`);
 			}
 		} else {
-			queries.push(`"${shortName}"`, `"${full}"`, `"${initialName}"`, `"${last}, ${first}"`);
+			// Broad already added shortName; keep other variants without re-pushing shortName alone.
+			queries.push(`"${full}"`, `"${initialName}"`, `"${last}, ${first}"`);
 			for (const v of variants.slice(0, 3)) queries.push(`"${v}"`);
 		}
 		if (input.addressHint) {
@@ -608,6 +1320,39 @@ export function buildSeedQueries(input: SeedInput): {
 			`"${shortName}" ("son of" OR "daughter of" OR "married")${geoToken ? ` "${geoToken}"` : ''}`,
 		);
 
+		// Bucket 3b: LinkedIn — full + first/last (no middle); address city + nearest large city only
+		{
+			const cityForLi =
+				String(input.addressHint || '')
+					.split(',')[0]
+					?.replace(/^\d+[\w-]*\s+/, '')
+					.trim() ||
+				String(input.geo || '')
+					.split(',')[0]
+					?.trim() ||
+				'';
+			// Prefer explicit city from fullStreetAddress when present (e.g. Carrollton, TX 75006)
+			const street = String(input.fullStreetAddress || '').trim();
+			const streetCity =
+				street.match(/,\s*([A-Za-z .'-]+)\s*,\s*[A-Z]{2}\b/)?.[1]?.trim() ||
+				street.match(/\b([A-Za-z .'-]+)\s+[A-Z]{2}\s+\d{5}\b/)?.[1]?.trim() ||
+				'';
+			const metro = seedPersonAddressCityAndNearestLarge(streetCity || cityForLi, state || String(input.addressState || ''), state || '');
+			const liGeo = metro || geoToken || '';
+			queries.push(
+				`site:linkedin.com/in "${full}"${liGeo ? ` ${liGeo}` : ''}`.replace(/\s+/g, ' ').trim(),
+				`site:linkedin.com/in "${shortName}"${liGeo ? ` ${liGeo}` : ''}`.replace(/\s+/g, ' ').trim(),
+			);
+			if (initialName && initialName !== shortName && initialName !== full) {
+				queries.push(
+					`site:linkedin.com/in "${initialName}"${liGeo ? ` ${liGeo}` : ''}`.replace(/\s+/g, ' ').trim(),
+				);
+			}
+			if (liGeo) {
+				queries.push(`site:linkedin.com/in "${full}"`.replace(/\s+/g, ' ').trim());
+			}
+		}
+
 		// Bucket 4: Veterans / cemetery / PDF — wallish keeps VAC/Métis; general keeps light PDF
 		if (wallish) {
 			queries.push(
@@ -662,42 +1407,84 @@ export function buildSeedQueries(input: SeedInput): {
 		const entity = input.name.trim();
 		const coreName = entity.replace(CORP_REGEX, '').replace(/[.,]/g, '').trim() || entity;
 		const generic = entityNameIsGeneric(entity);
+		const needsPlace = entityNeedsPlaceCouple(entity);
 		const nameTokens = entity.replace(/[.,]/g, ' ').split(/\s+/).filter(Boolean);
 		/** Distinctive 3+ word names (e.g. DURANT PARTNERS LLC): bare quoted name only. */
-		const bareNameOnly = !generic && nameTokens.length >= 3;
+		/** Churches / denominations always take city+state — never bare-name-only. */
+		const bareNameOnly = !generic && !needsPlace && nameTokens.length >= 3;
 		const state = primaryState(input);
 		const stateShort = state ? stateAbbrev(input, state) : '';
-		const geoCouple = generic ? stateShort || state || (input.geo || '').trim() || undefined : undefined;
+		const placeForce = Boolean(input.placeKind && input.placeKind !== 'unknown');
+		const fullGeo = (input.geo || '').trim();
+		const geoCouple =
+			placeForce || generic || needsPlace
+				? // Prefer city+state string for congregations; fall back to state / abbrev.
+					(needsPlace && fullGeo ? fullGeo : undefined) ||
+					stateShort ||
+					state ||
+					fullGeo ||
+					undefined
+				: undefined;
 
-		// Distinctive names: bare entity first; 3+ words stay on that single term
-		if (bareNameOnly) {
+		// Distinctive names: bare entity first; 3+ words stay on that single term.
+		// Region city/county/state: NEVER bare-name alone — always couple state/geo.
+		if (placeForce && geoCouple) {
+			const placeCore = entity.split(',')[0]!.trim() || coreName;
+			queries.push(
+				`${quote(placeCore)} ${quote(geoCouple)}`,
+				`${quote(entity)}`,
+				`${quote(placeCore)} ${state || geoCouple} history`,
+				`${quote(placeCore)} ${state || geoCouple} (city OR town OR county OR government OR .gov)`,
+				`intitle:${quote(placeCore)} ${quote(geoCouple)}`,
+			);
+			if (
+				input.placeKind === 'city' &&
+				stateShort &&
+				stateShort !== 'MI' &&
+				/\bbelle\s+isle\b/i.test(placeCore)
+			) {
+				queries.push(`${quote(placeCore)} ${quote(geoCouple)} -Michigan -Detroit`);
+			}
+		} else if (bareNameOnly) {
 			queries.push(quote(entity));
+		} else if (needsPlace && geoCouple) {
+			const placeCore = entity.split(',')[0]!.trim() || coreName;
+			queries.push(
+				`${quote(placeCore)} ${quote(geoCouple)}`,
+				`${quote(entity)} ${quote(geoCouple)}`,
+				`${quote(placeCore)} ${geoCouple} (church OR pastor OR parish OR umc OR congregation)`,
+				`intitle:${quote(placeCore)} ${quote(geoCouple)}`,
+			);
 		} else if (!generic) {
 			queries.push(quote(entity), quote(coreName), `intitle:${quote(coreName)}`);
+			if (geoCouple) {
+				queries.push(`${quote(entity)} ${quote(geoCouple)}`, `${quote(coreName)} ${quote(geoCouple)}`);
+			}
 		} else if (geoCouple) {
 			queries.push(`${quote(entity)} ${quote(geoCouple)}`, `${quote(coreName)} ${geoCouple}`);
 		} else {
 			queries.push(quote(entity));
 		}
 
-		// Alternate strict IDs — never OR them together
+		// Alternate strict IDs — never OR them together.
+		// Skip finra_crd: regulatory detail is local (visualizer/OCR); select-time API refresh
+		// handles freshness — do not drive SearX with CRD/BrokerCheck queries.
 		for (const sid of strictIds.slice(0, 8)) {
+			if (sid.scheme === 'finra_crd') continue;
 			const label =
-				sid.scheme === 'finra_crd'
-					? `CRD ${sid.value}`
-					: sid.scheme === 'sec_cik' || sid.scheme === 'cik'
-						? `CIK ${sid.value}`
-						: sid.scheme === 'lei'
-							? sid.value
-							: sid.scheme === 'irs_ein' || sid.scheme === 'ein'
-								? `EIN ${sid.value}`
-								: sid.value;
+				sid.scheme === 'sec_cik' || sid.scheme === 'cik'
+					? `CIK ${sid.value}`
+					: sid.scheme === 'lei'
+						? sid.value
+						: sid.scheme === 'irs_ein' || sid.scheme === 'ein'
+							? `EIN ${sid.value}`
+							: sid.value;
 			queries.push(`${quote(entity)} ${label}`, label);
 		}
 
 		// Keyword couples only when the bare name is not distinctive enough alone.
 		// High-signal kws use AROUND(X) to cut long-page noise (reliability varies).
-		if (!bareNameOnly) {
+		if (!bareNameOnly && !placeForce) {
 			for (const kw of CORP_KEYWORDS) {
 				const aroundX = CORP_AROUND_DIST[kw.toLowerCase()];
 				queries.push(
@@ -724,16 +1511,26 @@ export function buildSeedQueries(input: SeedInput): {
 	}
 
 	const siteExcludes =
-		mode === 'person' ? PERSON_SEARCH_SITE_EXCLUDES.map((d) => `-site:${d}`).join(' ') : '';
+		mode === 'person'
+			? PERSON_SEARCH_SITE_EXCLUDES.map((d) => `-site:${d}`).join(' ')
+			: CORP_SEARCH_SITE_EXCLUDES.map((d) => `-site:${d}`).join(' ');
 	// Generation minuses are NOT applied to every name query — only the pointed
 	// subset pushed above when disambiguation is needed (see excludeTerms / seedVars).
+	// Keep the broad quoted-name query pure (no -site: / ID couples) and first.
 	const uniqueQueries = Array.from(
 		new Set(
 			queries
 				.map((q) => q.replace(/\s+/g, ' ').trim())
 				.filter((q) => q.length >= 3)
-				.map((q) => (siteExcludes && !q.includes('-site:') ? `${q} ${siteExcludes}` : q)),
+				.map((q) => {
+					if (broad && q === broad) return q;
+					return siteExcludes && !q.includes('-site:') ? `${q} ${siteExcludes}` : q;
+				}),
 		),
-	).slice(0, 36);
-	return { mode, queries: uniqueQueries };
+	);
+	const ordered =
+		broad && uniqueQueries.includes(broad)
+			? [broad, ...uniqueQueries.filter((q) => q !== broad)]
+			: uniqueQueries;
+	return { mode, queries: ordered.slice(0, 36) };
 }

@@ -20,6 +20,7 @@
 
 /** Compact system-role reminder (keep short — prepended to the analyst system prompt). */
 export const HYDRATION_GUARDRAILS_SYSTEM = [
+	'RAW GROUNDED OUTPUT: Return facts present in the evidence only. Never invent markdown links [text](url), bare http/https URLs, google.com/search wrappers, support.google / mail.google help pages, Lonely Planet tourist guides, domains, citations. Wikipedia/Wikidata URLs are citations — scrape the extract into Overview/Timeline; never set them as the entity website, or unrequested entities. When linking an in-graph peer, use relative /profiles/{type}/{slug} only if that slug is explicitly known from evidence — never invent URLs. Prefer omit over infer. ',
 	'PROFILE HYDRATION GUARDRAILS: When hydrating firms and people, do NOT emit or attach finra_crd / BrokerCheck registrations — that payload already lives on the CRD details page. Leave us_finra_crd / finra_crd null on general hydrate; only include CRD on explicit CRD-dossier / BrokerCheck-targeted runs.',
 	'SINGLE LINKEDIN PER PROFILE (GLOBAL): At most ONE LinkedIn profile URL per card — people: linkedin.com/in/{handle}; orgs: linkedin.com/company|school|showcase/{slug}. Never attach two different LinkedIn /in/ profiles to one person (name-search soup). Extra LinkedIn hits stay off identifiers and ## Sources (collision fence / metadata only). Store rejects a second distinct LinkedIn URL identifier.',
 	'Emit only verified non-CRD identifiers from evidence (Wikidata, Wikipedia, SOS, EIN, bar, etc.). Leave sec_cik / fdic_cert / us_rssd / lei out unless the entity itself matches EDGAR/FDIC/GLEIF. Prefer empty identifiers[] over invented values.',
@@ -57,6 +58,12 @@ export const HYDRATION_GUARDRAILS_SYSTEM = [
 	'NBI / NID STRUCTURE HYGIENE: FHWA NBI bridges/culverts and USACE NID dams are structure:* with categoryTags Structure + categoryTagsExclusive (never inherit Firm/Government from agency index edges). Keep NBI/NID owner-code labels as-is (County/Town Highway Agency, Private ownerNames) — do not invent municipal department names. Spec grammar: singular when count is 1 ("1 main span", "1 lane"). Dated ADT (yearAdt) is a traffic count — never conflate with NBIS/NID inspection dates. Timeline rail uses entryKind milestone for build/rebuild/inspection rows. USACE NID indexing is affiliated_with INDEXED_IN (not business_tie). Privately owned dams are not Government. Prefer "near A or B" over slash place-lists. Do not bury person vital records inside structure-year rows.',
 	'GOVERNMENT / AGENCY LANE: government:* = statutory bodies (executive depts, regulators, legislatures/courts, military branches/commands, public-health & food/ag agencies, special districts, IGOs) — always set agencyType + jurisdictionLevel. IDs: agency_code (FR/USASpending/DoD/HHS/USDA), SAM UEI/CAGE when present, FIPS/ISO 3166, UIC/DoDAAC for units, ROR for gov labs, Wikidata. NEVER mint forts/AFBs/arsenals/VA campuses/quarantine stations as government — those are structure:* or medical_hospital:* linked via ADMINISTERS/OPERATES. Defense primes stay firm:* (CONTRACTS_WITH). Reorgs use SUCCEEDED_BY/ABSORBED_INTO with dates — never overwrite lineage. Quasi-gov (FINRA, Fed, port/turnpike authorities) stay government — never auto-merge into firm/nonprofit. Never invent agency codes.',
 ].join(' ');
+
+/** Short system overlay for extract / JSON workers (chat Modelfile sibling). */
+export const RAW_GROUNDED_OUTPUT_SYSTEM =
+	'Output raw grounded content only. Never write markdown links [text](url), bare http/https URLs, '
+	'domains, citations, preambles, disclaimers, or unrequested entities. Use only facts present in the input. '
+	'If a fact is not explicitly provided, omit it rather than inferring.';
 
 /**
  * Dense dated Overview timeline contract for person / notable-figure hydrate

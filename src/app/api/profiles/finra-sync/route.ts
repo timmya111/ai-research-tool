@@ -54,6 +54,10 @@ export async function POST(request: Request) {
 		}
 
 		const force = body.force === true;
+		// Default true for select-time: Redis/disk only. Explicit force/refresh clears cacheOnly.
+		const cacheOnly =
+			body.cacheOnly === true ||
+			(body.cacheOnly !== false && force !== true && body.live !== true);
 		const includeConnections =
 			body.includeConnections === true ||
 			body.includeConnections === 1 ||
@@ -63,7 +67,7 @@ export async function POST(request: Request) {
 		const individualCrd = normalizeCrd(body.individualCrd);
 
 		// Firm CRD sync (dashboard/firm/{crd}) — keep separate from individual person CRDs.
-		// Pulls FINRA BrokerCheck + SEC AdviserInfo live (Redis miss → fetchLiveMergedFirmDetail).
+		// Select-time: Redis/disk only (cacheOnly). Live BC/AI only when force/live.
 		// Vercel visualizer `/api/finra/merged/*` is disconnected. With includeConnections,
 		// also enriches registered_at person links from firm roster sources.
 		if (firmCrd) {
@@ -77,7 +81,10 @@ export async function POST(request: Request) {
 					{ status: 400 },
 				);
 			}
-			const res = await ingestFirmDetailsFromVisualizer(firmCrd, { forceRefresh: force });
+			const res = await ingestFirmDetailsFromVisualizer(firmCrd, {
+				forceRefresh: force,
+				cacheOnly,
+			});
 			let connections: Awaited<ReturnType<typeof enrichProfile>> | null = null;
 			if (includeConnections && res.found && res.profileId) {
 				const profile = getProfile(res.profileId);
@@ -122,6 +129,7 @@ export async function POST(request: Request) {
 		if (individualCrd) {
 			const res = await ingestIndividualFromVisualizer(individualCrd, {
 				forceRefresh: force,
+				cacheOnly,
 			});
 			// If the visualizer has no individual for this CRD, say so clearly (may be a Firm CRD).
 			if (!res.found) {

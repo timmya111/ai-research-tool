@@ -126,3 +126,4 @@ scripts/mav61_batch_crop.py
 scripts/murray67_batch_crop.py
 scripts/murray67_refine_crops.py
 notes.md
+scripts/pull_colquitt_ga_beacon_cad.py

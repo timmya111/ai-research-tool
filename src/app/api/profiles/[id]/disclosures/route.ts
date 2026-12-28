@@ -87,6 +87,7 @@ export async function GET(request: Request, context: Ctx) {
 			crd,
 			crdKind,
 			forceRefresh,
+			cacheOnly: !forceRefresh,
 		});
 
 		let timeline: {

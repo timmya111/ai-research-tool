@@ -1090,7 +1090,13 @@ function applyValidatedWikipediaEnrichment(
 	setDetailField('isin', article.infobox.isin?.text, 'isin', 80);
 	setDetailField('jurisdiction', article.infobox.jurisdiction?.text, 'jurisdiction', 160);
 	setDetailField('parentAgency', article.infobox['parent agency']?.text || article.infobox['parent department']?.text, 'parentAgency', 180);
-	setDetailField('website', article.infobox.website?.text, 'website', 160);
+	{
+		const ibWebsite = String(article.infobox.website?.text || '').trim();
+		// Wikipedia/Wikidata are citations (metadata.wikipediaUrl) — never promote as Website ↗.
+		if (ibWebsite && !/wikipedia\.org|wikidata\.org/i.test(ibWebsite)) {
+			setDetailField('website', ibWebsite, 'website', 160);
+		}
+	}
 
 	// Historic event details
 	if (profileType === 'historic_event') {
@@ -1684,12 +1690,57 @@ function applyValidatedWikipediaEnrichment(
 	return { fieldsUpdated: [...new Set(fieldsUpdated)], countsAdded: counts, locationsWithheld };
 }
 
+
+/** Mirror autoResearchPipeline: CAD/staging/thin persons must not bare-name Wikipedia. */
+function isNameCollisionSensitiveEnrichCtx(ctx: ProfileIdentityContext): boolean {
+	const detail = getProfileDetail(ctx.profileId);
+	if (!detail || detail.profile.profileType !== 'person') return false;
+	const meta =
+		detail.profile.metadata && typeof detail.profile.metadata === 'object'
+			? (detail.profile.metadata as Record<string, unknown>)
+			: {};
+	const ek = String(meta.entityKind || '');
+	if (/cad_owner|cad_joint|person_staging|collision_fence|person_incomplete/i.test(ek)) return true;
+	if (
+		meta.stagingStub === true ||
+		meta.thinStub === true ||
+		meta.situsSoft === true ||
+		meta.RequireBeforeEdge === true ||
+		meta.highNameCollisionRisk === true ||
+		meta.cadOwnerRaw ||
+		meta.cadParcelId ||
+		meta.cadAddress ||
+		meta.dcadSource
+	) {
+		return true;
+	}
+	return false;
+}
+
 async function enrichFromLocalWikipedia(
 	ctx: ProfileIdentityContext,
 	kiwixBaseUrl: string,
 	opts: { bypassSummaryLock?: boolean } = {},
 ): Promise<EnrichSourceOutcome> {
 	const counts = emptyCounts();
+	// CAD/staging/thin name stubs: refuse bare-name Wikipedia/Kiwix (famous homonyms).
+	// Only proceed when a Wikipedia/Wikidata URL or QID is already curated on the card.
+	if (ctx.profileType === 'person' && isNameCollisionSensitiveEnrichCtx(ctx)) {
+		const hasCuratedWiki = (ctx.identifiers || []).some(
+			(i) =>
+				(i.scheme === 'url' && /wikipedia\.org\/wiki\//i.test(i.value)) ||
+				(i.scheme === 'wikidata' && /^Q\d+/i.test(String(i.value || ''))),
+		);
+		if (!hasCuratedWiki) {
+			return {
+				source: 'wikipedia_local',
+				status: 'not_found',
+				fieldsUpdated: [],
+				countsAdded: counts,
+				note: 'Skipped Wikipedia name-search for CAD/staging/thin person (famous-homonym gate); no curated wiki/QID on card.',
+			};
+		}
+	}
 	const searchQueries: string[] = [ctx.name];
 	if (ctx.profileType === 'person' && ctx.firmsAndAssociates[0]) {
 		searchQueries.push(`${ctx.name} ${ctx.firmsAndAssociates[0]}`);

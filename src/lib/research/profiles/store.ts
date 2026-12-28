@@ -38,6 +38,7 @@ import {
 import { preferLandRecordsSummary } from '@/lib/research/profiles/deedDenseSummary';
 import {
 	restoreInternalProfileMarkdownLinks,
+	scrubInventedExternalLinks,
 	stripOverviewSourcesSections,
 } from '@/lib/research/profiles/claimSanitize';
 import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
@@ -2055,7 +2056,9 @@ export function updateProfileFields(
 	const nextSummary =
 		patch.summary !== undefined
 			? stripOverviewSourcesSections(
-					restoreInternalProfileMarkdownLinks(String(patch.summary).trim()),
+					scrubInventedExternalLinks(
+						restoreInternalProfileMarkdownLinks(String(patch.summary).trim()),
+					),
 				)
 			: current.summary;
 	let nextStart =
@@ -4546,7 +4549,7 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 					)`,
 				);
 				unionParams.push(fts);
-				if (ftsNear && ftsNear !== fts && /\sNEAR\//.test(ftsNear)) {
+				if (ftsNear && ftsNear !== fts && /^NEAR\(/.test(ftsNear)) {
 					unionParts.push(
 						`SELECT rowid FROM (
 							SELECT rowid FROM profiles_fts
@@ -4556,6 +4559,26 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 						)`,
 					);
 					unionParams.push(ftsNear);
+				}
+				// House-number + street searches (e.g. "2136 cannes") — locations are not in
+				// profiles_fts, so match profile_locations.raw with an order-preserving LIKE.
+				if (/^\d{1,6}[A-Za-z]?\s+[A-Za-z]/.test(textQ.trim())) {
+					const addrTokens = textQ
+						.toLowerCase()
+						.replace(/["'*^(){}[\]:]/g, ' ')
+						.split(/[^a-z0-9-]+/)
+						.map((t) => t.trim())
+						.filter((t) => t.length >= 2)
+						.slice(0, 6);
+					if (addrTokens.length >= 2) {
+						const addrLike = `%${addrTokens.join('%')}%`;
+						unionParts.push(
+							`SELECT pLoc.rowid FROM profile_locations pl
+           JOIN profiles pLoc ON pLoc.id = pl.profile_id
+           WHERE lower(pl.raw) LIKE ?`,
+						);
+						unionParams.push(addrLike);
+					}
 				}
 				unionParts.push(
 					`SELECT rowid FROM profiles WHERE normalized_name >= ? AND normalized_name < ?`,

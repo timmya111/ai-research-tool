@@ -22,6 +22,10 @@ export type SeedScoredHit = SeedSearxHit & {
 };
 
 const PERSON_NOISE_DOMAINS = [
+	'zillow.com',
+	'redfin.com',
+	'realtor.com',
+	'trulia.com',
 	'brokercheck.finra.org',
 	'whitepages.com',
 	'spokeo.com',
@@ -58,6 +62,97 @@ const PERSON_PEOPLE_FINDER_DOMAINS = [
 	'officialusa.com',
 ];
 
+/** Real-estate listing aggregators — often 403 / bot-blocked; drop from seed hits. */
+const LISTING_BLOCKED_DOMAINS = [
+	'zillow.com',
+	'redfin.com',
+	'realtor.com',
+	'trulia.com',
+	'umc.org',
+	'libraryhost.com',
+	/* FDIC-cert-as-ZIP / product-SKU collision noise */
+	'unitedstateszipcodes.org',
+	'zip-codes.com',
+	'rs-online.com',
+];
+
+/** Weather + consumer news — drop from seed hits (AccuWeather, wires, opinion mills). */
+const WEATHER_NEWS_BLOCKED_DOMAINS = [
+	'accuweather.com',
+	'weather.com',
+	'wunderground.com',
+	'weatherbug.com',
+	'weather.gov',
+	'timeanddate.com',
+	'cnn.com',
+	'foxnews.com',
+	'msnbc.com',
+	'nbcnews.com',
+	'cbsnews.com',
+	'nytimes.com',
+	'washingtonpost.com',
+	'usatoday.com',
+	'latimes.com',
+	'nypost.com',
+	'theguardian.com',
+	'dailymail.co.uk',
+	'huffpost.com',
+	'politico.com',
+	'thehill.com',
+	'axios.com',
+	'vox.com',
+	'apnews.com',
+	'reuters.com',
+	'bloomberg.com',
+	'cnbc.com',
+	'forbes.com',
+	'businessinsider.com',
+	'dallasnews.com',
+	'star-telegram.com',
+	'chron.com',
+	'npr.org',
+	'bbc.com',
+	'bbc.co.uk',
+	'news.yahoo.com',
+	'msn.com',
+];
+
+/** Shopping / product / ads — drop from seed (incl. mead.com brand collision). */
+const SHOPPING_ADS_BLOCKED_DOMAINS = [
+	'mead.com',
+	'amazon.com',
+	'ebay.com',
+	'walmart.com',
+	'target.com',
+	'etsy.com',
+	'aliexpress.com',
+	'alibaba.com',
+	'wish.com',
+	'shein.com',
+	'temu.com',
+	'bestbuy.com',
+	'homedepot.com',
+	'lowes.com',
+	'wayfair.com',
+	'overstock.com',
+	'newegg.com',
+	'costco.com',
+	'craigslist.org',
+	'offerup.com',
+	'mercari.com',
+	'poshmark.com',
+	'shopify.com',
+	'myshopify.com',
+	'doubleclick.net',
+	'googlesyndication.com',
+	'googleadservices.com',
+	'taboola.com',
+	'outbrain.com',
+	'criteo.com',
+	'amazon-adsystem.com',
+];
+
+
 const PERSON_BOOST_DOMAINS = [
 	'.ca',
 	'gdins.org',
@@ -74,6 +169,10 @@ const PERSON_BOOST_DOMAINS = [
 ];
 
 const CORP_NOISE_DOMAINS = [
+	'zillow.com',
+	'redfin.com',
+	'realtor.com',
+	'trulia.com',
 	'finance.yahoo.com',
 	'marketwatch.com',
 	'simplywall.st',
@@ -170,6 +269,7 @@ export function scoreAndFilterSeedResults(
 		contextHints?: string[];
 		secondaryTarget?: string;
 		excludeTerms?: string[];
+		placeKind?: 'city' | 'county' | 'state' | 'country' | 'unknown';
 	},
 	mode: 'person' | 'corporate',
 	minScore = 15,
@@ -186,6 +286,26 @@ export function scoreAndFilterSeedResults(
 
 	for (const item of results) {
 		if (!item.url || seenUrls.has(item.url)) continue;
+		const urlHostLower = item.url.toLowerCase();
+		if (LISTING_BLOCKED_DOMAINS.some((d) => urlHostLower.includes(d))) continue;
+		if (WEATHER_NEWS_BLOCKED_DOMAINS.some((d) => urlHostLower.includes(d))) continue;
+		if (SHOPPING_ADS_BLOCKED_DOMAINS.some((d) => urlHostLower.includes(d))) continue;
+		try {
+			const path = new URL(item.url).pathname.toLowerCase();
+			if (
+				/\/(?:opinion|opinions|editorial|op-ed|oped|column|columns|columnist|commentary|guest-essay)(?:\/|$)/i.test(
+					path,
+				) ||
+				/\/(?:weather|forecast|hourly-weather|radar)(?:\/|$)/i.test(path) ||
+				/\/(?:shop|shopping|store|stores|product|products|catalog|cart|checkout|buy|order|marketplace|ads?|advert|advertising|sponsored|promo)(?:\/|$)/i.test(
+					path,
+				)
+			) {
+				continue;
+			}
+		} catch {
+			/* ignore */
+		}
 		seenUrls.add(item.url);
 
 		let score = 0;
@@ -260,6 +380,80 @@ export function scoreAndFilterSeedResults(
 		if (geoHits) {
 			score += Math.min(28, 10 + geoHits * 6);
 			signals.push(`geo_match:${geoHits}`);
+		}
+
+		// Region city/county/state: require the *state* (not just the city name token).
+		// Otherwise "Belle Isle" alone keeps Michigan Belle Isle Park as a geo_match.
+		const placeKind = input.placeKind;
+		if (placeKind && placeKind !== 'unknown') {
+			const homeState = String(input.addressState || '').toLowerCase().trim();
+			const stateTokens = new Set<string>();
+			if (homeState) {
+				stateTokens.add(homeState);
+				for (const part of homeState.split(/[\s,/|]+/)) {
+					if (part.length > 2) stateTokens.add(part);
+				}
+			}
+			for (const g of geos) {
+				if (g.length === 2 || Object.values(STATE_EXPAND).some((v) => v.toLowerCase() === g)) {
+					stateTokens.add(g);
+				}
+			}
+			let stateHit = false;
+			for (const st of stateTokens) {
+				if (st.length >= 2 && (textLower.includes(st) || urlLower.includes(st.replace(/\s+/g, '')))) {
+					stateHit = true;
+					break;
+				}
+			}
+			if (!stateHit) {
+				for (const [code, full] of Object.entries(STATE_EXPAND)) {
+					if (
+						stateTokens.has(code.toLowerCase()) ||
+						stateTokens.has(full.toLowerCase()) ||
+						homeState === full.toLowerCase()
+					) {
+						if (
+							urlLower.includes(code.toLowerCase()) ||
+							urlLower.includes(full.toLowerCase().replace(/\s+/g, '')) ||
+							new RegExp('\\b' + code + '\\b', 'i').test(textLower)
+						) {
+							stateHit = true;
+							break;
+						}
+					}
+				}
+			}
+			if (!stateHit) {
+				score -= 80;
+				signals.push('region_state_missing');
+			} else {
+				score += 18;
+				signals.push('region_state_ok');
+			}
+			const foreignStates = [
+				'michigan',
+				'detroit',
+				'ohio',
+				'georgia',
+				'texas',
+				'california',
+				'new york',
+				'pennsylvania',
+				'illinois',
+				'virginia',
+				'north carolina',
+				'oklahoma',
+			].filter((s) => !stateTokens.has(s) && !homeState.includes(s));
+			for (const fs of foreignStates) {
+				const re = new RegExp('\\b' + fs.replace(/\s+/g, '\\s+') + '\\b', 'i');
+				if (re.test(textLower) || urlLower.includes(fs.replace(/\s+/g, ''))) {
+					if (!stateHit) {
+						score -= 50;
+						signals.push(`wrong_state:${fs}`);
+					}
+				}
+			}
 		}
 
 		// 3. Contextual place/org (Wall / GDI) — can carry a surname-only hit

@@ -226,6 +226,19 @@ export function getOllamaKeepAlive(): string {
  */
 export type OllamaChatOptionMode = 'tool' | 'synthesis' | 'extract';
 
+/** Optional dedicated extract tag (e.g. raw-extractor:latest from Modelfile.raw-extractor). */
+export function resolveOllamaModelForMode(
+	optionMode: OllamaChatOptionMode | undefined,
+	explicit?: string | null,
+): string {
+	if (explicit && String(explicit).trim()) return String(explicit).trim();
+	if ((optionMode || 'tool') === 'extract') {
+		const extractTag = String(process.env.RESEARCH_EXTRACT_MODEL || '').trim();
+		if (extractTag) return extractTag;
+	}
+	return DEFAULT_RESEARCH_MODEL;
+}
+
 function envNum(name: string): number | null {
 	const raw = String(process.env[name] || '').trim();
 	if (!raw) return null;
@@ -252,8 +265,9 @@ export function getOllamaRunnerOptions(mode: OllamaChatOptionMode = 'tool'): Rec
 			: mode === 'extract'
 				? {
 						num_predict: 2048,
-						temperature: 0.1,
-						repeat_penalty: 1.05,
+						// Hard grounding: 0.0 reduces invented URLs / unrelated entity drift.
+						temperature: 0.0,
+						repeat_penalty: 1.1,
 						min_p: 0.05,
 					}
 				: {
@@ -620,7 +634,7 @@ export async function ollamaChat(options: {
 	stats: OllamaChatStats;
 }> {
 	const baseUrl = options.baseUrl || getOllamaBaseUrl();
-	const model = options.model || DEFAULT_RESEARCH_MODEL;
+	const model = resolveOllamaModelForMode(options.optionMode, options.model);
 	const numCtx =
 		options.numCtx != null && Number.isFinite(Number(options.numCtx))
 			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))
@@ -696,7 +710,7 @@ export async function ollamaChatStream(options: {
 	abortedForRepetition?: boolean;
 }> {
 	const baseUrl = options.baseUrl || getOllamaBaseUrl();
-	const model = options.model || DEFAULT_RESEARCH_MODEL;
+	const model = resolveOllamaModelForMode(options.optionMode, options.model);
 	const numCtx =
 		options.numCtx != null && Number.isFinite(Number(options.numCtx))
 			? Math.max(2048, Math.min(131_072, Math.floor(Number(options.numCtx))))

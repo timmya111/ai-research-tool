@@ -99,7 +99,13 @@ html.process-term-popup body.process-term-popup .process-term-shell {
 	color: #34c759;
 }
 
+/* Soft crawl drops (identity/relevance filters) = warning orange; reserve red for errors */
 .process-term-line--drop .process-term-prompt,
+.process-term-line--drop .process-term-text,
+.process-term-line--drop .process-term-line__reason {
+	color: #ff9f0a;
+}
+
 .process-term-line--error .process-term-prompt,
 .process-term-line--error .process-term-text,
 .process-term-line--error .process-term-line__reason {
@@ -176,7 +182,7 @@ html.process-term-popup body.process-term-popup .process-term-shell {
 
 .process-term-line__reason {
 	font-size: 0.68rem;
-	color: #ff3b30;
+	color: color-mix(in srgb, var(--fg, #e8e4df) 65%, transparent);
 }
 
 .process-term-profile-name {

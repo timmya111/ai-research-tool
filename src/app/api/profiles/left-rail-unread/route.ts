@@ -14,11 +14,13 @@ const UNREAD_CACHE_MS = 5_000;
 /**
  * Profiles marked for left-rail purple (milestone / hydrate unread).
  * GET → { keys: string[], rows: { id, slug }[] }
+ * Optional `?source=crd-gap-scan` filters to cron-discovered CRD pins only (safe to import).
  * POST { clear: true, keys: string[] } → clear leftRailUnreadAt on those profiles
  *
  * Uses idx_profiles_left_rail_unread. Do not add `status IN (...)` to the SELECT —
  * that makes SQLite prefer idx_profiles_status and full-scan json_extract (~4s on 1M+ rows).
  * Clients should prefer `rows` so id/slug pairs are not double-counted as "fresh" on reload.
+ * Unfiltered GET is still not bulk-imported on Profiles reload (can be hundreds).
  */
 export async function GET(request: Request) {
 	const blocked = rejectUnlessLocalKnowledge(request);
@@ -26,8 +28,10 @@ export async function GET(request: Request) {
 
 	const url = new URL(request.url);
 	const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 200)));
+	const source = String(url.searchParams.get('source') || '').trim();
 	const now = Date.now();
-	if (unreadCache && now - unreadCache.at < UNREAD_CACHE_MS) {
+	// Only cache the unfiltered list — source-filtered polls stay fresh for cron pins.
+	if (!source && unreadCache && now - unreadCache.at < UNREAD_CACHE_MS) {
 		return NextResponse.json(
 			{
 				ok: true,
@@ -43,9 +47,24 @@ export async function GET(request: Request) {
 	try {
 		const db = getProfilesDb();
 		db.exec('PRAGMA busy_timeout=30000');
-		const rows = db
-			.prepare(
-				`
+		const rows = (
+			source
+				? (db
+						.prepare(
+							`
+			SELECT id, slug
+			FROM profiles
+			WHERE json_extract(metadata_json, '$.leftRailUnreadAt') IS NOT NULL
+			  AND length(trim(coalesce(json_extract(metadata_json, '$.leftRailUnreadAt'), ''))) > 0
+			  AND json_extract(metadata_json, '$.leftRailUnreadSource') = ?
+			ORDER BY json_extract(metadata_json, '$.leftRailUnreadAt') DESC
+			LIMIT ?
+			`,
+						)
+						.all(source, limit) as UnreadRow[])
+				: (db
+						.prepare(
+							`
 			SELECT id, slug
 			FROM profiles
 			WHERE json_extract(metadata_json, '$.leftRailUnreadAt') IS NOT NULL
@@ -53,13 +72,14 @@ export async function GET(request: Request) {
 			ORDER BY json_extract(metadata_json, '$.leftRailUnreadAt') DESC
 			LIMIT ?
 			`,
-			)
-			.all(limit) as UnreadRow[];
+						)
+						.all(limit) as UnreadRow[])
+		);
 
 		const keys = [...new Set(rows.flatMap((r) => [r.id, r.slug].filter(Boolean)))];
-		unreadCache = { at: now, keys, rows, count: rows.length };
+		if (!source) unreadCache = { at: now, keys, rows, count: rows.length };
 		return NextResponse.json(
-			{ ok: true, keys, rows, count: rows.length },
+			{ ok: true, keys, rows, count: rows.length, source: source || null },
 			{ headers: { 'Cache-Control': 'no-store' } },
 		);
 	} catch (error: unknown) {
@@ -92,7 +112,10 @@ export async function POST(request: Request) {
 	db.exec('PRAGMA busy_timeout=30000');
 	const clearStmt = db.prepare(
 		`UPDATE profiles
-     SET metadata_json = json_remove(coalesce(metadata_json, '{}'), '$.leftRailUnreadAt'),
+     SET metadata_json = json_remove(
+           json_remove(coalesce(metadata_json, '{}'), '$.leftRailUnreadAt'),
+           '$.leftRailUnreadSource'
+         ),
          updated_at = ?
      WHERE id = ?`,
 	);

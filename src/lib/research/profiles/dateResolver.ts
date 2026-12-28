@@ -7,6 +7,7 @@ import {
 	stripLegalSuffixes,
 } from '@/lib/research/profiles/normalize';
 import type { ProfileType } from '@/lib/research/profiles/types';
+import { detectFirmRecentActivity } from '@/lib/research/profiles/liveListing';
 
 function fetchLocalHttpText(urlStr: string, timeoutMs = 4000, redirectsLeft = 4): Promise<string | null> {
 	return new Promise((resolve) => {
@@ -1369,4 +1370,248 @@ export async function lookupProPublicaByNameOrEin(
 				}
 			: undefined,
 	};
+}
+
+/** Years of recent activity that mark a person/firm as "current" for era fencing. */
+export const CURRENT_ACTIVITY_LOOKBACK_YEARS = 35;
+
+export type ProfileEraWindow = {
+	birthYear: number | null;
+	deathYear: number | null;
+	earliestActiveYear: number | null;
+	latestActiveYear: number | null;
+	/** Recent homeowner / employment / activity and no known ancient lifespan. */
+	looksCurrent: boolean;
+	ageUnknown: boolean;
+};
+
+export type EvidenceLifeYears = {
+	birthYear: number | null;
+	deathYear: number | null;
+	years: number[];
+	historicalMarker: boolean;
+};
+
+function yearFromIsoish(raw: string | null | undefined): number | null {
+	const s = String(raw || '').trim();
+	const m = s.match(/\b((?:1[6-9]|20)\d{2})\b/);
+	if (!m) return null;
+	const y = Number(m[1]);
+	return y >= 1600 && y <= 2100 ? y : null;
+}
+
+/** Pull birth/death / flourished years + historical markers from a hit or wiki extract. */
+export function extractLifeYearsFromEvidenceText(text: string): EvidenceLifeYears {
+	const blob = String(text || '');
+	const years = new Set<number>();
+	let birthYear: number | null = null;
+	let deathYear: number | null = null;
+
+	const lifespan = blob.match(
+		/\b((?:1[6-9]|20)\d{2})\s*[–—-]\s*((?:1[6-9]|20)\d{2})\b/,
+	);
+	if (lifespan) {
+		birthYear = Number(lifespan[1]);
+		deathYear = Number(lifespan[2]);
+		years.add(birthYear);
+		years.add(deathYear);
+	}
+	const born = blob.match(
+		/\b(?:born|b\.)\s*(?:in\s+|on\s+|c\.?\s*|circa?\s*)?((?:1[6-9]|20)\d{2})\b/i,
+	);
+	if (born) {
+		birthYear = birthYear ?? Number(born[1]);
+		years.add(Number(born[1]));
+	}
+	const died = blob.match(
+		/\b(?:died|d\.|death|deceased|passed away)\s*(?:in\s+|on\s+|c\.?\s*)?((?:1[6-9]|20)\d{2})\b/i,
+	);
+	if (died) {
+		deathYear = deathYear ?? Number(died[1]);
+		years.add(Number(died[1]));
+	}
+	const dissolved = blob.match(
+		/\b(?:dissolved|defunct|liquidated|ceased(?:\s+operations)?|shut\s+down|closed|disbanded|abolished)\s*(?:in\s+|on\s+|c\.?\s*)?((?:1[6-9]|20)\d{2})\b/i,
+	);
+	if (dissolved) {
+		deathYear = deathYear ?? Number(dissolved[1]);
+		years.add(Number(dissolved[1]));
+	}
+	const founded = blob.match(
+		/\b(?:founded|established|incorporated|chartered|formed)\s*(?:in\s+|on\s+|c\.?\s*)?((?:1[6-9]|20)\d{2})\b/i,
+	);
+	if (founded) {
+		birthYear = birthYear ?? Number(founded[1]);
+		years.add(Number(founded[1]));
+	}
+	for (const m of blob.matchAll(/\b((?:1[6-9]|20)\d{2})\b/g)) {
+		const y = Number(m[1]);
+		if (y >= 1600 && y <= 2100) years.add(y);
+	}
+	const historicalMarker =
+		/\b(?:19th\s+century|18th\s+century|17th\s+century|civil war|antebellum|reconstruction era|gilded age|world war i\b|great war|victorian|colonial(?:\s+america)?|pioneer(?:s|ing)?\b|settler(?:s)?\b)\b/i.test(
+			blob,
+		) ||
+		Boolean(deathYear && deathYear < 1950) ||
+		Boolean(birthYear && birthYear < 1880 && deathYear && deathYear < 1960);
+
+	return {
+		birthYear,
+		deathYear,
+		years: Array.from(years).sort((a, b) => a - b),
+		historicalMarker,
+	};
+}
+
+/**
+ * Build an activity/life window for the subject profile (person or firm).
+ * "looksCurrent" = recent ownership/employment/activity and age/founding not clearly historical.
+ */
+export function buildProfileEraWindow(input: {
+	profileType: ProfileType;
+	startDate?: string | null;
+	endDate?: string | null;
+	summary?: string | null;
+	metadata?: Record<string, unknown> | null;
+	/** Extra activity years (deed filings, employment starts, CAD years, …). */
+	activityYears?: number[];
+	nowYear?: number;
+}): ProfileEraWindow {
+	const nowY = input.nowYear ?? new Date().getUTCFullYear();
+	const meta = (input.metadata || {}) as Record<string, unknown>;
+	const birthYear = yearFromIsoish(input.startDate) ?? yearFromIsoish(String(meta.birthDate || ''));
+	const deathYear =
+		yearFromIsoish(input.endDate) ??
+		yearFromIsoish(String(meta.deathDate || '')) ??
+		(meta.deceased === true ? yearFromIsoish(String(meta.deathDate || input.endDate || '')) : null);
+	const years: number[] = [...(input.activityYears || [])].filter(
+		(y) => typeof y === 'number' && y >= 1600 && y <= nowY + 1,
+	);
+	const recentMeta = yearFromIsoish(String(meta.recentActivityAt || ''));
+	if (recentMeta) years.push(recentMeta);
+	const prose = extractLifeYearsFromEvidenceText(String(input.summary || ''));
+	for (const y of prose.years) {
+		// Only treat summary timeline years as activity when not clearly a biography of someone else.
+		if (y >= 1950) years.push(y);
+	}
+	const earliestActiveYear = years.length ? Math.min(...years) : null;
+	const latestActiveYear = years.length ? Math.max(...years) : null;
+	const ageUnknown = birthYear == null && deathYear == null;
+	const recentCutoff = nowY - CURRENT_ACTIVITY_LOOKBACK_YEARS;
+	const hasRecentActivity = Boolean(latestActiveYear && latestActiveYear >= recentCutoff);
+	const livingOpen =
+		input.profileType === 'person'
+			? deathYear == null && meta.deceased !== true && !input.endDate
+			: deathYear == null; // firm still open-ended
+	const notAncientBirth = birthYear == null || birthYear >= 1920;
+	const looksCurrent =
+		livingOpen &&
+		notAncientBirth &&
+		(hasRecentActivity ||
+			Boolean(meta.cadOwner) ||
+			Boolean(meta.situsSoft) ||
+			Boolean(meta.homeowner) ||
+			String(meta.evidenceStatus || '').includes('cad') ||
+			detectFirmRecentActivity(meta, input.summary));
+
+	return {
+		birthYear,
+		deathYear,
+		earliestActiveYear,
+		latestActiveYear,
+		looksCurrent: Boolean(looksCurrent),
+		ageUnknown,
+	};
+}
+
+/**
+ * True when evidence describes a person/firm that could not share the subject's era
+ * (e.g. current homeowner vs 1840–1892 namesake; active LLC vs dissolved 1880 concern).
+ */
+export function evidenceIncompatibleWithProfileEra(
+	window: ProfileEraWindow,
+	evidenceText: string,
+	opts?: { profileType?: ProfileType },
+): { incompatible: boolean; reason: string | null } {
+	if (!window.looksCurrent && !window.latestActiveYear && !window.birthYear) {
+		return { incompatible: false, reason: null };
+	}
+	const ev = extractLifeYearsFromEvidenceText(evidenceText);
+	const pType = opts?.profileType || 'person';
+	const latest = window.latestActiveYear;
+	const earliest = window.earliestActiveYear;
+
+	// Known subject death vs evidence activity after death is handled elsewhere; here: evidence death too early.
+	if (ev.deathYear != null && latest != null && ev.deathYear < latest - 2) {
+		return {
+			incompatible: true,
+			reason: `Evidence subject died ${ev.deathYear}, before profile activity ${latest}`,
+		};
+	}
+	if (ev.deathYear != null && window.looksCurrent && window.ageUnknown && ev.deathYear < 1970 && (latest == null || latest >= 1995)) {
+		return {
+			incompatible: true,
+			reason: `Historical death ${ev.deathYear} incompatible with current undated profile`,
+		};
+	}
+	if (ev.birthYear != null && window.looksCurrent && window.ageUnknown && ev.birthYear <= 1860 && (latest == null || latest >= 1990)) {
+		return {
+			incompatible: true,
+			reason: `Evidence birth ${ev.birthYear} too early for current undated profile`,
+		};
+	}
+	if (
+		ev.birthYear != null &&
+		ev.deathYear != null &&
+		window.looksCurrent &&
+		ev.deathYear < 1950 &&
+		(latest == null || latest >= 2000)
+	) {
+		return {
+			incompatible: true,
+			reason: `Evidence lifespan ${ev.birthYear}–${ev.deathYear} outside modern activity era`,
+		};
+	}
+	if (window.looksCurrent && ev.historicalMarker && (latest == null || latest >= 2000) && !window.birthYear) {
+		// Soft: historical marker alone — only reject when also has a pre-1950 death/birth
+		if ((ev.deathYear && ev.deathYear < 1950) || (ev.birthYear && ev.birthYear < 1880)) {
+			return {
+				incompatible: true,
+				reason: 'Historical-era marker incompatible with current profile',
+			};
+		}
+	}
+	// Firm: dissolved long before recent activity
+	if (
+		(pType === 'firm' || pType === 'nonprofit' || pType === 'education') &&
+		ev.deathYear != null &&
+		latest != null &&
+		ev.deathYear < latest - 5
+	) {
+		return {
+			incompatible: true,
+			reason: `Evidence dissolved/ended ${ev.deathYear}, before firm activity ${latest}`,
+		};
+	}
+	// Evidence born after subject's earliest adult activity
+	if (ev.birthYear != null && earliest != null && ev.birthYear > earliest - 14) {
+		return {
+			incompatible: true,
+			reason: `Evidence birth ${ev.birthYear} after profile activity ${earliest}`,
+		};
+	}
+	// Profile has known birth; evidence birth conflicts
+	if (window.birthYear != null && ev.birthYear != null && Math.abs(window.birthYear - ev.birthYear) > 2) {
+		return {
+			incompatible: true,
+			reason: `Birth year mismatch (profile ${window.birthYear} vs evidence ${ev.birthYear})`,
+		};
+	}
+	if (window.deathYear != null && ev.deathYear != null && Math.abs(window.deathYear - ev.deathYear) > 2) {
+		return {
+			incompatible: true,
+			reason: `Death year mismatch (profile ${window.deathYear} vs evidence ${ev.deathYear})`,
+		};
+	}
+	return { incompatible: false, reason: null };
 }

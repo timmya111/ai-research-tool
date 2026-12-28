@@ -11,14 +11,19 @@ import {
 } from '@/lib/research/profiles/stagingDb';
 import type { ProfileDetail } from '@/lib/research/profiles/types';
 import {
+	buildBroadNameOnlyQuery,
 	buildGenerationalExcludeTerms,
 	buildSeedQueries,
 	detectEntityMode,
 	expandStateCode,
+	harvestSeedVarsFromSearchHits,
+	mergeHarvestedIntoSeedInput,
+	parseRegionPlaceHints,
 	seedDecisionVars,
 	type SeedInput,
 	type SeedEntityMode,
 	type SeedDecisionVars,
+	type HarvestedSeedVars,
 } from '@/lib/research/profiles/seedQueryBuilder';
 import {
 	scoreAndFilterSeedResults,
@@ -36,6 +41,9 @@ export type SeedPipelineResult = {
 	detectedMode: SeedEntityMode;
 	/** Decision vars kept available for search scoring / preferHosts / follow-ups. */
 	seedVars: SeedDecisionVars;
+	/** Broad quoted-name-only first pass (no IDs) before the rest of the seed flow. */
+	broadNameQuery?: string | null;
+	harvestedFromBroadSearch?: HarvestedSeedVars | null;
 	queriesExecuted: number;
 	queries: string[];
 	rawHitCount: number;
@@ -68,8 +76,12 @@ export function seedInputFromProfileDetail(
 		locs[0];
 
 	let entityType: SeedInput['entityType'] = 'auto';
+	let placeKind: SeedInput['placeKind'] | undefined;
 	if (p.profileType === 'person') entityType = 'person';
-	else if (
+	else if (p.profileType === 'region') {
+		entityType = 'corporate';
+		placeKind = 'unknown';
+	} else if (
 		p.profileType === 'firm' ||
 		p.profileType === 'nonprofit' ||
 		p.profileType === 'government' ||
@@ -95,9 +107,10 @@ export function seedInputFromProfileDetail(
 		'rssd',
 	]);
 	const pickId = (): string | undefined => {
+		// Prefer non-CRD strict IDs for seed web search. CRD freshness is select-time
+		// finra-validate / finra-sync against local Redis + live APIs, not SearX.
 		const prefer = [
 			ids.find((i) => /^gdi-metis-wall:/i.test(String(i.value || ''))),
-			ids.find((i) => i.scheme === 'finra_crd'),
 			ids.find((i) => i.scheme === 'sec_cik' || i.scheme === 'cik'),
 			ids.find((i) => i.scheme === 'lei'),
 			ids.find((i) => i.scheme === 'irs_ein' || i.scheme === 'ein'),
@@ -114,6 +127,7 @@ export function seedInputFromProfileDetail(
 			const scheme = String(i.scheme || '').trim();
 			const value = String(i.value || '').trim();
 			if (!value || seen.has(value.toLowerCase())) continue;
+			if (scheme === 'finra_crd') continue; // local regulatory — not a SearX seed key
 			if (!STRICT_SCHEMES.has(scheme) && !/^gdi-metis-wall:/i.test(value)) continue;
 			seen.add(value.toLowerCase());
 			out.push({ scheme: scheme || 'source_id', value });
@@ -245,18 +259,53 @@ export function seedInputFromProfileDetail(
 	}
 	const excludeTerms = buildGenerationalExcludeTerms(p.name, relatedNames);
 
+	// Region city/county/state: derive geo from name/slug when locations are thin.
+	let geoOut = geo;
+	let addressStateOut = addressState;
+	let contextHintsOut = contextHints;
+	let placeKindOut = placeKind;
+	if (p.profileType === 'region') {
+		const metaR = meta as Record<string, unknown>;
+		const hints = parseRegionPlaceHints({
+			name: p.name,
+			slug: p.slug,
+			city: parsedCity || (typeof metaR.city === 'string' ? metaR.city : undefined),
+			county: loc?.county || (typeof metaR.county === 'string' ? metaR.county : undefined),
+			state:
+				parsedState ||
+				(typeof metaR.state === 'string'
+					? metaR.state
+					: typeof metaR.stateAbbrev === 'string'
+						? metaR.stateAbbrev
+						: undefined),
+			country: parsedCountry || (typeof metaR.country === 'string' ? metaR.country : undefined),
+		});
+		placeKindOut = hints.kind;
+		if (hints.stateFull) addressStateOut = hints.stateFull;
+		else if (hints.stateAbbrev) addressStateOut = expandStateCode(hints.stateAbbrev) || hints.stateAbbrev;
+		const bits = [hints.city, hints.county, hints.stateFull || hints.stateAbbrev, hints.country].filter(
+			Boolean,
+		) as string[];
+		if (bits.length) geoOut = [...new Set(bits)].join(' ');
+		if (hints.placeCore) contextHintsOut = [...contextHintsOut, hints.placeCore];
+		if (hints.displayPlace) contextHintsOut = [...contextHintsOut, hints.displayPlace];
+		if (hints.stateFull) contextHintsOut = [...contextHintsOut, hints.stateFull];
+		if (hints.county) contextHintsOut = [...contextHintsOut, hints.county];
+	}
+
 	return {
 		name: p.name,
 		entityType,
 		sourceId,
 		strictIds: strictIds.length ? strictIds : undefined,
 		fullStreetAddress,
-		geo,
-		addressState,
+		geo: geoOut,
+		addressState: addressStateOut,
 		addressHint,
-		contextHints: [...new Set(contextHints.map((h) => h.trim()).filter(Boolean))],
+		contextHints: [...new Set(contextHintsOut.map((h) => h.trim()).filter(Boolean))],
 		secondaryTarget: secondary,
 		excludeTerms: excludeTerms.length ? excludeTerms : undefined,
+		placeKind: placeKindOut,
 	};
 }
 
@@ -277,10 +326,66 @@ export async function runSeedPipeline(
 	},
 ): Promise<SeedPipelineResult> {
 	const t0 = Date.now();
-	const { mode, queries } = buildSeedQueries(input);
+	const mode0 = detectEntityMode(input);
+	const broadNameQuery = buildBroadNameOnlyQuery(input);
+	let workingInput: SeedInput = input;
+	let harvestedFromBroadSearch: HarvestedSeedVars | null = null;
+	const broadRawHits: Array<{
+		url: string;
+		title: string;
+		content?: string;
+		engine?: string;
+		engines?: string[];
+	}> = [];
+
+	opts?.onProgress?.({
+		phase: 'broad_name',
+		detail: broadNameQuery
+			? `Broad name · ${broadNameQuery}`
+			: `${mode0} · no broad name query`,
+		total: 1,
+	});
+
+	if (broadNameQuery) {
+		try {
+			const broadRes = await searchWeb({
+				query: broadNameQuery,
+				limit: 12,
+				categories: 'general,news',
+			});
+			if (broadRes.ok) {
+				for (const h of broadRes.hits || []) {
+					broadRawHits.push({
+						url: h.url,
+						title: h.title,
+						content: h.snippet,
+						engine: h.engine,
+						engines: h.engine ? [String(h.engine)] : undefined,
+					});
+				}
+			}
+			harvestedFromBroadSearch = harvestSeedVarsFromSearchHits(broadRawHits, {
+				subjectName: input.name,
+			});
+			workingInput = mergeHarvestedIntoSeedInput(input, harvestedFromBroadSearch);
+			opts?.onProgress?.({
+				phase: 'broad_name',
+				detail: `Broad · ${broadRawHits.length} hits · harvested ${harvestedFromBroadSearch.strictIds.length} ids / ${harvestedFromBroadSearch.contextHints.length} hints`,
+				done: 1,
+				total: 1,
+			});
+		} catch {
+			harvestedFromBroadSearch = null;
+		}
+	}
+
+	const { mode, queries: builtQueries } = buildSeedQueries(workingInput);
+	// Broad already executed — keep it listed first but skip re-search; run the rest.
+	const followQueries = builtQueries.filter((q) => q !== broadNameQuery);
+	const queries = broadNameQuery ? [broadNameQuery, ...followQueries] : followQueries;
 	opts?.onProgress?.({
 		phase: 'queries_built',
-		detail: `${mode} · ${queries.length} SearX queries`,
+		detail: `${mode} · broad + ${followQueries.length} follow-up SearX queries`,
 		total: queries.length,
 	});
 	let stagingJobId: string | null = null;
@@ -292,7 +397,12 @@ export async function runSeedPipeline(
 				profileId: opts.profileId,
 				entitySlug: opts.slug || null,
 				step: 'seed_searx',
-				metrics: { mode, queryCount: queries.length },
+				metrics: {
+					mode,
+					queryCount: queries.length,
+					broadNameQuery,
+					harvestedIds: harvestedFromBroadSearch?.strictIds?.length || 0,
+				},
 			});
 		} catch {
 			stagingJobId = null;
@@ -300,17 +410,18 @@ export async function runSeedPipeline(
 	}
 
 	try {
-		let searxDone = 0;
+		let searxDone = broadNameQuery ? 1 : 0;
 		const settled = await Promise.allSettled(
-			queries.map(async (q) => {
+			followQueries.map(async (q) => {
 				const res = await searchWeb({
 					query: q,
 					limit: 8,
 					categories: 'general,news',
 					preferHosts:
 						mode === 'person'
-							? (input.contextHints || []).some((h) => /m[eé]tis|gabriel dumont|gdi/i.test(h)) ||
-								/gdi-metis-wall/i.test(String(input.sourceId || ''))
+							? (workingInput.contextHints || []).some((h) =>
+									/m[eé]tis|gabriel dumont|gdi/i.test(h),
+								) || /gdi-metis-wall/i.test(String(workingInput.sourceId || ''))
 								? ['gdins.org', 'veterans.gc.ca', 'bac-lac.gc.ca', 'legacy.com', 'findagrave.com']
 								: [
 										'wikipedia.org',
@@ -342,9 +453,15 @@ export async function runSeedPipeline(
 			}),
 		);
 
-		const rawResults = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+		const rawResults = [
+			...broadRawHits,
+			...settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])),
+		];
 		opts?.onProgress?.({ phase: 'score', detail: 'Scoring / filtering hits…' });
-		const decisionVars = seedDecisionVars(input);
+		const decisionVars: SeedDecisionVars = {
+			...seedDecisionVars(workingInput),
+			harvestedFromBroadSearch: harvestedFromBroadSearch || undefined,
+		};
 		const topScored = scoreAndFilterSeedResults(
 			rawResults,
 			decisionVars,
@@ -406,7 +523,9 @@ export async function runSeedPipeline(
 				body: JSON.stringify({
 					schema: 'seed-web-search-v1',
 					mode,
-					input,
+					input: workingInput,
+					broadNameQuery,
+					harvestedFromBroadSearch,
 					queries,
 					bannerHits: bannerHits.slice(0, 12),
 					edges,
@@ -439,6 +558,8 @@ export async function runSeedPipeline(
 			stage: 'seed',
 			detectedMode: mode,
 			seedVars: decisionVars,
+			broadNameQuery: broadNameQuery || null,
+			harvestedFromBroadSearch,
 			queriesExecuted: queries.length,
 			queries,
 			rawHitCount: rawResults.length,
@@ -465,7 +586,9 @@ export async function runSeedPipeline(
 			ok: false,
 			stage: 'seed',
 			detectedMode: detectEntityMode(input),
-			seedVars: seedDecisionVars(input),
+			seedVars: seedDecisionVars(workingInput),
+			broadNameQuery: broadNameQuery || null,
+			harvestedFromBroadSearch,
 			queriesExecuted: queries.length,
 			queries,
 			rawHitCount: 0,

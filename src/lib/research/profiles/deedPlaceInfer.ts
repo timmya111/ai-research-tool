@@ -370,12 +370,291 @@ export function parseCleanDeedParties(summary: string): { grantor: string; grant
 	// does not swallow Legal/Book into the party name (which made plot text look
 	// like a highlight but not a Maps link on Timeline land cards).
 	const partyStop =
-		'(?=\\s*(?:[-–—·•]\\s*)?(?:Grantor|Grantee|Legal|Book|Pages?|Type|County|Recorded|Instrument|Filing fees|Mortgage|Consideration|Images?|Detail)\\s*:|$)';
+		'(?=\\s*(?:[-–—·•]\\s*)?(?:Grantor|Grantee|Legal|Book|Pages?|Type|County|Recorded|Instrument|Filing fees|Mortgage|Consideration|Images?|Detail|GF|Inst|Doc\s*Ref)\\s*:|$)';
 	const mg = body.match(new RegExp(`\\bGrantor\\s*:\\s*(.+?)${partyStop}`, 'i'));
 	const mr = body.match(new RegExp(`\\bGrantee\\s*:\\s*(.+?)${partyStop}`, 'i'));
 	if (mg) grantor = splitDeedCoParties(mg[1]!).join('; ');
 	if (mr) grantee = splitDeedCoParties(mr[1]!).join('; ');
 	return { grantor, grantee };
+}
+
+
+/** One recorder index Key: value (portal labels vary by county/state). */
+export type DeedIndexRefPair = { key: string; value: string };
+
+/**
+ * Flexible index refs peeled from Legal / Record blobs.
+ * `pairs` is the source of truth (ordered, non-blank only).
+ * Convenience fields mirror common TX/OK labels when present.
+ */
+export type DeedIndexRefs = {
+	pairs: DeedIndexRefPair[];
+	gf: string;
+	docRef: string;
+	inst: string;
+	book: string;
+	page: string;
+	/** Land description left after peeling index refs (may be empty). */
+	remainder: string;
+};
+
+/** Canonical display labels for known recorder index keys (aliases → label). */
+const DEED_INDEX_KEY_CANON: Record<string, string> = {
+	gf: 'GF',
+	'g/f': 'GF',
+	'guarantee file': 'GF',
+	'doc ref': 'Doc Ref',
+	'document ref': 'Doc Ref',
+	'document reference': 'Doc Ref',
+	'doc reference': 'Doc Ref',
+	inst: 'Inst',
+	instrument: 'Inst',
+	'instrument no': 'Inst',
+	'instrument number': 'Inst',
+	'instrument #': 'Inst',
+	'instr': 'Inst',
+	book: 'Book',
+	bk: 'Book',
+	page: 'Page',
+	pages: 'Page',
+	pg: 'Page',
+	pgs: 'Page',
+	volume: 'Volume',
+	vol: 'Volume',
+	'film code': 'Film Code',
+	film: 'Film Code',
+	'reception no': 'Reception No',
+	'reception #': 'Reception No',
+	'reception number': 'Reception No',
+	reception: 'Reception No',
+	cfn: 'CFN',
+	'clerk file': 'CFN',
+	'clerk file number': 'CFN',
+	'clerk file #': 'CFN',
+	'document number': 'Document Number',
+	'document no': 'Document Number',
+	'document #': 'Document Number',
+	'doc no': 'Document Number',
+	'doc #': 'Document Number',
+	'doc num': 'Document Number',
+	'entry no': 'Entry No',
+	'entry number': 'Entry No',
+	'entry #': 'Entry No',
+	'file no': 'File No',
+	'file number': 'File No',
+	'file #': 'File No',
+	'cabinet': 'Cabinet',
+	'slide': 'Slide',
+	'map book': 'Map Book',
+	'plat book': 'Plat Book',
+	'image': 'Image',
+	'image #': 'Image',
+};
+
+/** Keys that are deed body / parties / place — never treated as index refs. */
+const DEED_INDEX_KEY_BLOCKLIST =
+	/^(?:legal|survey|grantor|grantee|type|recorded|recording|consideration|filing\s*fees?|mortgage|images?|detail|location|parties|county|state|city|town|subdivision|lot|block|section|township|range|acres|name|reference|refere)$/i;
+
+function looksLikeRecorderIndexKey(k: string): boolean {
+	if (DEED_INDEX_KEY_CANON[k.toLowerCase()]) return true;
+	if (DEED_INDEX_KEY_BLOCKLIST.test(k)) return false;
+	// Never treat parcel / party labels as index keys.
+	if (
+		/\b(?:subdivision|lot|block|survey|grantor|grantee|name|city|town|acres|section|township|range|condominium|addition|estate|phase)\b/i.test(
+			k,
+		)
+	) {
+		return false;
+	}
+	// Flexible portal keys: must look like a recorder index label (or short code).
+	return (
+		/\b(?:no|num|number|#|code|ref|reference|file|id|vol|volume|book|page|film|cabinet|slide|reception|entry|cfn|gf|inst|instrument|doc|document|image|map|plat)\b/i.test(
+			k,
+		) || /^(?:[A-Z]{2,6})$/.test(k)
+	);
+}
+
+function canonDeedIndexKey(raw: string): string | null {
+	const k = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/[-–—]+/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!k || k.length > 40) return null;
+	if (DEED_INDEX_KEY_BLOCKLIST.test(k)) return null;
+	if (!looksLikeRecorderIndexKey(k)) return null;
+	const hit = DEED_INDEX_KEY_CANON[k.toLowerCase()];
+	if (hit) return hit;
+	if (!/^[A-Za-z][A-Za-z0-9/#'(). -]{0,36}$/.test(k)) return null;
+	if (!/[A-Za-z]{2}/.test(k)) return null;
+	return k
+		.split(/\s+/)
+		.map((w) => {
+			if (/^(?:GF|CFN|ID|#)$/i.test(w)) return w.toUpperCase();
+			if (w.length <= 3 && /^(?:no|num|#)$/i.test(w)) return w[0]!.toUpperCase() + w.slice(1).toLowerCase();
+			return w[0]!.toUpperCase() + w.slice(1).toLowerCase();
+		})
+		.join(' ');
+}
+
+function isBlankIndexValue(v: string): boolean {
+	return !v || /^(?:n\/?a|none|null|unknown|—|-|\.|see\s+instrument)?$/i.test(v);
+}
+
+function pushIndexPair(pairs: DeedIndexRefPair[], keyRaw: string, valueRaw: string): void {
+	const key = canonDeedIndexKey(keyRaw);
+	const value = String(valueRaw || '')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/^[,;:·•|/]+|[,;:·•|/]+$/g, '')
+		.trim();
+	if (!key || isBlankIndexValue(value)) return;
+	// Prefer first non-blank for a given key (Doc Ref before later Inst alias collision handled separately).
+	if (pairs.some((p) => p.key.toLowerCase() === key.toLowerCase())) return;
+	pairs.push({ key, value });
+}
+
+function pairValue(pairs: DeedIndexRefPair[], ...labels: string[]): string {
+	const want = new Set(labels.map((l) => l.toLowerCase()));
+	return pairs.find((p) => want.has(p.key.toLowerCase()))?.value || '';
+}
+
+/**
+ * Peel recorder index Key: value pairs out of a Legal / Record / summary blob.
+ * Portal labels vary (GF, Doc Ref, Inst, Book, Page, Volume, CFN, Reception No, …).
+ * Example: `GF: 9602996; Doc Ref: Inst: 914988 Book: 02460 Page: 2066`
+ */
+export function extractDeedIndexRefs(raw: string): DeedIndexRefs {
+	let s = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	const pairs: DeedIndexRefPair[] = [];
+
+	// Nested `Doc Ref: Inst: 914988` → both Doc Ref and Inst with the same id.
+	const docRefInst = s.match(
+		/\bDoc(?:ument)?\s*Ref(?:erence)?\s*:\s*Inst(?:rument)?\s*:?\s*([0-9A-Za-z][0-9A-Za-z\-]*)/i,
+	);
+	if (docRefInst) {
+		pushIndexPair(pairs, 'Doc Ref', docRefInst[1]!);
+		pushIndexPair(pairs, 'Inst', docRefInst[1]!);
+		s = s.replace(docRefInst[0], ' ');
+	}
+
+	// Generic `Key: value` — known aliases + other short recorder labels.
+	const kvRe =
+		/\b([A-Za-z][A-Za-z0-9/#'(). -]{0,36}?)\s*:\s*([0-9A-Za-z][0-9A-Za-z./#\-]{0,48})/g;
+	kvRe.lastIndex = 0;
+	let m: RegExpExecArray | null;
+	const consumed: string[] = [];
+	while ((m = kvRe.exec(s))) {
+		const keyRaw = m[1]!.trim();
+		const valRaw = m[2]!.trim();
+		if (!canonDeedIndexKey(keyRaw)) continue;
+		pushIndexPair(pairs, keyRaw, valRaw);
+		consumed.push(m[0]);
+	}
+	for (const c of consumed) s = s.replace(c, ' ');
+
+	// Compact forms without colon: GF 9602996 / Inst 914988 / Book 02460 / Page 2066
+	const compact: Array<[string, RegExp]> = [
+		['GF', /\bGF\b\s+([0-9A-Za-z][0-9A-Za-z\-]*)/i],
+		['Inst', /\bInst\b\s+([0-9A-Za-z][0-9A-Za-z\-]*)/i],
+		['Book', /\bBook\b\s+(\d[\d\-]*)/i],
+		['Page', /\bPages?\b\s+(\d[\d\-]*)/i],
+		['Volume', /\bVol(?:ume)?\b\s+(\d[\d\-]*)/i],
+		['CFN', /\bCFN\b\s+([0-9A-Za-z][0-9A-Za-z\-]*)/i],
+	];
+	for (const [key, re] of compact) {
+		const hit = s.match(re);
+		if (!hit) continue;
+		pushIndexPair(pairs, key, hit[1]!);
+		s = s.replace(hit[0], ' ');
+	}
+
+	const peeledAny = pairs.length > 0;
+	let remainder = s
+		.replace(/^(?:Legal|Survey|Record)\s*:\s*/i, '')
+		.replace(/\bDoc(?:ument)?\s*Ref(?:erence)?\s*:?\s*/gi, ' ')
+		.trim();
+	if (peeledAny) {
+		remainder = remainder
+			.replace(/\b(?:GF|Doc(?:ument)?\s*Ref(?:erence)?|Inst(?:rument)?|Book|Pages?|Vol(?:ume)?|CFN|Reception|Film(?:\s*Code)?|Entry|File|Cabinet|Slide)\b\s*:?/gi, ' ')
+			.replace(/[;,:|/·•]+/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim();
+	} else {
+		remainder = remainder.replace(/\s+/g, ' ').trim();
+	}
+	if (/^(?:see instrument|unknown|long description|n\/?a|none)?$/i.test(remainder)) {
+		remainder = '';
+	}
+
+	return {
+		pairs,
+		gf: pairValue(pairs, 'GF'),
+		docRef: pairValue(pairs, 'Doc Ref'),
+		inst: pairValue(pairs, 'Inst'),
+		book: pairValue(pairs, 'Book'),
+		page: pairValue(pairs, 'Page'),
+		remainder,
+	};
+}
+
+/** Display only non-blank pairs: `GF: 9602996 · Doc Ref: 914988 · Inst: 914988 · Book: 02460 · Page: 2066`. */
+export function formatDeedIndexRefsBit(
+	refs: Pick<DeedIndexRefs, 'pairs' | 'gf' | 'docRef' | 'inst' | 'book' | 'page'> | DeedIndexRefPair[],
+): string {
+	const pairs: DeedIndexRefPair[] = Array.isArray(refs)
+		? refs
+		: Array.isArray(refs.pairs) && refs.pairs.length
+			? refs.pairs
+			: [
+					{ key: 'GF', value: refs.gf || '' },
+					{ key: 'Doc Ref', value: refs.docRef || '' },
+					{ key: 'Inst', value: refs.inst || '' },
+					{ key: 'Book', value: refs.book || '' },
+					{ key: 'Page', value: refs.page || '' },
+				];
+	const preferred = [
+		'GF',
+		'Doc Ref',
+		'Inst',
+		'Document Number',
+		'Reception No',
+		'CFN',
+		'File No',
+		'Entry No',
+		'Film Code',
+		'Volume',
+		'Book',
+		'Page',
+		'Cabinet',
+		'Slide',
+		'Map Book',
+		'Plat Book',
+		'Image',
+	];
+	const rank = (key: string) => {
+		const i = preferred.findIndex((k) => k.toLowerCase() === key.toLowerCase());
+		return i >= 0 ? i : preferred.length + 1;
+	};
+	return pairs
+		.filter((p) => p.key && !isBlankIndexValue(p.value))
+		.sort((a, b) => rank(a.key) - rank(b.key) || a.key.localeCompare(b.key))
+		.map((p) => `${p.key}: ${p.value}`)
+		.join(' · ');
+}
+
+/** Recorder placeholders that are not a mappable parcel description. */
+export function isPlaceholderDeedLegal(legal: string | null | undefined): boolean {
+	const t = String(legal || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!t) return true;
+	return /^(?:see\s+instrument|see\s+deed|see\s+document|see\s+file|long\s+description|unknown|n\/?a|none|—|-)$/i.test(
+		t,
+	);
 }
 
 /**
@@ -389,6 +668,14 @@ export function normalizeDeedLegalDescription(legal: string | null | undefined):
 		.replace(/\s+/g, ' ')
 		.trim();
 	if (!s) return '';
+	// Peel GF / Doc Ref / Inst / Book / Page into index-ref fields; keep land text only.
+	const peeled = extractDeedIndexRefs(s);
+	if (peeled.pairs.length) {
+		s = peeled.remainder;
+		if (!s) return '';
+	}
+	// Midland/PublicSearch often indexes Legal as "SEE INSTRUMENT" — not a parcel.
+	if (isPlaceholderDeedLegal(s)) return '';
 	s = s
 		.replace(/\bSub(?:division)?\s*\/\s*Con\b/gi, 'Subdivision')
 		.replace(/\bSubdivision\s*[-–—]\s*Name\s*:/gi, 'Subdivision:')
@@ -396,13 +683,23 @@ export function normalizeDeedLegalDescription(legal: string | null | undefined):
 		// TX PublicSearch / Grayson-style: drop clerk "Survey- Name:" wrapper; keep the text.
 		.replace(/\bSurvey-\s*Name\s*:\s*/gi, '')
 		.replace(/\bSurvey-\s*(?=Acres\s*:)/gi, '')
+		// PublicSearch dumps CITY: IRVING / CITY: FRISCO into Legal — not parcel text.
+		.replace(/\bCITY\s*:\s*[^;,.]*/gi, '')
+		// Orphan "Subdivision- CITY: FRISCO SURVEY" / Town stubs with no Name/Lot.
+		.replace(
+			/;?\s*Subdivision\s*[-–—]?\s*(?:CITY|TOWN|COUNTY)\s*:?\s*[^;]*/gi,
+			'',
+		)
 		.replace(/,\s*,+/g, ',')
 		.replace(/\.\s*,/g, ',')
 		.replace(/\s{2,}/g, ' ')
 		.replace(/\s+([,;])/g, '$1')
+		.replace(/;\s*;+/g, ';')
+		.replace(/^[;,.\s]+|[;,.\s]+$/g, '')
 		.trim();
-	// Drop trailing Reference - … and incomplete tokens like "Subdivi."
+	// Drop trailing Reference - … and incomplete tokens like "Subdivi." / "Refere"
 	s = s.replace(/\s*,?\s*Reference\s*[-–—:]\s*.*$/i, '').trim();
+	s = s.replace(/\bRefere\w*$/i, '').trim();
 	s = s.replace(/\b(?:Reference|Subdivision|Lot|Block|Section)\s*[-–—:]?\s*$/i, '').trim();
 	s = s.replace(/\bSubdivi\.?$/i, '').trim();
 	s = s.replace(/;?\s*Survey-\s*\.?\s*$/i, '').trim();

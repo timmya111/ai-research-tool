@@ -80,6 +80,9 @@ export const IDENTIFIER_SCHEME_ALLOWED_TYPES: Record<IdentifierScheme, readonly 
 	irs_ein: EIN_TYPES,
 	tx_sos_file: ORG_ACTORS,
 	ok_sos_file: ORG_ACTORS,
+	ok_funeral_est: [FIRM, NONPROFIT, STRUCTURE],
+	tx_funeral_est: [FIRM, NONPROFIT, STRUCTURE],
+	google_place_id: [FIRM, NONPROFIT, STRUCTURE, REGION, GOVERNMENT, MEDICAL],
 	tx_taxpayer: ORG_ACTORS,
 	ror: ROR_TYPES,
 

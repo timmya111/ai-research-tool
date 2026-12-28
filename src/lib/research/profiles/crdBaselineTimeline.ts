@@ -496,9 +496,10 @@ export function ensureCrdBaselineTimeline(
 	const timelineBulletCount = (summary.match(/^- \*\*[^*\n]+?\*\*/gm) || []).length;
 	const hasTimelineContent = already && timelineBulletCount >= 1;
 
-	// Existing Overview Timeline content: merge net-new / richer bullets only.
-	// Full rebuild only when force=true or no Timeline content yet.
-	if (hasTimelineContent && !opts?.force) {
+	// Existing Overview Timeline: ALWAYS merge append/upgrade only — never full-replace,
+	// even when opts.force. Custom / non-FINRA bullets (agency, civic, curated cures) must
+	// survive CRD API freshness refresh. Full compose only when Timeline is empty/missing.
+	if (hasTimelineContent) {
 		const merged = mergeOverviewTimelineMilestones(
 			summary,
 			milestones.map((m) => ({ dateLabel: m.date, claim: m.text.slice(0, 400) })),
@@ -518,6 +519,7 @@ export function ensureCrdBaselineTimeline(
 					crdBaselineLandCount: landUsed,
 					crdBaselineMode: landUsed > 0 ? 'finra-api+land' : 'finra-api',
 					crdBaselineEmploymentSpans: employmentSpansSynced,
+					crdBaselinePreserveCustomTimeline: true,
 					...(merged.changed ?
 						{
 							crdBaselineMergedAt: new Date().toISOString(),

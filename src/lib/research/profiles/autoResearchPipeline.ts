@@ -36,6 +36,9 @@ import {
 	lookupProPublicaByNameOrEin,
 	lookupTexasComptrollerEntity,
 	resolveEntityStartEndDates,
+	buildProfileEraWindow,
+	evidenceIncompatibleWithProfileEra,
+	extractLifeYearsFromEvidenceText,
 	type ProPublicaOrgHit,
 } from '@/lib/research/profiles/dateResolver';
 import { enrichProfile } from '@/lib/research/profiles/enrich';
@@ -91,6 +94,7 @@ import {
 	upsertTimelineEntry,
 } from '@/lib/research/profiles/store';
 import { hydrateParcelIdentityAndDeeds } from '@/lib/research/profiles/parcelDeedHydrate';
+import { hydrateExternalDeedsForBrandNew } from '@/lib/research/profiles/externalDeedHydrate';
 import {
 	ensureSummaryTimelineNewestFirst,
 	mergeOverviewTimelineMilestones,
@@ -114,6 +118,7 @@ import {
 	EVENT_ACTOR_GATE_PIPELINE_INSTRUCTIONS,
 	FAST_TIMELINE_SCAN_INSTRUCTIONS,
 	HYDRATION_GUARDRAILS_SYSTEM,
+	RAW_GROUNDED_OUTPUT_SYSTEM,
 	INVESTOR_DONOR_LEADERSHIP_INSTRUCTIONS,
 	LAW_FIRM_COLLECTION_COUNSEL_INSTRUCTIONS,
 	PERSON_IDENTITY_KINSHIP_PIPELINE_INSTRUCTIONS,
@@ -207,6 +212,7 @@ import {
 import { runResearchAgent } from '@/lib/research/agent';
 import { runResearchTool } from '@/lib/research/tools';
 import { searchWeb, type WebSearchHit } from '@/lib/research/webSearch';
+import { parseRegionPlaceHints } from '@/lib/research/profiles/seedQueryBuilder';
 
 const UA = 'AI-Research-Tool/1.0 (local research; +http://localhost:3333)';
 const PIPELINE_CORPUS = 'auto-profile-pipeline';
@@ -542,6 +548,18 @@ export type AutoResearchStatus = {
 			durationMs: number;
 			error?: string | null;
 		};
+		/** Brand-new / empty-deed external corpus + OKCR search → land_records. */
+		externalDeeds?: {
+			ran: boolean;
+			brandNew: boolean;
+			reason: string;
+			hits: number;
+			written: number;
+			skipped: number;
+			sources: string[];
+			countiesTried: string[];
+			errors?: string[];
+		};
 		/** Step-2 CAD / tax-roll name completeness gate. */
 		cadNameGate?: {
 			checked: boolean;
@@ -705,6 +723,55 @@ function profileFinraCrd(detail: ProfileDetail): string | null {
 	return null;
 }
 
+
+/** CAD / staging / thin name stubs — never attach Wikipedia by bare-name search (famous homonyms). */
+function isNameCollisionSensitivePerson(detail: ProfileDetail): boolean {
+	if (detail.profile.profileType !== 'person') return false;
+	const meta =
+		detail.profile.metadata && typeof detail.profile.metadata === 'object'
+			? (detail.profile.metadata as Record<string, unknown>)
+			: {};
+	const ek = String(meta.entityKind || '');
+	if (
+		/cad_owner|cad_joint|person_staging|collision_fence|person_incomplete|incomplete_review/i.test(ek)
+	) {
+		return true;
+	}
+	if (
+		meta.stagingStub === true ||
+		meta.thinStub === true ||
+		meta.situsSoft === true ||
+		meta.RequireBeforeEdge === true ||
+		meta.highNameCollisionRisk === true ||
+		meta.cadOwner === true ||
+		meta.tnImpactOwner === true
+	) {
+		return true;
+	}
+	if (
+		meta.cadOwnerRaw ||
+		meta.cadParcelId ||
+		meta.cadAddress ||
+		meta.cadStreet ||
+		meta.dcadSource ||
+		meta.cadAccount ||
+		meta.preferredSlug
+	) {
+		return true;
+	}
+	const ev = String(meta.evidenceStatus || '');
+	if (
+		(ev === 'needs_disambiguation' || ev === 'needs_verification' || ev === 'incomplete_review') &&
+		(meta.stagingStub === true ||
+			meta.thinStub === true ||
+			Boolean(meta.cadOwnerRaw) ||
+			Boolean(meta.curatedCorpus && /cad|dcad|owners|street|parcel/i.test(String(meta.curatedCorpus))))
+	) {
+		return true;
+	}
+	return false;
+}
+
 /** Wikipedia pages for common names must not attach to FINRA CRD people unless the article is clearly about that registrant. */
 function wikipediaCompatibleWithFinraCrd(hit: WikiHit, crd: string | null): boolean {
 	if (!crd) return true;
@@ -765,6 +832,13 @@ async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise
 		return null;
 	}
 
+	// CAD / staging / thin name stubs: never Wikipedia name-search. Exact-title hits (Daniel Shin,
+	// John Smith) attach famous homonyms and overwrite CAD owners (Terraform Labs case 2026-12-28).
+	// Curated QID/URL already on the card may still resolve above; bare-name search is refused.
+	if (isNameCollisionSensitivePerson(detail)) {
+		return null;
+	}
+
 	const cleanName = detail.profile.name.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
 	if (cleanName.length < 3) return null;
 	const search = (await fetchJsonSafe(
@@ -789,9 +863,10 @@ async function lookupVerifiedWikipediaForProfile(detail: ProfileDetail): Promise
 			normTitle === normName || normTitle.replace(/^the /, '') === normName.replace(/^the /, '');
 		if (
 			evalRes.decision === 'validated_merge' ||
-			(exactTitle && !evalRes.dateConflict && detail.profile.profileType !== 'person') ||
-			(exactTitle && !evalRes.dateConflict && detail.profile.profileType === 'person' && evalRes.score >= 0.45)
+			(exactTitle && !evalRes.dateConflict && detail.profile.profileType !== 'person')
 		) {
+			// Persons: never attach on exact-title + weak score alone (famous homonyms).
+			// validated_merge already requires strong identity corroboration.
 			return art;
 		}
 	}
@@ -2078,6 +2153,286 @@ const US_STATE_FULL_NAMES: Record<string, string> = {
 	DC: 'District of Columbia',
 };
 
+
+/** First + last only (drop middle name/initial). Used for LinkedIn + person SearX variants. */
+function personNameWithoutMiddle(fullName: string): string {
+	const parts = String(fullName || '')
+		.replace(/\s*\([^)]*\)\s*/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+	if (parts.length < 2) return parts.join(' ');
+	if (parts.length === 2) return `${parts[0]} ${parts[1]}`;
+	return `${parts[0]} ${parts[parts.length - 1]}`;
+}
+
+/**
+ * Address city + closest largest city + largest suburb (all people LinkedIn / directory geo).
+ * Example: Carrollton → (Carrollton OR Dallas OR Plano). Dallas → (Dallas OR Plano).
+ */
+function personAddressCityAndNearestLarge(
+	city: string,
+	stateAbbrev: string,
+	stateFull: string = '',
+): string {
+	const cityRaw = String(city || '').replace(/"/g, '').trim();
+	const cityKey = cityRaw.toLowerCase().replace(/\./g, '');
+	const st = String(stateAbbrev || '').trim().toUpperCase() || '';
+	/** Suburb / secondary city → single nearest primary city people self-ID. */
+	const nearestLarge: Record<string, string> = {
+		// DFW → Dallas (north / east / central)
+		carrollton: 'Dallas',
+		plano: 'Dallas',
+		frisco: 'Dallas',
+		mckinney: 'Dallas',
+		'mc kinney': 'Dallas',
+		richardson: 'Dallas',
+		garland: 'Dallas',
+		irving: 'Dallas',
+		denton: 'Dallas',
+		allen: 'Dallas',
+		lewisville: 'Dallas',
+		'flower mound': 'Dallas',
+		coppell: 'Dallas',
+		addison: 'Dallas',
+		'farmers branch': 'Dallas',
+		'the colony': 'Dallas',
+		'little elm': 'Dallas',
+		rowlett: 'Dallas',
+		mesquite: 'Dallas',
+		sachse: 'Dallas',
+		wylie: 'Dallas',
+		murphy: 'Dallas',
+		'university park': 'Dallas',
+		'highland park': 'Dallas',
+		'cedar hill': 'Dallas',
+		desoto: 'Dallas',
+		duncanville: 'Dallas',
+		lancaster: 'Dallas',
+		rockwall: 'Dallas',
+		forney: 'Dallas',
+		prosper: 'Dallas',
+		celina: 'Dallas',
+		anna: 'Dallas',
+		melissa: 'Dallas',
+		grapevine: 'Dallas',
+		southlake: 'Dallas',
+		colleyville: 'Dallas',
+		euless: 'Dallas',
+		bedford: 'Dallas',
+		hurst: 'Dallas',
+		// Mid-cities lean Dallas for LinkedIn self-ID
+		arlington: 'Dallas',
+		'grand prairie': 'Dallas',
+		// West / SW DFW → Fort Worth
+		'fort worth': 'Fort Worth',
+		'ft worth': 'Fort Worth',
+		'ft. worth': 'Fort Worth',
+		keller: 'Fort Worth',
+		mansfield: 'Fort Worth',
+		burleson: 'Fort Worth',
+		'north richland hills': 'Fort Worth',
+		'haltom city': 'Fort Worth',
+		weatherford: 'Fort Worth',
+		'trophy club': 'Fort Worth',
+		benbrook: 'Fort Worth',
+		azle: 'Fort Worth',
+		'white settlement': 'Fort Worth',
+		// Houston area
+		'the woodlands': 'Houston',
+		'sugar land': 'Houston',
+		katy: 'Houston',
+		pearland: 'Houston',
+		cypress: 'Houston',
+		spring: 'Houston',
+		'missouri city': 'Houston',
+		conroe: 'Houston',
+		baytown: 'Houston',
+		'league city': 'Houston',
+		'pasadena|tx': 'Houston',
+		// Austin area
+		'round rock': 'Austin',
+		'cedar park': 'Austin',
+		georgetown: 'Austin',
+		pflugerville: 'Austin',
+		leander: 'Austin',
+		kyle: 'Austin',
+		buda: 'Austin',
+		// San Antonio area
+		'new braunfels': 'San Antonio',
+		schertz: 'San Antonio',
+		boerne: 'San Antonio',
+		// OKC area
+		edmond: 'Oklahoma City',
+		norman: 'Oklahoma City',
+		moore: 'Oklahoma City',
+		yukon: 'Oklahoma City',
+		'midwest city': 'Oklahoma City',
+		okc: 'Oklahoma City',
+		// Tulsa area
+		'broken arrow': 'Tulsa',
+		owasso: 'Tulsa',
+		jenks: 'Tulsa',
+		bixby: 'Tulsa',
+		'sand springs': 'Tulsa',
+		// NYC boroughs / satellites
+		brooklyn: 'New York',
+		manhattan: 'New York',
+		queens: 'New York',
+		bronx: 'New York',
+		'staten island': 'New York',
+		'jersey city': 'New York',
+		hoboken: 'New York',
+		newark: 'New York',
+		// LA area
+		'pasadena|ca': 'Los Angeles',
+		'long beach': 'Los Angeles',
+		'santa monica': 'Los Angeles',
+		'glendale|ca': 'Los Angeles',
+		burbank: 'Los Angeles',
+		anaheim: 'Los Angeles',
+		irvine: 'Los Angeles',
+		// Bay Area — San Francisco is the largest self-ID for most; South Bay → San Jose when closer
+		oakland: 'San Francisco',
+		berkeley: 'San Francisco',
+		'palo alto': 'San Francisco',
+		'mountain view': 'San Jose',
+		sunnyvale: 'San Jose',
+		cupertino: 'San Jose',
+		fremont: 'San Jose',
+		// Chicago
+		evanston: 'Chicago',
+		naperville: 'Chicago',
+		schaumburg: 'Chicago',
+		'oak park': 'Chicago',
+		// Denver
+		aurora: 'Denver',
+		boulder: 'Denver',
+		lakewood: 'Denver',
+		centennial: 'Denver',
+		// Seattle
+		bellevue: 'Seattle',
+		redmond: 'Seattle',
+		tacoma: 'Seattle',
+		kirkland: 'Seattle',
+		// Atlanta
+		marietta: 'Atlanta',
+		alpharetta: 'Atlanta',
+		decatur: 'Atlanta',
+		'sandy springs': 'Atlanta',
+		// Phoenix
+		scottsdale: 'Phoenix',
+		tempe: 'Phoenix',
+		mesa: 'Phoenix',
+		chandler: 'Phoenix',
+		'glendale|az': 'Phoenix',
+		// Miami
+		'fort lauderdale': 'Miami',
+		'boca raton': 'Miami',
+		'hollywood beach': 'Miami',
+	};
+	/** Cities that are already the primary metro anchor — no second city. */
+	const alreadyLarge = new Set(
+		[
+			'dallas',
+			'houston',
+			'austin',
+			'san antonio',
+			'oklahoma city',
+			'tulsa',
+			'new york',
+			'nyc',
+			'los angeles',
+			'chicago',
+			'denver',
+			'seattle',
+			'atlanta',
+			'phoenix',
+			'miami',
+			'san francisco',
+			'san jose',
+			'fort worth',
+			'ft worth',
+			'ft. worth',
+		].map((s) => s.toLowerCase()),
+	);
+
+	/** Primary city → largest suburb people also self-ID (LinkedIn / directories). */
+	const largestSuburbByPrimary: Record<string, string> = {
+		Dallas: 'Plano',
+		'Fort Worth': 'Arlington',
+		Houston: 'Pasadena',
+		Austin: 'Round Rock',
+		'San Antonio': 'New Braunfels',
+		'Oklahoma City': 'Norman',
+		Tulsa: 'Broken Arrow',
+		'New York': 'Jersey City',
+		'Los Angeles': 'Long Beach',
+		Chicago: 'Aurora',
+		Denver: 'Aurora',
+		Seattle: 'Tacoma',
+		Atlanta: 'Sandy Springs',
+		Phoenix: 'Mesa',
+		Miami: 'Fort Lauderdale',
+		'San Francisco': 'Oakland',
+		'San Jose': 'Fremont',
+	};
+
+	const fmt = (t: string) => (/^\w+$/.test(t) ? t : `"${t}"`);
+	const uniqPush = (arr: string[], t: string) => {
+		const v = String(t || '').replace(/"/g, '').trim();
+		if (!v) return;
+		if (arr.some((x) => x.toLowerCase() === v.toLowerCase())) return;
+		arr.push(v);
+	};
+	const joinOr = (terms: string[]) => {
+		if (!terms.length) return '';
+		if (terms.length === 1) return terms[0]!;
+		return `(${terms.map(fmt).join(' OR ')})`;
+	};
+
+	if (!cityRaw) {
+		if (st === 'TX' || /texas/i.test(stateFull)) {
+			return joinOr(['Dallas', largestSuburbByPrimary.Dallas!]);
+		}
+		if (st === 'OK' || /oklahoma/i.test(stateFull)) {
+			return joinOr(['Oklahoma City', largestSuburbByPrimary['Oklahoma City']!]);
+		}
+		return String(stateFull || stateAbbrev || '').trim();
+	}
+
+	const canonAnchor: Record<string, string> = {
+		nyc: 'New York',
+		'ft worth': 'Fort Worth',
+		'ft. worth': 'Fort Worth',
+		okc: 'Oklahoma City',
+	};
+
+	if (alreadyLarge.has(cityKey)) {
+		const primary = canonAnchor[cityKey] || cityRaw;
+		const terms: string[] = [];
+		uniqPush(terms, primary);
+		const suburb = largestSuburbByPrimary[primary];
+		if (suburb) uniqPush(terms, suburb);
+		return joinOr(terms);
+	}
+
+	const stKey = st ? `${cityKey}|${st.toLowerCase()}` : '';
+	const large = (stKey && nearestLarge[stKey]) || nearestLarge[cityKey];
+	if (!large) {
+		// Unmapped suburb: city only (do not invent metro soup).
+		return cityRaw;
+	}
+
+	const terms: string[] = [];
+	uniqPush(terms, cityRaw);
+	uniqPush(terms, large);
+	const suburb = largestSuburbByPrimary[large];
+	if (suburb) uniqPush(terms, suburb);
+	return joinOr(terms);
+}
+
 function expandUsStateName(raw: string | null | undefined): { abbrev: string; full: string } {
 	const s = String(raw || '').trim();
 	if (!s) return { abbrev: '', full: '' };
@@ -2267,6 +2622,128 @@ function isNoiseCrawlUrl(url: string, personName: string): boolean {
 		const u = new URL(url);
 		const host = u.hostname.replace(/^www\./i, '').toLowerCase();
 		const path = (u.pathname || '').toLowerCase();
+		// Google product help / mail / shared-doc chrome — never an entity website.
+		if (
+			host === 'support.google.com' ||
+			host === 'mail.google.com' ||
+			host === 'accounts.google.com' ||
+			host === 'docs.google.com' ||
+			host === 'drive.google.com' ||
+			host === 'workspace.google.com' ||
+			host === 'myaccount.google.com'
+		) {
+			return true;
+		}
+		// Tourist guides — often inaccurate for research; never keep as website/source.
+		if (host === 'lonelyplanet.com' || host.endsWith('.lonelyplanet.com')) {
+			return true;
+		}
+		// Real-estate listing aggregators — frequently 403 / bot-blocked; never crawl or keep.
+		// National UMC portal + libraryhost archives — not a local church/org website.
+		if (
+			/(?:^|\.)(?:zillow|redfin|realtor|trulia)\.com$|(?:^|\.)umc\.org$|(?:^|\.)libraryhost\.com$/i.test(
+				host,
+			)
+		) {
+			return true;
+		}
+		// ZIP / product-SKU collisions when a firm ID (e.g. FDIC cert) is also a postal code.
+		if (
+			host === "unitedstateszipcodes.org" ||
+			host.endsWith(".unitedstateszipcodes.org") ||
+			host === "zip-codes.com" ||
+			host.endsWith(".zip-codes.com") ||
+			(/mapquest\.com$/i.test(host) && /\/\d{5}(?:-|\/|$)/i.test(path)) ||
+			(/rs-online\.com$/i.test(host) && /\/dymo\//i.test(path))
+		) {
+			return true;
+		}
+
+		// Weather forecasts — never entity research sources.
+		if (
+			/(?:^|\.)(?:accuweather|wunderground|weatherbug|weatherchannel|openweathermap|foreca|weatheratlas|climacell|tomorrow\.io)\.(?:com|io)$/i.test(
+				host,
+			) ||
+			host === 'weather.com' ||
+			host.endsWith('.weather.com') ||
+			host === 'weather.gov' ||
+			host.endsWith('.weather.gov') ||
+			host === 'timeanddate.com' ||
+			host.endsWith('.timeanddate.com')
+		) {
+			return true;
+		}
+		if (/\/(?:weather|forecast|hourly-weather|radar)(?:\/|$)/i.test(path)) {
+			return true;
+		}
+		// Consumer news wires / outlets — high noise for profile hydrate; skip crawl.
+		if (
+			/(?:^|\.)(?:cnn|foxnews|msnbc|nbcnews|cbsnews|nytimes|washingtonpost|usatoday|latimes|chicagotribune|nypost|theguardian|dailymail|huffpost|huffingtonpost|politico|thehill|axios|vox|slate|salon|buzzfeed|buzzfeednews|newsweek|tmz|breitbart|dailywire|mediaite|rawstory|apnews|reuters|bloomberg|cnbc|forbes|businessinsider|insider|dallasnews|star-telegram|chron|houstonchronicle|oklahoman|tulsaworld|newsok|ajc|miamiherald|seattletimes|sfchronicle|mercurynews|denverpost|azcentral|freep|oregonlive|npr|pbs)\.(?:com|org|co\.uk|net)$/i.test(
+				host,
+			) ||
+			/(?:^|\.)bbc\.(?:com|co\.uk)$/i.test(host) ||
+			host === 'msn.com' ||
+			host.endsWith('.msn.com') ||
+			host === 'news.yahoo.com' ||
+			host === 'news.google.com' ||
+			host === 'time.com' ||
+			host === 'people.com' ||
+			host === 'boston.com' ||
+			host.endsWith('.bostonglobe.com') ||
+			host === 'abcnews.go.com'
+		) {
+			return true;
+		}
+		// Opinion / editorial / columnist pages on any host.
+		if (
+			/\/(?:opinion|opinions|editorial|editorials|op-ed|oped|opeds|column|columns|columnist|columnists|commentary|commentaries|guest-essay|guest-essays|letters-to-the-editor|letter-to-the-editor)(?:\/|$)/i.test(
+				path,
+			)
+		) {
+			return true;
+		}
+
+		// Brand / product storefronts that collide with person names (e.g. mead.com vs Mead Robuck).
+		if (host === 'mead.com' || host.endsWith('.mead.com')) {
+			return true;
+		}
+		// Shopping / product marketplaces — never entity research sources.
+		if (
+			/(?:^|\.)(?:amazon|ebay|walmart|target|etsy|aliexpress|alibaba|wish|shein|temu|bestbuy|homedepot|lowes|wayfair|overstock|newegg|costco|samsclub|macys|nordstrom|kohls|craigslist|offerup|mercari|poshmark|depop|shopify|myshopify|bigcartel)\.(?:com|net|org)$/i.test(
+				host,
+			)
+		) {
+			return true;
+		}
+		// Ad networks / trackers.
+		if (
+			/(?:^|\.)(?:doubleclick|googlesyndication|googleadservices|adsense|taboola|outbrain|criteo|adnxs|adsrvr|moatads|amazon-adsystem)\.(?:com|net)$/i.test(
+				host,
+			) ||
+			host === 'advertising.com' ||
+			host.endsWith('.advertising.com')
+		) {
+			return true;
+		}
+		// Product / shop / cart / ads paths on any host.
+		if (
+			/\/(?:shop|shopping|store|stores|product|products|catalog|catalogue|cart|checkout|buy|order|orders|marketplace|ads?|advert|advertising|advertisement|sponsored|promo|promotions)(?:\/|$)/i.test(
+				path,
+			)
+		) {
+			return true;
+		}
+		if (host === 'google.com' || host.endsWith('.google.com')) {
+			if (/^\/(?:search|url|imgres|maps\/search)\b/i.test(path)) return true;
+		}
+		// NSFW / spam image dumps (SearX noise for thin stubs).
+		if (
+			/(?:^|\.)(?:hardgif|xnxx|xvideos|pornhub|xhamster|redtube|youporn|spankbang|chaturbate)\.com$/i.test(
+				host,
+			)
+		) {
+			return true;
+		}
 		// People-finder / data-broker indexes — loose identifiers, high fraud.
 		if (
 			/(?:^|\.)(?:spokeo|whitepages|beenverified|truepeoplesearch|fastpeoplesearch|radaris|mylife|intelius|peoplefinders|peoplefinder|ussearch|instantcheckmate|cyberbackgroundchecks|officialusa)\.com$/i.test(
@@ -2509,14 +2986,44 @@ async function crawlInternetForProfile(
 			break;
 		}
 	}
-	const countyHint = (primaryLoc?.county || localDeeds[0]?.county || linkedSiteCounty || '').trim();
-	const stateInfo = expandUsStateName(primaryLoc?.state || linkedSiteState || (localDeeds.length ? 'OK' : ''));
-	const stateFull = stateInfo.full || (localDeeds.length ? 'Oklahoma' : '');
-	const stateAbbrev = stateInfo.abbrev;
-	const cityHint = (primaryLoc?.city || '').trim();
+	let countyHint = (primaryLoc?.county || localDeeds[0]?.county || linkedSiteCounty || '').trim();
+	let stateInfo = expandUsStateName(primaryLoc?.state || linkedSiteState || (localDeeds.length ? 'OK' : ''));
+	let stateFull = stateInfo.full || (localDeeds.length ? 'Oklahoma' : '');
+	let stateAbbrev = stateInfo.abbrev;
+	let cityHint = (primaryLoc?.city || '').trim();
+	const isRegionProfile = detail.profile.profileType === 'region';
+	// Region city/county/state: derive place from name/slug when locations are empty
+	// (e.g. region:belle-isle-fl → Belle Isle + Florida) so SearX stays area-specific.
+	if (isRegionProfile) {
+		const metaR = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const hints = parseRegionPlaceHints({
+			name: detail.profile.name,
+			slug: detail.profile.slug,
+			city: cityHint || (typeof metaR.city === 'string' ? metaR.city : undefined),
+			county: countyHint || (typeof metaR.county === 'string' ? metaR.county : undefined),
+			state:
+				stateAbbrev ||
+				stateFull ||
+				(typeof metaR.stateAbbrev === 'string' ? metaR.stateAbbrev : undefined) ||
+				(typeof metaR.state === 'string' ? metaR.state : undefined),
+			country: typeof metaR.country === 'string' ? metaR.country : undefined,
+		});
+		if (hints.city) cityHint = hints.city;
+		if (hints.county) countyHint = hints.county;
+		if (hints.stateAbbrev || hints.stateFull) {
+			stateInfo = expandUsStateName(hints.stateAbbrev || hints.stateFull);
+			stateFull = stateInfo.full || hints.stateFull || stateFull;
+			stateAbbrev = stateInfo.abbrev || hints.stateAbbrev || stateAbbrev;
+		}
+	}
 	const locHint = [cityHint, countyHint, stateFull].filter(Boolean).slice(0, 2).join(' ') || '';
+	const regionGeoRequired = isRegionProfile
+		? [cityHint ? `"${cityHint.replace(/"/g, '')}"` : '', stateFull ? `"${stateFull}"` : stateAbbrev ? `"${stateAbbrev}"` : '']
+				.filter(Boolean)
+				.join(' ')
+		: '';
 	const quoted = `"${name.replace(/"/g, '')}"`;
-	const nameNoMiddle = name.replace(/\s+[A-Z]\.?\s+/g, ' ').replace(/\s+/g, ' ').trim();
+	const nameNoMiddle = personNameWithoutMiddle(name);
 	const isPersonWithDeeds =
 		detail.profile.profileType === 'person' &&
 		(localDeeds.length > 0 || Boolean(countyHint) || Boolean(linkedSiteName));
@@ -2524,7 +3031,7 @@ async function crawlInternetForProfile(
 	// Collect distinct alternate / other names (e.g. maiden/married names or recorder variants)
 	const altNameVariants: string[] = [];
 	const seenVar = new Set<string>([name.toLowerCase()]);
-	if (nameNoMiddle !== name && nameNoMiddle.split(/\s+/).length >= 2) {
+	if (nameNoMiddle && nameNoMiddle.split(/\s+/).length >= 2 && !seenVar.has(nameNoMiddle.toLowerCase())) {
 		seenVar.add(nameNoMiddle.toLowerCase());
 		altNameVariants.push(nameNoMiddle);
 	}
@@ -2562,6 +3069,19 @@ async function crawlInternetForProfile(
 	const isOrgWithPeople =
 		detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit';
 	const metaQ = (detail.profile.metadata || {}) as Record<string, unknown>;
+	// Broad first: quoted name only (people → "First Last" when possible; firms → full name).
+	// IDs / geo / keyword couples come after so SearX starts wide, then narrows.
+	{
+		const parts = name.split(/\s+/).filter(Boolean);
+		const broadPerson =
+			isPerson && parts.length >= 2
+				? `"${`${parts[0]} ${parts[parts.length - 1]}`.replace(/"/g, '')}"`
+				: quoted;
+		const broad = isPerson ? broadPerson : quoted;
+		if (broad && broad.length >= 5) {
+			queries.push({ q: broad, preferKind: 'website' });
+		}
+	}
 	const wikiUrlHint = [
 		metaQ.wikipediaUrl,
 		metaQ.wikidata_qid,
@@ -2668,7 +3188,45 @@ async function crawlInternetForProfile(
 				preferKind: 'website',
 			},
 		);
-		// Deep genealogy / LinkedIn / wedding OR-stack only when no Wikipedia spine —
+		// LinkedIn (all persons): hard site:linkedin.com/in — bare "(LinkedIn OR …)"
+		// floods famous first-name hits (e.g. Amy → Winehouse) and hides /in profiles.
+		// Full name + first/last (drop middle); city + nearest large + largest suburb.
+		{
+			const shortLi = personNameWithoutMiddle(name);
+			const nameTermsLi = Array.from(
+				new Set(
+					[name, shortLi]
+						.map((n) => String(n || '').replace(/\s+/g, ' ').trim())
+						.filter((n) => n.split(/\s+/).length >= 2),
+				),
+			);
+			const nameGroupLi =
+				nameTermsLi.length > 1
+					? `(${nameTermsLi.map((n) => `"${n.replace(/"/g, '')}"`).join(' OR ')})`
+					: `"${(nameTermsLi[0] || name).replace(/"/g, '')}"`;
+			const metroGeo = personAddressCityAndNearestLarge(cityHint, stateAbbrev, stateFull);
+			queries.push({
+				q: `site:linkedin.com/in ${nameGroupLi}${metroGeo ? ` ${metroGeo}` : ''}`
+					.replace(/\s+/g, ' ')
+					.trim(),
+				preferKind: 'website',
+			});
+			if (shortLi && shortLi.toLowerCase() !== name.toLowerCase()) {
+				queries.push({
+					q: `site:linkedin.com/in "${shortLi.replace(/"/g, '')}"${metroGeo ? ` ${metroGeo}` : ''}`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				});
+			}
+			if (metroGeo) {
+				queries.push({
+					q: `site:linkedin.com/in ${nameGroupLi}`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'website',
+				});
+			}
+		}
+		// Deep genealogy / wedding OR-stack only when no Wikipedia spine —
 		// otherwise these burn crawl budget without improving the biographical Timeline.
 		if (!hasStrongWikiSpine) {
 			queries.push(
@@ -2691,12 +3249,7 @@ async function crawlInternetForProfile(
 						.trim(),
 					preferKind: 'website',
 				},
-				{
-					q: `${nameGroup} (LinkedIn OR site:linkedin.com/in) ${geoSoft}`
-						.replace(/\s+/g, ' ')
-						.trim(),
-					preferKind: 'website',
-				},
+
 				{
 					q: `${nameGroup} (wedding OR marriage OR anniversary OR reunion OR "family reunion" OR engagement OR "birth announcement" OR "golden anniversary") ${geoSoft}`
 						.replace(/\s+/g, ' ')
@@ -2870,35 +3423,22 @@ async function crawlInternetForProfile(
 			preferKind: 'pdf',
 		});
 	} else {
-		const finraCrd = profileFinraCrd(detail);
-		if (finraCrd && detail.profile.profileType === 'person') {
-			// Always pin common-name FINRA people to their CRD in web search (chris-roberts vs game designer).
-			// Prefer person-centric disclosure/exam/U4 hits over generic employer review pages.
-			queries.push(
-				{
-					q: `${quoted} CRD ${finraCrd} FINRA OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
-					preferKind: 'website',
-				},
-				{
-					q: `"CRD ${finraCrd}" OR "CRD#${finraCrd}" ${locHint}`.replace(/\s+/g, ' ').trim(),
-					preferKind: 'website',
-				},
-				{
-					q: `${quoted} CRD ${finraCrd} (disclosure OR "Customer Dispute" OR "Form U4" OR "Series 7" OR "Series 66" OR "registered representative")`.replace(/\s+/g, ' ').trim(),
-					preferKind: 'website',
-				},
-				{
-					q: `${quoted} CRD ${finraCrd} filetype:pdf OR BrokerCheck`.replace(/\s+/g, ' ').trim(),
-					preferKind: 'pdf',
-				},
-			);
-		} else if (isPerson) {
+		// FINRA CRD people: do NOT web-search CRD/BrokerCheck/AdviserInfo — local visualizer
+		// cache + OCR already cover regulatory detail; select-time finra-validate/finra-sync
+		// refreshes APIs. Use the same biography / civic / agency queries as other people.
+		if (isPerson) {
 			// Thin person without local deeds yet: still hunt property/public-record + PDF bios.
 			const geoSoft = [cityHint, countyHint, stateFull || stateAbbrev].filter(Boolean).slice(0, 2).join(' ');
 			queries.push(
 				{ q: `${quoted} ${geoSoft || locHint} history biography OR "life story" OR profile`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
 				{
 					q: `${quoted} ${geoSoft || locHint} (deed OR property OR "land record" OR "county clerk" OR probate OR "public records")`
+						.replace(/\s+/g, ' ')
+						.trim(),
+					preferKind: 'website',
+				},
+				{
+					q: `${quoted} ${geoSoft || locHint} (insurance OR agency OR "State Farm" OR ChFC OR license OR chamber OR mayor OR council OR "financial advisor" OR underwriting)`
 						.replace(/\s+/g, ' ')
 						.trim(),
 					preferKind: 'website',
@@ -2914,6 +3454,24 @@ async function crawlInternetForProfile(
 					preferKind: 'data_layer',
 				},
 			);
+		} else if (isRegionProfile) {
+			const placeCore = (cityHint || countyHint || name.split(',')[0] || name).replace(/"/g, '').trim();
+			const geoBit = regionGeoRequired || locHint || (stateFull ? `"${stateFull}"` : '');
+			queries.push(
+				{ q: `"${placeCore}" ${geoBit} history timeline official`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
+				{ q: `"${placeCore}" ${geoBit} (city OR town OR county OR government OR municipality OR .gov)`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
+				{ q: `"${placeCore}" ${geoBit} filetype:pdf OR charter OR ordinance OR "comprehensive plan"`.replace(/\s+/g, ' ').trim(), preferKind: 'pdf' },
+				{
+					q: `"${placeCore}" ${geoBit} ("geojson" OR "arcgis" OR "mapserver" OR "featureserver" OR "dataset" OR "data.gov" OR "property appraiser" OR CAD)`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'data_layer',
+				},
+			);
+			if (stateAbbrev && stateAbbrev !== 'MI' && /\bbelle\s+isle\b/i.test(placeCore)) {
+				queries.push({
+					q: `"${placeCore}" ${geoBit} -Michigan -Detroit`.replace(/\s+/g, ' ').trim(),
+					preferKind: 'website',
+				});
+			}
 		} else {
 			queries.push(
 				{ q: `${quoted} ${locHint} history timeline official`.replace(/\s+/g, ' ').trim(), preferKind: 'website' },
@@ -3002,12 +3560,81 @@ async function crawlInternetForProfile(
 		return Boolean(hasState || hasCounty || (hasTown && hasChoctaw));
 	};
 
+	const eraActivityYears: number[] = [];
+	for (const d of localDeeds || []) {
+		const y = Number(String(d.date || '').slice(0, 4));
+		if (y >= 1600 && y <= 2100) eraActivityYears.push(y);
+	}
+	for (const emp of detail.employmentHistory || []) {
+		for (const raw of [emp.startDate, emp.endDate]) {
+			const y = Number(String(raw || '').slice(0, 4));
+			if (y >= 1600 && y <= 2100) eraActivityYears.push(y);
+		}
+		if (emp.isCurrent) eraActivityYears.push(new Date().getUTCFullYear());
+	}
+	const eraWindow = buildProfileEraWindow({
+		profileType: detail.profile.profileType,
+		startDate: detail.profile.startDate,
+		endDate: detail.profile.endDate,
+		summary: detail.profile.summary,
+		metadata: (detail.profile.metadata || {}) as Record<string, unknown>,
+		activityYears: eraActivityYears,
+	});
+
 	const hitMatchesIdentity = (url: string, title: string, snippet: string): boolean => {
 		const blob = `${title}\n${url}\n${snippet}`;
 		if (isNoiseCrawlUrl(url, name)) return false;
+		const eraGate = evidenceIncompatibleWithProfileEra(eraWindow, blob, {
+			profileType: detail.profile.profileType,
+		});
+		if (eraGate.incompatible) return false;
 		// Thin stubs (no CRD/CIK/street): still require First+Last — never accept every SearXNG hit.
 		if (!strongAnchors.length) {
 			if (isPerson) return textMentionsPerson(blob, name);
+			// Thin firm/event/structure stubs: require name tokens — never accept every SearX hit
+			// (support.google / NSFW spam previously passed as "kept website").
+			const nameBits = String(name || '')
+				.split(/\s+/)
+				.map((t) => t.replace(/[^\w&.'-]/g, ''))
+				.filter((t) => t.length >= 3 && !/^(?:the|and|for|inc|llc|ltd|corp|plan|strategic)$/i.test(t));
+			if (!nameBits.length) return false;
+			// Parenthetical place/disambiguator tokens (e.g. "Puerto Rico") are mandatory —
+			// blocks Portage County "Operation Bootstrap" charity from matching the PR industrial program.
+			const paren = String(name || '').match(/\(([^)]+)\)/);
+			const placeBits = paren
+				? paren[1]!
+						.split(/[\s,\/]+/)
+						.map((t) => t.replace(/[^\w&.'-]/g, ''))
+						.filter((t) => t.length >= 3 && !/^(?:the|and|for|inc|llc|ltd|corp)$/i.test(t))
+				: [];
+			const need = Math.min(2, nameBits.length);
+			const hits = nameBits.filter((t) =>
+				new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(blob),
+			);
+			if (hits.length < need) return false;
+			if (
+				placeBits.length &&
+				!placeBits.every((t) =>
+					new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(blob),
+				)
+			) {
+				return false;
+			}
+			// Region city/county/state: name tokens alone are not enough (Belle Isle FL ≠ Michigan park).
+			if (isRegionProfile) {
+				const hay = blob.toLowerCase();
+				const hasState =
+					(stateFull && hay.includes(stateFull.toLowerCase())) ||
+					(stateAbbrev && new RegExp('\\b' + stateAbbrev.toLowerCase() + '\\b', 'i').test(blob));
+				const hasCity = Boolean(cityHint && cityHint.length >= 3 && hay.includes(cityHint.toLowerCase()));
+				const hasCounty = Boolean(countyHint && countyHint.length >= 3 && hay.includes(countyHint.toLowerCase().replace(/\s+county$/i, '')));
+				if (!(hasState || hasCounty)) return false;
+				if (cityHint && !hasCity && !hasCounty) {
+					// Allow state match when city string is abbreviated in URL path, but reject clear wrong-state parks.
+					if (/michigan\.org|detroit/i.test(url) && stateAbbrev && stateAbbrev !== 'MI') return false;
+				}
+				if (/michigan\.org|\/belle-isle-park/i.test(url) && stateAbbrev && stateAbbrev !== 'MI') return false;
+			}
 			return true;
 		}
 		const finraCrdAnchor = strongAnchors.find((a) => a.kind === 'finra_crd')?.value;
@@ -3034,6 +3661,11 @@ async function crawlInternetForProfile(
 				requirePrimary: true,
 				kinds: ['fdic_cert', 'us_rssd', 'lei'],
 			});
+		}
+		// LinkedIn people profiles: name match alone (geo optional) — always for persons.
+		if (isPerson && /linkedin\.com\/in\//i.test(url)) {
+			if (!textMentionsPerson(blob, name)) return false;
+			return true;
 		}
 		// Person obit / funeral / LinkedIn / directory: name (+ soft geo) is enough —
 		// do not require parcel/street tokens that memorial pages never print.
@@ -3085,29 +3717,34 @@ async function crawlInternetForProfile(
 		for (const item of queryItems) {
 			queriesRun += 1;
 			const qShort = item.q.length > 68 ? `${item.q.slice(0, 66)}…` : item.q;
+			const isLinkedInQ = /site:linkedin\.com\/in|\blinkedin\b/i.test(item.q);
 			report(
 				'searx',
-				`SearX ${queriesRun}/${queryItems.length}: ${qShort}`,
+				`${isLinkedInQ ? 'LinkedIn · ' : ''}SearX ${queriesRun}/${queryItems.length}: ${qShort}`,
 				queriesRun,
 				queryItems.length,
 			);
 			const res = await searchWeb({
 				query: item.q,
 				limit: 5,
-				...(isPerson && prioritizeObituaries
+				...(isPerson
 					? {
 							preferHosts: [
-								'familysearch.org',
-								'findagrave.com',
-								'billiongraves.com',
-								'archives.gov',
-								'usgenweb.org',
-								'legacy.com',
-								'echovita.com',
-								'dignitymemorial.com',
 								'linkedin.com',
-								'ancestry.com',
-								'cyndislist.com',
+								...(prioritizeObituaries
+									? [
+											'familysearch.org',
+											'findagrave.com',
+											'billiongraves.com',
+											'archives.gov',
+											'usgenweb.org',
+											'legacy.com',
+											'echovita.com',
+											'dignitymemorial.com',
+											'ancestry.com',
+											'cyndislist.com',
+									  ]
+									: []),
 							],
 						}
 					: {}),
@@ -3118,8 +3755,7 @@ async function crawlInternetForProfile(
 				if (!cleanUrl || seenUrl.has(cleanUrl)) continue;
 				// Skip Wikipedia (already checked directly) and noisy social walls.
 				// LinkedIn /in profiles are kept for person hydrate (employment + connection leads).
-				const isLinkedInPerson =
-					isPerson && prioritizeObituaries && /linkedin\.com\/in\//i.test(cleanUrl);
+				const isLinkedInPerson = isPerson && /linkedin\.com\/in\//i.test(cleanUrl);
 				if (
 					/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com)/i.test(
 						cleanUrl,
@@ -3128,8 +3764,8 @@ async function crawlInternetForProfile(
 				) {
 					continue;
 				}
-				// Reject generic /obituaries indexes and first-name-only brand domains (tinytask/tinypng).
-				if (isPerson && isNoiseCrawlUrl(cleanUrl, name)) {
+				// Reject generic /obituaries indexes, first-name-only brand domains, Google help, NSFW hosts.
+				if (isNoiseCrawlUrl(cleanUrl, name)) {
 					continue;
 				}
 				// Drop name-only hits when strong IDs (CRD/CIK/ticker/address/…) are known;
@@ -4064,6 +4700,18 @@ function normalizeSynthesizedIdentifier(
 		value = digits;
 	} else if (scheme === 'url') {
 		if (!/^https?:\/\//i.test(value)) return null;
+		// Real-estate listing aggregators — never persist as Sources identifiers.
+		try {
+			const host = new URL(value).hostname.replace(/^www\./i, '').toLowerCase();
+			if (
+				/(?:^|\.)(?:zillow|redfin|realtor|trulia)\.com$|(?:^|\.)umc\.org$|(?:^|\.)libraryhost\.com$/i.test(
+					host,
+				)
+			)
+				return null;
+		} catch {
+			return null;
+		}
 	} else if (scheme === 'ticker') {
 		const upper = value.toUpperCase().trim();
 		const parts = upper
@@ -4341,6 +4989,7 @@ DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land
 - "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.
 - READ-THROUGH (CRITICAL): Ollama is a bounded extractor/adjudicator only — never the source of truth for DB reads, web fetches, or parcel keys. Host tools own: local SQLite lookup → completeness gate → knowledge cache → county-server fetch (OKCR via FlareSolverr/API when incomplete) → conflict fence → parcelize. Prefer payloads already verified by \`verifyDeedReadThrough\`.
 - TRUNCATION / "N more…" (CRITICAL): OKCR index lines that end with "2 more…" / "32 more…" / "3 more..." are incomplete party rosters — NEVER invent the missing names and NEVER treat "N more…" as a person. Set needs live county detail fetch (Flare \`request.get\` / OKCR detail) before committing the grantor/grantee roster. Same for Legal truncated mid-word or ending "Referenc"/"Contai"/dangling comma — re-fetch; never summarize a partial legal into a parcel key.
+- INDEX / RECORD FIELDS (FLEXIBLE — CRITICAL): County/state portals use different index labels (GF, Doc Ref, Inst, Book, Page, Volume, Reception No, CFN, Film Code, Document Number, Entry No, File No, Cabinet/Slide, …). When the source prints Key: value index fields, capture **every non-blank** pair into the dense land_records summary and Overview pin as \`Record: Key: value · Key: value\`, **preserving the portal’s own key names**. NEVER invent keys or values. NEVER emit a key whose value is blank / n/a / unknown / “see instrument”. Parcel text stays on \`Legal:\` / \`Survey:\`; index ids are NOT Legal and must not be stuffed into Legal.
 - LOCAL-FIRST THEN COUNTY: If local \`land_records\` / deed_instruments already have Type + parties + untruncated Legal (or an explicit no-parcel note) + Book/Pages, use them. If Exact-name stubs, missing Book/Pages, jammed OK parties, or truncation markers remain, the host must fetch that county's recorder detail and densify in place.
 - Contiguous OK lot spans (L1-6) stay one range; TX Survey- Name: labels strip to survey text; Partial aliquots stay Partial; IRS/TAX WAR / tax liens with empty \`#detail-legals\` use "Note: no parcel on recorder index" — never invent a Legal. never treat "Trust Company" as a separate co-party when evidence shows First United Bank and Trust Company. Never emit business_tie / owned_by from bare surname or bank-alias substrings — require instrument-level party/charter match (\`deedPartyCharterMatchGate\`). Timeline land_records must use instrument dedupe keys so re-runs upgrade in place.`
 		: '';
@@ -4510,7 +5159,7 @@ Rules:
 - ADDRESS DEDUPE (CRITICAL): For the same building/parcel, keep ONE address — prefer the longer / more complete form (full street type + city + state + ZIP) over a truncated twin. NEVER emit duplicated street suffixes ("Drive Drive", "Street Street", "Ave Ave"). When evidence shows both "7229 Baxtershire Drive, Dallas, TX 75230" and a garbled/truncated twin, keep only the longer clean form.
 - Milestones: extract dated milestones sorted NEWEST first. For person cards with Wikipedia / official bio / obituary evidence prefer 8–24 concrete biographical milestones (birth, education, career, elections, awards, family, resignation, death); otherwise 1–12. For firms keep 4–12 corporate rollups. NEVER invent dates, street addresses, birthdates, or facts not present in the material below. CRITICAL: NEVER drop or omit any law, statute, treaty, act, or two-party legal dispute ("X v. Y" / "X vs. Y") already present in Current Profile Summary or the evidence — preserve every one of them verbatim in the lead or milestones.
 - PERSON LEAD: when the evidence supports a notable biography, write a 4–8 sentence lead (plain prose, no H1). Thin / ambiguous stubs stay 2–3 sentences.
-- FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text.
+- FORMAT HYGIENE (CRITICAL): "lead", milestone "title", and milestone "summary" are PLAIN PROSE only. NEVER include markdown section headers (## Timeline, ### Sources, ## Sources, ## Land Deeds), the phrase "Current Profile Summary:", or nested bullet lists copied from a prior overview. NEVER use Form BD / Schedule A role labels alone as the firm lead (e.g. "**OWNER** at …", "**PARENT COMPANY** at …", "DIRECT OWNER at …"). NEVER emit the literal word "null" in lead or milestone text. NEVER invent markdown links, bare http(s) URLs, google.com/search wrappers, support.google / mail.google pages, or Lonely Planet tourist-guide URLs. In-graph peers may use relative /profiles/{type}/{slug} only when that slug is explicit in the evidence.
 - Preserve the most precise event date stated in the evidence (including month, day, and year); never reduce an explicit full date to only a month or year. Split distinct events into separate milestones rather than merging their dates into a broad month-to-month span. Relative phrases such as "that July" may inherit a year from clear context, but do not infer a day unless the source states one.
 - Entities: extract ONLY specific, concrete named people, companies, partnerships, courts (e.g. Tenth Circuit, U.S. Supreme Court), water districts, predecessor agencies/boards, major agency programs (e.g. Financial Assistance Program), landmark laws/acts/statutes/compacts/plans (as "historic_event", e.g. Oklahoma Groundwater Law (1972), Stream Water Use Act, Oklahoma Comprehensive Water Plan), court cases/litigation/settlements (as "historic_event", e.g. Tarrant Regional Water District v. Herrmann, Sardis Lake Litigation), specific named aquifers/lakes/reservoirs/basins/reservations (as "region", e.g. Antlers Aquifer, Sardis Lake, Hugo Lake), and named durable built works (as "structure", e.g. Denison Dam, Red River Bridge, Empire State Building, Dallas City Hall) mentioned in the profile or crawled sources (up to ${MAX_ENTITIES}; full names for people). STRICT IDS ON ENTITIES: when evidence shows a peer's FINRA CRD, SEC CIK, IRS EIN, or Wikidata Q-ID, emit entities[].identifiers[{scheme,value}] so the pipeline can match the local profile before minting a twin. STRUCTURE RULE (CRITICAL): mint structure ONLY for a named bridge/dam/lock/tower/courthouse/stadium/hotel/museum/plant/landmark **building** or similar city capital asset that does not degrade into a bare house situs. NEVER mint structure (or any profile) from a bare street address / residential parcel / "123 Main St, City, ST ZIP" — keep those as profile_locations on the person/firm, not as structure cards. Thin or not-yet-known person/firm cards must NOT spawn address structure twins. NEVER extract calendar/timeline date labels or period chips as entity names (e.g. "Sep 1976", "Jul 2002", "September 1976", bare "1976", "Pre-2016", "Mid-2016", "Post-2016", "Early 2017", "Late 2016", "H1 2016", "Q3 2017", "2016–2017") — dates belong on milestones, not as firm/person profiles. NEVER extract money/valuation amount chips as entity names (e.g. "$1.4B", "~$4.4B", "1.4 billion", "USD 500M") — those belong on valuations or milestone prose, not firm stubs like firm:1-4b. NEVER extract general terms, umbrella concepts, broad historical territories/eras (like "Indian Territory", "Oklahoma Territory", "Five Civilized Tribes", "Native Americans", "Southeastern United States", "England & Wales"), or generic unnamed councils/governments. Always split combined phrases (e.g. court + authoring justice) into separate entities. Exclude "${p.name}" itself.
 - Output ONLY valid JSON (no markdown fences, no commentary).${deedInstructions}${okOilInstructions}${historicEventInstructions}${firmStructureInstructions}${personFamilyInstructions}${personFinraInstructions}${ambiguousBareLender && !(p.profileType === 'firm' || p.profileType === 'nonprofit') ? ambiguousLenderInstructions : ''}
@@ -4524,6 +5173,7 @@ ${evidenceBundle.slice(0, 16_000)}`;
 			role: 'system' as const,
 			content: [
 				'You are a careful local research analyst specializing in county land records, public filings, corporate ownership trees, registry identifiers (Wikidata, EIN, CIK, CRD, LEI, FDIC, NRHP, NPS unit), and historical timelines. Never hallucinate dates, addresses, registry IDs, or facts. Prefer emitting verified Wikidata Q-IDs, NRHP refs, NPS unit codes, and other strong IDs in identifiers[] when present in evidence. Never invent modern commercial filer IDs for historic craft firms or residences. Never turn Oklahoma Tax Commission + MidFirst multi-grantor index dumps into co-party entities. Keep bulk county instruments off Overview ## Timeline (Timeline tab land footer). Output valid JSON matching the schema.',
+				RAW_GROUNDED_OUTPUT_SYSTEM,
 				HYDRATION_GUARDRAILS_SYSTEM,
 			].join('\n'),
 		},
@@ -5188,6 +5838,18 @@ async function matchUpdateOrCreateDiscoveredEntity(
 					.filter((w) => w.length >= 4 && !/^(?:president|director|vice|chief|staff|officer|member|senior|former)$/.test(w));
 				if (cues.length > 0 && !cues.some((w) => hay.includes(w))) acceptWiki = false;
 			}
+			const parentEraGate = evidenceIncompatibleWithProfileEra(
+				buildProfileEraWindow({
+					profileType: parentDetail.profile.profileType,
+					startDate: parentDetail.profile.startDate,
+					endDate: parentDetail.profile.endDate,
+					summary: parentDetail.profile.summary,
+					metadata: (parentDetail.profile.metadata || {}) as Record<string, unknown>,
+				}),
+				`${dateRes.wikiTitle || ''}\n${dateRes.wikiExtract || ''}\n${dateRes.startDate || ''}\n${dateRes.endDate || ''}`,
+				{ profileType: entity.profileType },
+			);
+			if (parentEraGate.incompatible) acceptWiki = false;
 			if (acceptWiki) {
 				wikiHit = {
 					title: dateRes.wikiTitle,
@@ -6510,7 +7172,11 @@ export async function runAutoProfileResearchPipeline(
 			try {
 				// Skip open Wikipedia date-resolver name search for FINRA CRD people — same-name
 				// notables (e.g. Chris Roberts the game designer vs CRD #5779828) cause false merges.
-				const allowWikiDateResolve = !(finraCrdForWiki && detail.profile.profileType === 'person');
+				// Also skip for CAD/staging/thin name stubs (famous homonym attach).
+				const allowWikiDateResolve = !(
+					(finraCrdForWiki && detail.profile.profileType === 'person') ||
+					isNameCollisionSensitivePerson(detail)
+				);
 				const dateHit = await resolveEntityStartEndDates({
 					name: detail.profile.name,
 					profileType: detail.profile.profileType,
@@ -6530,7 +7196,21 @@ export async function runAutoProfileResearchPipeline(
 						dissolved: dateHit.endDate,
 					};
 					if (wikipediaCompatibleWithFinraCrd(candidate, finraCrdForWiki)) {
-						wikiHit = candidate;
+						const earlyEra = buildProfileEraWindow({
+							profileType: detail.profile.profileType,
+							startDate: detail.profile.startDate,
+							endDate: detail.profile.endDate,
+							summary: detail.profile.summary,
+							metadata: (detail.profile.metadata || {}) as Record<string, unknown>,
+						});
+						const wikiEra = evidenceIncompatibleWithProfileEra(
+							earlyEra,
+							`${candidate.title}\n${candidate.extract || ''}\n${candidate.inception || ''}\n${candidate.dissolved || ''}`,
+							{ profileType: detail.profile.profileType },
+						);
+						if (!wikiEra.incompatible) {
+							wikiHit = candidate;
+						}
 					}
 				} else if (dateHit.startDate || dateHit.endDate) {
 					if (!detail.profile.startDate && dateHit.startDate) {
@@ -6769,6 +7449,57 @@ export async function runAutoProfileResearchPipeline(
 			],
 		});
 
+		// 3b2. Brand-new / empty-deed external corpora + OKCR (does not replace 3b).
+		try {
+			setStep(3, 'External deeds · brand-new region / empty place hook', autoModel);
+			const extDeeds = await hydrateExternalDeedsForBrandNew(detail, {
+				localDeedCount: localDeeds.length,
+			});
+			status.stages.externalDeeds = {
+				ran: extDeeds.ran,
+				brandNew: extDeeds.brandNew,
+				reason: extDeeds.reason,
+				hits: extDeeds.hits,
+				written: extDeeds.written,
+				skipped: extDeeds.skipped,
+				sources: extDeeds.sources,
+				countiesTried: extDeeds.countiesTried,
+				errors: extDeeds.errors,
+			};
+			emitFanOut({
+				summary: extDeeds.ran
+					? `External deeds · ${extDeeds.hits} hits · wrote ${extDeeds.written} (${extDeeds.reason})`
+					: `External deeds · skip (${extDeeds.reason})`,
+				provider: 'deeds',
+				status: extDeeds.written > 0 ? 'ok' : 'blocked',
+				roleChip: 'ext-deeds',
+				toolCalls: [
+					{
+						tool: 'hydrateExternalDeedsForBrandNew',
+						provider: 'external_deeds',
+						ok: extDeeds.errors.length === 0 || extDeeds.written > 0,
+						cache: 'miss',
+						rows: extDeeds.written,
+					},
+				],
+			});
+			if (extDeeds.written > 0) {
+				detail = getProfileDetail(profileId) || detail;
+			}
+		} catch (e: unknown) {
+			status.stages.externalDeeds = {
+				ran: true,
+				brandNew: false,
+				reason: 'error',
+				hits: 0,
+				written: 0,
+				skipped: 0,
+				sources: [],
+				countiesTried: [],
+				errors: [e instanceof Error ? e.message : String(e)],
+			};
+		}
+
 		// 3c. Two-speed entity profiling (fast seeds → deep Ollama JSON) before broad crawl.
 		// Decouples SearX discovery from LLM extract (Crawl4AI / ScrapeGraph pattern on local stack).
 		const twoSpeedMeta = (detail.profile.metadata || {}) as Record<string, unknown>;
@@ -6933,7 +7664,7 @@ export async function runAutoProfileResearchPipeline(
 		for (const r of crawl.resources) {
 			const u = String(r.url || '').trim();
 			if (!u || /wikipedia\.org|wikidata\.org/i.test(u)) continue;
-			if (detail.profile.profileType === 'person' && isNoiseCrawlUrl(u, detail.profile.name)) continue;
+			if (isNoiseCrawlUrl(u, detail.profile.name)) continue;
 			try {
 				addIdentifier({
 					profileId,
@@ -7697,7 +8428,13 @@ ${extraBits.join('\n')}`,
 		// When Ollama returns an empty lead/milestones but online Wikipedia already validated,
 		// seed from the wiki extract so thin person cards (CEO stubs, etc.) still upgrade.
 		// Previously persons stayed Δ0 whenever Kiwix identity missed and synth was empty.
-		if (thinPersonStub && wikiHit?.extract) {
+		const thinHistoricStub =
+			detail.profile.profileType === 'historic_event' &&
+			(currentSum.length < 1200 ||
+				latestBeforeUpgrade?.metadata?.thinStub === true ||
+				!hasNarrativeTimelineHeading);
+		// Seed Overview from scraped Wikipedia extract — never leave a bare wiki URL as the densify.
+		if ((thinPersonStub || thinHistoricStub) && wikiHit?.extract) {
 			const wikiLead = String(wikiHit.extract || '')
 				.split(/\n{2,}/)
 				.map((p) => p.replace(/\s+/g, ' ').trim())
@@ -7708,7 +8445,7 @@ ${extraBits.join('\n')}`,
 			if (extracted.milestones.length === 0) {
 				const yearRe = /\b(1[89]\d{2}|20[0-2]\d)\b/;
 				const verbRe =
-					/\b(born|joined|appointed|named|became|CEO|president|left|served|graduated|holds|member|manager|executive)\b/i;
+					/\b(born|joined|appointed|named|became|CEO|president|left|served|graduated|holds|member|manager|executive|passed|enacted|established|created|launched|began|started|industrial|economy|investment|exemption|governor|legislature)\b/i;
 				const seeded: SynthesizedMilestone[] = [];
 				const sentences = String(wikiHit.extract)
 					.split(/\n+/)
@@ -7739,6 +8476,9 @@ ${extraBits.join('\n')}`,
 		const personNeedsOverview =
 			thinPersonStub &&
 			(extracted.milestones.length >= 1 || usablePersonLead);
+		const historicNeedsOverview =
+			thinHistoricStub &&
+			(extracted.milestones.length >= 1 || String(extracted.lead || '').trim().length >= 40);
 		// Do not full-rewrite on wikiHit alone with an empty lead — that replaced curated
 		// officer stubs with "Name.\n\n## Timeline" (Δ shrink). Wikipedia merge stays in enrich.
 		// Full Overview rewrite only when there is no existing Timeline content.
@@ -7750,6 +8490,7 @@ ${extraBits.join('\n')}`,
 			(extracted.milestones.length >= milestoneFloor ||
 				firmNeedsTimelineSection ||
 				personNeedsOverview ||
+				historicNeedsOverview ||
 				hasOnlyDeedsStub ||
 				(isFinraPersonSubject && Boolean(extracted.lead) && (firmBoilerSummary || currentSum.length < 400)));
 
@@ -7848,7 +8589,7 @@ ${extraBits.join('\n')}`,
 					...new Set(
 						srcUrlCandidates.filter((u) => {
 							if (!u) return false;
-							if (detail.profile.profileType === 'person' && isNoiseCrawlUrl(u, detail.profile.name)) {
+							if (isNoiseCrawlUrl(u, detail.profile.name)) {
 								return false;
 							}
 							if (!(finraCrdForSources && detail.profile.profileType === 'person')) return true;
@@ -8056,6 +8797,87 @@ ${extraBits.join('\n')}`,
 			}
 			if (datePatch.startDate || datePatch.endDate || datePatch.metadata) {
 				updateProfileFields(profileId, datePatch);
+			}
+		}
+
+		// 5c. End-of-hydrate date pass — re-resolve birth/death or firm start/end from upgraded
+		// Overview; drop historically impossible same-name evidence for current profiles.
+		{
+			detail = getProfileDetail(profileId) || detail;
+			const endMeta = (detail.profile.metadata || {}) as Record<string, unknown>;
+			const allowWikiDateResolve = !(
+				(Boolean(profileFinraCrd(detail)) && detail.profile.profileType === 'person') ||
+				isNameCollisionSensitivePerson(detail)
+			);
+			const endEraBefore = buildProfileEraWindow({
+				profileType: detail.profile.profileType,
+				startDate: detail.profile.startDate,
+				endDate: detail.profile.endDate,
+				summary: detail.profile.summary,
+				metadata: endMeta,
+			});
+			try {
+				const endDates = await resolveEntityStartEndDates({
+					name: detail.profile.name,
+					profileType: detail.profile.profileType,
+					summary: detail.profile.summary,
+					existingQid: detail.identifiers.find((i) => i.scheme === 'wikidata')?.value || null,
+					existingWikiUrl:
+						detail.identifiers.find((i) => i.scheme === 'url' && /wikipedia\.org/i.test(i.value))
+							?.value || null,
+					allowWebLookup: allowWikiDateResolve && !detail.profile.startDate,
+				});
+				const endPatch: { startDate?: string; endDate?: string; metadata?: Record<string, unknown> } = {};
+				const endMetaPatch: Record<string, unknown> = {
+					eraPlausibilityCheckedAt: new Date().toISOString(),
+					eraLooksCurrent: endEraBefore.looksCurrent,
+				};
+				const blockFinraLife =
+					detail.profile.profileType === 'person' && Boolean(profileFinraCrd(detail));
+				if (!blockFinraLife && !detail.profile.startDate && endDates.startDate) {
+					const probe = evidenceIncompatibleWithProfileEra(
+						endEraBefore,
+						`${endDates.startDate} ${endDates.endDate || ''} ${endDates.wikiExtract || ''}`,
+						{ profileType: detail.profile.profileType },
+					);
+					if (!probe.incompatible) {
+						endPatch.startDate = endDates.startDate;
+						endMetaPatch.startDateSource = endDates.source || 'end_hydrate_resolve';
+					}
+				}
+				if (!blockFinraLife && !detail.profile.endDate && endDates.endDate) {
+					const probe = evidenceIncompatibleWithProfileEra(
+						endEraBefore,
+						`${endDates.startDate || ''} ${endDates.endDate} ${endDates.wikiExtract || ''}`,
+						{ profileType: detail.profile.profileType },
+					);
+					if (!probe.incompatible) {
+						endPatch.endDate = endDates.endDate;
+						endMetaPatch.endDateSource = endDates.source || 'end_hydrate_resolve';
+					}
+				}
+				endPatch.metadata = endMetaPatch;
+				updateProfileFields(profileId, endPatch);
+			} catch {
+				/* best effort */
+			}
+			// Filter discovered entities that are historically impossible for this current subject.
+			detail = getProfileDetail(profileId) || detail;
+			const eraAfter = buildProfileEraWindow({
+				profileType: detail.profile.profileType,
+				startDate: detail.profile.startDate,
+				endDate: detail.profile.endDate,
+				summary: detail.profile.summary,
+				metadata: (detail.profile.metadata || {}) as Record<string, unknown>,
+			});
+			if (eraAfter.looksCurrent || eraAfter.latestActiveYear) {
+				extracted.entities = extracted.entities.filter((ent) => {
+					const blob = `${ent.name || ''}\n${ent.role || ''}\n${ent.affiliation || ''}\n${ent.milestone || ''}\n${ent.location || ''}`;
+					const gate = evidenceIncompatibleWithProfileEra(eraAfter, blob, {
+						profileType: (ent.profileType as ProfileType) || detail.profile.profileType,
+					});
+					return !gate.incompatible;
+				});
 			}
 		}
 

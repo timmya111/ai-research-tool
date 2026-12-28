@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
+	getMergedFirmFromRedis,
+	getMergedIndividualFromRedis,
 	validateFirmRedisAgainstLiveApis,
 	validateIndividualRedisAgainstLiveApis,
 } from '@/lib/research/finraRedis';
@@ -18,8 +20,9 @@ function normalizeCrd(raw: unknown): string {
 
 /**
  * On-demand Redis ↔ live BrokerCheck/AdviserInfo validation for a firm or person CRD.
- * Intended for profile click — not for bulk cron re-validation of known IDs.
- * Upserts coverage-gated finra:/sec: Redis keys from the live by-id responses.
+ * Not used on initial profile select (Redis cache-only via finra-sync). Use for explicit
+ * refresh / diagnostics. Upserts coverage-gated finra:/sec: Redis keys from live by-id.
+ * Pass cacheOnly:true to probe Redis presence without live API calls.
  */
 export async function POST(request: Request) {
 	const blocked = rejectUnlessLocalKnowledge(request);
@@ -33,6 +36,7 @@ export async function POST(request: Request) {
 			/* optional */
 		}
 
+		const cacheOnly = body.cacheOnly === true;
 		const firmCrd = normalizeCrd(body.firmCrd);
 		const individualCrd = normalizeCrd(body.individualCrd);
 
@@ -48,11 +52,47 @@ export async function POST(request: Request) {
 		}
 
 		if (firmCrd) {
+			if (cacheOnly) {
+				const redis = await getMergedFirmFromRedis(firmCrd);
+				return NextResponse.json(
+					{
+						ok: true,
+						cacheOnly: true,
+						validation: {
+							ok: true,
+							crdKind: 'firm',
+							crd: firmCrd,
+							redisFound: Boolean(redis?.found),
+							status: redis?.found ? 'redis_only' : 'missing',
+							checkedAt: new Date().toISOString(),
+						},
+					},
+					{ headers: { 'Cache-Control': 'no-store' } },
+				);
+			}
 			const result = await validateFirmRedisAgainstLiveApis(firmCrd);
 			return NextResponse.json({ ok: result.ok, validation: result }, { headers: { 'Cache-Control': 'no-store' } });
 		}
 
 		if (individualCrd) {
+			if (cacheOnly) {
+				const redis = await getMergedIndividualFromRedis(individualCrd);
+				return NextResponse.json(
+					{
+						ok: true,
+						cacheOnly: true,
+						validation: {
+							ok: true,
+							crdKind: 'individual',
+							crd: individualCrd,
+							redisFound: Boolean(redis?.found),
+							status: redis?.found ? 'redis_only' : 'missing',
+							checkedAt: new Date().toISOString(),
+						},
+					},
+					{ headers: { 'Cache-Control': 'no-store' } },
+				);
+			}
 			const result = await validateIndividualRedisAgainstLiveApis(individualCrd);
 			return NextResponse.json({ ok: result.ok, validation: result }, { headers: { 'Cache-Control': 'no-store' } });
 		}

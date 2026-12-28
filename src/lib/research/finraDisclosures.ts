@@ -318,6 +318,7 @@ async function maybeEnrichFromPdf(input: {
 	crd: string;
 	crdKind: 'individual' | 'firm';
 	forceRefresh?: boolean;
+	cacheOnly?: boolean;
 	events: FinraDisclosureEvent[];
 	typeCounts: FinraDisclosureTypeCount[];
 	finraFlag: boolean | null;
@@ -341,6 +342,7 @@ async function maybeEnrichFromPdf(input: {
 		crd: input.crd,
 		crdKind: input.crdKind,
 		forceRefresh: input.forceRefresh,
+		cacheOnly: input.cacheOnly,
 	});
 	if (!pdf.ok || !pdf.events.length) {
 		return {
@@ -372,6 +374,8 @@ export async function loadProfileFinraDisclosures(input: {
 	crd: string;
 	crdKind: 'individual' | 'firm';
 	forceRefresh?: boolean;
+	/** When true (default on select), Redis/disk only — no live BC/AI or PDF download. */
+	cacheOnly?: boolean;
 }): Promise<ProfileFinraDisclosures> {
 	const clean = String(input.crd || '').replace(/\D/g, '');
 	const crdKind = input.crdKind;
@@ -414,9 +418,12 @@ export async function loadProfileFinraDisclosures(input: {
 
 	if (!clean) return empty();
 
+	const cacheOnly = input.cacheOnly === true || (input.cacheOnly !== false && !input.forceRefresh);
+
 	if (crdKind === 'firm') {
 		const { snapshot, fromCache } = await getCachedOrFetchVisualizerFirmDetail(clean, {
 			forceRefresh: input.forceRefresh,
+			cacheOnly,
 		});
 		if (!snapshot?.found || !snapshot.payload) {
 			return empty({ fromCache, sourceUrl: snapshot?.sourceUrl || empty().sourceUrl });
@@ -432,6 +439,7 @@ export async function loadProfileFinraDisclosures(input: {
 			crd: clean,
 			crdKind: 'firm',
 			forceRefresh: input.forceRefresh,
+			cacheOnly,
 			events: fromNode.events,
 			typeCounts,
 			finraFlag,
@@ -456,6 +464,7 @@ export async function loadProfileFinraDisclosures(input: {
 
 	const { snapshot, fromCache } = await getCachedOrFetchVisualizerIndividual(clean, {
 		forceRefresh: input.forceRefresh,
+		cacheOnly,
 	});
 	if (!snapshot?.found || !snapshot.payload) {
 		return empty({ fromCache, sourceUrl: snapshot?.sourceUrl || empty().sourceUrl });
@@ -491,6 +500,7 @@ export async function loadProfileFinraDisclosures(input: {
 		crd: clean,
 		crdKind: 'individual',
 		forceRefresh: input.forceRefresh,
+		cacheOnly,
 		events: mergedEvents,
 		typeCounts,
 		finraFlag,
