@@ -1,3 +1,4 @@
+import { personSkipsCurrentIdentitySources } from './dateResolver';
 /**
  * End-to-end seed stage: dual-mode ≤36 queries → parallel SearX → score gate →
  * top PDF windows → LEAD_ONLY graph edges. No Ollama.
@@ -306,6 +307,14 @@ export function seedInputFromProfileDetail(
 		secondaryTarget: secondary,
 		excludeTerms: excludeTerms.length ? excludeTerms : undefined,
 		placeKind: placeKindOut,
+		skipCurrentIdentitySources:
+			p.profileType === 'person'
+				? personSkipsCurrentIdentitySources({
+						startDate: p.startDate,
+						endDate: p.endDate,
+						metadata: meta,
+				  }).skip
+				: false,
 	};
 }
 

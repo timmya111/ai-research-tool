@@ -37,6 +37,8 @@ import {
 	lookupTexasComptrollerEntity,
 	resolveEntityStartEndDates,
 	buildProfileEraWindow,
+	personSkipsCurrentIdentitySources,
+	CURRENT_IDENTITY_URL_RE,
 	evidenceIncompatibleWithProfileEra,
 	extractLifeYearsFromEvidenceText,
 	type ProPublicaOrgHit,
@@ -3069,6 +3071,14 @@ async function crawlInternetForProfile(
 	const isOrgWithPeople =
 		detail.profile.profileType === 'firm' || detail.profile.profileType === 'nonprofit';
 	const metaQ = (detail.profile.metadata || {}) as Record<string, unknown>;
+	const currentIdentityGate = isPerson
+		? personSkipsCurrentIdentitySources({
+				startDate: detail.profile.startDate,
+				endDate: detail.profile.endDate,
+				metadata: metaQ,
+			})
+		: { skip: false, reason: null, ageYears: null, birthYear: null, deathYear: null };
+	const skipCurrentIdentity = Boolean(currentIdentityGate.skip);
 	// Broad first: quoted name only (people → "First Last" when possible; firms → full name).
 	// IDs / geo / keyword couples come after so SearX starts wide, then narrows.
 	{
@@ -3188,10 +3198,8 @@ async function crawlInternetForProfile(
 				preferKind: 'website',
 			},
 		);
-		// LinkedIn (all persons): hard site:linkedin.com/in — bare "(LinkedIn OR …)"
-		// floods famous first-name hits (e.g. Amy → Winehouse) and hides /in profiles.
-		// Full name + first/last (drop middle); city + nearest large + largest suburb.
-		{
+		// LinkedIn: only for living persons ≤60. Older / deceased → no current-identity search.
+		if (!skipCurrentIdentity) {
 			const shortLi = personNameWithoutMiddle(name);
 			const nameTermsLi = Array.from(
 				new Set(
@@ -3662,10 +3670,14 @@ async function crawlInternetForProfile(
 				kinds: ['fdic_cert', 'us_rssd', 'lei'],
 			});
 		}
-		// LinkedIn people profiles: name match alone (geo optional) — always for persons.
+		// LinkedIn people profiles: name match alone — only when current-identity search is allowed.
 		if (isPerson && /linkedin\.com\/in\//i.test(url)) {
+			if (skipCurrentIdentity) return false;
 			if (!textMentionsPerson(blob, name)) return false;
 			return true;
+		}
+		if (isPerson && skipCurrentIdentity && CURRENT_IDENTITY_URL_RE.test(url)) {
+			return false;
 		}
 		// Person obit / funeral / LinkedIn / directory: name (+ soft geo) is enough —
 		// do not require parcel/street tokens that memorial pages never print.
@@ -3730,7 +3742,7 @@ async function crawlInternetForProfile(
 				...(isPerson
 					? {
 							preferHosts: [
-								'linkedin.com',
+								...(skipCurrentIdentity ? [] : ['linkedin.com']),
 								...(prioritizeObituaries
 									? [
 											'familysearch.org',
@@ -3755,12 +3767,14 @@ async function crawlInternetForProfile(
 				if (!cleanUrl || seenUrl.has(cleanUrl)) continue;
 				// Skip Wikipedia (already checked directly) and noisy social walls.
 				// LinkedIn /in profiles are kept for person hydrate (employment + connection leads).
-				const isLinkedInPerson = isPerson && /linkedin\.com\/in\//i.test(cleanUrl);
+				const isLinkedInPerson =
+					isPerson && !skipCurrentIdentity && /linkedin\.com\/in\//i.test(cleanUrl);
 				if (
 					/(?:wikipedia\.org|wikidata\.org|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com)/i.test(
 						cleanUrl,
 					) ||
-					(/linkedin\.com\/in\//i.test(cleanUrl) && !isLinkedInPerson)
+					(/linkedin\.com\/in\//i.test(cleanUrl) && !isLinkedInPerson) ||
+					(skipCurrentIdentity && CURRENT_IDENTITY_URL_RE.test(cleanUrl))
 				) {
 					continue;
 				}

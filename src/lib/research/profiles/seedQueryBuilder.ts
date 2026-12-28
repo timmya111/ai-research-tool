@@ -88,6 +88,11 @@ export type SeedInput = {
 	excludeTerms?: string[];
 	/** When set (region city/county/state/country), always couple geo into queries + score gate. */
 	placeKind?: 'city' | 'county' | 'state' | 'country' | 'unknown';
+	/**
+	 * When true, omit LinkedIn / current-directory person queries
+	 * (persons older than 60 or deceased — see personSkipsCurrentIdentitySources).
+	 */
+	skipCurrentIdentitySources?: boolean;
 };
 
 export type SeedDecisionVars = {
@@ -1320,8 +1325,8 @@ export function buildSeedQueries(input: SeedInput): {
 			`"${shortName}" ("son of" OR "daughter of" OR "married")${geoToken ? ` "${geoToken}"` : ''}`,
 		);
 
-		// Bucket 3b: LinkedIn — full + first/last (no middle); address city + nearest large city only
-		{
+		// Bucket 3b: LinkedIn — living persons ≤60 only (skip age>60 / deceased)
+		if (!input.skipCurrentIdentitySources) {
 			const cityForLi =
 				String(input.addressHint || '')
 					.split(',')[0]

@@ -35,6 +35,7 @@ import {
 	isLinkedInProfileUrl,
 	wouldViolateSingleLinkedIn,
 } from '@/lib/research/profiles/linkedInProfileGuard';
+import { personSkipsCurrentIdentitySources } from '@/lib/research/profiles/dateResolver';
 import { preferLandRecordsSummary } from '@/lib/research/profiles/deedDenseSummary';
 import {
 	restoreInternalProfileMarkdownLinks,
@@ -461,23 +462,25 @@ export function findSameKindFinraCrdHolder(
 	const excludeId = opts?.excludeProfileId ? String(opts.excludeProfileId) : '';
 	const wantPerson = finraCrdKindForProfileType(profileType) === 'person';
 	const typeSql = wantPerson ? `p.profile_type = 'person'` : `p.profile_type != 'person'`;
-	const rows = db
+	// Identifier-first (idx_ident_scheme_val / idx_ident_scheme_val_profile). Never scan
+	// all active profiles with LEFT JOIN + json_extract — that was 8–19s and froze :3333.
+	const fromIds = db
 		.prepare(
-			`SELECT DISTINCT p.*
-       FROM profiles p
-       LEFT JOIN profile_identifiers pi
-         ON pi.profile_id = p.id AND pi.scheme = 'finra_crd'
-       WHERE p.status IN ('active', 'pinned')
+			`SELECT p.*
+       FROM profile_identifiers pi
+       JOIN profiles p ON p.id = pi.profile_id
+       WHERE pi.scheme = 'finra_crd'
+         AND (pi.value = ? OR pi.normalized_value = ?)
+         AND p.status IN ('active', 'pinned')
          AND p.id != ?
          AND ${typeSql}
-         AND (
-           pi.value = ?
-           OR pi.normalized_value = ?
-           OR CAST(json_extract(p.metadata_json, '$.finraCrd') AS TEXT) = ?
-         )
        LIMIT 12`,
 		)
-		.all(excludeId, clean, clean, clean) as Array<Record<string, unknown>>;
+		.all(clean, clean, excludeId) as Array<Record<string, unknown>>;
+	const rows = fromIds;
+	// Do not fall back to json_extract(metadata.finraCrd) over all active profiles —
+	// that plan scanned ~1M rows (8–19s) and froze Next. Orphan metadata.finraCrd
+	// without an identifier row should be backfilled; uniqueness is identifier-first.
 	if (rows.length === 0) return null;
 
 	const ranked = rows
@@ -2665,9 +2668,16 @@ export function addIdentifier(
 	if (!clean) return { ok: false, skipped: true, error: 'Identifier value is empty' };
 
 	const profileRow = db
-		.prepare(`SELECT id, slug, profile_type, metadata_json FROM profiles WHERE id = ?`)
+		.prepare(`SELECT id, slug, profile_type, metadata_json, start_date, end_date FROM profiles WHERE id = ?`)
 		.get(input.profileId) as
-		| { id: string; slug: string; profile_type: string; metadata_json: string }
+		| {
+				id: string;
+				slug: string;
+				profile_type: string;
+				metadata_json: string;
+				start_date?: string | null;
+				end_date?: string | null;
+		  }
 		| undefined;
 	if (!profileRow) {
 		return { ok: false, skipped: true, error: 'Profile not found' };
@@ -2884,6 +2894,21 @@ export function addIdentifier(
 				scheme,
 				error: gate.reason || 'single_linkedin_per_profile',
 			};
+		}
+		if (String(profileRow.profile_type || '') === 'person') {
+			const ageGate = personSkipsCurrentIdentitySources({
+				startDate: profileRow.start_date,
+				endDate: profileRow.end_date,
+				metadata: metaForLi,
+			});
+			if (ageGate.skip) {
+				return {
+					ok: true,
+					skipped: true,
+					scheme,
+					error: ageGate.reason === 'deceased' ? 'deceased_skip_linkedin' : 'age_over_60_skip_linkedin',
+				};
+			}
 		}
 	}
 

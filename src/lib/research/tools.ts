@@ -148,7 +148,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 		function: {
 			name: 'search_profiles',
 			description:
-				'Search the unified canonical Entity Profile & Alignment store (.data/profiles/profiles.sqlite) spanning people, firms, universities, non-profits, government agencies, subject matters, and historic events across ALL local corpora (entity dossiers, FINRA rosters, WEF AMNC, CDC/DoD COVID timelines, authority timelines, physics/quantum/metamaterials conferences, TWDB aquifer, USGS seismic, NOAA tornadoes, and county deeds). Pass slug for full dossier with aliases, identifiers, locations, links, and alignments.',
+				'Search the unified canonical Entity Profile & Alignment store (.data/profiles/profiles.sqlite) spanning people, firms, universities, non-profits, government agencies, subject matters, and historic events across ALL local corpora (entity dossiers, FINRA rosters, WEF AMNC, CDC/DoD COVID timelines, authority timelines, physics/quantum/metamaterials conferences, TWDB aquifer, USGS seismic, NOAA tornadoes, and county deeds). Pass slug for full dossier with aliases, identifiers, locations, links, and alignments. For "list all X names in the app / profiles store" inventory asks: call once with query + profileType (usually person) and limit=100; answer from names[] (name/slug substring matches) only — ignore related FTS neighbors; no web.',
 			parameters: {
 				type: 'object',
 				properties: {
@@ -173,7 +173,7 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					},
 					geo: { type: 'string', description: 'Optional location filter (city, county, state, or country)' },
 					status: { type: 'string', description: 'Optional: pinned | active | candidate | archived' },
-					limit: { type: 'number', description: 'Max hits (default 15, max 40)' },
+					limit: { type: 'number', description: 'Max hits (default 15, max 100). Use 100 for surname/inventory lists.' },
 				},
 				required: [],
 			},

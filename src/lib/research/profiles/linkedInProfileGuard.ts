@@ -3,6 +3,9 @@
  * People: linkedin.com/in/{handle}
  * Orgs: linkedin.com/company|school|showcase/{slug}
  * Never attach multiple people's /in/ URLs to one person card (name-collision soup).
+ *
+ * Also: persons older than 60 (or deceased) must not be searched on LinkedIn /
+ * current identity hosts — see personSkipsCurrentIdentitySources in dateResolver.
  */
 
 /** www / bare / regional (in.linkedin.com, uk.linkedin.com, …). */

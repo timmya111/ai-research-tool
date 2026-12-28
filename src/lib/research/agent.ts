@@ -26,6 +26,111 @@ function wantsStructuredLongSynthesis(question: string): boolean {
  * Multi-stage synthesis: outline 4–6 sections, expand each, then merge.
  * Yields denser structured output from 8B–14B locals than a single free-form pass.
  */
+
+/** Flat markdown inventory from search_profiles names[] — no model rewrite. */
+function formatInventoryAnswerFromToolTrace(
+	toolTrace: Array<{ tool: string; args: Record<string, unknown>; result: unknown }>,
+): string | null {
+	const hits = toolTrace.filter((t) => t.tool === 'search_profiles');
+	if (hits.length === 0) return null;
+
+	const sections: string[] = [];
+	let anyNames = false;
+	const seenQueries = new Set<string>();
+
+	for (const hit of hits) {
+		const res = hit.result as Record<string, unknown> | undefined;
+		if (!res || typeof res !== 'object') continue;
+		const q = String(hit.args?.query || '')
+			.trim()
+			.toLowerCase();
+		const qKey = q || '_';
+		if (seenQueries.has(qKey)) continue;
+		seenQueries.add(qKey);
+
+		const names = Array.isArray(res.names)
+			? res.names.map((n) => String(n || '').trim()).filter(Boolean)
+			: [];
+		if (names.length === 0) continue;
+		anyNames = true;
+
+		const profiles = Array.isArray(res.profiles)
+			? (res.profiles as Array<Record<string, unknown>>)
+			: [];
+		const byName = new Map<string, Record<string, unknown>>();
+		for (const p of profiles) {
+			const n = String(p.name || '').trim();
+			if (n && !byName.has(n)) byName.set(n, p);
+		}
+		const formatEntry = (name: string) => {
+			const p = byName.get(name);
+			const start = p?.startDate != null ? String(p.startDate) : '';
+			const end = p?.endDate != null ? String(p.endDate) : '';
+			const dates = start || end ? ` (${[start || '?', end || '?'].join(' – ')})` : '';
+			const loc = p?.primaryLocation ? ` — ${String(p.primaryLocation)}` : '';
+			const type =
+				p?.profileType != null && String(p.profileType).trim()
+					? ` · ${String(p.profileType).replace(/_/g, ' ')}`
+					: '';
+			const slug = p?.slug ? ` · \`${String(p.slug)}\`` : '';
+			return `• **${name}**${dates}${loc}${type}${slug}`;
+		};
+		const bucketFor = (name: string): string => {
+			const p = byName.get(name);
+			const loc = String(p?.primaryLocation || '').toLowerCase();
+			const type = String(p?.profileType || '').toLowerCase();
+			if (type && type !== 'person') return 'References & Notes';
+			if (!loc.trim()) return 'Additional Unlocated / Special Entries';
+			if (/\b(tx|texas)\b/.test(loc)) return 'Texas Connections';
+			if (/\b(ok|oklahoma)\b/.test(loc)) return 'Oklahoma Connections';
+			if (/\b(il|illinois)\b/.test(loc)) return 'Illinois Connections';
+			return 'Other Locations';
+		};
+		const bucketOrder = [
+			'Texas Connections',
+			'Oklahoma Connections',
+			'Illinois Connections',
+			'Other Locations',
+			'Additional Unlocated / Special Entries',
+			'References & Notes',
+		];
+		const buckets = new Map<string, string[]>();
+		for (const name of names) {
+			const b = bucketFor(name);
+			const arr = buckets.get(b) || [];
+			arr.push(formatEntry(name));
+			buckets.set(b, arr);
+		}
+		const body: string[] = [];
+		for (const label of bucketOrder) {
+			const items = buckets.get(label);
+			if (!items?.length) continue;
+			body.push(`### ${label}`, '', ...items, '');
+		}
+		const related = Math.max(0, Number(res.relatedAlsoReturned) || 0);
+		const truncated = Boolean(res.truncated);
+		const footer: string[] = [];
+		if (related > 0) {
+			footer.push(
+				`_Omitted ${related} related FTS hit(s) whose display name did not include the query token._`,
+			);
+		}
+		if (truncated) {
+			footer.push(
+				`_FTS page was truncated (total=${res.total ?? '?'}); list above is every name-substring match in the returned page._`,
+			);
+		}
+		footer.push('_Geography buckets are soft (from primaryLocation) — not a kinship tree._');
+		const title = q
+			? `## In-app name matches for “${q}” (${names.length})`
+			: `## In-app name matches (${names.length})`;
+		sections.push([title, '', ...body, ...footer].join('\n'));
+	}
+
+	if (!anyNames) return null;
+	return sections.join('\n\n');
+}
+
 async function synthesizeInSections(options: {
 	model: string;
 	numCtx: number;
@@ -345,6 +450,7 @@ function buildSystemPrompt(
 	}
 	if (has('search_profiles') || has('upsert_profile') || has('enrich_profile') || has('get_profile_timeline')) {
 		rules.push(
+			'- In-app inventory (critical): when the user asks to list/show/enumerate every profile or every name that includes a token **in this app / Profiles store / local DB only**, call search_profiles once per distinct token with limit=100. profileType: use person for surname/people asks; use **all** for ethno/topic tokens such as slavic / celtic / diaspora (structures, historic events, nonprofits, firms, people). For “macek and slavic” / “include slavic”, call once for each token. Answer with a complete markdown list of **every** entry in each names[] (name/slug substring matches — ignore relatedAlsoReturned). Include type/dates/slugs when helpful. Do **not** call web_search, search_wikipedia, or fetch_url. Do **not** stay stuck on a prior single-person thread. If truncated=true and nameMatchCount looks short, note it — still list all names[] received.',
 			'- For cross-source entity profiles across ALL local corpora: call search_profiles to find unified profiles and links; verify_person_identity before merging/matching person names (>=2 independent contextual signals; never merge on bare name/state); enrich_profile for offline Wikipedia/BrokerCheck/deeds/UCC research (holds name-only matches as possible_match_name_only); get_profile_timeline for multi-source chronology & gap-fill leads; find_profile_alignments for candidate cross-corpus matches (chunk with limit/offset); triage_profile_alignment to accept/dismiss/merge candidates.',
 			'- When the user pastes JSON with schemaVersion "alignment-triage.v1" (Gemini Alignments review export): call apply_gemini_alignment_triage with the full paste (prefer dryRun=true first on large bundles, then apply). Do not re-litigate each row unless asked; execute the recommendations.',
 			'- When the user pastes raw/messy notes, chat transcripts, or entity lists to add/sort into Profiles: ignore conversational filler and stray citation/UI chips (e.g. bare domain lines, "Locality📍"). Separate distinct entities (firm, person, nonprofit, government, structure, region, historic_event). For each key entity, call search_profiles with a short clean name (2-4 words) first to reuse an existing slug, then call upsert_profile to update the existing profile or create a new one with startDate/endDate, summary, aliases, locations (raw + role hq|branch|associated), identifiers (url, ticker, irs_ein, source_id, …), and links (owned_by, employed_by, affiliated_with, business_tie). Use endDate="" to clear a wrong end on still-active firms. Confirm every created/updated slug.',
@@ -768,6 +874,23 @@ async function maybeFactCheckAnswer(options: {
 	const evidence = (options.toolTrace || [])
 		.slice(0, 6)
 		.map((t) => {
+			const res = t.result as Record<string, unknown> | undefined;
+			// Inventory lists: pass the full names[] so minicheck can see every returned person.
+			if (
+				t.tool === 'search_profiles' &&
+				res &&
+				typeof res === 'object' &&
+				Array.isArray((res as { names?: unknown }).names)
+			) {
+				const names = (res as { names: unknown[]; total?: unknown; returned?: unknown; truncated?: unknown })
+					.names;
+				const total = (res as { total?: unknown }).total;
+				const returned = (res as { returned?: unknown }).returned;
+				const truncated = (res as { truncated?: unknown }).truncated;
+				const nameMatchCount = (res as { nameMatchCount?: unknown }).nameMatchCount;
+				const relatedAlsoReturned = (res as { relatedAlsoReturned?: unknown }).relatedAlsoReturned;
+				return `- search_profiles: returned=${returned} total=${total} truncated=${truncated} nameMatchCount=${nameMatchCount} relatedAlsoReturned=${relatedAlsoReturned} names=${JSON.stringify(names).slice(0, 3500)}`;
+			}
 			const body = JSON.stringify(t.result);
 			return `- ${t.tool}: ${body.slice(0, 500)}`;
 		})
@@ -1098,9 +1221,26 @@ export async function runResearchAgent(options: {
 			}
 		}
 
+		const inventoryOnly =
+			(/\b(list|enumerate|inventory|show|all|provide)\b/i.test(options.question) ||
+				/\bnames?\b.*\b(include|with|contain)|\b(include|with|contain)\b.*\bnames?\b/i.test(
+					options.question,
+				)) &&
+			/\b(profile|profiles|app|store|local|sqlite|database|in[- ]app)\b/i.test(options.question) &&
+			ran.toolTrace.length > 0 &&
+			ran.toolTrace.every((t) => t.tool === 'search_profiles');
+		if (inventoryOnly) {
+			const deterministic = formatInventoryAnswerFromToolTrace(ran.toolTrace);
+			if (deterministic) {
+				answer = deterministic;
+				// Replace any model CoT stream with the authoritative list before done.
+				options.onEvent?.({ type: 'content', delta: `\n\n${deterministic}` });
+			}
+		}
 		const shouldCheck =
 			ran.ok &&
 			Boolean(route.factCheckModel) &&
+			!inventoryOnly &&
 			(route.pipeline === 'multi' ||
 				shouldHeuristicMulti(options.question) ||
 				ran.toolTrace.length > 0 ||

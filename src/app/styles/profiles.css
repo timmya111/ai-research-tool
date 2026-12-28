@@ -1512,6 +1512,7 @@
 /* ── Overview summary panel, rails, & markdown blocks ── */
 .overview-summary-panel {
 	margin-top: 0.5rem;
+	margin-bottom: 0.75rem; /* space above Aliases / Sources / Locations cards */
 	width: 100%;
 	min-width: 0;
 	border-radius: var(--radius-lg);
@@ -1699,6 +1700,82 @@
 	color: rgba(226, 232, 240, 0.82);
 	margin: 0;
 }
+
+/* ## Unverified / disclaimer — muted gray card docked to summary panel bottom.
+   Bleed into the panel padding so L/R/B inset matches the rest of the container
+   (no thin leftover gutter under the card). */
+.overview-summary-panel__section--unverified {
+	margin: 0.25rem calc(-1 * 0.75rem) calc(-1 * 0.75rem);
+	padding: 0.75rem; /* match .overview-summary-panel padding so text lines up */
+	padding-left: calc(0.75rem - 3px); /* offset thicker left accent so text aligns with lead */
+	border: 1px solid rgba(148, 163, 184, 0.28);
+	border-left: 3px solid rgba(148, 163, 184, 0.5);
+	border-bottom: none;
+	border-radius: 4px 4px var(--radius-lg) var(--radius-lg);
+	background: rgba(100, 116, 139, 0.14);
+	opacity: 0.88;
+	color: rgba(226, 232, 240, 0.78);
+}
+
+.overview-summary-panel__section--unverified .overview-summary-panel__h2,
+.overview-summary-panel__section--unverified .overview-summary-panel__h3 {
+	color: rgba(203, 213, 225, 0.88);
+	border-bottom-color: rgba(148, 163, 184, 0.28);
+	font-size: 0.78rem;
+	letter-spacing: 0.06em;
+}
+
+.overview-summary-panel__section--unverified .summary-md__p,
+.overview-summary-panel__section--unverified .summary-md-prose,
+.overview-summary-panel__section--unverified .p-summary-rail__item,
+.overview-summary-panel__section--unverified li {
+	color: rgba(203, 213, 225, 0.8);
+}
+
+.overview-summary-panel__section--unverified strong,
+.overview-summary-panel__section--unverified b {
+	color: rgba(226, 232, 240, 0.9);
+	font-weight: 600;
+}
+
+/* Collapsed-by-default toggle for Unverified / Lodge / negative findings card */
+.overview-summary-panel__section--unverified > summary.overview-summary-panel__unverified-summary {
+	cursor: pointer;
+	list-style: none;
+	user-select: none;
+}
+.overview-summary-panel__section--unverified > summary.overview-summary-panel__unverified-summary::-webkit-details-marker {
+	display: none;
+}
+.overview-summary-panel__unverified-summary-inner {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	color: rgba(203, 213, 225, 0.88);
+	font-size: 0.78rem;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.overview-summary-panel__unverified-caret {
+	display: inline-block;
+	transition: transform 0.12s ease;
+	opacity: 0.75;
+	font-size: 0.7rem;
+	line-height: 1;
+}
+.overview-summary-panel__section--unverified[open] > summary .overview-summary-panel__unverified-caret {
+	transform: rotate(90deg);
+}
+.overview-summary-panel__unverified-body {
+	margin-top: 0.55rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+	border-top: 1px solid rgba(148, 163, 184, 0.22);
+	padding-top: 0.55rem;
+}
+
 
 .overview-summary-panel__table-wrap {
 	overflow-x: auto;

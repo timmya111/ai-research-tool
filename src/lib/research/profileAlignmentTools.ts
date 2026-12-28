@@ -268,7 +268,7 @@ export async function searchProfilesTool(args: SearchProfilesToolArgs): Promise<
 		const tagRaw = String(args.tag || '').trim().toLowerCase();
 		const tag = PROFILE_TYPES.includes(tagRaw as ProfileType) ? (tagRaw as ProfileType) : undefined;
 
-		const limit = Math.max(1, Math.min(40, Math.floor(Number(args.limit ?? 15))));
+		const limit = Math.max(1, Math.min(100, Math.floor(Number(args.limit ?? 15))));
 		const { profiles, total } = listProfiles({
 			query: args.query ? String(args.query) : undefined,
 			profileType,
@@ -279,39 +279,56 @@ export async function searchProfilesTool(args: SearchProfilesToolArgs): Promise<
 			limit,
 		});
 
-		const stats = getProfileStats();
+		// Compact list rows so surname/inventory queries fit the model tool-result budget
+		// (otherwise only the first long summary survives truncation and chat "can't list").
+		const compact = profiles.map((p) => ({
+			slug: p.slug,
+			profileType: p.profileType,
+			name: p.name,
+			status: p.status,
+			startDate: p.startDate,
+			endDate: p.endDate,
+			primaryLocation: p.primaryLocation,
+		}));
+		// FTS often returns related people who only *mention* the token in summary/links.
+		// names[] is reserved for true name/slug substring matches (inventory asks).
+		const qLower = String(args.query || '')
+			.trim()
+			.toLowerCase();
+		const qSlug = qLower.replace(/\s+/g, '-');
+		const nameHits = qLower
+			? compact.filter(
+					(p) =>
+						String(p.name || '')
+							.toLowerCase()
+							.includes(qLower) ||
+						String(p.slug || '')
+							.toLowerCase()
+							.includes(qSlug),
+				)
+			: compact;
+		const relatedAlsoReturned = Math.max(0, compact.length - nameHits.length);
+		const profilesOrdered =
+			nameHits.length > 0 && relatedAlsoReturned > 0
+				? [
+						...nameHits,
+						...compact.filter(
+							(p) => !nameHits.some((h) => h.slug === p.slug && h.name === p.name),
+						),
+					]
+				: compact;
 		return {
 			ok: true,
 			result: {
 				ok: true,
 				mode: 'search',
 				total,
-				returned: profiles.length,
-				profiles: profiles.map((p) => ({
-					id: p.id,
-					slug: p.slug,
-					profileType: p.profileType,
-					name: p.name,
-					status: p.status,
-					summary: p.summary.slice(0, 260),
-					primaryLocation: p.primaryLocation,
-					countryCodes: p.countryCodes,
-					categoryTags: p.categoryTags,
-					startDate: p.startDate,
-					endDate: p.endDate,
-					corpora: p.corpora,
-					counts: {
-						aliases: p.aliasCount,
-						links: p.linkCount,
-						timeline: p.timelineCount,
-						alignments: p.alignmentCount,
-					},
-				})),
-				storeStats: {
-					totalProfiles: stats.totalProfiles,
-					byType: stats.byType,
-					totalAlignments: stats.totalAlignments,
-				},
+				returned: compact.length,
+				truncated: total > compact.length,
+				names: nameHits.map((p) => p.name),
+				nameMatchCount: nameHits.length,
+				relatedAlsoReturned,
+				profiles: profilesOrdered,
 			},
 		};
 	} catch (error: unknown) {

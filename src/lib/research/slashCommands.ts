@@ -28,9 +28,9 @@ export const STATIC_SLASH_COMMANDS: SlashCommand[] = [
 	{
 		id: 'clear',
 		label: '/clear',
-		description: 'Clear session context (new chat; archives current thread)',
+		description: 'Clear the chat view (bash-like; also accept bare clear / cls)',
 		group: 'ollama',
-		keywords: ['reset', 'wipe'],
+		keywords: ['reset', 'wipe', 'cls', 'screen'],
 	},
 	{
 		id: 'new-session',

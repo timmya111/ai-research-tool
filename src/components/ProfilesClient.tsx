@@ -8146,6 +8146,22 @@ type SummaryBlock =
 	| { kind: 'disclaimer'; text: string }
 	| { kind: 'citation'; text: string };
 
+
+function isUnverifiedDisclaimerSectionTitle(text: string | null | undefined): boolean {
+	const t = String(text || '')
+		.replace(/\*\*/g, '')
+		.trim();
+	if (!t) return false;
+	// "## Unverified / disclaimer", "Unverified", "Disclaimer", etc.
+	if (/^unverified\b/i.test(t)) return true;
+	if (/^disclaimer\b/i.test(t)) return true;
+	if (/\bunverified\b/i.test(t) && /\bdisclaimer\b/i.test(t)) return true;
+	// Lodge / research negative-findings → same muted bottom card.
+	if (/negative\s+findings\b/i.test(t)) return true;
+	if (/^lodge\s+membership\s+research\b/i.test(t)) return true;
+	return false;
+}
+
 function isOverviewTimelineHeading(text: string | null | undefined): boolean {
 	return /^(timeline|chronolog|milestones?|key dates|history)\b/i.test(String(text || '').trim());
 }
@@ -8661,7 +8677,10 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 		}
 
 		let trailingDisclaimer: string | null = null;
-		const discIdx = line.search(SUMMARY_DISCLAIMER_RE);
+		// Headings like `## Unverified / disclaimer` must stay intact — do not
+		// peel the word "disclaimer" off into a trailing fence block.
+		const isHeadingLine = /^#{1,6}\s/.test(line);
+		const discIdx = isHeadingLine ? -1 : line.search(SUMMARY_DISCLAIMER_RE);
 		if (discIdx === 0) {
 			flushCollections();
 			blocks.push({ kind: 'disclaimer', text: line.replace(/^\*\*|\*\*$/g, '').trim() });
@@ -10305,10 +10324,16 @@ function ProfileSummaryText({
 		return kept;
 	};
 	const leadVisible = hoistDisclaimers(leadBlocks);
-	const sectionsVisible = sections.map((section) => ({
-		...section,
-		body: hoistDisclaimers(section.body),
-	}));
+	const sectionsVisible = sections
+		.map((section) => ({
+			...section,
+			body: hoistDisclaimers(section.body),
+		}))
+		.sort((a, b) => {
+			const au = isUnverifiedDisclaimerSectionTitle(a.heading.text) ? 1 : 0;
+			const bu = isUnverifiedDisclaimerSectionTitle(b.heading.text) ? 1 : 0;
+			return au - bu;
+		});
 
 	return (
 		<div className='overview-summary-panel'>
@@ -10326,6 +10351,7 @@ function ProfileSummaryText({
 						/^(?:addresses?|parcels?|sites?|properties|street\s+addresses?|owner\s+parcels?|current\s+parcels?|situs\s+list|residential|commercial)\b/i.test(
 							String(title || '').trim(),
 						);
+					const unverifiedSection = isUnverifiedDisclaimerSectionTitle(title);
 					// Undated Timeline with no real dates is catalog/address noise — omit the section.
 					const undatedTimelineSection =
 						headingImpliesOverviewTimeline(title) &&
@@ -10337,17 +10363,40 @@ function ProfileSummaryText({
 					const bodyNodes = section.body.map((block, bIdx) =>
 						renderBlock(block, `s${sIdx}-${bIdx}`, { geometricsSection, landDeedsSection, addressListSection }),
 					);
+					const sectionClassName = [
+							'overview-summary-panel__section',
+							geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
+							landDeedsSection ? 'overview-summary-panel__section--land-deeds' : '',
+							addressListSection ? 'overview-summary-panel__section--address-list' : '',
+							unverifiedSection ? 'overview-summary-panel__section--unverified' : '',
+						]
+							.filter(Boolean)
+							.join(' ');
+					if (unverifiedSection) {
+						const headingText = String(section.heading.text || '')
+							.replace(/\*\*/g, '')
+							.trim();
+						return (
+							<details
+								key={`sec-${sIdx}`}
+								className={sectionClassName}
+								role='note'>
+								<summary className='overview-summary-panel__unverified-summary'>
+									<span className='overview-summary-panel__unverified-summary-inner'>
+										<span className='overview-summary-panel__unverified-caret' aria-hidden='true'>
+											▸
+										</span>
+										<span className='overview-summary-panel__unverified-summary-label'>
+											{headingText || 'Unverified'}
+										</span>
+									</span>
+								</summary>
+								<div className='overview-summary-panel__unverified-body'>{bodyNodes}</div>
+							</details>
+						);
+					}
 					return (
-						<div
-							key={`sec-${sIdx}`}
-							className={[
-								'overview-summary-panel__section',
-								geometricsSection ? 'overview-summary-panel__section--geophysical' : '',
-								landDeedsSection ? 'overview-summary-panel__section--land-deeds' : '',
-								addressListSection ? 'overview-summary-panel__section--address-list' : '',
-							]
-								.filter(Boolean)
-								.join(' ')}>
+						<div key={`sec-${sIdx}`} className={sectionClassName}>
 							{renderBlock(section.heading, `sh-${sIdx}`, { geometricsSection, landDeedsSection, addressListSection })}
 							{bodyNodes}
 						</div>

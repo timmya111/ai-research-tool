@@ -1463,6 +1463,62 @@ export function extractLifeYearsFromEvidenceText(text: string): EvidenceLifeYear
 	};
 }
 
+/** Skip LinkedIn / modern directory searches when a person is older than this age. */
+export const CURRENT_IDENTITY_MAX_AGE_YEARS = 60;
+
+/**
+ * Modern living-person identity hosts — do not query or attach for persons
+ * older than CURRENT_IDENTITY_MAX_AGE_YEARS, or for deceased cards.
+ */
+export const CURRENT_IDENTITY_URL_RE =
+	/(?:linkedin\.com\/in\/|(?:^|\/\/)(?:www\.)?(?:facebook|instagram|tiktok|twitter|x)\.com\/|rocketreach\.com|zoominfo\.com|spokeo\.com|whitepages\.com|beenverified\.com|intelius\.com)/i;
+
+/**
+ * True when person hydrate must skip LinkedIn and other current-identity sources.
+ * Rule (user 2026-12-28): anyone older than 60, or deceased, should not be
+ * searched on LinkedIn or anything current.
+ */
+export function personSkipsCurrentIdentitySources(input: {
+	startDate?: string | null;
+	endDate?: string | null;
+	metadata?: Record<string, unknown> | null;
+	nowYear?: number;
+}): {
+	skip: boolean;
+	reason: "age_over_60" | "deceased" | null;
+	ageYears: number | null;
+	birthYear: number | null;
+	deathYear: number | null;
+} {
+	const nowY = input.nowYear ?? new Date().getUTCFullYear();
+	const meta = (input.metadata || {}) as Record<string, unknown>;
+	const birthYear =
+		yearFromIsoish(input.startDate) ?? yearFromIsoish(String(meta.birthDate || ""));
+	const deathYear =
+		yearFromIsoish(input.endDate) ?? yearFromIsoish(String(meta.deathDate || ""));
+	const deceased =
+		Boolean(String(input.endDate || "").trim()) ||
+		meta.deceased === true ||
+		deathYear != null;
+	const ageYears =
+		birthYear != null
+			? (deathYear != null && deathYear >= birthYear ? deathYear - birthYear : nowY - birthYear)
+			: null;
+	if (deceased) {
+		return { skip: true, reason: "deceased", ageYears, birthYear, deathYear };
+	}
+	if (birthYear != null && nowY - birthYear > CURRENT_IDENTITY_MAX_AGE_YEARS) {
+		return {
+			skip: true,
+			reason: "age_over_60",
+			ageYears: nowY - birthYear,
+			birthYear,
+			deathYear,
+		};
+	}
+	return { skip: false, reason: null, ageYears, birthYear, deathYear };
+}
+
 /**
  * Build an activity/life window for the subject profile (person or firm).
  * "looksCurrent" = recent ownership/employment/activity and age/founding not clearly historical.

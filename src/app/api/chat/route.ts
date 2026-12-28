@@ -118,8 +118,44 @@ export async function POST(request: Request) {
 							}
 						});
 					}
+					// Slim done payload: full messages + fat toolTrace blow past SSE JSON.parse
+					// on the client (silent catch → "empty stream" after content already streamed).
+					const slimTrace = (Array.isArray(result.toolTrace) ? result.toolTrace : []).map((t) => {
+						const res = t.result as Record<string, unknown> | undefined;
+						if (res && typeof res === 'object' && Array.isArray(res.names)) {
+							return {
+								tool: t.tool,
+								args: t.args,
+								result: {
+									ok: res.ok,
+									mode: res.mode,
+									total: res.total,
+									returned: res.returned,
+									truncated: res.truncated,
+									nameMatchCount: res.nameMatchCount,
+									relatedAlsoReturned: res.relatedAlsoReturned,
+									names: res.names,
+									profiles: Array.isArray(res.profiles) ? res.profiles.slice(0, 50) : undefined,
+								},
+							};
+						}
+						const raw = JSON.stringify(t.result ?? null);
+						return {
+							tool: t.tool,
+							args: t.args,
+							result:
+								raw.length <= 6000
+									? t.result
+									: { _truncated: true, preview: raw.slice(0, 6000) },
+						};
+					});
 					send('done', {
-						...result,
+						ok: result.ok,
+						model: result.model,
+						answer: result.answer,
+						route: result.route,
+						canvas: result.canvas,
+						toolTrace: slimTrace,
 						knowledge: {
 							...(result.knowledge && typeof result.knowledge === 'object' ? result.knowledge : {}),
 							retrieved: result.knowledge?.retrieved ?? 0,

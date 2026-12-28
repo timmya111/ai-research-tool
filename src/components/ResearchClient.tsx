@@ -501,6 +501,19 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		setHistory((prev) => [...prev, { role: 'assistant', content, localOnly: true }]);
 	}, []);
 
+	/** Bash-like clear: wipe the visible transcript (and persist empty turns). Does not archive/new-session. */
+	const clearChatView = useCallback(() => {
+		if (busy) return;
+		setError(null);
+		setHistory([]);
+		setToolTrace(null);
+		setWorkerTraces(null);
+		setLastRoute(null);
+		setFetchToast(null);
+		setProcessState(null);
+		setQuestion('');
+	}, [busy]);
+
 	const startNewSession = useCallback(async () => {
 		if (busy) return;
 		const durableTurns = history.filter((t) => !t.localOnly);
@@ -568,6 +581,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					break;
 				}
 				case 'clear':
+					clearChatView();
+					break;
 				case 'new-session':
 					void startNewSession();
 					break;
@@ -676,6 +691,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		[
 			aboutNodeGraph,
 			autoMode,
+			clearChatView,
 			model,
 			persistChat,
 			persistFetches,
@@ -871,6 +887,12 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			}
 		}
 		const q = String(overrideQuestion ?? question).trim();
+		// Bash-like: bare `clear` / `cls` wipe the view (do not send to the model).
+		if (/^(?:clear|cls)$/i.test(q) && !(pendingAttachmentsRef.current.length > 0)) {
+			setQuestion('');
+			clearChatView();
+			return;
+		}
 		const attachmentsForAsk = pendingAttachmentsRef.current.slice();
 		if ((!q && !attachmentsForAsk.length) || busy || attachBusy || !sessionReady) return;
 		const questionText =
@@ -1089,17 +1111,13 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				}
 			};
 
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				buffer += decoder.decode(value, { stream: true });
+			const consumeSseBuffer = (flush: boolean) => {
+				if (flush) buffer += decoder.decode();
 				const chunks = buffer.split('\n');
-				buffer = chunks.pop() || '';
+				buffer = flush ? '' : chunks.pop() || '';
 				for (const rawLine of chunks) {
 					const line = rawLine.replace(/\r$/, '');
-					if (!line) {
-						continue;
-					}
+					if (!line) continue;
 					if (line.startsWith('event:')) {
 						eventName = line.slice(6).trim() || 'message';
 						continue;
@@ -1110,16 +1128,35 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 						try {
 							const payload = JSON.parse(jsonText) as Record<string, unknown>;
 							handleEvent(eventName, payload);
-						} catch {
-							/* ignore malformed SSE chunk */
+						} catch (err) {
+							console.warn('[chat sse] bad chunk', eventName, jsonText.slice(0, 120), err);
 						}
 						eventName = 'message';
 					}
 				}
-			}
+			};
 
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				buffer += decoder.decode(value, { stream: true });
+				consumeSseBuffer(false);
+			}
+			consumeSseBuffer(true);
+
+			// If done SSE was dropped/unparseable but tokens already streamed, keep the partial.
 			if (!data || data.ok === false) {
-				throw new Error(String(data?.error || 'chat failed (empty stream)'));
+				if (partial.trim()) {
+					data = {
+						ok: true,
+						answer: partial,
+						model: requestedModel,
+						toolTrace: [],
+						_partialFallback: true,
+					};
+				} else {
+					throw new Error(String(data?.error || 'chat failed (empty stream)'));
+				}
 			}
 			if (focusTitles.length) setUploadFocus(null);
 			const route = data?.route && typeof data.route === 'object' ? (data.route as Record<string, unknown>) : null;
@@ -1209,7 +1246,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		question,
 		ragAuto,
 		refreshCanvasInfo,
-		runSlashCommand,
+		clearChatView, runSlashCommand,
 		sessionReady,
 		slashSelectedIndex,
 		status,
