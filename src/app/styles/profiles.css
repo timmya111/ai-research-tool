@@ -8413,29 +8413,177 @@
 .p-note-detail {
 	padding: 0.25rem 0 1.5rem;
 }
+.p-note-detail__head {
+	margin-bottom: 0.75rem;
+}
+.p-note-detail__head-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	min-height: 2rem;
+}
 .p-note-detail__eyebrow {
 	font-size: var(--text-xs);
 	opacity: 0.65;
 	text-transform: uppercase;
 	letter-spacing: 0.04em;
+	line-height: 1;
+}
+.p-note-detail__actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	margin-left: auto;
+	flex: 0 0 auto;
+}
+.p-note-detail__copy {
+	flex: 0 0 auto;
+}
+.p-note-detail__title.p-note-detail__tap {
+	display: block;
+	width: 100%;
+	text-align: left;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: var(--text-xl);
+	font-weight: 600;
+	padding: 0.15rem 0.2rem 0.15rem 0;
+	margin: 0.25rem 0 0;
+	cursor: pointer;
+	-webkit-tap-highlight-color: rgba(59, 130, 246, 0.25);
+	border-radius: var(--radius-sm);
+}
+.p-note-detail__title.p-note-detail__tap:focus-visible {
+	outline: 2px solid rgba(96, 165, 250, 0.7);
+	outline-offset: 2px;
+}
+.p-note-detail__tap-surface {
+	display: block;
+	width: 100%;
+	text-align: left;
+	border: 1px solid rgba(59, 130, 246, 0.25);
+	border-radius: var(--radius-lg);
+	background: var(--app-control-bg-soft);
+	color: inherit;
+	font: inherit;
+	padding: 0;
+	cursor: pointer;
+	position: relative;
+	-webkit-tap-highlight-color: rgba(59, 130, 246, 0.25);
+	min-height: 4.5rem;
+}
+.p-note-detail__tap-surface:focus-visible {
+	outline: 2px solid rgba(96, 165, 250, 0.7);
+	outline-offset: 2px;
+}
+.p-note-detail__tap-surface .p-note-detail__md,
+.p-note-detail__tap-surface .p-note-detail__body {
+	border: 0;
+	background: transparent;
+	border-radius: 0;
+}
+.p-note-detail__tap-empty {
+	display: block;
+	padding: 1rem;
+	font-size: var(--text-sm);
+	opacity: 0.55;
+	font-style: italic;
+}
+.p-note-detail__tap-hint {
+	display: block;
+	padding: 0.35rem 1rem 0.55rem;
+	font-size: var(--text-xs);
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+	opacity: 0.45;
+}
+.p-note-detail__edit-focus {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+.p-note-detail__saving {
+	font-size: var(--text-xs);
+	letter-spacing: 0.03em;
+	text-transform: uppercase;
+	opacity: 0.7;
+	color: #93c5fd;
+}
+
+.p-note-detail__save,
+.p-note-detail__cancel {
+	font-size: var(--text-sm);
+	padding: 0.3rem 0.65rem;
 }
 .p-note-detail__title {
-	margin: 0.25rem 0 0.75rem;
+	margin: 0.25rem 0 0;
+	font-size: var(--text-xl);
+	font-weight: 600;
+	padding-right: 0.25rem;
+}
+.p-note-detail__title-input {
+	display: block;
+	width: 100%;
+	margin-top: 0.35rem;
 	font-size: var(--text-xl);
 	font-weight: 600;
 }
-.p-note-detail__body-wrap {
-	position: relative;
+.p-note-detail__error {
+	margin: 0.5rem 0 0;
+	color: #fecaca;
+	font-size: var(--text-sm);
 }
-.p-note-detail__copy {
-	position: absolute;
-	top: 0.45rem;
-	right: 0.45rem;
-	z-index: 2;
+.p-note-detail__editor {
+	margin-top: 0.35rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+}
+.p-note-detail__editor-label {
+	font-size: var(--text-xs);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	opacity: 0.7;
+}
+.p-note-detail__body-input {
+	width: 100%;
+	min-height: 16rem;
+	padding: 0.75rem 1rem;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--text-sm);
+	line-height: 1.45;
+	resize: vertical;
+	border-radius: var(--radius-lg);
+	border: 1px solid rgba(59, 130, 246, 0.35);
+	background: rgba(15, 23, 42, 0.55);
+}
+.p-note-detail__editor-hint {
+	margin: 0;
+	font-size: var(--text-xs);
+	opacity: 0.65;
+}
+.p-note-detail__md {
+	margin: 0;
+	padding: 0.75rem 1rem;
+	border-radius: var(--radius-lg);
+	border: 1px solid rgba(59, 130, 246, 0.25);
+	background: var(--app-control-bg-soft);
+	font-size: var(--text-sm);
+	line-height: 1.45;
+	overflow-x: auto;
+}
+.p-note-detail__md .summary-md__p {
+	margin: 0 0 0.65rem;
+}
+.p-note-detail__md .summary-md__p:last-child {
+	margin-bottom: 0;
 }
 .p-note-detail__body {
 	margin: 0;
-	padding: 0.75rem 2.5rem 0.75rem 1rem;
+	padding: 0.75rem 1rem;
 	border-radius: var(--radius-lg);
 	border: 1px solid rgba(59, 130, 246, 0.25);
 	background: var(--app-control-bg-soft);

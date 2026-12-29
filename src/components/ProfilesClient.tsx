@@ -1480,6 +1480,19 @@ type ResearchNoteRow = {
 	source?: string;
 };
 
+/** Prefer markdown rendering when the body has MD markers; else keep monospace/pre for ASCII diagrams. */
+function noteBodyLooksLikeMarkdown(body: string): boolean {
+	const t = String(body || '');
+	if (/^#{1,6}\s/m.test(t)) return true;
+	if (/```/.test(t)) return true;
+	if (/\[[^\]]+\]\([^)]+\)/.test(t)) return true;
+	if (/\*\*[^*\n]+\*\*/.test(t)) return true;
+	if (/^\s{0,3}[-*+]\s+\S/m.test(t)) return true;
+	if (/^\s{0,3}\d+\.\s+\S/m.test(t)) return true;
+	if (/^\s{0,3}>\s+\S/m.test(t)) return true;
+	return false;
+}
+
 const HISTORY_FILTER = 'history';
 const BOOKMARKS_FILTER = 'bookmarks';
 const NOTES_FILTER = 'notes';
@@ -10664,6 +10677,11 @@ export default function ProfilesClient({
 	const [notesList, setNotesList] = useState<ResearchNoteRow[]>([]);
 	const [selectedNoteId, setSelectedNoteId] = useState<string | null>(initialNoteId || null);
 	const [noteBodyCopied, setNoteBodyCopied] = useState(false);
+	const [noteEditing, setNoteEditing] = useState(false);
+	const [noteTitleDraft, setNoteTitleDraft] = useState('');
+	const [noteBodyDraft, setNoteBodyDraft] = useState('');
+	const [noteSaving, setNoteSaving] = useState(false);
+	const [noteSaveError, setNoteSaveError] = useState<string | null>(null);
 	/** Left-rail multi-select (Shift+click range). Ids only — does not change the open profile. */
 	const [sidebarMultiIds, setSidebarMultiIds] = useState<string[]>([]);
 	const sidebarMultiIdsRef = useRef<string[]>([]);
@@ -10692,9 +10710,13 @@ export default function ProfilesClient({
 		if (!typeFilterReady) return;
 		if (typeFilter !== NOTES_FILTER) setSelectedNoteId(null);
 		setNoteBodyCopied(false);
+		setNoteEditing(false);
+		setNoteSaveError(null);
 	}, [typeFilter, typeFilterReady]);
 	useEffect(() => {
 		setNoteBodyCopied(false);
+		setNoteEditing(false);
+		setNoteSaveError(null);
 	}, [selectedNoteId]);
 	// If URL/selection points at a note not yet in the left list, fetch it so the detail pane + highlight work.
 	useEffect(() => {
@@ -11564,7 +11586,7 @@ export default function ProfilesClient({
 						offsetRef.current = effectiveOffset + apiList.length;
 						setOffset(offsetRef.current);
 						listExhaustedRef.current = apiList.length < SIDEBAR_PAGE || offsetRef.current >= total;
-					} else if (preferCacheMerge) {
+					} else if (preferCacheMerge && !deedsOnly && !countryCode && !query.trim()) {
 						setProfiles((prev) => mergeSidebarHead(apiList, prev));
 					} else {
 						setProfiles(apiList);
@@ -11662,17 +11684,23 @@ export default function ProfilesClient({
 
 					const page = apiList;
 					if (quiet) {
-						setProfiles((prev) => mergeSidebarHead(page, prev));
+						if (deedsOnly || countryCode || query.trim()) {
+							setProfiles(page);
+						} else {
+							setProfiles((prev) => mergeSidebarHead(page, prev));
+						}
 					} else if (append) {
 						setProfiles((prev) => appendSidebarUnique(prev, apiList));
 						offsetRef.current = fetchOffset + apiList.length;
 						listCursorRef.current = typeof data.nextCursor === 'string' ? data.nextCursor : null;
 						setOffset(offsetRef.current);
 						listExhaustedRef.current = apiList.length < PAGE || offsetRef.current >= apiTotal;
-					} else if (preferCacheMerge) {
+					} else if (preferCacheMerge && !deedsOnly && !countryCode && !query.trim()) {
 						listCursorRef.current = null;
 						setProfiles((prev) => mergeSidebarHead(page, prev));
 					} else {
+						// Restrictive scopes (deeds / country / search) must replace — head-merge
+						// would keep prior non-matching rows and make Deeds look broken.
 						setProfiles(page);
 						listCursorRef.current = typeof data.nextCursor === 'string' ? data.nextCursor : null;
 						offsetRef.current = apiList.length;
@@ -11733,7 +11761,11 @@ export default function ProfilesClient({
 				setTotalProfiles(typedTotal);
 				if (data.stats) setStats(data.stats as ProfileStats);
 				if (quiet) {
-					setProfiles((prev) => mergeSidebarHead(list, prev));
+					if (deedsOnly || countryCode || query.trim()) {
+						setProfiles(list);
+					} else {
+						setProfiles((prev) => mergeSidebarHead(list, prev));
+					}
 					return;
 				}
 				if (append) {
@@ -11744,7 +11776,7 @@ export default function ProfilesClient({
 					listExhaustedRef.current = list.length < SIDEBAR_PAGE || offsetRef.current >= typedTotal;
 					return;
 				}
-				if (preferCacheMerge) {
+				if (preferCacheMerge && !deedsOnly && !countryCode && !query.trim()) {
 					listCursorRef.current = null;
 					setProfiles((prev) => mergeSidebarHead(list, prev));
 				} else {
@@ -14457,28 +14489,9 @@ export default function ProfilesClient({
 		return `${(ms / 1000).toFixed(1)}s — ${breakdown}`;
 	}
 
-	function applySyncNamesReceipt(raw: unknown, fallbackSummary: string) {
-		const r = raw as { jobId?: string; slug?: string; summary?: string; step?: string } | null;
-		const jobId = String(r?.jobId || '').trim();
-		const summary = String(r?.summary || r?.step || fallbackSummary).trim();
-		if (!jobId || !summary) {
-			setSyncNamesReceipt({
-				jobId: `local-${Date.now()}`,
-				slug: 'system:sync-all-names',
-				summary: fallbackSummary,
-			});
-			return;
-		}
-		try {
-			localStorage.removeItem(SYNC_NAMES_RECEIPT_DISMISS_LS);
-		} catch {
-			/* ignore */
-		}
-		setSyncNamesReceipt({
-			jobId,
-			slug: String(r?.slug || 'system:sync-all-names'),
-			summary,
-		});
+	function applySyncNamesReceipt(_raw: unknown, _fallbackSummary: string) {
+		// Sync Names sky banner removed — keep Pipeline history only.
+		return;
 	}
 
 	function dismissSyncNamesReceipt() {
@@ -14494,6 +14507,8 @@ export default function ProfilesClient({
 
 	/** Rehydrate sky-blue Sync Names receipt from Pipeline after refresh. */
 	useEffect(() => {
+		return; // Sync Names banner disabled
+
 		let cancelled = false;
 		(async () => {
 			try {
@@ -14556,15 +14571,7 @@ export default function ProfilesClient({
 			const ms = data.report?.durationMs ?? data.alignment?.durationMs ?? 0;
 			const upserted = Number(data.alignment?.totalUpserted ?? 0);
 			if (mode === 'names_only') {
-				const details = formatNamesSyncDetails(data.alignment as Record<string, unknown>);
-				const msg = `${activityTitle || 'Sync Names'} finished in ${details}.`;
-				applySyncNamesReceipt(data.receipt, msg);
-				void notifyJobComplete({
-					title: `${activityTitle || 'Sync Names'} complete`,
-					body: msg,
-					url: '/profiles/pipeline',
-					tag: 'sync-names',
-				});
+				// Sync Names status banner / completion toast removed (Pipeline still records the run).
 			} else if (mode === 'full' && /sync all names/i.test(activityTitle)) {
 				const msg = `Sync All Names finished in ${(ms / 1000).toFixed(1)}s — corpus ingest + full alignment (${data.stats?.totalProfiles ?? 0} profiles, ${data.stats?.totalAlignments ?? 0} alignments, ${upserted} new candidates).`;
 				setBanner(msg);
@@ -17017,9 +17024,20 @@ export default function ProfilesClient({
 								type='checkbox'
 								checked={deedsOnly}
 								onChange={(e) => {
-									setDeedsOnly(e.target.checked);
+									const on = e.target.checked;
+									setDeedsOnly(on);
 									setOffset(0);
 									listCursorRef.current = null;
+									// Notes / History / Bookmarks ignore the deeds API — jump to All Profiles.
+									if (
+										on &&
+										(typeFilter === NOTES_FILTER ||
+											typeFilter === HISTORY_FILTER ||
+											typeFilter === BOOKMARKS_FILTER)
+									) {
+										setTypeFilter('all');
+										setSelectedNoteId(null);
+									}
 									if (mainView === 'alignments') {
 										setMainView('profile');
 										syncUrl({
@@ -17182,32 +17200,6 @@ export default function ProfilesClient({
 				</div>
 
 				<WikipediaFirstRunBanner />
-
-				{syncNamesReceipt ?
-					<div
-						className='p-banner p-banner--sky'
-						role='status'
-						aria-label='Sync Names status'>
-						<span className='p-banner__sky-pulse' aria-hidden='true' />
-						<span className='p-banner__sky-body'>
-							<span className='p-banner__sky-label'>Sync Names</span>
-							<span className='p-banner__sky-msg'>{syncNamesReceipt.summary}</span>
-							<a
-								href='/profiles/pipeline'
-								className='p-banner__sky-link'
-								title='Open Pipeline Recent card'>
-								Pipeline
-							</a>
-						</span>
-						<button
-							type='button'
-							onClick={dismissSyncNamesReceipt}
-							className='p-banner__close'
-							aria-label='Dismiss Sync Names status'>
-							✕
-						</button>
-					</div>
-				:	null}
 
 				{banner ?
 					<div className='p-banner'>
@@ -18095,6 +18087,13 @@ export default function ProfilesClient({
 												)
 										: typeFilter === NOTES_FILTER
 											? new Set() // Notes: no hydration-pin injection until notes exist
+										: deedsOnly
+											? // Deeds filter: only keep pins that are already in the deed-filtered page.
+												new Set(
+													baseList.flatMap((p) =>
+														[p.id, p.slug].filter(Boolean) as string[],
+													),
+												)
 											: null;
 									const inCurrentTabPins = (p: Profile) =>
 										!tabPinKeys || tabPinKeys.has(p.id) || tabPinKeys.has(p.slug);
@@ -18410,60 +18409,191 @@ export default function ProfilesClient({
 									return (
 										<div className='p-note-detail'>
 											<div className='p-note-detail__head'>
-												<div className='p-note-detail__eyebrow'>Note</div>
-												<h2 className='p-note-detail__title'>{n.title}</h2>
+												<div className='p-note-detail__head-top'>
+													<div className='p-note-detail__eyebrow'>Note</div>
+													<div className='p-note-detail__actions'>
+														{noteEditing ?
+														noteSaving ?
+															<span className='p-note-detail__saving' aria-live='polite'>
+																Saving…
+															</span>
+														:	null
+													:	<button
+																type='button'
+																title={noteBodyCopied ? 'Copied' : 'Copy note'}
+																	aria-label={noteBodyCopied ? 'Copied note' : 'Copy note content'}
+																	className={`p-btn p-detail-head__icon-btn p-note-detail__copy${noteBodyCopied ? ' p-detail-head__icon-btn--copied' : ''}`.trim()}
+																	onClick={() => {
+																		const text = String(n.body || '');
+																		const mark = () => {
+																			setNoteBodyCopied(true);
+																			window.setTimeout(() => {
+																				setNoteBodyCopied((cur) => (cur ? false : cur));
+																			}, 1400);
+																		};
+																		const fallback = () => {
+																			try {
+																				const ta = document.createElement('textarea');
+																				ta.value = text;
+																				ta.setAttribute('readonly', '');
+																				ta.style.position = 'fixed';
+																				ta.style.left = '-9999px';
+																				document.body.appendChild(ta);
+																				ta.select();
+																				document.execCommand('copy');
+																				document.body.removeChild(ta);
+																				mark();
+																			} catch {
+																				/* non-fatal */
+																			}
+																		};
+																		if (navigator.clipboard?.writeText) {
+																			void navigator.clipboard.writeText(text).then(mark).catch(fallback);
+																		} else {
+																			fallback();
+																		}
+																	}}>
+																	<svg
+																		className='icon-sm'
+																		viewBox='0 0 24 24'
+																		fill='none'
+																		stroke='currentColor'
+																		strokeWidth='2'
+																		strokeLinecap='round'
+																		strokeLinejoin='round'
+																		aria-hidden='true'>
+																		<rect x='9' y='9' width='13' height='13' rx='2' />
+																		<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+																	</svg>
+																</button>}
+													</div>
+												</div>
+												{!noteEditing ?
+													<button
+														type='button'
+														className='p-note-detail__title p-note-detail__tap'
+														title='Tap to edit title'
+														onClick={() => {
+															setNoteTitleDraft(n.title || '');
+															setNoteBodyDraft(n.body || '');
+															setNoteSaveError(null);
+															setNoteEditing(true);
+														}}>
+														{n.title || 'Untitled note'}
+													</button>
+												:	null}
 											</div>
-											<div className='p-note-detail__body-wrap'>
-												<button
-													type='button'
-													title={noteBodyCopied ? 'Copied' : 'Copy note'}
-													aria-label={noteBodyCopied ? 'Copied note' : 'Copy note content'}
-													className={`p-btn p-detail-head__icon-btn p-note-detail__copy${noteBodyCopied ? ' p-detail-head__icon-btn--copied' : ''}`.trim()}
-													onClick={() => {
-														const text = String(n.body || '');
-														const mark = () => {
-															setNoteBodyCopied(true);
-															window.setTimeout(() => {
-																setNoteBodyCopied((cur) => (cur ? false : cur));
-															}, 1400);
-														};
-														const fallback = () => {
-															try {
-																const ta = document.createElement('textarea');
-																ta.value = text;
-																ta.setAttribute('readonly', '');
-																ta.style.position = 'fixed';
-																ta.style.left = '-9999px';
-																document.body.appendChild(ta);
-																ta.select();
-																document.execCommand('copy');
-																document.body.removeChild(ta);
-																mark();
-															} catch {
-																/* non-fatal */
-															}
-														};
-														if (navigator.clipboard?.writeText) {
-															void navigator.clipboard.writeText(text).then(mark).catch(fallback);
-														} else {
-															fallback();
+											{noteSaveError ?
+												<p className='p-note-detail__error' role='alert'>
+													{noteSaveError}
+												</p>
+											:	null}
+											{noteEditing ?
+												<div
+													className='p-note-detail__edit-focus'
+													onBlur={(e) => {
+														const next = e.relatedTarget as Node | null;
+														if (next && e.currentTarget.contains(next)) return;
+														if (noteSaving) return;
+														const title = noteTitleDraft;
+														const body = noteBodyDraft;
+														const unchanged =
+															title === (n.title || '') && body === (n.body || '');
+														if (unchanged) {
+															setNoteEditing(false);
+															setNoteSaveError(null);
+															return;
 														}
+														if (!title.trim() && !body.trim()) {
+															setNoteSaveError('Title or body required');
+															return;
+														}
+														void (async () => {
+															setNoteSaving(true);
+															setNoteSaveError(null);
+															try {
+																const res = await fetch('/api/profiles/notes', {
+																	method: 'POST',
+																	headers: { 'Content-Type': 'application/json' },
+																	body: JSON.stringify({
+																		id: n.id,
+																		title,
+																		body,
+																		source: 'profiles-ui-edit',
+																	}),
+																});
+																const data = await res.json().catch(() => ({}));
+																if (!res.ok || !data?.ok || !data.note) {
+																	throw new Error(
+																		typeof data?.error === 'string' ? data.error : 'Save failed',
+																	);
+																}
+																const saved = data.note as ResearchNoteRow;
+																setNotesList((prev) => {
+																	const nextRows = prev.map((row) =>
+																		row.id === saved.id ? { ...row, ...saved } : row,
+																	);
+																	if (!nextRows.some((row) => row.id === saved.id)) nextRows.unshift(saved);
+																	return [...nextRows].sort((a, b) =>
+																		String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')),
+																	);
+																});
+																if (typeof data.total === 'number') setNoteCount(data.total);
+																setNoteEditing(false);
+															} catch (err) {
+																setNoteSaveError(err instanceof Error ? err.message : 'Save failed');
+															} finally {
+																setNoteSaving(false);
+															}
+														})();
 													}}>
-													<svg
-														className='icon-sm'
-														viewBox='0 0 24 24'
-														fill='none'
-														stroke='currentColor'
-														strokeWidth='2'
-														strokeLinecap='round'
-														strokeLinejoin='round'
-														aria-hidden='true'>
-														<rect x='9' y='9' width='13' height='13' rx='2' />
-														<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
-													</svg>
-												</button>
-												<pre className='p-note-detail__body'>{n.body}</pre>
-											</div>
+													<input
+														type='text'
+														className='p-input p-note-detail__title-input'
+														value={noteTitleDraft}
+														onChange={(e) => setNoteTitleDraft(e.target.value)}
+														placeholder='Note title'
+														aria-label='Note title'
+													/>
+													<div className='p-note-detail__editor'>
+														<label className='p-note-detail__editor-label' htmlFor='p-note-body-editor'>
+															Markdown
+														</label>
+														<textarea
+															id='p-note-body-editor'
+															className='p-input p-note-detail__body-input'
+															value={noteBodyDraft}
+															onChange={(e) => setNoteBodyDraft(e.target.value)}
+															rows={16}
+															placeholder={'Write markdown…\n\n# Heading\n\n- list item\n\n```\ncode / ASCII\n```'}
+															spellCheck
+															autoFocus
+														/>
+														<p className='p-note-detail__editor-hint'>
+															Saves automatically when you tap away.
+														</p>
+													</div>
+												</div>
+											:	<button
+													type='button'
+													className='p-note-detail__tap-surface'
+													title='Tap to edit or add detail'
+													aria-label='Tap to edit note or add detail'
+													onClick={() => {
+														setNoteTitleDraft(n.title || '');
+														setNoteBodyDraft(n.body || '');
+														setNoteSaveError(null);
+														setNoteEditing(true);
+													}}>
+													{n.body?.trim() ?
+														noteBodyLooksLikeMarkdown(n.body) ?
+															<div className='p-note-detail__md summary-md-prose'>
+																<SummaryMarkdown text={n.body} className='summary-md-prose' />
+															</div>
+														:	<pre className='p-note-detail__body'>{n.body}</pre>
+													:	<span className='p-note-detail__tap-empty'>Tap to add detail…</span>}
+													<span className='p-note-detail__tap-hint'>Tap to edit</span>
+												</button>}
 										</div>
 									);
 								})()

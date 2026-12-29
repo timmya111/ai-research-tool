@@ -114,30 +114,40 @@ export function saveResearchNote(
 	const db = dbOverride ?? getProfilesDb();
 	ensureResearchNotesTable(db);
 	const title = String(opts.title || '').trim();
-	const body = String(opts.body || '').trim();
-	if (!title && !body) return { ok: false, error: 'title or body required' };
-	const resolvedTitle = title || body.split('\n').find((l) => l.trim())?.trim().slice(0, 120) || 'Untitled note';
+	const bodyRaw = String(opts.body ?? '');
+	// Keep leading indentation (markdown code / lists); only strip trailing whitespace.
+	const body = bodyRaw.replace(/^\uFEFF/, '').replace(/\s+$/u, '');
+	if (!title && !body.trim()) return { ok: false, error: 'title or body required' };
+	const resolvedTitle =
+		title || body.split('\n').find((l) => l.trim())?.trim().slice(0, 120) || 'Untitled note';
 	const now = nowIso();
-	const source = String(opts.source || 'chat').trim() || 'chat';
-	const linked =
-		opts.linkedProfileId != null && String(opts.linkedProfileId).trim()
-			? String(opts.linkedProfileId).trim()
-			: null;
-
 	const existingId = opts.id ? String(opts.id).trim() : '';
 	if (existingId) {
 		const prev = getResearchNote(existingId, db);
 		if (!prev) return { ok: false, error: 'Note not found' };
+		const source =
+			opts.source != null ? String(opts.source).trim() || prev.source : prev.source;
+		const linked =
+			opts.linkedProfileId === undefined
+				? prev.linkedProfileId
+				: opts.linkedProfileId != null && String(opts.linkedProfileId).trim()
+					? String(opts.linkedProfileId).trim()
+					: null;
 		db.prepare(
 			`UPDATE research_notes
        SET title = ?, body = ?, updated_at = ?, source = ?, linked_profile_id = ?
        WHERE id = ?`,
-		).run(resolvedTitle, body, now, source || prev.source, linked, existingId);
+		).run(resolvedTitle, body, now, source, linked, existingId);
 		const note = getResearchNote(existingId, db);
 		if (!note) return { ok: false, error: 'Note update failed' };
 		return { ok: true, note, created: false };
 	}
 
+	const source = String(opts.source || 'chat').trim() || 'chat';
+	const linked =
+		opts.linkedProfileId != null && String(opts.linkedProfileId).trim()
+			? String(opts.linkedProfileId).trim()
+			: null;
 	const id = crypto.randomUUID();
 	db.prepare(
 		`INSERT INTO research_notes(id, title, body, created_at, updated_at, source, linked_profile_id)
