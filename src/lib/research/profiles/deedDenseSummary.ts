@@ -7,6 +7,7 @@
 import {
 	cleanDeedPartyName,
 	extractDeedIndexRefs,
+	normalizeDeedDocType,
 	normalizeDeedLegalDescription,
 	splitDeedCoParties,
 } from '@/lib/research/profiles/deedPlaceInfer';
@@ -115,7 +116,7 @@ function bookBit(book?: string | null, pages?: string | null): string {
  */
 export function buildDenseDeedSummary(input: DenseDeedSummaryInput): string {
 	const maxLen = input.maxLen && input.maxLen > 0 ? input.maxLen : 1200;
-	const docType = String(input.docType || '').trim() || 'Filing';
+	const docType = normalizeDeedDocType(input.docType) || '';
 	const grantors = cleanPartySide(input.grantors);
 	const grantees = cleanPartySide(input.grantees);
 	const peeled = extractDeedIndexRefs(String(input.legal || ''));
@@ -136,7 +137,7 @@ export function buildDenseDeedSummary(input: DenseDeedSummaryInput): string {
 
 	return [
 		partyLine || null,
-		`Type: ${docType}`,
+		docType ? `Type: ${docType}` : null,
 		partyPair,
 		recorded ? `Recorded: ${recorded}` : null,
 		...(peeled.pairs.length

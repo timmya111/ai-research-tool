@@ -558,11 +558,12 @@ export function relationPriority(relationType: ProfileRelationType): number {
 		case 'registered_at':
 		case 'alumni_or_faculty':
 			return 9;
+		case 'family_or_associate':
+			return 8;
 		case 'affiliated_with':
 		case 'funded_by':
 		case 'regulator_of':
 			return 7;
-		case 'family_or_associate':
 		case 'participated_in':
 		case 'authored_or_spoke':
 			return 6;

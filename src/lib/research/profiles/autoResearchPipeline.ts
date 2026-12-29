@@ -137,8 +137,17 @@ import {
 	resolveCandidateProfiles,
 	type NotableProfileRef,
 } from '@/lib/research/profiles/appendMatchedMilestones';
-import { replaceLandDeedsWithTimelinePointer } from '@/lib/research/profiles/deedSummaryPins';
+import {
+	replaceLandDeedsWithTimelinePointer,
+	upgradeOverviewDeedBulletsFromLandRecords,
+} from '@/lib/research/profiles/deedSummaryPins';
 import { summaryAlreadyHasTimelinedView } from '@/lib/research/profiles/historicEventTimeline';
+import {
+	mergeProfileSummaries,
+	pushSummaryAlternate,
+	restoreDroppedLinks,
+	summaryHasCuratedInternalLinks,
+} from '@/lib/research/profiles/mergeProfileSummaries';
 import {
 	buildStrongAnchorDeepenQueries,
 	collectStrongAnchors,
@@ -5003,6 +5012,7 @@ DEED & LAND-RECORD DOSSIER FORMAT (CRITICAL because this profile has county land
 - "sourceUrl": ONLY copy an exact URL verbatim from Crawled Internet Resources above, or use null — NEVER fabricate or guess a URL.
 - READ-THROUGH (CRITICAL): Ollama is a bounded extractor/adjudicator only — never the source of truth for DB reads, web fetches, or parcel keys. Host tools own: local SQLite lookup → completeness gate → knowledge cache → county-server fetch (OKCR via FlareSolverr/API when incomplete) → conflict fence → parcelize. Prefer payloads already verified by \`verifyDeedReadThrough\`.
 - TRUNCATION / "N more…" (CRITICAL): OKCR index lines that end with "2 more…" / "32 more…" / "3 more..." are incomplete party rosters — NEVER invent the missing names and NEVER treat "N more…" as a person. Set needs live county detail fetch (Flare \`request.get\` / OKCR detail) before committing the grantor/grantee roster. Same for Legal truncated mid-word or ending "Referenc"/"Contai"/dangling comma — re-fetch; never summarize a partial legal into a parcel key.
+- OVERVIEW DEED PINS (CLICKABLE PARCELS — CRITICAL): When emitting a county deed / release / mortgage into Overview ## Timeline (rare exemplary pins only), use Option-1 shape with a trailing \` · Legal: {parcel text}\` — never backtick key:value (\`instrument_type:\` / \`legal:\` / \`parcel\`: [Maps](…)). Placeholder type **Instrument** is forbidden; use the real clerk type (REL, PAR REL, MTG, RELEASE, DEED OF TRUST, …) or omit Type. Only \`· Legal:\` makes Overview parcel Maps links clickable.
 - INDEX / RECORD FIELDS (FLEXIBLE — CRITICAL): County/state portals use different index labels (GF, Doc Ref, Inst, Book, Page, Volume, Reception No, CFN, Film Code, Document Number, Entry No, File No, Cabinet/Slide, …). When the source prints Key: value index fields, capture **every non-blank** pair into the dense land_records summary and Overview pin as \`Record: Key: value · Key: value\`, **preserving the portal’s own key names**. NEVER invent keys or values. NEVER emit a key whose value is blank / n/a / unknown / “see instrument”. Parcel text stays on \`Legal:\` / \`Survey:\`; index ids are NOT Legal and must not be stuffed into Legal.
 - LOCAL-FIRST THEN COUNTY: If local \`land_records\` / deed_instruments already have Type + parties + untruncated Legal (or an explicit no-parcel note) + Book/Pages, use them. If Exact-name stubs, missing Book/Pages, jammed OK parties, or truncation markers remain, the host must fetch that county's recorder detail and densify in place.
 - Contiguous OK lot spans (L1-6) stay one range; TX Survey- Name: labels strip to survey text; Partial aliquots stay Partial; IRS/TAX WAR / tax liens with empty \`#detail-legals\` use "Note: no parcel on recorder index" — never invent a Legal. never treat "Trust Company" as a separate co-party when evidence shows First United Bank and Trust Company. Never emit business_tie / owned_by from bare surname or bank-alias substrings — require instrument-level party/charter match (\`deedPartyCharterMatchGate\`). Timeline land_records must use instrument dedupe keys so re-runs upgrade in place.`
@@ -8498,9 +8508,13 @@ ${extraBits.join('\n')}`,
 		// Full Overview rewrite only when there is no existing Timeline content.
 		// If ## Timeline already has bullets, append new milestones below (never replace).
 		const milestoneFloor = localDeeds.length > 0 || !alreadyTimelined ? 1 : 2;
+		// Curated overviews with in-graph /profiles/… links must not take the destructive
+		// full-rewrite path — merge milestones into the existing summary instead.
+		const hasCuratedInternalLinks = summaryHasCuratedInternalLinks(currentSum);
 		const needsSummaryUpgrade =
 			!alreadyTimelined &&
 			!hasNarrativeTimelineHeading &&
+			!hasCuratedInternalLinks &&
 			(extracted.milestones.length >= milestoneFloor ||
 				firmNeedsTimelineSection ||
 				personNeedsOverview ||
@@ -8534,9 +8548,17 @@ ${extraBits.join('\n')}`,
 				).trim();
 			} else if (!preservedLandDeeds && localDeeds.length > 0) {
 				const deedBullets = localDeeds.slice(0, 20).map((d) => {
-					const bp = d.book && d.pages ? ` (Book ${d.book}, Pages ${d.pages})` : '';
-					const leg = d.legal ? ` · _${d.legal}_` : '';
-					return `- **${d.date || 'Undated'}** — ${d.county} ${d.docType} (\`${d.instrument}\`, ${d.partyRole}): ${d.grantor} → ${d.grantee}${leg}${bp}`;
+					const bp = d.book && d.pages ? ` · Book ${d.book}, Pages ${d.pages}` : '';
+					const leg = d.legal ? ` · Legal: ${d.legal}` : '';
+					const typeBit = String(d.docType || '').trim();
+					const typeOk = typeBit && !/^(instrument|filing|document|record)$/i.test(typeBit) ? typeBit : '';
+					const st = /\bI-\d{4}-/i.test(String(d.instrument || '')) ? 'Oklahoma' : 'Texas';
+					const county = String(d.county || '').replace(/\s+County$/i, '').trim();
+					const countyBit = county ? `${county} County` : 'County';
+					const inst = String(d.instrument || '').trim();
+					const instBit = inst ? (/^I-\d{4}-/i.test(inst) ? ` (\`${inst}\`)` : ` (${inst})`) : '';
+					const head = [st, countyBit, [typeOk, instBit.trim()].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+					return `- **${d.date || 'Undated'}** — ${head}: ${d.grantor} → ${d.grantee}${bp}${leg}`;
 				});
 				preservedLandDeeds = `## Land Deeds\n\n${deedBullets.join('\n')}`;
 			} else if (preservedLandDeeds && localDeeds.length > 0) {
@@ -8544,9 +8566,17 @@ ${extraBits.join('\n')}`,
 				const missingDeedLines = localDeeds
 					.filter((d) => d.instrument && !preservedLandDeeds.includes(d.instrument))
 					.map((d) => {
-						const bp = d.book && d.pages ? ` (Book ${d.book}, Pages ${d.pages})` : '';
-						const leg = d.legal ? ` · _${d.legal}_` : '';
-						return `- **${d.date || 'Undated'}** — ${d.county} ${d.docType} (\`${d.instrument}\`, ${d.partyRole}): ${d.grantor} → ${d.grantee}${leg}${bp}`;
+						const bp = d.book && d.pages ? ` · Book ${d.book}, Pages ${d.pages}` : '';
+						const leg = d.legal ? ` · Legal: ${d.legal}` : '';
+						const typeBit = String(d.docType || '').trim();
+						const typeOk = typeBit && !/^(instrument|filing|document|record)$/i.test(typeBit) ? typeBit : '';
+						const st = /\bI-\d{4}-/i.test(String(d.instrument || '')) ? 'Oklahoma' : 'Texas';
+						const county = String(d.county || '').replace(/\s+County$/i, '').trim();
+						const countyBit = county ? `${county} County` : 'County';
+						const inst = String(d.instrument || '').trim();
+						const instBit = inst ? (/^I-\d{4}-/i.test(inst) ? ` (\`${inst}\`)` : ` (${inst})`) : '';
+						const head = [st, countyBit, [typeOk, instBit.trim()].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+						return `- **${d.date || 'Undated'}** — ${head}: ${d.grantor} → ${d.grantee}${bp}${leg}`;
 					});
 				if (missingDeedLines.length > 0) {
 					const existingLines = preservedLandDeeds.split('\n');
@@ -8682,31 +8712,52 @@ ${extraBits.join('\n')}`,
 				useOllama: false,
 				personName: latestBeforeUpgrade?.name || detail?.profile?.name,
 			});
-			const finalSummary = stripEmptyTimelineHeadingFromSummary(reordered.summary);
+			const candidateSummary = stripEmptyTimelineHeadingFromSummary(reordered.summary);
+			// Non-destructive merge: keep curated facts/links from currentSum; dedupe timeline.
+			const mergedPack = mergeProfileSummaries(currentSum, candidateSummary);
+			const finalSummary = restoreDroppedLinks(
+				currentSum,
+				stripEmptyTimelineHeadingFromSummary(mergedPack.summary),
+			);
+			const priorMeta = {
+				...((latestBeforeUpgrade?.metadata || {}) as Record<string, unknown>),
+			};
 			updateProfileFields(profileId, {
 				summary: finalSummary,
-				metadata: {
-					overviewStyle: timelineBullets.length > 0 ? 'lead_plus_timeline_rail' : 'lead_notes',
-					formatMode: 'dated_expressive',
-					// Keep thinStub when identity is unresolved multi-match — do not densify as confirmed.
-					thinStub: personMultiMatchBareStub ? true : false,
-					...(personMultiMatchBareStub
-						? {
-								evidenceStatus: 'needs_disambiguation',
-								RequireBeforeEdge: true,
-								rejectMerges: true,
-							}
-						: {}),
-				},
+				metadata: pushSummaryAlternate(
+					{
+						...priorMeta,
+						overviewStyle: timelineBullets.length > 0 ? 'lead_plus_timeline_rail' : 'lead_notes',
+						formatMode: 'dated_expressive',
+						summaryMergeRestoredLinks: mergedPack.restoredLinkCount,
+						summaryMergedAt: new Date().toISOString(),
+						// Keep thinStub when identity is unresolved multi-match — do not densify as confirmed.
+						thinStub: personMultiMatchBareStub ? true : false,
+						...(personMultiMatchBareStub
+							? {
+									evidenceStatus: 'needs_disambiguation',
+									RequireBeforeEdge: true,
+									rejectMerges: true,
+								}
+							: {}),
+					},
+					currentSum,
+					'hydrate-full-overview-rewrite',
+				),
 			});
 			syncSummaryTimelineToEntries(profileId, { summary: finalSummary });
+			try {
+				upgradeOverviewDeedBulletsFromLandRecords(profileId);
+			} catch {
+				/* best-effort Option-1 Legal: / kv rewrite */
+			}
 			const refreshedForAddr = getProfileDetail(profileId);
 			if (refreshedForAddr && !personMultiMatchBareStub) {
 				extractStrongIdsAndAddressesFromSummary(refreshedForAddr);
 			}
 			status.stages.summaryUpgraded = true;
 		} else if (
-			(alreadyTimelined || hasNarrativeTimelineHeading) &&
+			(alreadyTimelined || hasNarrativeTimelineHeading || hasCuratedInternalLinks) &&
 			extracted.milestones.length > 0 &&
 			latestBeforeUpgrade &&
 			!personMultiMatchBareStub
@@ -8728,21 +8779,37 @@ ${extraBits.join('\n')}`,
 			const merged = mergeOverviewTimelineMilestones(currentSum, mergeItems, {
 				personName: latestBeforeUpgrade?.name || detail?.profile?.name,
 			});
-			const cleanedMerged = stripThinStubPlaceholderFromSummary(merged.summary);
+			const cleanedMerged = restoreDroppedLinks(
+				currentSum,
+				stripThinStubPlaceholderFromSummary(merged.summary),
+			);
 			const stubLeadStripped = cleanedMerged !== String(latestBeforeUpgrade?.summary || '');
 			if (merged.changed || stubLeadStripped) {
+				const priorMetaMerge = {
+					...((latestBeforeUpgrade?.metadata || {}) as Record<string, unknown>),
+				};
 				updateProfileFields(profileId, {
 					summary: cleanedMerged,
-					metadata: {
-						overviewStyle: 'lead_plus_timeline_rail',
-						formatMode: 'dated_expressive',
-						overviewTimelineMergedAt: new Date().toISOString(),
-						overviewTimelineAppendedCount: merged.appended,
-						overviewTimelineUpgradedCount: merged.upgraded,
-						thinStub: false,
-					},
+					metadata: pushSummaryAlternate(
+						{
+							...priorMetaMerge,
+							overviewStyle: 'lead_plus_timeline_rail',
+							formatMode: 'dated_expressive',
+							overviewTimelineMergedAt: new Date().toISOString(),
+							overviewTimelineAppendedCount: merged.appended,
+							overviewTimelineUpgradedCount: merged.upgraded,
+							thinStub: false,
+						},
+						currentSum,
+						'hydrate-timeline-merge',
+					),
 				});
 				syncSummaryTimelineToEntries(profileId, { summary: cleanedMerged });
+				try {
+					upgradeOverviewDeedBulletsFromLandRecords(profileId);
+				} catch {
+					/* best-effort */
+				}
 				status.stages.summaryUpgraded = true;
 				status.stages.internetCrawl.milestonesAdded = Math.max(
 					Number(status.stages.internetCrawl.milestonesAdded || 0),

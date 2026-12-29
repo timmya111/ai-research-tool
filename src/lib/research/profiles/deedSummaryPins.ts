@@ -22,6 +22,10 @@ import {
 	isTexasStyleInstrumentId,
 	landLegalMapsQueryFromParts,
 	parseCleanDeedParties,
+	normalizeDeedDocType,
+	isPlaceholderDeedDocType,
+	normalizeDeedLegalDescription,
+	normalizeDeedStateCode,
 } from '@/lib/research/profiles/deedPlaceInfer';
 
 export {
@@ -35,6 +39,8 @@ export {
 	hasDeedStatePlacePrefix,
 	isBareCountyDeedTitle,
 	normalizeDeedStateCode,
+	normalizeDeedDocType,
+	isPlaceholderDeedDocType,
 } from '@/lib/research/profiles/deedPlaceInfer';
 import {
 	appendOverviewTimelineBullet,
@@ -558,6 +564,108 @@ export function landLegalMapsQuery(legal: string, county: string, state = 'Oklah
 /** Re-export PLSS exact-match key for callers that import from deedSummaryPins. */
 export { normalizePlssCanonical, plssLegalsMatch } from '@/lib/research/profiles/deedPlaceInfer';
 
+
+/** Backticked key:value clerk bullets (BancorpSouth-style) — not Option-1 Legal: pins. */
+export function looksLikeKvDeedBullet(claim: string): boolean {
+	const c = String(claim || '');
+	return (
+		/`instrument_type\s*:/i.test(c) ||
+		/`instrument_number\s*:/i.test(c) ||
+		/`legal\s*:/i.test(c) ||
+		/`parcel`\s*:/i.test(c) ||
+		(/`grantor\s*:/i.test(c) && /`grantee\s*:/i.test(c))
+	);
+}
+
+function extractKvDeedField(claim: string, key: string): string | null {
+	const esc = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const tick = claim.match(new RegExp('`' + esc + '\\s*:\\s*([^`]+)`', 'i'));
+	if (tick?.[1]) return tick[1].replace(/\s+/g, ' ').trim() || null;
+	const plain = claim.match(new RegExp('(?:^|[·•—–\\-]|\\s)' + esc + '\\s*:\\s*([^·`\\n]+)', 'i'));
+	if (plain?.[1]) return plain[1].replace(/\s+/g, ' ').trim() || null;
+	return null;
+}
+
+/**
+ * Rewrite Overview backtick key:value deed claims into Option-1 pins with trailing
+ * `· Legal:` so ProfilesClient attaches clickable `.p-summary-tl-deed__parcel` Maps links.
+ * Never emits placeholder docType "Instrument".
+ */
+export function rewriteKvDeedClaimToOption1(rawClaim: string): string | null {
+	const raw = String(rawClaim || '').trim();
+	if (!looksLikeKvDeedBullet(raw)) return null;
+	const instrument =
+		extractKvDeedField(raw, 'instrument_number') ||
+		extractDeedInstrumentId(raw, '') ||
+		raw.match(/\b(I-\d{4}-\d+)\b/i)?.[1] ||
+		raw.match(/\((\d{8,14})\)/)?.[1] ||
+		null;
+	const rawType = extractKvDeedField(raw, 'instrument_type');
+	const docType = normalizeDeedDocType(rawType);
+	const grantor = extractKvDeedField(raw, 'grantor');
+	const grantee = extractKvDeedField(raw, 'grantee');
+	let legal =
+		extractKvDeedField(raw, 'legal') ||
+		extractDeedLegal(raw) ||
+		null;
+	// Prefer legal text from markdown parcel label when `legal:` absent.
+	if (!legal) {
+		const parcelLabel = raw.match(/`parcel`\s*:\s*\[([^\]]+)\]/i)?.[1];
+		if (parcelLabel && !/^\s*[A-Za-z]+\s+County,\s*[A-Z]{2}\s*\(/i.test(parcelLabel)) {
+			legal = parcelLabel.replace(/\s*[—–\-]\s*/, ' ').replace(/\s+/g, ' ').trim();
+		}
+	}
+	if (legal) legal = normalizeDeedLegalDescription(legal) || legal;
+	const bookPage =
+		extractKvDeedField(raw, 'book_page') ||
+		extractKvDeedField(raw, 'book_volume_page') ||
+		null;
+	const parcelLabel = raw.match(/`parcel`\s*:\s*\[([^\]]+)\]/i)?.[1] || '';
+	const countyFromParcel =
+		parcelLabel.match(/\b([A-Za-z][A-Za-z\s]+?)\s+County\b/i)?.[0] ||
+		raw.match(/\b([A-Za-z][A-Za-z\s]+?)\s+County\b/i)?.[0] ||
+		null;
+	const stateFromParcel =
+		parcelLabel.match(/\bCounty,\s*(OK|TX|Oklahoma|Texas)\b/i)?.[1] ||
+		raw.match(/\b(Oklahoma|Texas|OK|TX)\b/i)?.[1] ||
+		(instrument && /^I-\d{4}-/i.test(instrument) ? 'Oklahoma' : null);
+	const stateCode =
+		normalizeDeedStateCode(stateFromParcel, {
+			corpus: /OKCountyRecords|okcr/i.test(raw) ? 'okcr' : null,
+		}) || (instrument && /^I-\d{4}-/i.test(instrument) ? 'OK' : null);
+	const stateName =
+		(stateCode && ({ OK: 'Oklahoma', TX: 'Texas' } as Record<string, string>)[stateCode]) ||
+		(stateFromParcel && /oklahoma|ok/i.test(stateFromParcel) ? 'Oklahoma' : null) ||
+		(stateFromParcel && /texas|tx/i.test(stateFromParcel) ? 'Texas' : null) ||
+		'';
+	const county = countyFromParcel || '';
+	const place = formatDeedPlacePrefix(stateName, county);
+	const instBit = instrument
+		? /^I-\d{4}-/i.test(instrument)
+			? ` (\`${instrument.toUpperCase().replace(/^I-/i, 'I-')}\`)`
+			: ` (${instrument})`
+		: '';
+	const typeBit = docType || '';
+	const parties =
+		grantor || grantee ? `${grantor || '—'} → ${grantee || '—'}` : '';
+	if (!parties && !legal && !instrument) return null;
+	const legalBit = legal ? ` · Legal: ${legal}` : '';
+	let bookBit = '';
+	if (bookPage && !legalBit) {
+		bookBit = /book/i.test(bookPage) ? ` · ${bookPage}` : ` · Book ${bookPage}`;
+	} else if (bookPage && legalBit) {
+		const bp = /book/i.test(bookPage) ? bookPage : `Book ${bookPage.replace(/\s*\/\s*/g, ', Pages ')}`;
+		bookBit = ` · ${bp}`;
+	}
+	const head = [place, [typeBit, instBit.trim()].filter(Boolean).join(' ').trim()]
+		.filter(Boolean)
+		.join(' · ');
+	const nextClaim = `${head}${parties ? `: ${parties}` : ''}${bookBit}${legalBit}`
+		.replace(/\s+/g, ' ')
+		.trim();
+	return nextClaim || null;
+}
+
 export function formatPinClaim(input: {
 	title: string;
 	summary: string;
@@ -578,9 +686,9 @@ export function formatPinClaim(input: {
 		String(input.title || '').match(/\b(I-\d{4}-\d+)\b/i)?.[1]?.toUpperCase() ||
 		'';
 	const docType =
-		String(input.summary || '').match(/^Type:\s*(.+)$/im)?.[1]?.trim() ||
-		String(input.title || '').match(/:\s*(.+?)\s+(?:I-\d{4}-|\d{8,})/i)?.[1]?.trim() ||
-		'Filing';
+		normalizeDeedDocType(String(input.summary || '').match(/^Type:\s*(.+)$/im)?.[1]) ||
+		normalizeDeedDocType(String(input.title || '').match(/:\s*(.+?)\s+(?:I-\d{4}-|\d{8,})/i)?.[1]) ||
+		'';
 	const { grantor, grantee } = extractDeedSides(input.summary);
 	const parties =
 		grantor || grantee ?
@@ -1239,6 +1347,8 @@ const OVERVIEW_DEED_BULLET_RE =
 
 function looksLikeOverviewDeedBullet(datePart: string, claim: string): boolean {
 	const blob = `${datePart}\n${claim}`;
+	// Option-1 trailing Legal: is done; backtick `legal:` / `parcel` kv still needs rewrite.
+	if (looksLikeKvDeedBullet(claim)) return true;
 	if (/[·•—–\-]\s*Legal:/i.test(claim) || /\bLegal:\s*\S+/i.test(claim)) return false; // already has Legal
 	if (extractDeedInstrumentId(claim, datePart)) return true;
 	// Backticked TX / OKCR ids in curated prose: (`201000302672`) / (`I-2026-…`)
@@ -1303,7 +1413,38 @@ export function upgradeOverviewDeedBulletsFromLandRecords(profileIdOrSlug: strin
 		if (instrument) neededInstruments.add(instrument);
 	}
 	if (!neededInstruments.size) {
-		return { ok: true, upgraded: 0, reason: 'no_sparse_deed_bullets' };
+		// Still rewrite kv-style bullets that carry inline `legal:` without land_records join.
+		let kvOnly = 0;
+		const kvLines = lines.map((line) => {
+			const m = line.match(OVERVIEW_DEED_BULLET_RE);
+			if (!m) return line;
+			const prefix = m[1]!;
+			const datePart = m[2]!.trim();
+			const claim = m[3]!.trim();
+			const sepMatch = line.match(/(?:\*\*)?\s*(:|—|–|-)\s+/);
+			const sep = sepMatch?.[1] === ':' ? ':' : '—';
+			if (!looksLikeKvDeedBullet(claim)) return line;
+			const rewritten = rewriteKvDeedClaimToOption1(claim);
+			if (!rewritten || !/[·•—–\-]\s*Legal:/i.test(rewritten)) return line;
+			const nextLine = `${prefix}**${datePart}** ${sep} ${rewritten}`;
+			if (nextLine !== line) kvOnly += 1;
+			return nextLine;
+		});
+		if (!kvOnly) return { ok: true, upgraded: 0, reason: 'no_sparse_deed_bullets' };
+		const nextSection = kvLines.join('\n');
+		const nextSummary =
+			src.slice(0, sectionStart) + nextSection + src.slice(sectionStart + section.length);
+		const ordered = reorderSummaryTimelineNewestFirst(nextSummary);
+		updateProfileFields(profile.id, { summary: ordered.summary });
+		try {
+			syncSummaryTimelineToEntries(profile.id, {
+				summary: ordered.summary,
+				mirrorToRelated: false,
+			});
+		} catch {
+			/* best-effort */
+		}
+		return { ok: true, upgraded: kvOnly, reason: 'kv_rewritten' };
 	}
 
 	const db = getProfilesDb();
@@ -1360,6 +1501,15 @@ export function upgradeOverviewDeedBulletsFromLandRecords(profileIdOrSlug: strin
 		const sepMatch = line.match(/(?:\*\*)?\s*(:|—|–|-)\s+/);
 		const sep = sepMatch?.[1] === ':' ? ':' : '—';
 		if (!looksLikeOverviewDeedBullet(datePart, claim)) return line;
+		// Inline kv → Option-1 (works even when land_records row is absent).
+		if (looksLikeKvDeedBullet(claim)) {
+			const rewritten = rewriteKvDeedClaimToOption1(claim);
+			if (rewritten && /[·•—–\-]\s*Legal:/i.test(rewritten)) {
+				const nextLine = `${prefix}**${datePart}** ${sep} ${rewritten}`;
+				if (nextLine !== line) upgraded += 1;
+				return nextLine;
+			}
+		}
 		const instrument = instrumentFromClaim(claim, datePart);
 		if (!instrument) return line;
 		const entry = byInstrument.get(instrument) || byInstrument.get(instrument.toUpperCase());

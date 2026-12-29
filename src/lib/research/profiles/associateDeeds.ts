@@ -27,6 +27,7 @@ import {
 	isWeakDeedDocKey,
 } from '@/lib/research/profiles/landDeedLinkGuards';
 import { buildDenseDeedSummary } from '@/lib/research/profiles/deedDenseSummary';
+import { normalizeDeedDocType } from '@/lib/research/profiles/deedPlaceInfer';
 import {
 	expandUsStateName,
 	formatDeedHeading,
@@ -623,7 +624,7 @@ export function associateDeedsToProfiles(
 			if (opts.dryRun) continue;
 
 			const countyLabel = String(county || doc.project_name || 'County').trim();
-			const typeLabel = String(docType || '').trim() || 'Filing';
+			const typeLabel = normalizeDeedDocType(docType) || '';
 			const instLabel = String(instrument || '').trim();
 			const okPlace = formatDeedPlacePrefix('Oklahoma', countyLabel);
 			const title = formatDeedHeading({
@@ -854,7 +855,10 @@ function normalizeJsonlDeedRecord(rec: Record<string, unknown>): {
 		(year && reception ? `${year}-${reception}` : '') ||
 		String(rec.id || '').trim();
 	const docId = String(rec.id || instrument || '');
-	const docType = String(rec.docType || rec.instrument_type || 'Instrument').trim() || 'Instrument';
+	const docType =
+		normalizeDeedDocType(rec.docType != null ? String(rec.docType) : null) ||
+		normalizeDeedDocType(rec.instrument_type != null ? String(rec.instrument_type) : null) ||
+		'';
 	let recorded = parseTylerRecordedDate(rec.recordedDate);
 	if (!recorded && year && /^\d{4}$/.test(year)) recorded = `${year}-01-01`;
 	const grantorNames = [

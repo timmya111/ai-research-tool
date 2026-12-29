@@ -60,7 +60,10 @@ import {
 	type TxPublicsearchIndexRecord,
 	type TxPublicsearchLiveSnapshot,
 } from '@/lib/research/profiles/txPublicsearchLive';
-import { buildDeedInstrumentDedupeKey, formatDeedHeading } from '@/lib/research/profiles/deedPlaceInfer';
+import { buildDeedInstrumentDedupeKey, formatDeedHeading,
+	normalizeDeedDocType,
+	isPlaceholderDeedDocType,
+} from '@/lib/research/profiles/deedPlaceInfer';
 import { buildDenseDeedSummary } from '@/lib/research/profiles/deedDenseSummary';
 import {
 	deedLegalExtractInstructions,
@@ -202,7 +205,8 @@ export function assessDeedCompleteness(
 	if (!row) {
 		return { complete: false, missing: ['record'], truncatedLegal: true, truncatedParties: true, stale: true };
 	}
-	if (!String(row.instrumentType || '').trim()) missing.push('instrument_type');
+	const normalizedType = normalizeDeedDocType(row.instrumentType);
+	if (!normalizedType || isPlaceholderDeedDocType(row.instrumentType)) missing.push('instrument_type');
 	const parties = row.parties || [];
 	if (!parties.length) missing.push('parties');
 	const truncatedParties = parties.some((p) => isTruncatedPartyName(p.partyNameRaw));
@@ -866,6 +870,7 @@ export async function adjudicateDeedFieldsWithOllama(opts: {
 	const legalHint = deedLegalExtractInstructions(approach);
 	const system = `You are a deed field adjudicator. You ONLY choose among values present in the JSON tool payloads.
 Never invent instrument numbers, parties, legal descriptions, book/page, parcel keys, or URLs.
+Never emit placeholder instrument_type values like "Instrument", "Filing", "Document", or "Record" — use the real clerk type (REL, PAR REL, MTG, RELEASE, DEED OF TRUST, …) or null when unknown.
 Application code owns SQLite lookup, live fetch, completeness, and parcel splitting — you adjudicate fields only.
 If local is locked and conflicts are hard, set legal_raw_choice to "conflict" and list conflicts.
 Prefer the longer non-truncated legal_raw. If legal ends mid-word (Referenc/Contai/Subdivi) or lacks closing parentheses, prefer re-fetch (legal_raw_choice conflict) over summarizing a partial string.

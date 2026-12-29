@@ -150,6 +150,57 @@ export function formatDeedCountyLabel(county: string | null | undefined): string
  * Keeps Texas · Dallas County vs Oklahoma · Bryan County unambiguous
  * (and Oklahoma · Texas County for the OK county collision).
  */
+
+/** Placeholder clerk/index labels that are not real document types. */
+export function isPlaceholderDeedDocType(docType: string | null | undefined): boolean {
+	const t = String(docType || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!t) return true;
+	return /^(instrument|filing|document|record|deed|unknown|n\/?a|none|other|type)$/i.test(t);
+}
+
+/**
+ * Normalize clerk / CAD / Ollama instrument_type tokens for Overview land-deed cards.
+ * Returns null for placeholders like "Instrument" / "Filing" so callers omit Type
+ * rather than emitting a token that fails isStructuredRecordText / Option-1 headers.
+ * Preserves OKCR compounds (PAR REL, REL MTG, AGREE, MTG, REL).
+ */
+export function normalizeDeedDocType(raw: string | null | undefined): string | null {
+	let t = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!t || isPlaceholderDeedDocType(t)) return null;
+	// Common OKCR / TX index aliases → canonical display tokens.
+	const upper = t.toUpperCase();
+	const alias: Record<string, string> = {
+		RELEASE: 'RELEASE',
+		REL: 'REL',
+		'PAR REL': 'PAR REL',
+		'PARTIAL RELEASE': 'PARTIAL RELEASE',
+		'REL MTG': 'REL MTG',
+		'RELEASE OF LIEN': 'RELEASE OF LIEN',
+		'DEED OF RELEASE': 'DEED OF RELEASE',
+		MTG: 'MTG',
+		MORTGAGE: 'MTG',
+		AGREE: 'AGREE',
+		AGREEMENT: 'AGREE',
+		'DEED OF TRUST': 'DEED OF TRUST',
+		DOT: 'DEED OF TRUST',
+		ASSN: 'ASSIGNMENT',
+		'ASSN MTG': 'ASSN MTG',
+		ASSIGNMENT: 'ASSIGNMENT',
+		'ASSIGNMENT OF LIEN': 'ASSIGNMENT OF LIEN',
+		WD: 'WARRANTY DEED',
+		'WARRANTY DEED': 'WARRANTY DEED',
+		QCD: 'QUITCLAIM',
+		QUITCLAIM: 'QUITCLAIM',
+	};
+	if (alias[upper]) return alias[upper];
+	if (alias[t]) return alias[t];
+	return t;
+}
+
 /** Prefer bare instrument id when docType is already shown separately. */
 export function normalizeInstrumentForHeading(
 	docType: string | null | undefined,
@@ -193,7 +244,7 @@ export function formatDeedHeading(opts: {
 		String(opts.state || '').trim() ||
 		(code || 'Unknown State');
 	const countyLabel = formatDeedCountyLabel(opts.county);
-	const docType = String(opts.docType || '').trim();
+	const docType = normalizeDeedDocType(opts.docType) || '';
 	const instrument = normalizeInstrumentForHeading(docType, opts.instrument);
 	const rest = [docType, instrument].filter(Boolean).join(' ');
 	const role = String(opts.partyRole || '').trim();
