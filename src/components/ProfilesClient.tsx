@@ -10980,6 +10980,7 @@ export default function ProfilesClient({
 		}
 	}, []);
 	const [profileDossierCopied, setProfileDossierCopied] = useState(false);
+	const [profilePrintBusy, setProfilePrintBusy] = useState(false);
 	const [typeDraft, setTypeDraft] = useState<ProfileType>('firm');
 	const [savingCategory, setSavingCategory] = useState(false);
 	const [lifeStartDraft, setLifeStartDraft] = useState('');
@@ -12316,6 +12317,142 @@ export default function ProfilesClient({
 			} catch (e2: unknown) {
 				setError(e2 instanceof Error ? e2.message : e instanceof Error ? e.message : 'JSON copy failed');
 			}
+		}
+	}
+
+
+	async function handlePrintProfilePng() {
+		if (!detail || profilePrintBusy) return;
+		const node = detailTopRef.current;
+		if (!node) {
+			setError('Profile view is not ready to capture');
+			return;
+		}
+		setProfilePrintBusy(true);
+		setError(null);
+
+		const scrollParent = detailScrollRef.current;
+		const prevScrollTop = scrollParent?.scrollTop ?? 0;
+		const overflowRestores: Array<{ el: HTMLElement; overflow: string; overflowY: string; overflowX: string }> = [];
+		const stickyRestores: Array<{ el: HTMLElement; position: string; top: string }> = [];
+
+		try {
+			// Zoom + overflow/sticky ancestors commonly clip the top of html-to-image captures.
+			if (scrollParent) {
+				scrollParent.scrollTop = 0;
+			}
+			window.scrollTo(0, 0);
+
+			let ancestor: HTMLElement | null = node.parentElement;
+			while (ancestor && ancestor !== document.documentElement) {
+				const cs = getComputedStyle(ancestor);
+				if (cs.overflow !== 'visible' || cs.overflowY !== 'visible' || cs.overflowX !== 'visible') {
+					overflowRestores.push({
+						el: ancestor,
+						overflow: ancestor.style.overflow,
+						overflowY: ancestor.style.overflowY,
+						overflowX: ancestor.style.overflowX,
+					});
+					ancestor.style.overflow = 'visible';
+					ancestor.style.overflowY = 'visible';
+					ancestor.style.overflowX = 'visible';
+				}
+				ancestor = ancestor.parentElement;
+			}
+
+			node.querySelectorAll('.p-tabs, .p-detail-head').forEach((el) => {
+				if (!(el instanceof HTMLElement)) return;
+				const cs = getComputedStyle(el);
+				if (cs.position === 'sticky' || cs.position === 'fixed') {
+					stickyRestores.push({
+						el,
+						position: el.style.position,
+						top: el.style.top,
+					});
+					el.style.position = 'static';
+					el.style.top = 'auto';
+				}
+			});
+
+			await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+
+			const { toPng } = await import('html-to-image');
+			const rootStyle = getComputedStyle(document.documentElement);
+			const gutterBg =
+				rootStyle.getPropertyValue('--app-bg').trim() ||
+				getComputedStyle(document.body).backgroundColor ||
+				'#060b1a';
+			// Browser page zoom inflates devicePixelRatio; neutralize so the bitmap isn't cropped.
+			const viewportScale = window.visualViewport?.scale || 1;
+			const pixelRatio = Math.max(1, Math.min(2, (window.devicePixelRatio || 1) / viewportScale));
+			const width = Math.ceil(node.scrollWidth);
+			const height = Math.ceil(node.scrollHeight);
+			const contentDataUrl = await toPng(node, {
+				cacheBust: true,
+				pixelRatio,
+				backgroundColor: gutterBg,
+				width,
+				height,
+				style: {
+					transform: 'none',
+					margin: '0',
+					overflow: 'visible',
+					height: `${height}px`,
+					width: `${width}px`,
+				},
+				filter: (el) => {
+					if (!(el instanceof HTMLElement)) return true;
+					if (el.classList.contains('p-detail-head__actions')) return false;
+					if (el.classList.contains('p-tabs__actions')) return false;
+					if (el.closest?.('.p-detail-head__actions')) return false;
+					if (el.closest?.('.p-tabs__actions')) return false;
+					return true;
+				},
+			});
+			// Small equal navy gutters (same on left and right) + 5px top.
+			const sideGutterCss = 24;
+			const topGutterCss = 5;
+			const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+				const image = new Image();
+				image.onload = () => resolve(image);
+				image.onerror = () => reject(new Error('Failed to load profile capture'));
+				image.src = contentDataUrl;
+			});
+			const sidePx = Math.round(sideGutterCss * pixelRatio);
+			const topPx = Math.round(topGutterCss * pixelRatio);
+			const canvas = document.createElement('canvas');
+			canvas.width = img.naturalWidth + sidePx * 2;
+			canvas.height = img.naturalHeight + topPx;
+			const ctx = canvas.getContext('2d');
+			if (!ctx) throw new Error('Canvas unavailable for profile PNG');
+			ctx.fillStyle = gutterBg;
+			ctx.fillRect(0, 0, canvas.width, canvas.height);
+			ctx.drawImage(img, sidePx, topPx);
+			const dataUrl = canvas.toDataURL('image/png');
+			const slug = (detail.profile.slug || detail.profile.id || 'profile').replace(/[/\\?%*:|"<>]/g, '-');
+			const a = document.createElement('a');
+			a.href = dataUrl;
+			a.download = `${slug}.png`;
+			a.rel = 'noopener';
+			document.body.appendChild(a);
+			a.click();
+			document.body.removeChild(a);
+		} catch (e: unknown) {
+			setError(e instanceof Error ? e.message : 'Profile PNG export failed');
+		} finally {
+			for (const s of stickyRestores) {
+				s.el.style.position = s.position;
+				s.el.style.top = s.top;
+			}
+			for (const o of overflowRestores) {
+				o.el.style.overflow = o.overflow;
+				o.el.style.overflowY = o.overflowY;
+				o.el.style.overflowX = o.overflowX;
+			}
+			if (scrollParent) {
+				scrollParent.scrollTop = prevScrollTop;
+			}
+			setProfilePrintBusy(false);
 		}
 	}
 
@@ -17989,17 +18126,45 @@ export default function ProfilesClient({
 															</span>
 														);
 													})()}
+													{!profileEditing ?
+														<button
+															type='button'
+															onClick={() => {
+																setMergePanelOpen((open) => !open);
+																setMergeConflictWarning(null);
+																setMergeForce(false);
+																setError(null);
+															}}
+															className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
+															title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
+															Merge…
+														</button>
+													:	null}
+													<button
+														type='button'
+														disabled={enriching || openAutoResearchBusy || profileEditing}
+														onClick={() => void handleEnrichProfile()}
+														title={
+															enriching && !enrichTargetOpen
+																? 'Another profile is still hydrating — wait for it to finish (or Stop from the Ollama strip) before starting Hydrate here'
+																: 'Hydrate: local enrich (Wikipedia/Kiwix, knowledge, dates) → SearX web search seed (last sync stage) → background Overview/Timeline densify, legal OCR, entity discovery. Live terminal shows each step.'
+														}
+														className='p-btn p-detail-head__btn p-btn--accent'>
+														{(enriching && enrichTargetOpen) || openAutoResearchBusy ? 'Hydrating…' : 'Hydrate'}
+													</button>
+												</div>
+												<div className='p-detail-head__actions-right'>
 													{profileEditing ?
 														<>
 															<button
 																type='button'
 																disabled={savingCore || deletingProfile || profileHydrationLocked || !nameDraft.trim()}
 																onClick={() => void handleApplyProfileEdit()}
-												title={
-													profileHydrationLocked
-														? 'Apply disabled while Hydrate / Ollama is running on this profile'
-														: undefined
-												}
+																title={
+																	profileHydrationLocked
+																		? 'Apply disabled while Hydrate / Ollama is running on this profile'
+																		: undefined
+																}
 																className='p-btn p-detail-head__btn p-btn--emerald'>
 																{savingCore ? 'Applying…' : 'Apply'}
 															</button>
@@ -18023,44 +18188,38 @@ export default function ProfilesClient({
 																Delete…
 															</button>
 														</>
-													:	<>
-															<button
-																type='button'
-																disabled={savingCore || deletingProfile || profileHydrationLocked}
-																onClick={beginProfileEdit}
-																className='p-btn p-detail-head__btn'
-																title={
-													profileHydrationLocked
-														? 'Edit disabled while Hydrate / Ollama is running on this profile'
-														: 'Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'
-												}>
-																{savingCore ? 'Applying…' : 'Edit'}
-															</button>
-															<button
-																type='button'
-																onClick={() => {
-																	setMergePanelOpen((open) => !open);
-																	setMergeConflictWarning(null);
-																	setMergeForce(false);
-																	setError(null);
-																}}
-																className={`p-btn p-detail-head__btn ${mergePanelOpen ? 'p-btn--accent' : ''}`.trim()}
-																title='Merge this profile with another profile (consolidates aliases, identifiers, locations, links, and timeline)'>
-																Merge…
-															</button>
-														</>
-													}
+													:	<button
+															type='button'
+															disabled={savingCore || deletingProfile || profileHydrationLocked}
+															onClick={beginProfileEdit}
+															className='p-btn p-detail-head__btn'
+															title={
+																profileHydrationLocked
+																	? 'Edit disabled while Hydrate / Ollama is running on this profile'
+																	: 'Edit name, other names, summary, dates, aliases, identifiers, locations, and connected profiles'
+															}>
+															{savingCore ? 'Applying…' : 'Edit'}
+														</button>}
 													<button
 														type='button'
-														disabled={enriching || openAutoResearchBusy || profileEditing}
-														onClick={() => void handleEnrichProfile()}
-														title={
-															enriching && !enrichTargetOpen
-																? 'Another profile is still hydrating — wait for it to finish (or Stop from the Ollama strip) before starting Hydrate here'
-																: 'Hydrate: local enrich (Wikipedia/Kiwix, knowledge, dates) → SearX web search seed (last sync stage) → background Overview/Timeline densify, legal OCR, entity discovery. Live terminal shows each step.'
-														}
-														className='p-btn p-detail-head__btn p-btn--accent'>
-														{(enriching && enrichTargetOpen) || openAutoResearchBusy ? 'Hydrating…' : 'Hydrate'}
+														disabled={profilePrintBusy || !detail}
+														onClick={() => void handlePrintProfilePng()}
+														title={profilePrintBusy ? 'Capturing profile PNG…' : 'Download PNG of this profile view'}
+														aria-label={profilePrintBusy ? 'Capturing profile PNG' : 'Download profile view as PNG'}
+														className='p-btn p-detail-head__icon-btn'>
+														<svg
+															className='icon-sm'
+															viewBox='0 0 24 24'
+															fill='none'
+															stroke='currentColor'
+															strokeWidth='2'
+															strokeLinecap='round'
+															strokeLinejoin='round'
+															aria-hidden='true'>
+															<path d='M6 9V2h12v7' />
+															<path d='M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2' />
+															<path d='M6 14h12v8H6z' />
+														</svg>
 													</button>
 												</div>
 											</div>

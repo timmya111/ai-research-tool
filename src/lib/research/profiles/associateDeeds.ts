@@ -111,6 +111,8 @@ const DEED_GENERIC_NAME_SKIP = new Set([
 	'third bank',
 	'state bank',
 	'american bank',
+	// US county / bare brand tokens — never match alone (e.g. Noble County ≠ SET:NOBLE)
+	'noble',
 ]);
 
 export type AssociateDeedsOptions = {
@@ -204,8 +206,9 @@ function isSafeDeedPartyKey(norm: string): boolean {
 	// OKCR index truncation ("32 more…") — never a party name
 	if (/\b\d+\s*more\b/i.test(norm)) return false;
 	if (/^\d+$/.test(norm)) return false;
-	// Require single-word party names to be at least 6 chars so short acronyms/words never collide
-	if (!norm.includes(' ') && norm.length < 6) return false;
+	// Require single-word party names to be long/rare (≥8) — short single tokens (Noble, Chase, …)
+	// are county/brand fragments and must not auto-match unless the firm legal name is that lone token.
+	if (!norm.includes(' ') && norm.length < 8) return false;
 	return true;
 }
 
@@ -393,10 +396,31 @@ function buildNameIndex(
 		if (slug === CHASE_BANK_BRAND_SLUG) deedBrandSkipIds.add(id);
 	}
 
+	/** Profiles that must never receive OKCR/PublicSearch deed associations (county-name / bare-token collision). */
+	const deedAssociateSkipIds = new Set<string>();
+	for (const row of db
+		.prepare(
+			`SELECT id, metadata_json FROM profiles
+       WHERE metadata_json LIKE '%landDeedAssociateSkip%'
+          OR metadata_json LIKE '%okcrCountyDeedSkip%'
+          OR metadata_json LIKE '%bareSingleTokenDeedMatchSkip%'`,
+		)
+		.all() as Array<{ id: string; metadata_json: string | null }>) {
+		try {
+			const m = JSON.parse(String(row.metadata_json || '{}')) as Record<string, unknown>;
+			if (m.landDeedAssociateSkip === true || m.okcrCountyDeedSkip === true || m.bareSingleTokenDeedMatchSkip === true) {
+				deedAssociateSkipIds.add(String(row.id));
+			}
+		} catch {
+			/* ignore */
+		}
+	}
+
 	const push = (norm: string, profileId: string) => {
 		if (!isSafeDeedPartyKey(norm)) return;
 		if (allowlist && !allowlist.has(profileId)) return;
 		if (deedBrandSkipIds.has(profileId)) return;
+		if (deedAssociateSkipIds.has(profileId)) return;
 		if (structureOrRegionIds.has(profileId) && !mayIndexStructureOrRegionDeedKey(norm)) return;
 		const list = map.get(norm) || [];
 		if (!list.includes(profileId)) list.push(profileId);

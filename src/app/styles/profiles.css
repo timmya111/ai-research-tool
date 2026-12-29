@@ -2560,6 +2560,8 @@
 
 .p-status-wrap {
 	flex-shrink: 0;
+	/* Keep Ollama / hydrate strip clear of type cards when no receipt banner. */
+	margin-bottom: 0.25rem;
 }
 
 .p-search-form {
@@ -2866,7 +2868,7 @@
 
 /* ── Banners & Duplicate check ── */
 .p-banner {
-	margin-bottom: 0.75rem;
+	margin-bottom: 1.25rem;
 	display: flex;
 	flex-shrink: 0;
 	align-items: center;
@@ -2881,6 +2883,7 @@
 /* Sky-blue Sync Names / Ollama-style durable status (survives refresh). */
 .p-banner--sky {
 	gap: 0.55rem;
+	margin-bottom: 1.25rem;
 	border-color: rgba(56, 189, 248, 0.4);
 	background-color: rgba(14, 165, 233, 0.14);
 	color: #e0f2fe;
@@ -2977,6 +2980,7 @@
 
 /* ── Stats bar ── */
 .p-stats-grid {
+	margin-top: 0.35rem;
 	margin-bottom: 1rem;
 	display: grid;
 	flex-shrink: 0;
@@ -3036,16 +3040,24 @@
 	flex-direction: column;
 	gap: 0.25rem;
 	min-width: 0;
-	height: 100%;
+	/* Content height when the stack wraps alone (<1024px); stretch only in the 11-col row. */
+	height: auto;
+	align-self: stretch;
+}
+
+@media (min-width: 1024px) {
+	.p-stat-card-stack {
+		height: 100%;
+	}
 }
 
 .p-stat-card--half {
-	flex: 1 1 0;
+	flex: 1 1 auto;
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
 	padding: 0.2rem 0.5rem;
-	min-height: 0;
+	min-height: 1.65rem;
 	line-height: 1.15;
 }
 
@@ -4406,6 +4418,7 @@
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
+	justify-content: space-between;
 	gap: 0.5rem;
 	width: 100%;
 	padding-bottom: 0.375rem;
@@ -4418,6 +4431,15 @@
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.5rem;
+}
+
+.p-detail-head__actions-right {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	margin-left: auto;
+	flex: 0 0 auto;
 }
 
 .p-detail-head__lifecycle {

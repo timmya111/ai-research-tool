@@ -260,6 +260,8 @@ const AMBIGUOUS_WORD_TICKERS = new Set(
 		'SHE',
 		// SET:SINGER — occupation word ("South Korean singer") + case captions ("Singer v. …")
 		'SINGER',
+		// SET:NOBLE — bare US ticker/name collision with Noble Energy / Noble Corporation / OK Noble County
+		'NOBLE',
 		'SIR',
 		'SIT',
 		'SIX',
@@ -601,6 +603,28 @@ export function appendMilestoneToProfile(
 		return { ok: false, profileId, skipped: 'junk_claim' };
 	}
 	const summary = sanitizeMilestoneClaim(String(evidence.summary || '').trim(), 2000) || title;
+	// Thai SET:NOBLE / similar: refuse ticker-only peer mirrors and county land filings.
+	{
+		const meta =
+			typeof profile.metadataJson === 'object' && profile.metadataJson
+				? (profile.metadataJson as Record<string, unknown>)
+				: {};
+		const skipPeer =
+			meta.tickerPeerMilestoneSkip === true ||
+			meta.landDeedAssociateSkip === true ||
+			meta.okcrCountyDeedSkip === true;
+		if (skipPeer) {
+			const signals = opts?.matchSignals || [];
+			const onlyTicker =
+				signals.length > 0 && signals.every((s) => String(s).startsWith('ticker:'));
+			const countyFiling =
+				/\b(?:County|Filing|I-\d{4}-\d+|MERGER|MISC)\b/i.test(`${title}\n${summary}`) ||
+				/\b(?:Grantor|Grantee)\b/i.test(`${title}\n${summary}`);
+			if (onlyTicker || countyFiling) {
+				return { ok: false, profileId, skipped: 'ticker_peer_fence' };
+			}
+		}
+	}
 	// Prefer ISO-style Overview labels so Dec 10, 2026 and 2026-12-10 dedupe together.
 	const dateLabel =
 		formatDateLabel(resolved.eventDate, resolved.datePrecision) ||

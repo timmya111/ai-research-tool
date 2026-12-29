@@ -1,0 +1,94 @@
+{
+  "source": "Young Center for Anabaptist and Pietist Studies, Elizabethtown College — Amish Population in the United States by State and County, 2026",
+  "compiledBy": "Edsel Burdge, Jr. (Young Center), in cooperation with Joseph F. Donnermeyer (Ohio State), assistance Adam Hershberger (Ohio Amish Library)",
+  "methodology": "Population figures include adults and children. Estimates from Raber’s New American Almanac; Die Botschaft / The Budget / The Diary correspondents; settlement directories; regional newsletters; informants; rounded at settlement level. Includes all Amish groups that use horse-and-buggy transportation; excludes car-driving Beachy Amish and Amish Mennonites.",
+  "asOf": "2026",
+  "oklahomaActive": [
+    {
+      "state": "Oklahoma",
+      "county": "Adair",
+      "settlement": "Westville",
+      "settlementDate": 2011,
+      "districts": 1,
+      "estimatedPopulation": 120,
+      "slug": "region:amish-settlement-westville-ok"
+    },
+    {
+      "state": "Oklahoma",
+      "county": "Coal",
+      "settlement": "Clarita / Coalgate",
+      "settlementDate": 1978,
+      "districts": 1,
+      "estimatedPopulation": 105,
+      "slug": "region:amish-settlement-clarita-coalgate-ok"
+    },
+    {
+      "state": "Oklahoma",
+      "county": "Craig",
+      "settlement": "Welch",
+      "settlementDate": 2010,
+      "districts": 1,
+      "estimatedPopulation": 90,
+      "slug": "region:amish-settlement-welch-ok"
+    },
+    {
+      "state": "Oklahoma",
+      "county": "Mayes",
+      "settlement": "Chouteau",
+      "settlementDate": 1910,
+      "districts": 5,
+      "estimatedPopulation": 475,
+      "slug": "region:amish-settlement-chouteau-ok"
+    }
+  ],
+  "oklahomaHistoricNotInYc2026ActiveTable": [
+    {
+      "settlement": "Thomas",
+      "county": "Custer",
+      "years": "1893–c.1960",
+      "slug": "region:amish-settlement-thomas-ok"
+    },
+    {
+      "settlement": "Watova",
+      "county": "Nowata",
+      "years": "1931–1943",
+      "slug": "region:amish-settlement-watova-ok"
+    }
+  ],
+  "texasActive": [
+    {
+      "state": "Texas",
+      "county": "Bee",
+      "settlement": "Beeville",
+      "settlementDate": 1999,
+      "districts": 1,
+      "estimatedPopulation": 60,
+      "slug": "region:amish-settlement-beeville-tx",
+      "note": "Only Texas Old Order settlement in YC 2026 table"
+    }
+  ],
+  "oklahomaTotals": {
+    "settlements": 4,
+    "districts": 8,
+    "estimatedPopulation": 790
+  },
+  "canadaSample": [
+    {
+      "province": "New Brunswick",
+      "division": "Kings",
+      "settlement": "Haverlock",
+      "settlementDate": 2026,
+      "districts": 1,
+      "estimatedPopulation": 25
+    },
+    {
+      "province": "Ontario",
+      "division": "Perth",
+      "settlement": "Milverton",
+      "settlementDate": 1824,
+      "districts": 11,
+      "estimatedPopulation": 1365
+    }
+  ],
+  "correctionsContact": "Young Center for Anabaptist and Pietist Studies, Elizabethtown College, 1 Alpha Drive, Elizabethtown, PA 17022; 717-361-1470"
+}
