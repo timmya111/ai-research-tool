@@ -41,6 +41,7 @@ import {
 	triageTimelineMilestoneTool,
 } from '@/lib/research/profileAlignmentTools';
 import { verifyPersonIdentityTool } from '@/lib/research/profiles/ollamaIdentityVerify';
+import { saveNoteTool } from '@/lib/research/profiles/notes';
 import { resolveKnowledgeProjectId } from '@/lib/research/knowledge/projects';
 import { retrieve } from '@/lib/research/knowledge/retrieve';
 import type { KnowledgeSourceType } from '@/lib/research/knowledge/types';
@@ -68,6 +69,7 @@ export type ResearchToolName =
 	| 'triage_timeline_milestone'
 	| 'enrich_profile'
 	| 'upsert_profile'
+	| 'save_note'
 	| 'verify_person_identity'
 	| 'search_concealment_scrubs'
 	| 'search_twdb_trinity'
@@ -517,6 +519,25 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					dryRun: { type: 'boolean', description: 'If true, validate/plan without writing' },
 				},
 				required: [],
+			},
+		},
+	},
+	{
+		type: 'function' as const,
+		function: {
+			name: 'save_note',
+			description:
+				'Save a research note into the Profiles Notes tab. Use when the user message has a Notes category lock (/notes or /note) or explicitly asks to save a note. Pass a short title and the full note body (keep ASCII diagrams intact).',
+			parameters: {
+				type: 'object',
+				properties: {
+					title: { type: 'string', description: 'Short note title' },
+					body: { type: 'string', description: 'Full note body (preserve line breaks / ASCII art)' },
+					id: { type: 'string', description: 'Existing note id to update (optional)' },
+					source: { type: 'string', description: 'Source tag (default chat-save-note)' },
+					linkedProfileId: { type: 'string', description: 'Optional linked profile id' },
+				},
+				required: ['body'],
 			},
 		},
 	},
@@ -1851,6 +1872,7 @@ const CORE_TOOLS = new Set<ResearchToolName>([
 	'triage_timeline_milestone',
 	'enrich_profile',
 	'upsert_profile',
+	'save_note',
 	'fetch_url',
 	'search_wikipedia',
 	'web_search',
@@ -2205,6 +2227,16 @@ export async function runResearchTool(
 			includeBrokercheck: args.includeBrokercheck === undefined ? undefined : Boolean(args.includeBrokercheck),
 			includeKnowledge: args.includeKnowledge === undefined ? undefined : Boolean(args.includeKnowledge),
 			includeBryanUcc: args.includeBryanUcc === undefined ? undefined : Boolean(args.includeBryanUcc),
+		});
+	}
+
+	if (tool === 'save_note') {
+		return saveNoteTool({
+			title: args.title != null ? String(args.title) : undefined,
+			body: args.body != null ? String(args.body) : args.content != null ? String(args.content) : undefined,
+			id: args.id != null ? String(args.id) : undefined,
+			source: args.source != null ? String(args.source) : undefined,
+			linkedProfileId: args.linkedProfileId != null ? String(args.linkedProfileId) : undefined,
 		});
 	}
 

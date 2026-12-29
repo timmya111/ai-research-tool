@@ -52,8 +52,12 @@ import {
 import { isResearchChatModel, RESEARCH_AUTO_MODEL } from '@/lib/research/orchestrator';
 import {
 	filterSlashCommands,
+	formatProfileCategoryLock,
 	isSlashDraft,
+	parseLeadingProfileCategory,
+	PROFILE_CATEGORY_BY_ID,
 	STATIC_SLASH_COMMANDS,
+	type ProfileCategoryLock,
 	type SlashCommand,
 } from '@/lib/research/slashCommands';
 import {
@@ -259,6 +263,8 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 	const [savingFetches, setSavingFetches] = useState(false);
 	/** Highlighted row in the `/` slash-command menu. */
 	const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+	/** Sticky Profiles type lock from `/events`, `/regions`, … until `/category clear`. */
+	const [contentCategory, setContentCategory] = useState<ProfileCategoryLock | null>(null);
 	const [copiedTurnIndex, setCopiedTurnIndex] = useState<number | null>(null);
 	const askTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 	const liveWindowRef = useRef<Window | null>(null);
@@ -524,6 +530,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			if (!ok) return;
 		}
 		setError(null);
+		setContentCategory(null);
 		try {
 			const res = await fetch('/api/chat/session', { method: 'DELETE' });
 			const data = await res.json();
@@ -563,6 +570,27 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 				setQuestion('');
 				pushLocalNotice(`Agent set to **${name}** (manual mode).`);
 				return;
+			}
+
+			if (cmd.id === 'category-clear') {
+				setContentCategory(null);
+				setQuestion('');
+				pushLocalNotice('Profiles category lock **cleared**.');
+				window.requestAnimationFrame(() => askTextareaRef.current?.focus());
+				return;
+			}
+
+			if (cmd.id.startsWith('category:')) {
+				const lock = PROFILE_CATEGORY_BY_ID[cmd.id];
+				if (lock) {
+					setContentCategory(lock);
+					setQuestion('');
+					pushLocalNotice(
+						`Category lock **${lock.label}** (\`${lock.profileType}\`). Paste content — it is saved into that Profiles tab (Notes via save_note; other types via upsert). \`/category clear\` to unlock.`,
+					);
+					window.requestAnimationFrame(() => askTextareaRef.current?.focus());
+					return;
+				}
 			}
 
 			setQuestion('');
@@ -692,6 +720,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 			aboutNodeGraph,
 			autoMode,
 			clearChatView,
+			contentCategory,
 			model,
 			persistChat,
 			persistFetches,
@@ -895,19 +924,30 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		}
 		const attachmentsForAsk = pendingAttachmentsRef.current.slice();
 		if ((!q && !attachmentsForAsk.length) || busy || attachBusy || !sessionReady) return;
-		const questionText =
-			q ||
+		const parsedCat = parseLeadingProfileCategory(q);
+		let activeCategory = contentCategory;
+		if (parsedCat.lock) {
+			activeCategory = parsedCat.lock;
+			setContentCategory(parsedCat.lock);
+		}
+		const bodyText =
+			(parsedCat.lock ? parsedCat.rest.trim() : q) ||
 			(attachmentsForAsk.length
 				? `Please analyze the attached file${attachmentsForAsk.length === 1 ? '' : 's'} and summarize the key facts.`
 				: '');
-		if (!questionText) return;
+		if (!bodyText && !attachmentsForAsk.length) return;
+		const questionText = activeCategory
+			? `${formatProfileCategoryLock(activeCategory)}\n\n${bodyText}`
+			: bodyText;
+		if (!questionText.trim()) return;
 		const attachmentContext = formatPendingAttachmentContext(attachmentsForAsk);
+		const categoryPrefix = activeCategory ? `${activeCategory.slash} · ` : '';
 		const displayQuestion = attachmentsForAsk.length
-			? `${questionText}\n\n📎 Attached: ${attachmentsForAsk
+			? `${categoryPrefix}${bodyText}\n\n📎 Attached: ${attachmentsForAsk
 					.map((a) => a.title || a.fileName)
 					.filter(Boolean)
 					.join(', ')}`
-			: questionText;
+			: `${categoryPrefix}${bodyText}`;
 		const startedAt = Date.now();
 		const pushProcessStep = (
 			phase: ChatProcessPhase,
@@ -1246,7 +1286,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 		question,
 		ragAuto,
 		refreshCanvasInfo,
-		clearChatView, runSlashCommand,
+		clearChatView, contentCategory, runSlashCommand,
 		sessionReady,
 		slashSelectedIndex,
 		status,
@@ -1408,8 +1448,26 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					</p>
 				</div>
 			) : null}
-			{pendingAttachments.length > 0 || attachBusy ? (
+			{pendingAttachments.length > 0 || attachBusy || contentCategory ? (
 				<div className="chat-term-composer-chips">
+					{contentCategory ? (
+						<span
+							className="chat-term-composer-chip chat-term-composer-chip--category"
+							title={`Profiles category lock: ${contentCategory.profileType}`}
+						>
+							<span className="chat-term-composer-chip__name">
+								{contentCategory.slash} {contentCategory.label}
+							</span>
+							<button
+								type="button"
+								aria-label="Clear category lock"
+								className="chat-term-composer-chip__remove"
+								onClick={() => setContentCategory(null)}
+							>
+								×
+							</button>
+						</span>
+					) : null}
 					{attachBusy ? (
 						<span className="chat-term-composer-chip chat-term-composer-chip--busy">
 							analyzing…
@@ -1462,7 +1520,7 @@ export default function ResearchClient({ variant = 'page' }: ResearchClientProps
 					ref={askTextareaRef}
 					value={question}
 					onChange={(e) => setQuestion(e.target.value)}
-					placeholder="ask…  (/ for commands)"
+					placeholder="ask…  (/notes /events / for commands)"
 					rows={1}
 					disabled={busy || !sessionReady}
 					aria-autocomplete="list"

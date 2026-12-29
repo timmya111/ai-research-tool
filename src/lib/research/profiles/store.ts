@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -19,6 +20,7 @@ import {
 } from '@/lib/research/profiles/countries';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { getProfilesDeedsDb, isDeedTimelineWrite } from '@/lib/research/profiles/deedsDb';
+import { getProfilesDeedsDbPath } from '@/lib/research/profiles/paths';
 import { scheduleProfileShadowSync } from '@/lib/research/profiles/dualWrite';
 import { ensureProfileAliasTemporalColumns } from '@/lib/research/profiles/schema';
 import {
@@ -43,6 +45,7 @@ import {
 	stripOverviewSourcesSections,
 } from '@/lib/research/profiles/claimSanitize';
 import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
+import { isLexicalCollisionFenceText } from '@/lib/research/profiles/lexicalCollisionFence';
 import { loadBrokercheckDirectOwnersForFirm } from '@/lib/research/profiles/brokercheckDirectOwners';
 import { listEntityValuationsForProfile } from '@/lib/research/profiles/entityValuations';
 import {
@@ -4291,6 +4294,8 @@ export type ListProfilesFilter = {
 	geo?: string;
 	/** Flag / country code (ISO or special: un, eu) matching detected country flags. */
 	countryCode?: string;
+	/** When true, only profiles with associated land deeds (deeds lane / land_records / deed_profile_links). */
+	hasDeeds?: boolean;
 	/** Sort mode for Historic Events: 'default' (recently updated/created, matching other tabs) or 'newest' (latest dated event first). */
 	sort?: 'default' | 'newest';
 	limit?: number;
@@ -4386,6 +4391,103 @@ function getSoftJournalismExcludedCount(db: DatabaseSync): number {
 		.get() as { c?: number } | undefined;
 	return Number(row?.c || 0);
 }
+
+
+
+const DEED_PROFILE_ID_TEMP_TTL_MS = 60_000;
+const DEED_PROFILE_ID_FILE_TTL_MS = 60 * 60_000; // 1h on-disk cache
+
+function deedProfileIdsCachePath(): string {
+	return `${getProfilesDeedsDbPath()}.deed-profile-ids.json`;
+}
+
+function readDeedProfileIdsFile(): string[] | null {
+	try {
+		const p = deedProfileIdsCachePath();
+		if (!fs.existsSync(p)) return null;
+		const st = fs.statSync(p);
+		if (Date.now() - st.mtimeMs > DEED_PROFILE_ID_FILE_TTL_MS) return null;
+		const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as { ids?: unknown };
+		if (!Array.isArray(parsed?.ids)) return null;
+		return parsed.ids.map((x) => String(x || '').trim()).filter(Boolean);
+	} catch {
+		return null;
+	}
+}
+
+function writeDeedProfileIdsFile(ids: string[]): void {
+	try {
+		fs.writeFileSync(
+			deedProfileIdsCachePath(),
+			JSON.stringify({ builtAt: new Date().toISOString(), count: ids.length, ids }),
+		);
+	} catch {
+		/* non-fatal */
+	}
+}
+
+function collectDeedProfileIds(db: DatabaseSync): string[] {
+	const fromFile = readDeedProfileIdsFile();
+	if (fromFile?.length) return fromFile;
+
+	const deedsDb = getProfilesDeedsDb();
+	const deedIds = deedsDb
+		.prepare(`SELECT profile_id AS id FROM timeline_entries GROUP BY profile_id`)
+		.all() as Array<{ id?: string }>;
+	const linkIds = deedsDb
+		.prepare(`SELECT DISTINCT profile_id AS id FROM deed_profile_links`)
+		.all() as Array<{ id?: string }>;
+	const sorLandIds = db
+		.prepare(`SELECT DISTINCT profile_id AS id FROM timeline_entries WHERE angle = 'land_records'`)
+		.all() as Array<{ id?: string }>;
+	const seen = new Set<string>();
+	for (const row of [...deedIds, ...linkIds, ...sorLandIds]) {
+		const id = String(row?.id || '').trim();
+		if (id) seen.add(id);
+	}
+	const ids = [...seen];
+	writeDeedProfileIdsFile(ids);
+	return ids;
+}
+
+/**
+ * Materialize profile ids that have associated deeds into a TEMP table on the SoR
+ * connection. Avoids per-row cross-DB EXISTS scans over multi-million deed timelines.
+ */
+function ensureDeedProfileIdTempTable(db: DatabaseSync): void {
+	const g = globalThis as typeof globalThis & {
+		__deedProfileIdTemp?: { expiresAt: number };
+	};
+	const now = Date.now();
+	const fresh = Boolean(g.__deedProfileIdTemp && g.__deedProfileIdTemp.expiresAt > now);
+	if (fresh) {
+		try {
+			db.prepare(`SELECT 1 FROM tmp_deed_profile_ids LIMIT 1`).get();
+			return;
+		} catch {
+			/* TEMP table missing on this connection — rebuild */
+		}
+	}
+
+	const ids = collectDeedProfileIds(db);
+	db.exec(`CREATE TEMP TABLE IF NOT EXISTS tmp_deed_profile_ids (id TEXT PRIMARY KEY)`);
+	db.exec(`DELETE FROM tmp_deed_profile_ids`);
+	const ins = db.prepare(`INSERT OR IGNORE INTO tmp_deed_profile_ids(id) VALUES (?)`);
+	try {
+		db.exec(`BEGIN IMMEDIATE`);
+		for (const id of ids) ins.run(id);
+		db.exec(`COMMIT`);
+	} catch (e) {
+		try {
+			db.exec(`ROLLBACK`);
+		} catch {
+			/* ignore */
+		}
+		throw e;
+	}
+	g.__deedProfileIdTemp = { expiresAt: now + DEED_PROFILE_ID_TEMP_TTL_MS };
+}
+
 
 export function listProfiles(filter: ListProfilesFilter = {}): {
 	profiles: Profile[];
@@ -4647,9 +4749,14 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 		}
 	}
 
+	if (filter.hasDeeds) {
+		ensureDeedProfileIdTempTable(db);
+		where.push(`p.id IN (SELECT id FROM tmp_deed_profile_ids)`);
+	}
+
 	const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 	const isSimpleBrowse =
-		!q && !filter.tag && !filter.corpus && !filter.geo && !filter.countryCode && !filter.status;
+		!q && !filter.tag && !filter.corpus && !filter.geo && !filter.countryCode && !filter.hasDeeds && !filter.status;
 	let total: number;
 	if (isSimpleBrowse) {
 		const st = getProfileStats();
@@ -4671,6 +4778,22 @@ export function listProfiles(filter: ListProfilesFilter = {}): {
 			total = st.byType[pt as ProfileType];
 		} else {
 			total = Math.max(0, st.totalProfiles - sj);
+		}
+	} else if (filter.hasDeeds && !q && !filter.tag && !filter.corpus && !filter.geo && !filter.countryCode && !filter.status) {
+		const dKey = `${filter.profileType || 'all'}::deeds`;
+		const gDd = globalThis as typeof globalThis & {
+			__researchDeedsCountCache?: Map<string, { total: number; expiresAt: number }>;
+		};
+		const dMap = gDd.__researchDeedsCountCache ?? (gDd.__researchDeedsCountCache = new Map());
+		const dHit = dMap.get(dKey);
+		if (dHit && dHit.expiresAt > Date.now()) {
+			total = dHit.total;
+		} else {
+			const totalRow = db
+				.prepare(`SELECT COUNT(*) AS c FROM profiles p ${whereSql}`)
+				.get(...params) as { c?: number } | undefined;
+			total = Number(totalRow?.c || 0);
+			dMap.set(dKey, { total, expiresAt: Date.now() + 60_000 });
 		}
 	} else if (filter.countryCode && !q && !filter.tag && !filter.corpus && !filter.geo && !filter.status) {
 		const cKey = `${filter.profileType || 'all'}::${filter.countryCode.toLowerCase()}`;
@@ -5486,7 +5609,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 			// LEXICAL / quarantine fences stay on Connected Profiles — never Employment History.
 			if (
 				(l.relationType === 'business_tie' || l.relationType === 'affiliated_with') &&
-				/\bLEXICAL_COLLISION(?:_ONLY)?\b|\bNO_PUBLIC_LINK\b/i.test(`${roleStr} ${noteStr}`)
+				isLexicalCollisionFenceText(`${roleStr} ${noteStr}`)
 			) {
 				continue;
 			}

@@ -34,6 +34,11 @@ export default async function ProfilesCatchAllPage({
 		return <ProfilesClient initialView="tree" />;
 	}
 
+	if (parts[0] === 'notes') {
+		const noteId = parts[1] ? parts.slice(1).join('/') : undefined;
+		return <ProfilesClient initialNoteId={noteId} />;
+	}
+
 	if (parts[0] === 'pipeline' || parts[0] === 'telemetry') {
 		redirect('/profiles/pipeline');
 	}

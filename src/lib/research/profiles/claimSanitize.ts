@@ -95,7 +95,26 @@ export function scrubInventedExternalLinks(text: string): string {
 		}
 		return '';
 	});
-	return t.replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
+	// Collapse multi-spaces in prose only — preserve fenced ASCII / code indentation.
+	return collapseProseWhitespacePreserveFences(t);
+}
+
+/** Collapse runs of spaces/tabs outside markdown fences; leave fence bodies intact. */
+export function collapseProseWhitespacePreserveFences(text: string): string {
+	const src = String(text || '');
+	if (!src) return src;
+	const parts: string[] = [];
+	const fenceRe = /(^```[^\n]*\n[\s\S]*?^```\s*$)/gm;
+	let last = 0;
+	let m: RegExpExecArray | null;
+	while ((m = fenceRe.exec(src)) !== null) {
+		const prose = src.slice(last, m.index);
+		parts.push(prose.replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1'));
+		parts.push(m[1]!);
+		last = m.index + m[0].length;
+	}
+	parts.push(src.slice(last).replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1'));
+	return parts.join('').trim();
 }
 
 export function isContaminatedClaim(text: string): boolean {

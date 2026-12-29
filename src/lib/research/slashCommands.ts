@@ -136,6 +136,90 @@ export const STATIC_SLASH_COMMANDS: SlashCommand[] = [
 		group: 'app',
 		keywords: ['gemini', 'alignment', 'triage', 'bundle'],
 	},
+	{
+		id: 'category:historic_event',
+		label: '/events',
+		description: 'Categorize pasted content as Events (historic_event)',
+		group: 'app',
+		keywords: ['historic', 'event', 'timeline', 'category', 'type'],
+	},
+	{
+		id: 'category:notes',
+		label: '/notes',
+		description: 'Categorize pasted content as Notes (Profiles Notes tab)',
+		group: 'app',
+		keywords: ['note', 'memo', 'scratch', 'category', 'type'],
+	},
+	{
+		id: 'category:notes:alias',
+		label: '/note',
+		description: 'Alias of /notes — categorize pasted content as Notes',
+		group: 'app',
+		keywords: ['notes', 'memo', 'scratch', 'category', 'type'],
+	},
+	{
+		id: 'category:region',
+		label: '/regions',
+		description: 'Categorize pasted content as Regions',
+		group: 'app',
+		keywords: ['region', 'place', 'geo', 'category', 'type'],
+	},
+	{
+		id: 'category:structure',
+		label: '/structures',
+		description: 'Categorize pasted content as Structures',
+		group: 'app',
+		keywords: ['structure', 'building', 'address', 'category', 'type'],
+	},
+	{
+		id: 'category:person',
+		label: '/people',
+		description: 'Categorize pasted content as People',
+		group: 'app',
+		keywords: ['person', 'people', 'name', 'category', 'type'],
+	},
+	{
+		id: 'category:firm',
+		label: '/firms',
+		description: 'Categorize pasted content as Firms',
+		group: 'app',
+		keywords: ['firm', 'company', 'corp', 'category', 'type'],
+	},
+	{
+		id: 'category:education',
+		label: '/education',
+		description: 'Categorize pasted content as Education',
+		group: 'app',
+		keywords: ['school', 'university', 'category', 'type'],
+	},
+	{
+		id: 'category:nonprofit',
+		label: '/nonprofits',
+		description: 'Categorize pasted content as Non-Profits',
+		group: 'app',
+		keywords: ['nonprofit', 'charity', '501c', 'category', 'type'],
+	},
+	{
+		id: 'category:medical_hospital',
+		label: '/facilities',
+		description: 'Categorize pasted content as Facilities',
+		group: 'app',
+		keywords: ['facility', 'hospital', 'medical', 'category', 'type'],
+	},
+	{
+		id: 'category:government',
+		label: '/government',
+		description: 'Categorize pasted content as Government',
+		group: 'app',
+		keywords: ['agency', 'gov', 'category', 'type'],
+	},
+	{
+		id: 'category-clear',
+		label: '/category clear',
+		description: 'Clear the Profiles category lock',
+		group: 'app',
+		keywords: ['unlock', 'type', 'category', 'reset'],
+	},
 ];
 
 export function isSlashDraft(value: string): boolean {
@@ -191,4 +275,75 @@ export function filterSlashCommands(draft: string, models: string[] = []): Slash
 		if (label.slice(1).startsWith(needle)) return true;
 		return haystack(cmd).includes(needle);
 	});
+}
+
+/** Profiles category locks from slash commands (`/events`, `/regions`, …). */
+export type ProfileCategoryLock = {
+	profileType: string;
+	label: string;
+	slash: string;
+};
+
+export const PROFILE_CATEGORY_BY_ID: Record<string, ProfileCategoryLock> = {
+	'category:historic_event': { profileType: 'historic_event', label: 'Events', slash: '/events' },
+	'category:notes': { profileType: 'notes', label: 'Notes', slash: '/notes' },
+	'category:notes:alias': { profileType: 'notes', label: 'Notes', slash: '/notes' },
+	'category:region': { profileType: 'region', label: 'Regions', slash: '/regions' },
+	'category:structure': { profileType: 'structure', label: 'Structures', slash: '/structures' },
+	'category:person': { profileType: 'person', label: 'People', slash: '/people' },
+	'category:firm': { profileType: 'firm', label: 'Firms', slash: '/firms' },
+	'category:education': { profileType: 'education', label: 'Education', slash: '/education' },
+	'category:nonprofit': { profileType: 'nonprofit', label: 'Non-Profits', slash: '/nonprofits' },
+	'category:medical_hospital': {
+		profileType: 'medical_hospital',
+		label: 'Facilities',
+		slash: '/facilities',
+	},
+	'category:government': { profileType: 'government', label: 'Government', slash: '/government' },
+};
+
+const PROFILE_CATEGORY_BY_SLASH: Record<string, ProfileCategoryLock> = {
+	...Object.fromEntries(
+		Object.values(PROFILE_CATEGORY_BY_ID).map((c) => [c.slash.slice(1).toLowerCase(), c]),
+	),
+	note: PROFILE_CATEGORY_BY_ID['category:notes'],
+};
+
+export function isProfileCategoryCommand(cmd: SlashCommand): boolean {
+	return cmd.id.startsWith('category:') || cmd.id === 'category-clear';
+}
+
+/** Strip a leading `/events` (etc.) from free text; returns rest + lock when matched. */
+export function parseLeadingProfileCategory(text: string): {
+	lock: ProfileCategoryLock | null;
+	rest: string;
+} {
+	const raw = String(text || '');
+	const m = raw.match(
+		/^\/(events|notes?|regions|structures|people|firms|education|nonprofits|facilities|government)\b[ \t]*/i,
+	);
+	if (!m) return { lock: null, rest: raw };
+	const key = m[1].toLowerCase();
+	const lock = PROFILE_CATEGORY_BY_SLASH[key] || null;
+	if (!lock) return { lock: null, rest: raw };
+	return { lock, rest: raw.slice(m[0].length) };
+}
+
+/** Machine-readable lock the agent honors for upsert_profile profileType. */
+export function formatProfileCategoryLock(lock: ProfileCategoryLock): string {
+	const lines = [
+		`[Profiles category: ${lock.profileType} / ${lock.label}]`,
+		lock.slash === '/notes'
+			? 'Category lock: MUST save the content below into the Profiles Notes tab (save_note).'
+			: `Category lock: MUST create/update Profiles as profileType=${lock.profileType} (${lock.label}) for each entity in the content below (upsert_profile).`,
+		lock.slash === '/notes'
+			? 'Do not invent profile types from the note unless asked; keep the note body intact.'
+			: 'Use that exact profileType; only mint a different type when the user explicitly names another kind to link. Persist in this turn so the matching tab count updates.',
+	];
+	if (lock.slash === '/notes') {
+		lines.push(
+			'Notes mode: keep this content as Notes (not a profile type upsert). Organize, title, and store under the Profiles Notes lane; only mint/link profiles when the note explicitly asks for that.',
+		);
+	}
+	return lines.join('\n');
 }

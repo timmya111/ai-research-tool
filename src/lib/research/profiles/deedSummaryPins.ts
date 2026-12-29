@@ -360,31 +360,55 @@ export function extractDeedLegal(summary: string): string {
 	return legal.slice(0, 320);
 }
 
-/** Book / Pages from a filing summary (shown when Legal is absent on the recorder index). */
+/** Book / Pages from a filing summary (shown when Legal is absent on the recorder index).
+ *  Never promote document pageCount (`Pages: 3`) or Doc/Date index crumbs as Book/Page.
+ *  Require a real Book or Volume; page-only is not a recorder citation.
+ */
 export function extractDeedBookPages(summary: string): string {
 	const raw = String(summary || '');
-	// Prefer structured GF/Doc Ref/Inst/Book/Page when present (often inside Legal:).
-	const legalM =
-		raw.match(/^(?:Legal|Survey):\s*(.+)$/im) ||
-		raw.match(/(?:[·•]|[—–\-])\s*(?:Legal|Survey):\s*(.+)$/im) ||
-		raw.match(/\b(?:Legal|Survey):\s*(.+?)(?:\s*[—–·•]\s*Filing fees:|\s*$)/im);
-	const fromLegal = extractDeedIndexRefs(String(legalM?.[1] || raw));
-	const bit = formatDeedIndexRefsBit(fromLegal);
-	if (bit) return bit;
+	const pick = (blob: string): string => {
+		const refs = extractDeedIndexRefs(blob);
+		const book = String(refs.book || '').trim();
+		const page = String(refs.page || '').trim();
+		const vol =
+			refs.pairs.find((p) => /^volume$/i.test(p.key))?.value?.trim() ||
+			'';
+		if (book && /^-+$|^--\/--\/--$|^n\/?a$/i.test(book)) return '';
+		if (page && /^-+$|^--\/--\/--$|^n\/?a$/i.test(page)) {
+			/* keep book-only below */
+		}
+		if (book && page && !/^-+$|^--\/--\/--$/i.test(page)) {
+			return `Book ${book}, Pages ${page}`;
+		}
+		if (book) return `Book ${book}`;
+		if (vol && page) return `Volume ${vol}, Pages ${page}`;
+		if (vol) return `Volume ${vol}`;
+		return '';
+	};
+
+	// Prefer Book/Page embedded in Legal / Survey / Record lines — not the whole Type/Detail blob.
+	const scoped =
+		raw.match(/^(?:Legal|Survey|Record):\s*(.+)$/im)?.[1] ||
+		raw.match(/(?:[·•]|[—–\-])\s*(?:Legal|Survey|Record):\s*(.+)$/im)?.[1] ||
+		'';
+	if (scoped) {
+		const hit = pick(scoped);
+		if (hit) return hit;
+	}
 
 	const book =
 		raw.match(/^Book:\s*(.+)$/im)?.[1]?.trim() ||
 		raw.match(/\bBook\s+(\d[\d\s-]*)/i)?.[1]?.trim() ||
 		'';
 	const pages =
-		raw.match(/^Pages:\s*(.+)$/im)?.[1]?.trim() ||
-		raw.match(/\bPages?\s+(\d[\d\s-]*)/i)?.[1]?.trim() ||
+		raw.match(/^Page:\s*(.+)$/im)?.[1]?.trim() ||
 		'';
+	// Deliberately ignore bare `Pages: N` / `pageCount` — that is image page count, not recorder Page.
 	const bookClean = book.replace(/,?\s*Pages?\s+.*/i, '').replace(/\s+/g, ' ').trim();
 	const pagesClean = pages.replace(/\s+/g, ' ').trim();
+	if (bookClean && /^-+$|^--\/--\/--$/i.test(bookClean)) return '';
 	if (bookClean && pagesClean) return `Book ${bookClean}, Pages ${pagesClean}`;
 	if (bookClean) return `Book ${bookClean}`;
-	if (pagesClean) return `Pages ${pagesClean}`;
 	return '';
 }
 

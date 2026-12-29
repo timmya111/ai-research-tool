@@ -397,13 +397,14 @@ export async function verifyPersonIdentityWithOllama(options: {
 	const prompt = `You are a strict forensic identity verification auditor. Determine whether the EXISTING PROFILE and the CANDIDATE RECORD refer to the EXACT SAME real individual.
 
 STRICT RULES (CRITICAL):
-1. Common names (e.g. "Bob Simpson", "John Smith", "David Miller") are HIGH RISK for false-positive merges. NEVER conclude "verified_same_person" from a shared name + bare state (e.g. "Texas") alone.
-2. Require STRICT IDENTIFIERS (CRD#, ORCID, Wikidata QID, deed instrument, EIN/parcel) OR AT LEAST TWO (2+) independent concrete contextual signals tying them together (for example: matching county/city/address + shared company/ranch/dam/brand/institution/deed).
-3. If the existing profile is an out-of-state FINRA/SEC broker stub (e.g. MN/CO) and the candidate is a private land/dam/deed owner in another state (e.g. TX) with no shared ID or link, you MUST output verdict="different_person" and list the geographic/domain conflict.
-4. If both have explicit middle initials/names that differ (e.g. "R." vs "D."), output verdict="different_person".
-5. ERA/FINRA IMPOSSIBILITY: If the existing profile is a historical figure (Skull and Bones / Yale class / industrialist / Fed director year before ~1950) and the candidate is a modern FINRA/BrokerCheck CRD individual (or vice versa), you MUST output verdict="different_person" and list the era conflict. FINRA/CRD did not exist in 1904 — never verify_same_person across that fence. Prefer needs_more_evidence + verificationGaps naming the alternate search query (e.g. "Charles Edward Adams Skull and Bones 1904 Federal Reserve" vs "Chuck Adams CRD BrokerCheck").
-6. If there are no hard conflicts but fewer than 2 independent concrete signals (or no strict ID / deed parcel confirmation), output verdict="needs_more_evidence" and list the exact verificationGaps needed (e.g. "County CAD parcel / deed book & page", "Shared employer or LLC filing").
-7. NEVER invent facts not present in the two dossiers below.
+1. Common / short names (tokenCount <= 3 or high-frequency pairs like "Ma Jun", "John Smith", "Li Wei") are HIGH RISK. NEVER conclude "verified_same_person" from normalizedName alone or name + bare state/country.
+2. Hard block (never merge): conflicting country/jurisdiction clusters (e.g. PRC/PBOC/WEF/Tianjin executive vs US county deed parties in TX/OK) with ZERO shared strict identifiers (CRD/CIK/LEI/passport/filing) AND no verified cross-border trustee/officer co-party proof.
+3. Require STRICT IDENTIFIERS OR AT LEAST TWO (2+) independent concrete contextual signals (org/role overlap; shared co-grantee/trustee/household graph; matching county/city/parcel; non-contradictory tenure windows).
+4. If the existing profile is an out-of-state FINRA/SEC broker stub and the candidate is a private land/dam/deed owner elsewhere with no shared ID or link, verdict="different_person" and list the geographic/domain conflict.
+5. If both have explicit middle initials/names that differ (e.g. "R." vs "D."), verdict="different_person".
+6. ERA/FINRA IMPOSSIBILITY: historical figure (pre-~1950 Skull and Bones / Yale / industrialist / Fed) vs modern FINRA/BrokerCheck CRD (or vice versa) → verdict="different_person". Never verify_same_person across that fence.
+7. Name-only match on a short/common name → verdict="needs_more_evidence" (treat as collision_quarantine / LEXICAL_COLLISION_ONLY) and list verificationGaps; do not absorb candidate summary/timeline into the existing profile.
+8. NEVER invent facts not present in the two dossiers below.
 
 === EXISTING PROFILE ===
 ${existingDossier}
@@ -451,7 +452,7 @@ Return STRICT JSON matching the schema.`;
 					{
 						role: 'system',
 						content:
-							'You are a strict forensic identity verification engine. Never merge common names without strict identifiers or >=2 independent contextual anchors. Output valid JSON matching the schema.',
+							'You are an entity-resolution adjudicator. Never merge two records on name similarity alone. For short or common names (tokenCount<=3 or high-frequency surname/given pairs like "Ma Jun"): require >=2 independent corroborating anchors (jurisdiction, institution/role, shared co-party/trustee, or verified identifier) to verify same person. If jurisdictions conflict (e.g. CN executive vs US county deed) with no shared identifier or co-party proof, return different_person / separate_collision_fence. Output valid JSON matching the schema.',
 					},
 					{ role: 'user', content: prompt },
 				],

@@ -7248,7 +7248,16 @@ export async function runAutoProfileResearchPipeline(
 				/* non-fatal */
 			}
 		}
-		if (wikiHit) {
+		// Persons: never attach Wikipedia/Wikidata on bare name alone — famous-homonym trap.
+		// Require an existing hard registry ID on this card, or skip until post-synth certainty.
+		const personWikiAttachOk =
+			detail.profile.profileType !== 'person' ||
+			detail.identifiers.some((i) =>
+				/^(?:finra_crd|sec_cik|irs_ein|orcid|lei|nmls|ok_sos_file|tx_sos_file|tx_taxpayer)$/i.test(
+					String(i.scheme || ''),
+				),
+			);
+		if (wikiHit && personWikiAttachOk) {
 			status.stages.apiLookup.wikipedia = true;
 			status.stages.apiLookup.wikidataQid = wikiHit.qid;
 			if (wikiHit.qid && !detail.identifiers.some((i) => i.scheme === 'wikidata')) {
@@ -7683,21 +7692,32 @@ export async function runAutoProfileResearchPipeline(
 			.map((r) => r.url)
 			.filter(Boolean)
 			.slice(0, 12);
-		// Persist non-wiki crawl URLs into Sources & Identifiers immediately (before synth),
-		// so a later mashup/early-exit cannot drop them.
-		for (const r of crawl.resources) {
-			const u = String(r.url || '').trim();
-			if (!u || /wikipedia\.org|wikidata\.org/i.test(u)) continue;
-			if (isNoiseCrawlUrl(u, detail.profile.name)) continue;
-			try {
-				addIdentifier({
-					profileId,
-					scheme: 'url',
-					value: u,
-					sourceCorpus: PIPELINE_CORPUS,
-				});
-			} catch {
-				/* collision / guard */
+		// Persist non-wiki crawl URLs into Sources only when identity is not a thin person stub.
+		// Person multi-match / deed-party stubs must not collect same-name website chips before synth.
+		const crawlMetaNow = (detail.profile.metadata || {}) as Record<string, unknown>;
+		const deferPersonSoftUrls =
+			detail.profile.profileType === 'person' &&
+			(crawlMetaNow.thinStub === true ||
+				crawlMetaNow.stagingStub === true ||
+				crawlMetaNow.entityKind === 'person_staging' ||
+				crawlMetaNow.evidenceStatus === 'needs_disambiguation' ||
+				crawlMetaNow.RequireBeforeEdge === true ||
+				String(detail.profile.summary || '').length < 600);
+		if (!deferPersonSoftUrls) {
+			for (const r of crawl.resources) {
+				const u = String(r.url || '').trim();
+				if (!u || /wikipedia\.org|wikidata\.org/i.test(u)) continue;
+				if (isNoiseCrawlUrl(u, detail.profile.name)) continue;
+				try {
+					addIdentifier({
+						profileId,
+						scheme: 'url',
+						value: u,
+						sourceCorpus: PIPELINE_CORPUS,
+					});
+				} catch {
+					/* collision / guard */
+				}
 			}
 		}
 		{
@@ -8040,14 +8060,26 @@ export async function runAutoProfileResearchPipeline(
 					: `${detail.profile.name} — thin person stub. Open-web hits name multiple distinct people; no secondary anchor confirms identity. Keep bare stub (needs_disambiguation) — do not attach collision employers, schools, kin, or Sources URLs.`;
 				extracted.entities = [];
 				extracted.milestones = [];
+				// Certainty rule: multi-match bare stubs keep ZERO soft Sources.
+				// url / wikidata / wikipedia / website chips are collision bait (famous homonyms).
 				extracted.identifiers = (extracted.identifiers || []).filter((id) => {
 					const scheme = String(id.scheme || '').toLowerCase();
-					if (scheme === 'url' || scheme === 'source_id') {
+					if (
+						scheme === 'url' ||
+						scheme === 'wikidata' ||
+						scheme === 'wikipedia' ||
+						scheme === 'website'
+					) {
+						return false;
+					}
+					if (scheme === 'source_id') {
 						const v = String(id.value || '').toLowerCase();
-						if (/linkedin\.com|legacy\.com|obituar|medicalnewstoday|findagrave/i.test(v)) {
+						if (/^(?:url|website|wikidata|wikipedia):/i.test(v)) return false;
+						if (/linkedin\.com|legacy\.com|obituar|wikipedia|wikidata|steviehowell|1stdibs|findagrave/i.test(v)) {
 							return false;
 						}
 					}
+					// Hard registry IDs only (CRD/CIK/EIN/…) — never soft web pages.
 					return true;
 				});
 				extracted.notes = [
@@ -8062,10 +8094,32 @@ export async function runAutoProfileResearchPipeline(
 							evidenceStatus: 'needs_disambiguation',
 							RequireBeforeEdge: true,
 							rejectMerges: true,
+							thinStub: true,
+							step4CrawlHold: true,
+							identityThumbnailSkip: true,
 							multiMatchBareStubAt: new Date().toISOString(),
 							multiMatchBareStubReason: mash.reason,
 						},
 					});
+				} catch {
+					/* non-fatal */
+				}
+				// Drop soft Sources already persisted earlier this run (crawl/wiki) — certainty only.
+				try {
+					const dbSoft = getProfilesDb();
+					dbSoft
+						.prepare(
+							`DELETE FROM profile_identifiers
+               WHERE profile_id = ?
+                 AND (
+                   lower(scheme) IN ('url','wikidata','wikipedia','website')
+                   OR lower(coalesce(value,'')) LIKE '%wikipedia.org%'
+                   OR lower(coalesce(value,'')) LIKE '%wikidata.org%'
+                   OR lower(coalesce(value,'')) LIKE '%linkedin.com%'
+                   OR lower(coalesce(value,'')) LIKE '%legacy.com%'
+                 )`,
+						)
+						.run(profileId);
 				} catch {
 					/* non-fatal */
 				}

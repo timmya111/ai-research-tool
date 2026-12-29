@@ -12,6 +12,7 @@
  */
 import type { ProfileType } from '@/lib/research/profiles/types';
 import { sectorRegistryGate } from '@/lib/research/profiles/sectorClass';
+import { looksLikeLexicalOrCorridorCollision } from '@/lib/research/profiles/lexicalCollisionFence';
 
 /** Schemes that are locators / relational tags, never same-entity merge keys. */
 export const SCOPE_TAG_ID_SCHEMES = new Set([
@@ -926,7 +927,7 @@ export function isSharedAffiliationLead(alignmentKind?: string | null, blob?: st
 
 /** Corpus tags that mark lexical/corridor collisions, never merges. */
 export function looksLikeDistinctCorridorCollision(blob: string): boolean {
-	return /\b(DISTINCT_CORRIDOR|LEXICAL_COLLISION_ONLY|LEXICAL_COLLISION)\b/i.test(String(blob || ''));
+	return looksLikeLexicalOrCorridorCollision(blob);
 }
 
 /** Extract hub display name from "both connect to X (type)" rationales. */

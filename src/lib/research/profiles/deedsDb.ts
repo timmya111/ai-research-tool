@@ -239,6 +239,14 @@ CREATE INDEX IF NOT EXISTS idx_deed_sources_hash ON deed_sources(content_hash);
 	).run('bank_lineage_seeded', String(seeded));
 }
 
+/** Attach profiles_deeds.sqlite onto a SoR connection as schema `deeds` (idempotent). */
+export function ensureDeedsAttachedToSor(sorDb: DatabaseSync): void {
+	const path = getProfilesDeedsDbPath();
+	const listed = sorDb.prepare(`PRAGMA database_list`).all() as Array<{ name?: string }>;
+	if (listed.some((r) => String(r.name || "") === "deeds")) return;
+	sorDb.exec(`ATTACH DATABASE '${path.replace(/'/g, "''")}' AS deeds`);
+}
+
 export function getProfilesDeedsDb(): DatabaseSync {
 	const dbPath = getProfilesDeedsDbPath();
 	if (g.__researchProfilesDeedsDb && g.__researchProfilesDeedsDbPath === dbPath) {

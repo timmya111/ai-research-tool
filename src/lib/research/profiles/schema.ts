@@ -403,6 +403,20 @@ CREATE TABLE IF NOT EXISTS profile_bookmarks (
 );
 CREATE INDEX IF NOT EXISTS idx_bookmarks_created ON profile_bookmarks(created_at DESC);
 `);
+
+	db.exec(`
+CREATE TABLE IF NOT EXISTS research_notes (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'chat',
+  linked_profile_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_research_notes_updated ON research_notes(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_research_notes_title ON research_notes(lower(title));
+`);
 	db.exec(`
 CREATE TABLE IF NOT EXISTS profile_events (
   event_id INTEGER PRIMARY KEY AUTOINCREMENT,

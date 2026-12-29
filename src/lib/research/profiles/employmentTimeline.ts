@@ -5,6 +5,7 @@
 
 import { getProfilesDb, withProfilesTransaction } from '@/lib/research/profiles/db';
 import { isLandDeedBusinessTie } from '@/lib/research/profiles/landDeedLinkGuards';
+import { isLexicalCollisionFenceText } from '@/lib/research/profiles/lexicalCollisionFence';
 import { normalizeIsoDate, sha256Key } from '@/lib/research/profiles/normalize';
 import { upsertTimelineEntry } from '@/lib/research/profiles/store';
 import type { ProfileRelationType, ProfileType } from '@/lib/research/profiles/types';
@@ -194,7 +195,7 @@ function loadEmploymentRows(profileId: string): EmpRow[] {
 		const sourceCorpus = String(r.source_corpus || '');
 		const angle = r.angle != null ? String(r.angle) : null;
 		if (isLandDeedBusinessTie({ relationType, roleLabel, sourceCorpus, angle })) continue;
-		if (/\bLEXICAL_COLLISION(?:_ONLY)?\b|\bNO_PUBLIC_LINK\b/i.test(String(roleLabel || ""))) continue;
+		if (isLexicalCollisionFenceText(roleLabel)) continue;
 		if (
 			/\b(?:SHAREHOLDER_OF|INSTITUTIONAL_SHAREHOLDER|PASSIVE_13[FG]|PASSIVE_SHAREHOLDER|FORMER_MAJOR_SHAREHOLDER|FORMER_CONTROLLING_SHAREHOLDER|BENEFICIAL_OWNER|STRATEGIC_MINORITY_INVESTOR|SCHEDULE_A_SHAREHOLDER|SCHEDULE_13[DG]|MAJOR_SHAREHOLDER|STATE_MAJORITY_SHAREHOLDER)\b/i.test(
 				String(roleLabel || ""),

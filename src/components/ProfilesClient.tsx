@@ -164,7 +164,7 @@ const TYPE_META: Record<ProfileType, { label: string; plural: string; badge: str
 	},
 	historic_event: {
 		label: 'Historic Event',
-		plural: 'Historic Events',
+		plural: 'Events',
 		badge: 'p-type-badge--historic_event',
 		group: 'narrative',
 	},
@@ -1471,18 +1471,28 @@ const LEFT_PANEL_TOP_CONTROLS = 'p-left-controls';
 
 const ALL_TYPES: ProfileType[] = ['historic_event', 'region', 'structure', 'person', 'firm', 'education', 'nonprofit', 'medical_hospital', 'government'];
 
+type ResearchNoteRow = {
+	id: string;
+	title: string;
+	body: string;
+	createdAt?: string;
+	updatedAt?: string;
+	source?: string;
+};
+
 const HISTORY_FILTER = 'history';
 const BOOKMARKS_FILTER = 'bookmarks';
+const NOTES_FILTER = 'notes';
 const HISTORY_STORAGE_KEY = 'profiles.viewHistory.v1';
 const TYPE_FILTER_STORAGE_KEY = 'profiles.typeFilter.v1';
 /** Header search box text — survive browser refresh (same pattern as type tab). */
 const SEARCH_QUERY_STORAGE_KEY = 'profiles.searchQuery.v1';
 const HISTORY_LIMIT = 10_000;
-const TYPE_FILTER_ALLOWED = new Set<string>(['all', HISTORY_FILTER, BOOKMARKS_FILTER, 'actors', 'narratives', ...ALL_TYPES]);
+const TYPE_FILTER_ALLOWED = new Set<string>(['all', HISTORY_FILTER, BOOKMARKS_FILTER, NOTES_FILTER, 'actors', 'narratives', ...ALL_TYPES]);
 
 /** Whether the open card belongs under the active type tab (All / History / Bookmarks always accept). */
 function typeFilterAcceptsProfile(typeFilter: string, profileType: ProfileType): boolean {
-	if (typeFilter === 'all' || typeFilter === HISTORY_FILTER || typeFilter === BOOKMARKS_FILTER) return true;
+	if (typeFilter === 'all' || typeFilter === HISTORY_FILTER || typeFilter === BOOKMARKS_FILTER || typeFilter === NOTES_FILTER) return true;
 	if (typeFilter === 'actors') return profileType !== 'historic_event';
 	if (typeFilter === 'narratives') return profileType === 'historic_event';
 	return typeFilter === profileType;
@@ -1491,6 +1501,7 @@ function typeFilterAcceptsProfile(typeFilter: string, profileType: ProfileType):
 /** Hydrate scope from the selected top tab (History → viewHistory seeds). */
 function researchFillScopeFromTypeFilter(typeFilter: string): { type: string; label: string } {
 	if (typeFilter === BOOKMARKS_FILTER) return { type: 'bookmarks', label: 'Bookmarks' };
+	if (typeFilter === NOTES_FILTER) return { type: 'notes', label: 'Notes' };
 	if (typeFilter === 'actors') return { type: 'actors', label: 'Actors' };
 	if (typeFilter === 'narratives') return { type: 'narratives', label: 'Narratives' };
 	if (typeFilter === HISTORY_FILTER) return { type: 'history', label: 'History' };
@@ -7249,13 +7260,18 @@ function extractDeedPartiesFromSummary(summary: string): {
 	const bookPages =
 		(() => {
 			const refs = extractDeedIndexRefs(raw);
-			const indexBit = formatDeedIndexRefsBit(refs);
-			if (indexBit) return indexBit;
-			const book = raw.match(/\bBook:\s*([0-9][\d\s-]*)/i)?.[1]?.replace(/\s+/g, ' ').trim();
-			const pages = raw.match(/\bPages?:\s*([0-9][\d\s-]*)/i)?.[1]?.replace(/\s+/g, ' ').trim();
-			if (book && pages) return `Book ${book}, Pages ${pages}`;
-			if (book) return `Book ${book}`;
-			return indexBit || null;
+			const book = String(refs.book || '').trim();
+			const page = String(refs.page || '').trim();
+			if (book && !/^-+$|^--\/--\/--$/i.test(book)) {
+				if (page && !/^-+$|^--\/--\/--$/i.test(page)) return `Book ${book}, Pages ${page}`;
+				return `Book ${book}`;
+			}
+			const bookLine = raw.match(/\bBook:\s*([0-9][\d\s-]*)/i)?.[1]?.replace(/\s+/g, ' ').trim();
+			const pageLine = raw.match(/\bPage:\s*([0-9][\d\s-]*)/i)?.[1]?.replace(/\s+/g, ' ').trim();
+			// Ignore bare Pages:/pageCount — not a recorder Book/Page citation.
+			if (bookLine && pageLine) return `Book ${bookLine}, Pages ${pageLine}`;
+			if (bookLine) return `Book ${bookLine}`;
+			return null;
 		})() || null;
 	const cleaned = parseCleanDeedParties(raw);
 	if (cleaned.grantor || cleaned.grantee) {
@@ -7862,7 +7878,7 @@ const SUMMARY_DISCLAIMER_RE =
 	/(?:appearance in this curated|does not allege|does not imply|records public|disclaimer|appearing in .{0,40}does not)/i;
 /** Fence / collision / draft-lease quarantine disclaimers — bottom legal-style container (same font size). */
 const SUMMARY_COLLISION_DISCLAIMER_RE =
-	/^(?:\*\*)?(?:LEXICAL_COLLISION(?:_ONLY)?|PLACE_NOISE|NEGATIVE_RESEARCH|DISTINCT_CORRIDOR|DISTINCT_FROM|NO_PUBLIC_LINK|Unverified(?:\s*\([^)]*\))?|UNVERIFIED(?:_QUARANTINE)?|Draft terms(?:\s*\([^)]*\))?|Quarantine|409 token|Corpus)(?:\*\*)?\s*:/i;
+	/^(?:\*\*)?(?:LEXICAL_COLLISION(?:_ONLY)?|PLACE_NOISE|NEGATIVE_RESEARCH|DISTINCT_CORRIDOR|DISTINCT_FROM|NO_PUBLIC_LINK|Disambiguation|Lexical\s+Fences?|Collision\s+Fences?|Area[_\s-]?[Cc]ode\s+[Ff]ence|Homonym|Name\s+Collision|Unverified(?:\s*\([^)]*\))?|UNVERIFIED(?:_QUARANTINE)?|Draft terms(?:\s*\([^)]*\))?|Quarantine|409 token|Corpus)(?:\*\*)?\s*:/i;
 
 /** True when SUMMARY_LABEL_RE split a clock time ("Born 3" + "15 PM…") instead of a field label. */
 function isClockTimeColonSplit(label: string, value: string): boolean {
@@ -8159,6 +8175,14 @@ function isUnverifiedDisclaimerSectionTitle(text: string | null | undefined): bo
 	// Lodge / research negative-findings → same muted bottom card.
 	if (/negative\s+findings\b/i.test(t)) return true;
 	if (/^lodge\s+membership\s+research\b/i.test(t)) return true;
+	// Disambiguation / lexical / collision fence sections → muted gray disclaimer card at bottom.
+	if (/^disambiguation\b/i.test(t)) return true;
+	if (/\blexical\s+fences?\b/i.test(t)) return true;
+	if (/\bcollision\s+fences?\b/i.test(t)) return true;
+	if (/^lexical[_\s-]?collision\b/i.test(t)) return true;
+	if (/^area[_\s-]?code\s+fence\b/i.test(t)) return true;
+	if (/^fences?\b/i.test(t) && /\b(?:lexical|collision|disambigu)/i.test(t)) return true;
+	if (/^homonym\b/i.test(t) || /^name\s+collision\b/i.test(t)) return true;
 	return false;
 }
 
@@ -10568,33 +10592,46 @@ function slugToProfilePath(slug?: string | null): string {
 	return `/profiles/${encodeURIComponent(raw)}`;
 }
 
+function noteToProfilesPath(noteId?: string | null): string {
+	const id = String(noteId || '').trim();
+	if (!id) return '/profiles';
+	return `/profiles/notes/${encodeURIComponent(id)}`;
+}
+
 function parseProfilesPathname(pathname: string): {
 	view: 'profile' | 'alignments' | 'tree';
 	profileSlug: string | null;
+	noteId: string | null;
 } {
 	const clean = String(pathname || '').replace(/^\/+|\/+$/g, '');
 	const segments = clean.split('/').filter(Boolean);
 	if (segments[0] !== 'profiles' || segments.length <= 1) {
-		return { view: 'profile', profileSlug: null };
+		return { view: 'profile', profileSlug: null, noteId: null };
 	}
 	const rest = segments.slice(1).map((s) => decodeURIComponent(s));
 	if (rest[0] === 'alignments') {
-		return { view: 'alignments', profileSlug: null };
+		return { view: 'alignments', profileSlug: null, noteId: null };
 	}
 	if (rest[0] === 'tree') {
-		return { view: 'tree', profileSlug: null };
+		return { view: 'tree', profileSlug: null, noteId: null };
+	}
+	if (rest[0] === 'notes') {
+		const noteId = rest[1] ? rest.slice(1).join('/') : null;
+		return { view: 'profile', profileSlug: null, noteId };
 	}
 	if (rest.length >= 2) {
-		return { view: 'profile', profileSlug: `${rest[0]}:${rest.slice(1).join('-')}` };
+		return { view: 'profile', profileSlug: `${rest[0]}:${rest.slice(1).join('-')}`, noteId: null };
 	}
-	return { view: 'profile', profileSlug: rest[0] || null };
+	return { view: 'profile', profileSlug: rest[0] || null, noteId: null };
 }
 
 export default function ProfilesClient({
 	initialProfileSlug,
+	initialNoteId,
 	initialView,
 }: {
 	initialProfileSlug?: string;
+	initialNoteId?: string;
 	initialView?: 'profile' | 'alignments' | 'tree';
 } = {}) {
 	const [stats, setStats] = useState<ProfileStats | null>(null);
@@ -10623,6 +10660,10 @@ export default function ProfilesClient({
 	const [viewHistory, setViewHistory] = useState<ViewHistoryEntry[]>([]);
 	const viewHistoryRef = useRef<ViewHistoryEntry[]>([]);
 	const [bookmarkCount, setBookmarkCount] = useState(0);
+	const [noteCount, setNoteCount] = useState(0);
+	const [notesList, setNotesList] = useState<ResearchNoteRow[]>([]);
+	const [selectedNoteId, setSelectedNoteId] = useState<string | null>(initialNoteId || null);
+	const [noteBodyCopied, setNoteBodyCopied] = useState(false);
 	/** Left-rail multi-select (Shift+click range). Ids only — does not change the open profile. */
 	const [sidebarMultiIds, setSidebarMultiIds] = useState<string[]>([]);
 	const sidebarMultiIdsRef = useRef<string[]>([]);
@@ -10645,6 +10686,41 @@ export default function ProfilesClient({
 	const [typeFilter, setTypeFilter] = useState<string>('all');
 	/** False until localStorage type tab is restored — avoids SSR/client empty-state text mismatch. */
 	const [typeFilterReady, setTypeFilterReady] = useState(false);
+
+	useEffect(() => {
+		// Wait until type tab hydrate finishes — otherwise mount (typeFilter=all) wipes initialNoteId.
+		if (!typeFilterReady) return;
+		if (typeFilter !== NOTES_FILTER) setSelectedNoteId(null);
+		setNoteBodyCopied(false);
+	}, [typeFilter, typeFilterReady]);
+	useEffect(() => {
+		setNoteBodyCopied(false);
+	}, [selectedNoteId]);
+	// If URL/selection points at a note not yet in the left list, fetch it so the detail pane + highlight work.
+	useEffect(() => {
+		if (!selectedNoteId || typeFilter !== NOTES_FILTER) return;
+		if (notesList.some((n) => n.id === selectedNoteId)) return;
+		let cancelled = false;
+		void (async () => {
+			try {
+				const res = await fetch(`/api/profiles/notes?id=${encodeURIComponent(selectedNoteId)}`, {
+					cache: 'no-store',
+				});
+				const data = await res.json().catch(() => ({}));
+				if (cancelled || !res.ok || !data?.ok || !data.note) return;
+				const note = data.note as ResearchNoteRow;
+				setNotesList((prev) => {
+					if (prev.some((n) => n.id === note.id)) return prev;
+					return [note, ...prev];
+				});
+			} catch {
+				/* non-fatal */
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [selectedNoteId, typeFilter, notesList]);
 	/** Events / narratives list: newest dated first by default. */
 	const [historicSort, setHistoricSort] = useState<'default' | 'newest'>('newest');
 	const [countryCode, setCountryCode] = useState<string>('');
@@ -10652,6 +10728,7 @@ export default function ProfilesClient({
 	const [countryMenuOpen, setCountryMenuOpen] = useState(false);
 	const [countryOptions, setCountryOptions] = useState<Array<{ code: string; name: string }>>([]);
 	const countryBoxRef = useRef<HTMLDivElement | null>(null);
+	const [deedsOnly, setDeedsOnly] = useState(false);
 	const chromeMenuRef = useRef<HTMLDivElement | null>(null);
 	const [offset, setOffset] = useState(0);
 	offsetRef.current = offset;
@@ -11195,11 +11272,12 @@ export default function ProfilesClient({
 		setHistNav((prev) => (prev.back === next.back && prev.forward === next.forward ? prev : next));
 	}, []);
 
-	const syncUrl = useCallback((next: { profile?: string | null; view?: 'profile' | 'alignments' | 'tree' }, mode: 'push' | 'replace' = 'push') => {
+	const syncUrl = useCallback((next: { profile?: string | null; note?: string | null; view?: 'profile' | 'alignments' | 'tree' }, mode: 'push' | 'replace' = 'push') => {
 		if (typeof window === 'undefined') return;
 		const nextHref =
 			next.view === 'alignments' ? '/profiles/alignments'
 			: next.view === 'tree' ? '/profiles/tree'
+			: next.note ? noteToProfilesPath(next.note)
 			: next.profile ? slugToProfilePath(next.profile)
 			: '/profiles';
 		const curHref = `${window.location.pathname}${window.location.search}`;
@@ -11221,6 +11299,16 @@ export default function ProfilesClient({
 		refreshHistNav();
 	}, [refreshHistNav]);
 
+	// Leaving Notes tab: drop /profiles/notes/<id> from the URL (after type tab hydrate).
+	useEffect(() => {
+		if (!typeFilterReady) return;
+		if (typeFilter === NOTES_FILTER) return;
+		if (typeof window === 'undefined') return;
+		if (parseProfilesPathname(window.location.pathname).noteId) {
+			syncUrl({ note: null, profile: selectedId, view: 'profile' }, 'replace');
+		}
+	}, [typeFilter, typeFilterReady, syncUrl, selectedId]);
+
 	// Initialize from path (/profiles/<type>/<slug>, /profiles/alignments, /profiles/tree) & support browser Back/Forward
 	useEffect(() => {
 		if (typeof window === 'undefined') return;
@@ -11237,15 +11325,24 @@ export default function ProfilesClient({
 			refreshHistNav();
 			if (parsed.view === 'alignments') {
 				setMainView('alignments');
+				setSelectedNoteId(null);
 			} else if (parsed.view === 'tree') {
 				setMainView('tree');
+				setSelectedNoteId(null);
 			} else {
 				setMainView('profile');
-				if (parsed.profileSlug) {
+				if (parsed.noteId) {
+					setTypeFilter(NOTES_FILTER);
+					setSelectedNoteId(parsed.noteId);
+					setSelectedId(null);
+					setDetail(null);
+				} else if (parsed.profileSlug) {
 					// Keep the current type tab (All Profiles, People, …) across refresh / back-forward.
+					setSelectedNoteId(null);
 					setSelectedId(parsed.profileSlug);
 				} else {
 					setSelectedId(null);
+					// Keep selectedNoteId when staying on /profiles with Notes tab (localStorage).
 				}
 			}
 		};
@@ -11285,8 +11382,8 @@ export default function ProfilesClient({
 
 
 	const sidebarScopeKey = useCallback(
-		() => `${typeFilter}\0${query}\0${countryCode}\0${historicSort}`,
-		[typeFilter, query, countryCode, historicSort],
+		() => `${typeFilter}\0${query}\0${countryCode}\0${deedsOnly ? '1' : '0'}\0${historicSort}`,
+		[typeFilter, query, countryCode, deedsOnly, historicSort],
 	);
 
 	const mergeSidebarHead = useCallback((head: Profile[], prev: Profile[]) => {
@@ -11360,7 +11457,12 @@ export default function ProfilesClient({
 				let preferCacheMerge = false;
 				if (!quiet && !append) {
 					const cached = sidebarCacheRef.current.get(scopeKey);
-					if (cached && cached.profiles.length && listScopeKeyRef.current !== scopeKey) {
+					if (
+						typeFilter !== NOTES_FILTER &&
+						cached &&
+						cached.profiles.length &&
+						listScopeKeyRef.current !== scopeKey
+					) {
 						setProfiles(cached.profiles);
 						setTotalProfiles(cached.total);
 						offsetRef.current = cached.offset;
@@ -11374,6 +11476,70 @@ export default function ProfilesClient({
 					offsetRef.current = 0;
 					setOffset(0);
 					listExhaustedRef.current = false;
+				}
+				if (typeFilter === NOTES_FILTER) {
+					const params = new URLSearchParams();
+					if (query.trim()) params.set('q', query.trim());
+					params.set('limit', String(SIDEBAR_PAGE));
+					params.set('offset', String(quiet ? 0 : effectiveOffset));
+					const res = await fetch(`/api/profiles/notes?${params.toString()}`, {
+						cache: 'no-store',
+						signal: controller.signal,
+					});
+					const data = await res.json().catch(() => ({}));
+					if (!res.ok || !data?.ok) throw new Error(data?.error || `Notes failed (${res.status})`);
+					if (!listStillCurrent()) return;
+					const apiNotes: ResearchNoteRow[] = Array.isArray(data.notes)
+						? data.notes.map((n: Record<string, unknown>) => ({
+								id: String(n.id || ''),
+								title: String(n.title || ''),
+								body: String(n.body || ''),
+								createdAt: n.createdAt != null ? String(n.createdAt) : undefined,
+								updatedAt: n.updatedAt != null ? String(n.updatedAt) : undefined,
+								source: n.source != null ? String(n.source) : undefined,
+						  }))
+						: [];
+					const total = Number(data.total || 0);
+					setNoteCount(total);
+					setTotalProfiles(total);
+					setProfiles([]);
+					if (quiet) {
+						setNotesList(apiNotes);
+					} else if (append) {
+						setNotesList((prev) => {
+							const seen = new Set(prev.map((n) => n.id));
+							const out = prev.slice();
+							for (const n of apiNotes) {
+								if (seen.has(n.id)) continue;
+								seen.add(n.id);
+								out.push(n);
+							}
+							return out;
+						});
+						offsetRef.current = effectiveOffset + apiNotes.length;
+						setOffset(offsetRef.current);
+						listExhaustedRef.current = apiNotes.length < SIDEBAR_PAGE || offsetRef.current >= total;
+					} else {
+						setNotesList(apiNotes);
+						offsetRef.current = apiNotes.length;
+						setOffset(apiNotes.length);
+						listExhaustedRef.current = apiNotes.length < SIDEBAR_PAGE || apiNotes.length >= total;
+					}
+					if (!statsLoadedRef.current) {
+						try {
+							const statsRes = await fetch('/api/profiles?statsOnly=1', {
+								cache: 'no-store',
+								signal: controller.signal,
+							});
+							const statsData = await statsRes.json();
+							if (listStillCurrent() && statsRes.ok && statsData?.ok && statsData.stats) {
+								setStats(statsData.stats as ProfileStats);
+							}
+						} catch {
+							/* non-fatal */
+						}
+					}
+					return;
 				}
 				if (typeFilter === BOOKMARKS_FILTER) {
 					const params = new URLSearchParams();
@@ -11477,6 +11643,7 @@ export default function ProfilesClient({
 					const params = new URLSearchParams();
 					if (query.trim()) params.set('q', query.trim());
 					if (countryCode) params.set('country', countryCode);
+					if (deedsOnly) params.set('deeds', '1');
 					params.set('limit', String(PAGE));
 					params.set('offset', String(fetchOffset));
 					if (append && listCursorRef.current) params.set('cursor', listCursorRef.current);
@@ -11548,6 +11715,7 @@ export default function ProfilesClient({
 					params.set('sort', 'newest');
 				}
 				if (countryCode) params.set('country', countryCode);
+				if (deedsOnly) params.set('deeds', '1');
 				params.set('limit', String(SIDEBAR_PAGE));
 				params.set('offset', String(quiet ? 0 : effectiveOffset));
 				if (append && listCursorRef.current) params.set('cursor', listCursorRef.current);
@@ -11631,6 +11799,7 @@ export default function ProfilesClient({
 			typeFilter,
 			historicSort,
 			countryCode,
+			deedsOnly,
 			homeNonce,
 			sidebarScopeKey,
 			mergeSidebarHead,
@@ -11644,6 +11813,7 @@ export default function ProfilesClient({
 		setQuery('');
 		setQueryDraft('');
 		setCountryCode('');
+		setDeedsOnly(false);
 		setTypeFilter('all');
 		setOffset(0);
 		setMainView('profile');
@@ -12695,7 +12865,7 @@ export default function ProfilesClient({
 	useEffect(() => {
 		clearSidebarMultiSelect();
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: reset on list identity change
-	}, [typeFilter, query, countryCode, historicSort]);
+	}, [typeFilter, query, countryCode, deedsOnly, historicSort]);
 
 	// Dismiss left-rail multi-select context menu
 	useEffect(() => {
@@ -12944,9 +13114,20 @@ export default function ProfilesClient({
 	}, [viewHistory]);
 
 	// Restore type tab from localStorage after mount (SSR always starts at all).
+	// URL note path wins so reload of /profiles/notes/<id> reopens Notes + that note.
 	useEffect(() => {
-		const stored = readStoredTypeFilter();
-		if (stored !== typeFilter) setTypeFilter(stored);
+		const pathNote =
+			(typeof window !== 'undefined' ? parseProfilesPathname(window.location.pathname).noteId : null) ||
+			initialNoteId ||
+			null;
+		if (pathNote) {
+			setTypeFilter(NOTES_FILTER);
+			setSelectedNoteId(pathNote);
+			setSelectedId(null);
+		} else {
+			const stored = readStoredTypeFilter();
+			if (stored !== typeFilter) setTypeFilter(stored);
+		}
 		setTypeFilterReady(true);
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only hydrate
 	}, []);
@@ -13337,6 +13518,12 @@ export default function ProfilesClient({
 				/* non-fatal */
 			}
 			if (!cancelled) void refreshBookmarkedIds();
+			void fetch('/api/profiles/notes?countOnly=1', { cache: 'no-store' })
+				.then((r) => r.json())
+				.then((d) => {
+					if (!cancelled && d?.ok && typeof d.total === 'number') setNoteCount(d.total);
+				})
+				.catch(() => undefined);
 		})();
 		return () => {
 			cancelled = true;
@@ -13643,37 +13830,55 @@ export default function ProfilesClient({
 
 	// Sticky tabs row: show name + flag only after the sentinel scrolls out of the detail pane.
 	// Keep the identity node mounted (CSS opacity) so show/hide does not reflow and fight scroll anchoring.
+	// On mobile (< lg) the page scrolls (detail pane overflow visible) — observe the viewport instead.
 	useEffect(() => {
 		if (mainView !== 'profile') {
 			setTabsStuck(false);
 			return;
 		}
 		const sentinel = tabsStickySentinelRef.current;
-		const root = detailScrollRef.current;
-		if (!sentinel || !root) {
+		const detailRoot = detailScrollRef.current;
+		if (!sentinel || !detailRoot) {
 			setTabsStuck(false);
 			return;
 		}
 		let cancelled = false;
-		const io = new IntersectionObserver(
-			([entry]) => {
-				if (cancelled || !entry) return;
-				// Hysteresis: require the sentinel to clear the root top before sticking;
-				// only unstick once it is clearly back inside the scrollport.
-				const rootTop = entry.rootBounds?.top ?? 0;
-				const top = entry.boundingClientRect.top;
-				setTabsStuck((prev) => {
-					if (!entry.isIntersecting || top < rootTop - 1) return true;
-					if (top > rootTop + 8) return false;
-					return prev;
-				});
-			},
-			{ root, threshold: 0, rootMargin: '0px' },
-		);
-		io.observe(sentinel);
+		let io: IntersectionObserver | null = null;
+		const mq = window.matchMedia('(max-width: 1023px)');
+		const bind = () => {
+			io?.disconnect();
+			if (cancelled) return;
+			// Mobile: null root = viewport (full-page scroll). Desktop: detail pane scrollport.
+			const root: Element | null = mq.matches ? null : detailRoot;
+			io = new IntersectionObserver(
+				([entry]) => {
+					if (cancelled || !entry) return;
+					// Hysteresis: require the sentinel to clear the root top before sticking;
+					// only unstick once it is clearly back inside the scrollport.
+					const rootTop = entry.rootBounds?.top ?? 0;
+					const top = entry.boundingClientRect.top;
+					setTabsStuck((prev) => {
+						if (!entry.isIntersecting || top < rootTop - 1) return true;
+						if (top > rootTop + 8) return false;
+						return prev;
+					});
+				},
+				{ root, threshold: 0, rootMargin: '0px' },
+			);
+			io.observe(sentinel);
+		};
+		bind();
+		const onMq = () => {
+			setTabsStuck(false);
+			bind();
+		};
+		if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onMq);
+		else mq.addListener(onMq);
 		return () => {
 			cancelled = true;
-			io.disconnect();
+			io?.disconnect();
+			if (typeof mq.removeEventListener === 'function') mq.removeEventListener('change', onMq);
+			else mq.removeListener(onMq);
 		};
 	}, [mainView, selectedId, detail?.profile?.id]);
 
@@ -15276,6 +15481,7 @@ export default function ProfilesClient({
 					if (typeFilter && typeFilter !== 'all') listParams.set('type', typeFilter);
 					if (query.trim()) listParams.set('q', query.trim());
 					if (countryCode) listParams.set('country', countryCode);
+					if (deedsOnly) listParams.set('deeds', '1');
 					listParams.set('limit', '60');
 					listParams.set('offset', '0');
 					listParams.set('stats', '1');
@@ -16804,6 +17010,28 @@ export default function ProfilesClient({
 								</ul>
 							:	null}
 						</div>
+						<label
+							className={`p-deeds-filter${deedsOnly ? ' p-deeds-filter--on' : ''}`}
+							title='Show only profiles with associated land deeds'>
+							<input
+								type='checkbox'
+								checked={deedsOnly}
+								onChange={(e) => {
+									setDeedsOnly(e.target.checked);
+									setOffset(0);
+									listCursorRef.current = null;
+									if (mainView === 'alignments') {
+										setMainView('profile');
+										syncUrl({
+											view: 'profile',
+											profile: detail?.profile.slug || selectedId,
+										});
+									}
+								}}
+								aria-label='Filter to profiles with deeds'
+							/>
+							<span>Deeds</span>
+						</label>
 						<div ref={chromeMenuRef} className='p-chrome-menu-wrap'>
 							<button
 								type='button'
@@ -17171,6 +17399,32 @@ export default function ProfilesClient({
 								}`.trim()}>
 								<div className='p-stat-card__label'>Bookmarks</div>
 								<div className='p-stat-card__val'>{bookmarkCount.toLocaleString()}</div>
+							</button>
+						</div>
+						<div className='p-stat-card-stack' aria-label='Notes and reserved'>
+							<button
+								type='button'
+								title='Research notes saved from AI Chat (/notes)'
+								onClick={() => {
+									setPendingCategorySync(false);
+									setTypeFilter(NOTES_FILTER);
+									setOffset(0);
+									setMainView('profile');
+								}}
+								className={`p-stat-card p-stat-card--half p-stat-card--notes ${
+									typeFilter === NOTES_FILTER && mainView === 'profile' ? 'p-stat-card--active' : ''
+								}`.trim()}>
+								<div className='p-stat-card__label'>Notes</div>
+								<div className='p-stat-card__val'>{noteCount.toLocaleString()}</div>
+							</button>
+							<button
+								type='button'
+								disabled
+								title='Reserved — name later'
+								aria-label='Reserved tab (disabled)'
+								className='p-stat-card p-stat-card--half p-stat-card--disabled'>
+								<div className='p-stat-card__label'>···</div>
+								<div className='p-stat-card__val'>—</div>
 							</button>
 						</div>
 					</section>
@@ -17729,6 +17983,7 @@ export default function ProfilesClient({
 										(typeFilter === 'all' ||
 											typeFilter === HISTORY_FILTER ||
 											typeFilter === BOOKMARKS_FILTER ||
+											typeFilter === NOTES_FILTER ||
 											typeFilter === detail.profile.profileType ||
 											(typeFilter === 'actors' && detail.profile.profileType !== 'historic_event') ||
 											(typeFilter === 'narratives' && detail.profile.profileType === 'historic_event'));
@@ -17838,6 +18093,8 @@ export default function ProfilesClient({
 														[p.id, p.slug].filter(Boolean) as string[],
 													),
 												)
+										: typeFilter === NOTES_FILTER
+											? new Set() // Notes: no hydration-pin injection until notes exist
 											: null;
 									const inCurrentTabPins = (p: Profile) =>
 										!tabPinKeys || tabPinKeys.has(p.id) || tabPinKeys.has(p.slug);
@@ -17878,6 +18135,41 @@ export default function ProfilesClient({
 									const visibleProfiles = [...blueTop, ...purpleTop, ...restList];
 									visibleSidebarProfilesRef.current = visibleProfiles;
 
+									if (typeFilter === NOTES_FILTER) {
+										return (
+											<>
+												{notesList.length === 0 && !loadingList ? (
+													<div className='p-sidebar__empty'>
+														No notes yet. In AI Chat use <code>/notes</code> then paste so the agent calls <code>save_note</code>.
+													</div>
+												) : (
+													notesList.map((n) => (
+														<button
+															key={n.id}
+															type='button'
+															role='option'
+															aria-selected={selectedNoteId === n.id}
+															onClick={() => {
+																setSelectedNoteId(n.id);
+																setSelectedId(null);
+																setDetail(null);
+																syncUrl({ note: n.id, profile: null, view: 'profile' });
+															}}
+															className={`p-sidebar__row ${selectedNoteId === n.id ? CURRENT_ACTOR_ROW_ACTIVE : 'p-row--note'}`.trim()}
+														>
+															<div className='p-sidebar__badge-row'>
+																<span className='p-badge p-type-badge--note'>Note</span>
+															</div>
+															<div className='p-sidebar__name p-sidebar__name--mt'>{n.title}</div>
+															{n.body ? (
+																<div className='p-sidebar__sub'>{n.body.replace(/\s+/g, ' ').trim().slice(0, 100)}</div>
+															) : null}
+														</button>
+													))
+												)}
+											</>
+										);
+									}
 									if (visibleProfiles.length === 0 && !loadingList) {
 										return (
 											<div className='p-sidebar__empty'>
@@ -17890,6 +18182,8 @@ export default function ProfilesClient({
 													<>No viewing history yet. Open any profile — recent views are kept in this browser under History.</>
 												: typeFilter === BOOKMARKS_FILTER ?
 													<>No bookmarks yet. Use the bookmark icon on a profile header to save it here.</>
+												: typeFilter === NOTES_FILTER ?
+													<>No notes yet.</>
 												:	<>
 														No profiles yet. Click <strong>Sync &amp; Align All Data</strong> above to populate from all local corpora.
 													</>
@@ -17953,7 +18247,8 @@ export default function ProfilesClient({
 												{typeFilter === 'all' ||
 												typeFilter === 'actors' ||
 												typeFilter === HISTORY_FILTER ||
-												typeFilter === BOOKMARKS_FILTER ?
+												typeFilter === BOOKMARKS_FILTER ||
+												typeFilter === NOTES_FILTER ?
 													<>
 														<div className='p-sidebar__badge-row'>
 															<span className={`p-badge ${badgeTone}`}>{typeLabel}</span>
@@ -18106,10 +18401,80 @@ export default function ProfilesClient({
 										});
 									}}
 								/>
+														: typeFilter === NOTES_FILTER && selectedNoteId ?
+								(() => {
+									const n = notesList.find((x) => x.id === selectedNoteId);
+									if (!n) {
+										return <p className='p-muted-note'>Select a note on the left.</p>;
+									}
+									return (
+										<div className='p-note-detail'>
+											<div className='p-note-detail__head'>
+												<div className='p-note-detail__eyebrow'>Note</div>
+												<h2 className='p-note-detail__title'>{n.title}</h2>
+											</div>
+											<div className='p-note-detail__body-wrap'>
+												<button
+													type='button'
+													title={noteBodyCopied ? 'Copied' : 'Copy note'}
+													aria-label={noteBodyCopied ? 'Copied note' : 'Copy note content'}
+													className={`p-btn p-detail-head__icon-btn p-note-detail__copy${noteBodyCopied ? ' p-detail-head__icon-btn--copied' : ''}`.trim()}
+													onClick={() => {
+														const text = String(n.body || '');
+														const mark = () => {
+															setNoteBodyCopied(true);
+															window.setTimeout(() => {
+																setNoteBodyCopied((cur) => (cur ? false : cur));
+															}, 1400);
+														};
+														const fallback = () => {
+															try {
+																const ta = document.createElement('textarea');
+																ta.value = text;
+																ta.setAttribute('readonly', '');
+																ta.style.position = 'fixed';
+																ta.style.left = '-9999px';
+																document.body.appendChild(ta);
+																ta.select();
+																document.execCommand('copy');
+																document.body.removeChild(ta);
+																mark();
+															} catch {
+																/* non-fatal */
+															}
+														};
+														if (navigator.clipboard?.writeText) {
+															void navigator.clipboard.writeText(text).then(mark).catch(fallback);
+														} else {
+															fallback();
+														}
+													}}>
+													<svg
+														className='icon-sm'
+														viewBox='0 0 24 24'
+														fill='none'
+														stroke='currentColor'
+														strokeWidth='2'
+														strokeLinecap='round'
+														strokeLinejoin='round'
+														aria-hidden='true'>
+														<rect x='9' y='9' width='13' height='13' rx='2' />
+														<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+													</svg>
+												</button>
+												<pre className='p-note-detail__body'>{n.body}</pre>
+											</div>
+										</div>
+									);
+								})()
 							: loadingDetail && !detail ?
 								<p className='p-muted-note'>Loading profile…</p>
 							: !detail ?
-								<p className='p-muted-note'>Select a profile on the left to inspect its dossier, timeline gaps, and alignments.</p>
+								<p className='p-muted-note'>
+									{typeFilter === NOTES_FILTER
+										? 'Select a note on the left.'
+										: 'Select a profile on the left to inspect its dossier, timeline gaps, and alignments.'}
+								</p>
 							:	<ProfileHighlightContext.Provider value={profileHighlightMatcher}>
 									<div ref={detailTopRef} onContextMenu={handleDetailContextMenu}>
 										{/* Profile Header */}
@@ -20776,6 +21141,14 @@ export default function ProfilesClient({
 													};
 													const isDisabledFinraOrSecLink = (l: ProfileDetail['links'][number], connStatus: 'current' | 'old' | null): boolean => {
 														if (connStatus === 'old' || Boolean(l.endDate) || Boolean(l.peerEndDate)) return true;
+														// Current registration/employment at THIS firm wins over stale peer-level
+														// InActive bc/ia scopes (common on IA-only / firmBcScope=NOTINSCOPE edges).
+														if (
+															connStatus === 'current' &&
+															(l.relationType === 'registered_at' || l.relationType === 'employed_by')
+														) {
+															return false;
+														}
 														const bc = l.peerFinraBcScope ? formatFinraScopeLabel(l.peerFinraBcScope) : '';
 														const ia = l.peerFinraIaScope ? formatFinraScopeLabel(l.peerFinraIaScope) : '';
 														const bcInactive = Boolean(bc && scopeLooksInactive(bc));

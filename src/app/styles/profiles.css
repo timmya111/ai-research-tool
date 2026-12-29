@@ -127,14 +127,14 @@
 	border: 1px solid var(--app-border-subtle);
 	background-color: rgba(0, 0, 0, 0.35);
 	padding: 0.625rem;
-	font-family: inherit;
+	font-family: var(--font-mono);
 	font-size: inherit;
 	line-height: var(--leading-snug);
 	color: rgba(224, 242, 254, 0.95);
 }
 
 .summary-md__pre-code {
-	font-family: inherit;
+	font-family: var(--font-mono);
 	font-size: inherit;
 	color: rgba(224, 242, 254, 0.95);
 }
@@ -648,6 +648,11 @@
 	background-color: var(--tone-rose-bg);
 	color: var(--tone-rose-fg);
 	border-color: rgba(244, 63, 94, 0.3);
+}
+.p-type-badge--note {
+	background-color: rgba(30, 58, 138, 0.45);
+	color: #bfdbfe;
+	border-color: rgba(37, 99, 235, 0.55);
 }
 
 .p-caution--observation {
@@ -1996,6 +2001,7 @@
 	border: 1px solid var(--app-border-subtle);
 	background-color: rgba(0, 0, 0, 0.35);
 	padding: 0.625rem;
+	font-family: var(--font-mono);
 	line-height: var(--leading-snug);
 	color: rgba(224, 242, 254, 0.95);
 }
@@ -2673,6 +2679,35 @@
 	color: var(--app-input-placeholder);
 }
 
+
+.p-deeds-filter {
+	display: inline-flex;
+	height: 2rem;
+	flex-shrink: 0;
+	align-items: center;
+	gap: 0.35rem;
+	border-radius: var(--radius-md);
+	border: 1px solid var(--app-control-border);
+	background-color: var(--app-control-bg);
+	padding: 0 0.55rem;
+	font-size: var(--text-xs);
+	color: var(--app-fg);
+	cursor: pointer;
+	user-select: none;
+	white-space: nowrap;
+}
+
+.p-deeds-filter input {
+	margin: 0;
+	accent-color: #5b7c99;
+	cursor: pointer;
+}
+
+.p-deeds-filter--on {
+	border-color: color-mix(in srgb, #5b7c99 55%, var(--app-control-border));
+	background-color: color-mix(in srgb, #5b7c99 18%, var(--app-control-bg));
+}
+
 .p-country-menu {
 	position: absolute;
 	right: 0;
@@ -2989,16 +3024,11 @@
 	align-items: stretch;
 }
 
-@media (min-width: 640px) {
-	.p-stats-grid {
-		grid-template-columns: repeat(5, minmax(0, 1fr));
-	}
-}
-
+/* Keep 3×4 (All + 9 types + 2 stacks) until desktop; no mid tablet 5-col. */
 @media (min-width: 1024px) {
 	.p-stats-grid {
-		/* All + 9 types + History/Bookmarks stack */
-		grid-template-columns: repeat(11, minmax(0, 1fr));
+		/* All + 9 types + History/Bookmarks + Notes/reserved stacks */
+		grid-template-columns: repeat(12, minmax(0, 1fr));
 	}
 }
 
@@ -3014,6 +3044,24 @@
 	background-color: var(--app-control-bg-hover);
 }
 
+.p-stat-card--notes {
+	border-color: rgba(37, 99, 235, 0.55);
+	background-color: rgba(30, 58, 138, 0.42);
+	color: #dbeafe;
+}
+.p-stat-card--notes .p-stat-card__label {
+	opacity: 0.85;
+	color: #bfdbfe;
+}
+.p-stat-card--notes:hover {
+	background-color: rgba(30, 64, 175, 0.52);
+}
+.p-stat-card--notes.p-stat-card--active {
+	border-color: #1e40af;
+	background-color: rgba(30, 58, 138, 0.72);
+	box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65);
+	color: #eff6ff;
+}
 .p-stat-card--active {
 	border-color: var(--app-accent);
 	background-color: rgba(249, 115, 22, 0.12);
@@ -3040,7 +3088,7 @@
 	flex-direction: column;
 	gap: 0.25rem;
 	min-width: 0;
-	/* Content height when the stack wraps alone (<1024px); stretch only in the 11-col row. */
+	/* Content height when the stack wraps alone (<1024px); stretch only in the desktop row. */
 	height: auto;
 	align-self: stretch;
 }
@@ -3069,6 +3117,18 @@
 .p-stat-card--half .p-stat-card__val {
 	font-size: var(--text-sm);
 	line-height: 1.1;
+}
+
+.p-stat-card--disabled,
+.p-stat-card:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+	pointer-events: none;
+}
+
+.p-stat-card--disabled:hover,
+.p-stat-card:disabled:hover {
+	background-color: var(--app-control-bg-soft);
 }
 
 /* ── Shared form fields & buttons ── */
@@ -3471,6 +3531,41 @@
 	}
 }
 
+/* Mobile / stacked (< lg): shorter left card rail; one page scroll (no nested profile scrollbar). */
+@media (max-width: 1023px) {
+	.p-shell {
+		height: auto;
+		min-height: 100dvh;
+		overflow: visible;
+	}
+
+	.p-main {
+		height: auto;
+		overflow: visible;
+	}
+
+	.p-split {
+		flex: none;
+		/* Was minmax(0, 40vh) — keep a short card strip so the dossier leads the page. */
+		grid-template-rows: minmax(0, 22vh) auto;
+	}
+
+	.p-sidebar {
+		max-height: 22vh;
+	}
+
+	.p-sidebar__list {
+		/* Card strip still scrolls inside its short frame. */
+		overflow-y: auto;
+		-webkit-overflow-scrolling: touch;
+	}
+
+	.p-detail-pane {
+		overflow: visible;
+		min-height: 0;
+	}
+}
+
 .p-sidebar {
 	display: flex;
 	min-height: 0;
@@ -3607,6 +3702,13 @@
 
 .p-row--inactive {
 	background-color: var(--tone-zinc-bg);
+}
+.p-row--note {
+	background-color: rgba(30, 58, 138, 0.38);
+	box-shadow: inset 3px 0 0 #1e3a8a;
+}
+.p-row--note:hover {
+	background-color: rgba(30, 64, 175, 0.48);
 }
 
 .p-row--inactive:hover {
@@ -3866,6 +3968,15 @@
 	overflow-y: auto;
 	border-radius: var(--radius-lg);
 	padding: 1rem;
+}
+
+/* Mobile: override detail pane scroll after base .p-detail-pane rule (cascade). */
+@media (max-width: 1023px) {
+	.p-detail-pane {
+		overflow: visible;
+		overflow-y: visible;
+		min-height: 0;
+	}
 }
 
 /* ── Profile Detail Header ── */
@@ -8295,4 +8406,42 @@
 .p-region-tag:hover {
 	border-color: rgba(147, 197, 253, 0.55);
 	background: rgba(96, 165, 250, 0.2);
+}
+
+
+/* ── Notes tab detail ── */
+.p-note-detail {
+	padding: 0.25rem 0 1.5rem;
+}
+.p-note-detail__eyebrow {
+	font-size: var(--text-xs);
+	opacity: 0.65;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+.p-note-detail__title {
+	margin: 0.25rem 0 0.75rem;
+	font-size: var(--text-xl);
+	font-weight: 600;
+}
+.p-note-detail__body-wrap {
+	position: relative;
+}
+.p-note-detail__copy {
+	position: absolute;
+	top: 0.45rem;
+	right: 0.45rem;
+	z-index: 2;
+}
+.p-note-detail__body {
+	margin: 0;
+	padding: 0.75rem 2.5rem 0.75rem 1rem;
+	border-radius: var(--radius-lg);
+	border: 1px solid rgba(59, 130, 246, 0.25);
+	background: var(--app-control-bg-soft);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: var(--text-sm);
+	line-height: 1.35;
+	white-space: pre-wrap;
+	overflow-x: auto;
 }

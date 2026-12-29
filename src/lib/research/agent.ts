@@ -12,6 +12,7 @@ import {
 	type OllamaChatMessage,
 	type OllamaToolCall,
 } from '@/lib/research/ollama';
+import { ingestCategoryLockPaste } from '@/lib/research/profiles/categoryLockIngest';
 
 /** Questions that benefit from outline → section expand instead of one short free-form pass. */
 function wantsStructuredLongSynthesis(question: string): boolean {
@@ -454,6 +455,7 @@ function buildSystemPrompt(
 			'- For cross-source entity profiles across ALL local corpora: call search_profiles to find unified profiles and links; verify_person_identity before merging/matching person names (>=2 independent contextual signals; never merge on bare name/state); enrich_profile for offline Wikipedia/BrokerCheck/deeds/UCC research (holds name-only matches as possible_match_name_only); get_profile_timeline for multi-source chronology & gap-fill leads; find_profile_alignments for candidate cross-corpus matches (chunk with limit/offset); triage_profile_alignment to accept/dismiss/merge candidates.',
 			'- When the user pastes JSON with schemaVersion "alignment-triage.v1" (Gemini Alignments review export): call apply_gemini_alignment_triage with the full paste (prefer dryRun=true first on large bundles, then apply). Do not re-litigate each row unless asked; execute the recommendations.',
 			'- When the user pastes raw/messy notes, chat transcripts, or entity lists to add/sort into Profiles: ignore conversational filler and stray citation/UI chips (e.g. bare domain lines, "Locality📍"). Separate distinct entities (firm, person, nonprofit, government, structure, region, historic_event). For each key entity, call search_profiles with a short clean name (2-4 words) first to reuse an existing slug, then call upsert_profile to update the existing profile or create a new one with startDate/endDate, summary, aliases, locations (raw + role hq|branch|associated), identifiers (url, ticker, irs_ein, source_id, …), and links (owned_by, employed_by, affiliated_with, business_tie). Use endDate="" to clear a wrong end on still-active firms. Confirm every created/updated slug.',
+			'- Category lock (critical · MUST persist): when the user message begins with `[Profiles category: <profileType> / <Label>]` (from /events, /notes, /regions, /structures, /people, /firms, /education, /nonprofits, /facilities, /government), the server may already have auto-ingested the paste into that tab (see `[Category lock auto-ingest]`). If auto-ingest ran, confirm the saved note/slugs and do not duplicate. If it did not run (short Q&A) or failed: for Notes MUST call save_note with a short title + full body (preserve ASCII/diagrams); for every other locked type MUST call upsert_profile with that exact profileType for each distinct entity in the paste (search_profiles first to reuse slugs). Only mint a different type when the user explicitly names another kind to link as a peer. Do not answer with a plan to save later — persist in this turn so the matching Profiles tab count updates.',
 			'- Dense timeline hydrate (person / notable figure): emit lead prose (no H1) then ## Timeline newest-first with ISO dates (**YYYY-MM-DD** — claim). Target 12–24 bullets when Wikipedia/official bio/obit evidence exists. Prefer Wikipedia/Kiwix → official bio → contemporary news/obit → local knowledge → SearXNG. Soft peers in a short Connections note — never ownership. No YouTube; no null CRD/CIK/EIN dumps. Call search_wikipedia / web_search / get_profile_timeline before writing; do not answer from memory alone.',
 			'- FAST TIMELINE SCAN: if Wikidata QID / Wikipedia URL is already known, pull that first — do not open with long undirected obituary/genealogy OR-stacks. Cap at ~3–5 high-yield sources then synthesize once birth + career spine + death/resignation are dated.',
 		);
@@ -1078,6 +1080,34 @@ export async function runResearchAgent(options: {
 			? route.workers.slice(0, 2)
 			: [];
 
+	const categoryLockIngest = await ingestCategoryLockPaste(options.question).catch(
+		(err: unknown) => {
+			console.error('[category-lock] ingest failed', err);
+			return null;
+		},
+	);
+	const categoryLockNote = categoryLockIngest?.promptNote?.trim() || '';
+	const knowledgeSnippetsWithLock = [knowledgeSnippets, categoryLockNote].filter(Boolean).join('\n\n') || undefined;
+	if (categoryLockIngest?.applied) {
+		options.onEvent?.({
+			type: 'status',
+			stage: 'tool_round',
+			detail: `category-lock:${categoryLockIngest.profileType}`,
+		});
+		for (const t of categoryLockIngest.toolTrace) {
+			options.onEvent?.({
+				type: 'tool_call',
+				tool: t.tool,
+				args: t.args,
+			});
+			const ok =
+				t.result && typeof t.result === 'object'
+					? Boolean((t.result as { ok?: boolean }).ok !== false)
+					: true;
+			options.onEvent?.({ type: 'tool_result', tool: t.tool, ok });
+		}
+	}
+
 	if (!workers.length) {
 		const model = route.model || DEFAULT_RESEARCH_MODEL;
 		updateOllamaActivity(chatActivityId, {
@@ -1096,7 +1126,7 @@ export async function runResearchAgent(options: {
 			canvasSnapshot,
 			aboutNodeGraph,
 			projectId,
-			knowledgeSnippets,
+			knowledgeSnippets: knowledgeSnippetsWithLock,
 			stream: options.stream,
 			numCtx,
 			onEvent: (ev) => {
@@ -1264,7 +1294,7 @@ export async function runResearchAgent(options: {
 					question: options.question,
 					answer,
 					factCheckModel: route.factCheckModel,
-					toolTrace: ran.toolTrace,
+					toolTrace: [...(categoryLockIngest?.toolTrace || []), ...ran.toolTrace],
 					retrievedCount,
 				})
 			: answer;
@@ -1273,7 +1303,7 @@ export async function runResearchAgent(options: {
 			model,
 			answer,
 			messages: ran.messages,
-			toolTrace: ran.toolTrace,
+			toolTrace: [...(categoryLockIngest?.toolTrace || []), ...ran.toolTrace],
 			route,
 			canvas: canvasMeta,
 			knowledge: knowledgeMeta,
@@ -1283,6 +1313,9 @@ export async function runResearchAgent(options: {
 
 	const workerTraces: NonNullable<ResearchAgentResult['workerTraces']> = [];
 	const allToolTrace: ResearchAgentResult['toolTrace'] = [];
+	if (categoryLockIngest?.toolTrace?.length) {
+		allToolTrace.push(...categoryLockIngest.toolTrace);
+	}
 	let prior = '';
 	let lastMessages: OllamaChatMessage[] = [];
 
@@ -1296,7 +1329,7 @@ export async function runResearchAgent(options: {
 			canvasSnapshot,
 			aboutNodeGraph,
 			projectId,
-			knowledgeSnippets,
+			knowledgeSnippets: knowledgeSnippetsWithLock,
 			workerFocus: worker.focus,
 			priorContext: prior || undefined,
 			numCtx,

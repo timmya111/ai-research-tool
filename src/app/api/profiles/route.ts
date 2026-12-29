@@ -69,6 +69,8 @@ export async function GET(request: Request) {
 	const geo = url.searchParams.get('geo') || undefined;
 	const countryCodeRaw = url.searchParams.get('country') || url.searchParams.get('countryCode') || undefined;
 	const countryCode = countryCodeRaw ? String(countryCodeRaw).trim().toLowerCase() : undefined;
+	const deedsRaw = (url.searchParams.get('deeds') || url.searchParams.get('hasDeeds') || '').trim().toLowerCase();
+	const hasDeeds = deedsRaw === '1' || deedsRaw === 'true' || deedsRaw === 'yes';
 	const sortRaw = (url.searchParams.get('sort') || '').trim().toLowerCase();
 	const sort: 'default' | 'newest' = sortRaw === 'newest' ? 'newest' : 'default';
 	const limit = Number(url.searchParams.get('limit') || 50);
@@ -85,7 +87,8 @@ export async function GET(request: Request) {
 		!statusRaw &&
 		!corpus &&
 		!geo &&
-		!countryCode;
+		!countryCode &&
+		!hasDeeds;
 	const statsOnly =
 		url.searchParams.get('statsOnly') === '1' ||
 		url.searchParams.get('statsOnly') === 'true' ||
@@ -156,6 +159,7 @@ export async function GET(request: Request) {
 			corpus,
 			geo,
 			countryCode,
+			hasDeeds: hasDeeds || undefined,
 			sort,
 			limit,
 			offset,

@@ -150,6 +150,15 @@ export function profileEligibleForIdentityThumbnail(detail: ProfileDetail): {
 	if (meta.identityThumbnailSkip === true) {
 		return { ok: false, reason: 'identity_thumbnail_skip', ...keys };
 	}
+	// Unconfirmed same-name persons must not pull Wikidata/Commons faces.
+	if (
+		meta.evidenceStatus === 'needs_disambiguation' ||
+		meta.multiMatchBareStubAt ||
+		meta.RequireBeforeEdge === true ||
+		meta.deedContextOnly === true
+	) {
+		return { ok: false, reason: 'needs_disambiguation_no_wiki_face', ...keys };
+	}
 	const entityKind = String(meta.entityKind || '');
 	if (entityKind === 'yearbook_index_stub') {
 		return { ok: false, reason: 'yearbook_stub_no_wiki_face', ...keys };
