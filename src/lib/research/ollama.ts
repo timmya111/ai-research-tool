@@ -424,7 +424,28 @@ export async function flushOllamaVram(options?: {
 export function assistantMessageText(message: Pick<OllamaChatMessage, 'content' | 'thinking'>): string {
 	const content = String(message?.content || '').trim();
 	if (content) return content;
-	return String(message?.thinking || '').trim();
+	const thinking = String(message?.thinking || '').trim();
+	// Never publish raw CoT / planner narration as the user-visible answer.
+	if (
+		/^(The user is asking|The user wants|I need to|I'll |I will |Let's |Let me |Okay[,.]|Alright[,.]|First[,]|Step \d)/i.test(
+			thinking,
+		) ||
+		/\b(I should call|I will call|tool call|function call)\b/i.test(thinking)
+	) {
+		return '';
+	}
+	return thinking;
+}
+
+/** True when text looks like leaked chain-of-thought, not a finished answer. */
+export function looksLikeLeakedCot(text: string): boolean {
+	const t = String(text || '').trim();
+	if (!t) return false;
+	if (t.length < 200 && /^(The user is asking|The user wants|I need to|I'll |I will )/i.test(t)) {
+		return true;
+	}
+	if (/^(The user is asking two things:)/i.test(t)) return true;
+	return false;
 }
 
 export type OllamaToolCall = {

@@ -49,11 +49,30 @@ export function parseProfilesCategoryLock(question: string): CategoryLockParse |
 	const label = String(m[2] || '').trim();
 	let rest = raw.slice(m[0].length);
 	// Drop optional Category lock helper lines injected by formatProfileCategoryLock.
+	// Note: lock copy uses "profileType;" (semicolon), not "profileType:".
 	rest = rest.replace(
-		/^(?:Category lock:.*|Notes mode:.*|Prefer that type:.*|Use that exact profileType:.*|Do not invent.*)\n?/gim,
+		/^(?:Category lock:.*|Notes mode:.*|Prefer that type:.*|Use that exact profileType[;:].*|Do not invent.*)\n?/gim,
 		'',
 	);
-	const body = rest.replace(/^\n+/, '').trim();
+	// Drop any leftover instruction-only lines before real paste body.
+	rest = rest
+		.split('\n')
+		.filter((line) => {
+			const s = line.trim();
+			if (!s) return true;
+			if (/^(Category lock:|Notes mode:|Prefer that type:|Use that exact profileType|Do not invent\b)/i.test(s)) {
+				return false;
+			}
+			if (/^MUST (create|save|update)\b/i.test(s)) return false;
+			return true;
+		})
+		.join('\n');
+	let body = rest.replace(/^\n+/, '').trim();
+	body = body
+		.replace(/^create\s+a\s+profile\s+with\s+this\s+content\s*:?\s*/i, '')
+		.replace(/^\/(structures|events|notes?|regions|people|firms|education|nonprofits|facilities|government)\s*[·•\-:]?\s*/i, '')
+		.replace(/\n+The user is asking[\s\S]*$/i, '')
+		.trim();
 	if (!profileType) return null;
 	return { profileType, label: label || profileType, body };
 }
@@ -78,13 +97,42 @@ export function looksLikeCategoryPaste(body: string): boolean {
 }
 
 function cleanEntityName(raw: string): string {
-	return String(raw || '')
+	let s = String(raw || '')
 		.replace(/^#{1,3}\s+/, '')
 		.replace(/^[-*•]\s+/, '')
 		.replace(/^\d+[.)]\s+/, '')
 		.replace(/^["'`]+|["'`]+$/g, '')
-		.trim()
-		.slice(0, 200);
+		.trim();
+	// Strip chat/UI wrappers before the real entity name.
+	s = s
+		.replace(/^create\s+a\s+profile\s+with\s+this\s+content\s*:?\s*/i, '')
+		.replace(/^\/?(structures|events|notes?|regions|people|firms|education|nonprofits|facilities|government)\s*[·•\-:]?\s*/i, '')
+		.trim();
+	// "add this profile Zion Lutheran Church (and the surrounding…) developed…"
+	const addProf = s.match(
+		/^add(?:\s+this)?\s+profile\s+(.+?)(?:\s*\(|\s+developed\b|\s+—|\s+-\s+|\s*:\s*$|$)/i,
+	);
+	if (addProf?.[1]) s = addProf[1].trim();
+	// Drop instruction leftovers / CoT if strip missed them.
+	if (
+		/^(Use that exact profileType|Category lock:|Notes mode:|MUST create\/update|The user is asking)/i.test(
+			s,
+		)
+	) {
+		return '';
+	}
+	return s.slice(0, 200);
+}
+
+/** Strip chat command wrappers from pasted summary bodies. */
+export function cleanCategoryPasteSummary(raw: string): string {
+	let s = String(raw || '').trim();
+	s = s.replace(/^create\s+a\s+profile\s+with\s+this\s+content\s*:?\s*/i, '');
+	s = s.replace(/^\/?(structures|events|notes?|regions|people|firms|education|nonprofits|facilities|government)\s*[·•\-:]?\s*/i, '');
+	s = s.replace(/^add(?:\s+this)?\s+profile\s+/i, '');
+	// Drop trailing leaked CoT blobs.
+	s = s.replace(/\n+The user is asking[\s\S]*$/i, '').trim();
+	return s;
 }
 
 export function splitCategoryEntities(body: string): Array<{ name: string; summary: string }> {
@@ -157,7 +205,13 @@ export function splitCategoryEntities(body: string): Array<{ name: string; summa
 	}
 
 	// Single entity: first line as name, full body as summary.
-	const first = cleanEntityName(nonEmpty[0] || 'Untitled');
+	let first = cleanEntityName(nonEmpty[0] || 'Untitled');
+	if (!first) {
+		const fromBody = text.match(
+			/\badd(?:\s+this)?\s+profile\s+([A-Z][^\n(]{2,120}?)(?:\s*\(|\s+developed\b|\s+—|\s*:)/i,
+		);
+		first = cleanEntityName(fromBody?.[1] || nonEmpty.find((l) => cleanEntityName(l)) || 'Untitled');
+	}
 	return [{ name: first || 'Untitled', summary: text }];
 }
 
@@ -257,8 +311,8 @@ export async function ingestCategoryLockPaste(
 		const args = {
 			profileType,
 			name: ent.name,
-			summary: ent.summary,
-			status: 'pinned' as const,
+			summary: cleanCategoryPasteSummary(ent.summary),
+			status: 'active' as const,
 			sourceCorpus: 'chat-category-lock',
 			createPeerIfMissing: false,
 		};
@@ -313,4 +367,42 @@ export async function ingestCategoryLockPaste(
 		toolTrace,
 		promptNote,
 	};
+}
+
+/** User-visible confirmation after deterministic category-lock ingest (no model rewrite). */
+export function formatCategoryLockIngestAnswer(ingest: CategoryLockIngestResult): string | null {
+	if (!ingest?.applied || !ingest.items?.length) return null;
+	const ok = ingest.items.filter((i) => i.ok);
+	const fail = ingest.items.filter((i) => !i.ok);
+	if (ingest.profileType === 'notes' || ingest.profileType === 'note') {
+		const note = ok[0];
+		if (!note) return null;
+		return [
+			`Saved as a **note** under the Profiles Notes lane.`,
+			'',
+			note.name ? `**Title:** ${note.name}` : '',
+			note.id ? `**Id:** \`${note.id}\`` : '',
+			'',
+			'Stored in the Notes lane — no profile minted unless the note asked for that.',
+		]
+			.filter(Boolean)
+			.join('\n');
+	}
+	const lines = [
+		`Persisted **${ok.length}/${ingest.items.length}** \`${ingest.profileType}\` profile(s) into the **${ingest.label}** tab:`,
+		'',
+	];
+	for (const item of ok) {
+		const slug = item.slug ? ` \`${item.slug}\`` : '';
+		const action = item.created ? 'created' : 'updated';
+		lines.push(`- **${item.name || 'Untitled'}** (${action})${slug}`);
+	}
+	if (fail.length) {
+		lines.push('', 'Failed:');
+		for (const f of fail) {
+			lines.push(`- ${f.name || 'Untitled'}: ${f.error || 'error'}`);
+		}
+	}
+	lines.push('', '_Category-lock auto-ingest — no model rewrite._');
+	return lines.join('\n');
 }

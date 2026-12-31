@@ -1,5 +1,6 @@
 import {
 	assistantMessageText,
+	looksLikeLeakedCot,
 	DEFAULT_RESEARCH_MODEL,
 	normalizeToolCallArguments,
 	ollamaChat,
@@ -12,7 +13,14 @@ import {
 	type OllamaChatMessage,
 	type OllamaToolCall,
 } from '@/lib/research/ollama';
-import { ingestCategoryLockPaste } from '@/lib/research/profiles/categoryLockIngest';
+import {
+	analyzeSurnameTreeOverlapTool,
+	looksLikeSurnameTreeOverlapQuestion,
+} from '@/lib/research/surnameTreeOverlap';
+import {
+	ingestCategoryLockPaste,
+	formatCategoryLockIngestAnswer,
+} from '@/lib/research/profiles/categoryLockIngest';
 
 /** Questions that benefit from outline → section expand instead of one short free-form pass. */
 function wantsStructuredLongSynthesis(question: string): boolean {
@@ -451,6 +459,7 @@ function buildSystemPrompt(
 	}
 	if (has('search_profiles') || has('upsert_profile') || has('enrich_profile') || has('get_profile_timeline')) {
 		rules.push(
+			'- Surname tree overlap / ASCII hierarchy (critical): when the user asks whether family and/or firm trees overlap among profiles for a surname, or wants an ASCII hierarchy / closest approaches if none overlap, call analyze_surname_tree_overlap with that surname (e.g. Sveda). Prefer its markdown as the answer. Do **not** invent kinship from shared surname; do **not** flatten distinct people into one family tree; distinguish HOMONYM/DISTINCT_FROM/LEXICAL fences from real family_or_associate / employed_by / owned_by edges. No web_search.',
 			'- In-app inventory (critical): when the user asks to list/show/enumerate every profile or every name that includes a token **in this app / Profiles store / local DB only**, call search_profiles once per distinct token with limit=100. profileType: use person for surname/people asks; use **all** for ethno/topic tokens such as slavic / celtic / diaspora (structures, historic events, nonprofits, firms, people). For “macek and slavic” / “include slavic”, call once for each token. Answer with a complete markdown list of **every** entry in each names[] (name/slug substring matches — ignore relatedAlsoReturned). Include type/dates/slugs when helpful. Do **not** call web_search, search_wikipedia, or fetch_url. Do **not** stay stuck on a prior single-person thread. If truncated=true and nameMatchCount looks short, note it — still list all names[] received.',
 			'- For cross-source entity profiles across ALL local corpora: call search_profiles to find unified profiles and links; verify_person_identity before merging/matching person names (>=2 independent contextual signals; never merge on bare name/state); enrich_profile for offline Wikipedia/BrokerCheck/deeds/UCC research (holds name-only matches as possible_match_name_only); get_profile_timeline for multi-source chronology & gap-fill leads; find_profile_alignments for candidate cross-corpus matches (chunk with limit/offset); triage_profile_alignment to accept/dismiss/merge candidates.',
 			'- When the user pastes JSON with schemaVersion "alignment-triage.v1" (Gemini Alignments review export): call apply_gemini_alignment_triage with the full paste (prefer dryRun=true first on large bundles, then apply). Do not re-litigate each row unless asked; execute the recommendations.',
@@ -1251,6 +1260,26 @@ export async function runResearchAgent(options: {
 			}
 		}
 
+
+		let treeSurname = looksLikeSurnameTreeOverlapQuestion(options.question);
+		if (!treeSurname && /\b(overlap|ascii|hierarch|family\s+and\s+(or\s+)?firm|firm\s+trees?|come together|closest)\b/i.test(options.question)) {
+			const histText = (options.history || [])
+				.slice(-8)
+				.map((m) => (typeof (m as { content?: string })?.content === 'string' ? (m as { content: string }).content : ''))
+				.join('\n');
+			const fromHist = histText.match(/\b([Ss]veda|[Ss]weda|[Šš]v[eé]da|[Ss]vedova|[Mm]acek)\b/);
+			if (fromHist) treeSurname = fromHist[1];
+		}
+		let treeOverlapAnswered = false;
+		if (treeSurname) {
+			const forced = analyzeSurnameTreeOverlapTool({ surname: treeSurname });
+			if (forced.ok && forced.markdown) {
+				answer = forced.markdown;
+				treeOverlapAnswered = true;
+				options.onEvent?.({ type: 'content', delta: `\n\n${forced.markdown}` });
+			}
+		}
+
 		const inventoryOnly =
 			(/\b(list|enumerate|inventory|show|all|provide)\b/i.test(options.question) ||
 				/\bnames?\b.*\b(include|with|contain)|\b(include|with|contain)\b.*\bnames?\b/i.test(
@@ -1267,10 +1296,23 @@ export async function runResearchAgent(options: {
 				options.onEvent?.({ type: 'content', delta: `\n\n${deterministic}` });
 			}
 		}
+		let categoryLockAnswered = false;
+		if (categoryLockIngest?.applied) {
+			const lockAnswer = formatCategoryLockIngestAnswer(categoryLockIngest);
+			if (lockAnswer) {
+				answer = lockAnswer;
+				categoryLockAnswered = true;
+				options.onEvent?.({ type: 'content', delta: `\n\n${lockAnswer}` });
+			}
+		}
+		if (!categoryLockAnswered && !treeOverlapAnswered && !inventoryOnly && looksLikeLeakedCot(answer)) {
+			answer = '';
+		}
+
 		const shouldCheck =
 			ran.ok &&
 			Boolean(route.factCheckModel) &&
-			!inventoryOnly &&
+			!inventoryOnly && !treeOverlapAnswered && !categoryLockAnswered &&
 			(route.pipeline === 'multi' ||
 				shouldHeuristicMulti(options.question) ||
 				ran.toolTrace.length > 0 ||
@@ -1299,7 +1341,7 @@ export async function runResearchAgent(options: {
 				})
 			: answer;
 		return {
-			ok: ran.ok,
+			ok: Boolean(ran.ok || treeOverlapAnswered || categoryLockAnswered),
 			model,
 			answer,
 			messages: ran.messages,
@@ -1307,7 +1349,7 @@ export async function runResearchAgent(options: {
 			route,
 			canvas: canvasMeta,
 			knowledge: knowledgeMeta,
-			error: ran.error,
+			error: treeOverlapAnswered || categoryLockAnswered ? undefined : ran.error,
 		};
 	}
 

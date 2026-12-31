@@ -39,7 +39,8 @@ import {
 	upsertProfileTool,
 	listTimelineMilestoneCandidatesTool,
 	triageTimelineMilestoneTool,
-} from '@/lib/research/profileAlignmentTools';
+} from '@/lib/research/profileAlignmentTools'
+import { analyzeSurnameTreeOverlapTool } from '@/lib/research/surnameTreeOverlap';
 import { verifyPersonIdentityTool } from '@/lib/research/profiles/ollamaIdentityVerify';
 import { saveNoteTool } from '@/lib/research/profiles/notes';
 import { resolveKnowledgeProjectId } from '@/lib/research/knowledge/projects';
@@ -60,6 +61,7 @@ export type ResearchToolName =
 	| 'search_regional_history'
 	| 'search_gemini_qa'
 	| 'search_entity_dossiers'
+	| 'analyze_surname_tree_overlap'
 	| 'search_profiles'
 	| 'get_profile_timeline'
 	| 'find_profile_alignments'
@@ -142,6 +144,22 @@ export const RESEARCH_TOOL_DEFINITIONS = [
 					limit: { type: 'number', description: 'Max hits (default 15, max 40)' },
 				},
 				required: [],
+			},
+		},
+	},
+	{
+		type: 'function' as const,
+		function: {
+			name: 'analyze_surname_tree_overlap',
+			description:
+				'Deterministic ASCII family/firm tree overlap for a surname token against profiles.sqlite. Use when the user asks whether family and/or firm trees overlap, wants an ASCII hierarchy of surname profiles, or the closest approaches if none overlap (e.g. Sveda). Returns markdown with verdict, overlaps, per-person trees, surname-named orgs, and hygiene fences. Do NOT invent kinship from shared surname; prefer this over web_search.',
+			parameters: {
+				type: 'object',
+				properties: {
+					surname: { type: 'string', description: 'Surname / token (e.g. Sveda, Macek). Required.' },
+					limitPeople: { type: 'number', description: 'Max people (default 40, max 80)' },
+				},
+				required: ['surname'],
 			},
 		},
 	},
@@ -1864,6 +1882,7 @@ export type ResearchToolDefinition = (typeof RESEARCH_TOOL_DEFINITIONS)[number];
 const CORE_TOOLS = new Set<ResearchToolName>([
 	'search_knowledge',
 	'search_profiles',
+	'analyze_surname_tree_overlap',
 	'get_profile_timeline',
 	'find_profile_alignments',
 	'triage_profile_alignment',
@@ -2113,6 +2132,14 @@ export async function runResearchTool(
 			includeEdges: args.includeEdges === undefined ? undefined : Boolean(args.includeEdges),
 			limit: args.limit as number | undefined,
 		});
+	}
+
+	if (tool === 'analyze_surname_tree_overlap') {
+		const res = analyzeSurnameTreeOverlapTool({
+			surname: args.surname != null ? String(args.surname) : undefined,
+			limitPeople: args.limitPeople as number | undefined,
+		});
+		return { ok: Boolean(res.ok), result: res };
 	}
 
 	if (tool === 'search_profiles') {

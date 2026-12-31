@@ -7009,6 +7009,59 @@ function highlightProfileMatchesInHtml(html: string, matcher: ProfileHighlightMa
 		.join('');
 }
 
+
+/** Clean PACER/GovInfo OCR for display + clipboard (keep caption structure, drop junk). */
+function formatLegalOcrDisplayText(raw: string): string {
+	let t = String(raw || '')
+		.replace(/\r\n/g, '\n')
+		.replace(/\r/g, '\n');
+	if (!t.trim()) return '';
+	// Drop PACER page-id placeholders
+	t = t.replace(/\s*[-–—]?\s*Page\s*ID\s*#\s*<pageID>/gi, '');
+	t = t.replace(/\bPageID\s*\.\s*<pageID>/gi, '');
+	t = t.replace(/<pageID>/gi, '');
+	// Compact running headers onto one readable banner line
+	t = t.replace(
+		/^(.{6,140}?)\s+Doc\s*#\s*(\d+)\s+Filed:\s*([\d/.-]+)\s+Page\s+(\d+)\s+of\s+(\d+)\s*$/gim,
+		'── $1 · Doc #$2 · Filed $3 · Page $4 of $5 ──',
+	);
+	t = t.replace(
+		/^Case\s+([^\n]+?)\s+Document\s+(\d+)\s+Filed\s+([\d/.-]+)\s+Page\s+(\d+)\s+of\s+(\d+)\s*$/gim,
+		'── Case $1 · Document $2 · Filed $3 · Page $4 of $5 ──',
+	);
+	const lines = t.split('\n').map((l) => l.replace(/[ \t]+$/g, ''));
+	const out: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i] ?? '';
+		const prev = out.length ? out[out.length - 1]! : '';
+		const next = lines[i + 1] ?? '';
+		// Drop blank lines that only separate a mid-sentence wrap across a page break
+		if (
+			line === '' &&
+			prev.trim() &&
+			next.trim() &&
+			/[a-z,;]$/.test(prev.trimEnd()) &&
+			/^[a-z]/.test(next.trimStart())
+		) {
+			continue;
+		}
+		// Join soft-wrapped continuation onto previous line
+		if (
+			prev.trim() &&
+			line.trim() &&
+			/[a-z,;]$/.test(prev.trimEnd()) &&
+			/^[a-z]/.test(line.trimStart()) &&
+			!/^\s*\d+\.\s/.test(line) &&
+			!/^\s*[A-Z][A-Z\s,]{4,}\s*$/.test(line.trim())
+		) {
+			out[out.length - 1] = `${prev.replace(/\s+$/g, '')} ${line.trim()}`;
+			continue;
+		}
+		out.push(line);
+	}
+	return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function HighlightProfileText({ text, className }: { text: string; className?: string }) {
 	const matcher = useContext(ProfileHighlightContext);
 	if (!text) {
@@ -11283,6 +11336,7 @@ export default function ProfilesClient({
 	const [expandedOcrDocId, setExpandedOcrDocId] = useState<string | null>(null);
 	const [ocrDocTextById, setOcrDocTextById] = useState<Record<string, string>>({});
 	const [loadingOcrDocId, setLoadingOcrDocId] = useState<string | null>(null);
+	const [ocrTextCopiedId, setOcrTextCopiedId] = useState<string | null>(null);
 
 	const refreshHistNav = useCallback(() => {
 		if (typeof window === 'undefined') return;
@@ -18585,13 +18639,17 @@ export default function ProfilesClient({
 														setNoteSaveError(null);
 														setNoteEditing(true);
 													}}>
-													{n.body?.trim() ?
-														noteBodyLooksLikeMarkdown(n.body) ?
+													{n.body?.trim() ? (
+														noteBodyLooksLikeMarkdown(n.body) ? (
 															<div className='p-note-detail__md summary-md-prose'>
 																<SummaryMarkdown text={n.body} className='summary-md-prose' />
 															</div>
-														:	<pre className='p-note-detail__body'>{n.body}</pre>
-													:	<span className='p-note-detail__tap-empty'>Tap to add detail…</span>}
+														) : (
+															<pre className='p-note-detail__body'>{n.body}</pre>
+														)
+													) : (
+														<span className='p-note-detail__tap-empty'>Tap to add detail…</span>
+													)}
 													<span className='p-note-detail__tap-hint'>Tap to edit</span>
 												</button>}
 										</div>
@@ -21583,11 +21641,75 @@ export default function ProfilesClient({
 																								</div>
 																							</div>
 																							{isOpen ?
-																								<pre className='p-legal__ocr-pre'>
-																									{loadingOcrDocId === doc.id && !fullText ?
-																										'Loading full extracted text…'
-																									:	<HighlightProfileText text={fullText || doc.textExcerpt || 'No text extracted.'} />}
-																								</pre>
+																								(() => {
+																									const rawOcr =
+																										loadingOcrDocId === doc.id && !fullText ?
+																											''
+																										:	fullText || doc.textExcerpt || 'No text extracted.';
+																									const displayOcr =
+																										loadingOcrDocId === doc.id && !fullText ?
+																											'Loading full extracted text…'
+																										:	formatLegalOcrDisplayText(rawOcr) || 'No text extracted.';
+																									const copied = ocrTextCopiedId === doc.id;
+																									return (
+																										<div className='p-legal__ocr'>
+																											<button
+																												type='button'
+																												title={copied ? 'Copied' : 'Copy OCR text'}
+																												aria-label={copied ? 'Copied OCR text' : 'Copy OCR text'}
+																												className={`p-btn p-detail-head__icon-btn p-legal__ocr-copy${copied ? ' p-detail-head__icon-btn--copied' : ''}`.trim()}
+																												disabled={loadingOcrDocId === doc.id && !fullText}
+																												onClick={() => {
+																													const text = formatLegalOcrDisplayText(fullText || doc.textExcerpt || '');
+																													if (!text) return;
+																													const mark = () => {
+																														setOcrTextCopiedId(doc.id);
+																														window.setTimeout(() => {
+																															setOcrTextCopiedId((cur) => (cur === doc.id ? null : cur));
+																														}, 1400);
+																													};
+																													const fallback = () => {
+																														try {
+																															const ta = document.createElement('textarea');
+																															ta.value = text;
+																															ta.setAttribute('readonly', '');
+																															ta.style.position = 'fixed';
+																															ta.style.left = '-9999px';
+																															document.body.appendChild(ta);
+																															ta.select();
+																															document.execCommand('copy');
+																															document.body.removeChild(ta);
+																															mark();
+																														} catch {
+																															/* non-fatal */
+																														}
+																													};
+																													if (navigator.clipboard?.writeText) {
+																														void navigator.clipboard.writeText(text).then(mark).catch(fallback);
+																													} else {
+																														fallback();
+																													}
+																												}}
+																												>
+																												<svg
+																													className='icon-sm'
+																													viewBox='0 0 24 24'
+																													fill='none'
+																													stroke='currentColor'
+																													strokeWidth='2'
+																													strokeLinecap='round'
+																													strokeLinejoin='round'
+																													aria-hidden='true'>
+																													<rect x='9' y='9' width='13' height='13' rx='2' />
+																													<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+																												</svg>
+																											</button>
+																											<div className='p-legal__ocr-body'>
+																												{displayOcr}
+																											</div>
+																										</div>
+																									);
+																								})()
 																							:	null}
 																						</div>
 																					);
