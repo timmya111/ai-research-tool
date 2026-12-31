@@ -2532,7 +2532,9 @@ export function addAlias(
 		.get(input.profileId) as
 		| { name?: string; profile_type?: string; normalized_name?: string }
 		| undefined;
-	if (clean && kind !== 'slug' && clean.includes(',')) {
+	const preserveRecorderCommaForm =
+		kind === 'recorder_variant' || kind === 'deed_party' || kind === 'source_roll_header';
+	if (clean && kind !== 'slug' && clean.includes(',') && !preserveRecorderCommaForm) {
 		if (row?.profile_type === 'person') {
 			clean = formatPersonNameFirstLast(clean);
 		}
@@ -2645,7 +2647,16 @@ export function addAlias(
 			validTo,
 			nameKind,
 		);
-	return Number(result.changes || 0) > 0;
+	if (Number(result.changes || 0) > 0) return true;
+	// Idempotent success when the same alias/kind is already present (UI reconnects).
+	const existing = db
+		.prepare(
+			`SELECT id FROM profile_aliases
+         WHERE profile_id = ? AND alias_kind = ? AND normalized_alias = ?
+         LIMIT 1`,
+		)
+		.get(input.profileId, input.aliasKind || 'name', norm) as { id?: string } | undefined;
+	return Boolean(existing?.id);
 }
 
 export type AddIdentifierResult = {
@@ -5980,7 +5991,7 @@ export function getProfileDetail(idOrSlug: string): ProfileDetail | null {
 				.prepare(
 					`SELECT profile_id, alias FROM profile_aliases
            WHERE profile_id IN (${placeholders})
-             AND alias_kind IN ('name', 'former_name', 'other_name', 'acronym')`,
+             AND alias_kind IN ('name', 'former_name', 'other_name', 'acronym', 'recorder_variant', 'deed_party')`,
 				)
 				.all(...chunkIds) as Array<Record<string, unknown>>;
 			for (const ar of peerAliasRows) {

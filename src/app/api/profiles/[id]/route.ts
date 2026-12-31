@@ -314,19 +314,29 @@ export async function PATCH(request: Request, context: Ctx) {
 			}
 		}
 
+		let aliasAdded: boolean | undefined;
 		if (typeof body.addAlias === 'string' && body.addAlias.trim()) {
-			addAlias({ profileId: updated.id, alias: body.addAlias.trim(), sourceCorpus: 'manual' });
+			aliasAdded = addAlias({ profileId: updated.id, alias: body.addAlias.trim(), sourceCorpus: 'manual' });
 		} else if (body.addAlias && typeof body.addAlias === 'object') {
 			const a = body.addAlias as Record<string, unknown>;
 			const alias = String(a.alias || '').trim();
 			const kindRaw = a.aliasKind != null ? String(a.aliasKind) : 'name';
 			const aliasKind = (
-				['name', 'other_name', 'former_name', 'acronym', 'slug'].includes(kindRaw)
+				[
+					'name',
+					'other_name',
+					'former_name',
+					'acronym',
+					'slug',
+					'recorder_variant',
+					'deed_party',
+					'dba',
+				].includes(kindRaw)
 					? kindRaw
 					: 'name'
 			) as AliasKind;
 			if (alias) {
-				addAlias({
+				aliasAdded = addAlias({
 					profileId: updated.id,
 					alias,
 					aliasKind,
@@ -673,6 +683,7 @@ export async function PATCH(request: Request, context: Ctx) {
 				...(autoResearchScheduled
 					? { autoResearch: { scheduled: true, trigger: 'update', profileId: updated.id } }
 					: {}),
+				...(aliasAdded !== undefined ? { aliasAdded } : {}),
 			},
 			{ headers: { 'Cache-Control': 'no-store' } },
 		);

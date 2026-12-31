@@ -16,6 +16,7 @@ import {
 	looksLikePrepositionStateFragmentName,
 	looksLikeRegistryIdOnlyName,
 	normalizeIsoDate,
+	personDisplayNameMeetsMinRule,
 } from '@/lib/research/profiles/normalize';
 import { getProfilesDbBackend } from '@/lib/research/profiles/pgPool';
 import {
@@ -263,11 +264,8 @@ export async function POST(request: Request) {
 		// Reject bare single-word names for person / region / historic_event profiles unless forceCreate is set.
 		if (body.forceCreate !== true) {
 			if (profileType === 'person') {
-				const withoutHonorific = name
-					.replace(/^(?:mr|mrs|ms|miss|dr|prof|judge|justice|chief\s+justice|associate\s+justice|sen|rep|gov|gen|lt\s*gen|maj\s*gen|brig\s*gen|col|lt\s*col|maj|capt|lt|sgt|rev|hon|sir|lord|lady)\.?\s+/i, '')
-					.trim();
-				const tokens = withoutHonorific.split(/\s+/).filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
-				if (tokens.length < 2) {
+				// Initials count as tokens: "C. D. Myers" OK; "Myers" / "C. Myers" rejected.
+				if (!personDisplayNameMeetsMinRule(name)) {
 					return NextResponse.json(
 						{
 							ok: false,

@@ -2159,6 +2159,39 @@ export function looksLikeMoneyOrMetricAmountName(raw: string | null | undefined)
 	return false;
 }
 
+/**
+ * Person create / display min-name rule:
+ * - First + Last (substantial given name + surname), OR
+ * - Two initials + Last (e.g. "C. D. Myers", "T. R. Roane")
+ * Single-letter initials count as tokens. Bare surname or one-initial+Last fails.
+ */
+export function personDisplayNameMeetsMinRule(raw: string | null | undefined): boolean {
+	const name = String(raw || '')
+		.replace(/^(?:mr|mrs|ms|miss|dr|prof|judge|justice|chief\s+justice|associate\s+justice|sen|rep|gov|gen|lt\s*gen|maj\s*gen|brig\s*gen|col|lt\s*col|maj|capt|lt|sgt|rev|hon|sir|lord|lady)\.?\s+/i, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!name) return false;
+
+	const isInitial = (t: string) => /^[A-Za-z]\.?$/.test(t);
+	const tokens = name
+		.replace(/[^\w\s.\-']/g, ' ')
+		.split(/\s+/)
+		.filter(Boolean)
+		.filter((t) => !/^(?:jr|sr|ii|iii|iv|v)\.?$/i.test(t));
+	if (tokens.length < 2) return false;
+
+	const nonInitials = tokens.filter((t) => !isInitial(t));
+	const initials = tokens.filter(isInitial);
+	const substantial = nonInitials.filter((t) => t.replace(/[^a-z]/gi, '').length >= 2);
+	if (substantial.length < 1) return false;
+	// First+Last (or more given names)
+	if (substantial.length >= 2) return true;
+	// Exactly one substantial surname + ≥2 initials (C. D. Myers)
+	if (initials.length >= 2 && substantial.length >= 1) return true;
+	return false;
+}
+
+
 /** Stopwords / geo tokens that do not identify a distinctive firm for OCR cross-match. */
 const OCR_WEAK_GEO_STOPWORDS = new Set([
 	'of',

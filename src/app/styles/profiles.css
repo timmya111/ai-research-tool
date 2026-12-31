@@ -1680,7 +1680,7 @@
 	color: rgba(94, 234, 212, 0.85);
 }
 
-/* LEXICAL_COLLISION_ONLY / Unverified / Draft terms / Quarantine / 409 token / Corpus — bottom legal-style containers. */
+/* LEXICAL_COLLISION_ONLY / Unverified / Draft terms / Quarantine / 409 token / Corpus / PENDING / POSSIBLE_MATCH / fenced from — bottom legal-style containers. */
 .overview-summary-panel__disclaimers {
 	margin-top: 0.85rem;
 	padding-top: 0.75rem;
@@ -7069,6 +7069,14 @@
 .p-tl-point__tag--milestone {
 	border-color: var(--tone-violet-border);
 	color: var(--tone-violet-fg);
+}
+.p-tl-point__tag--observation {
+	border-color: rgba(255, 255, 255, 0.22);
+	color: rgba(255, 255, 255, 0.72);
+}
+.p-tl-point__tag--event {
+	border-color: var(--tone-sky-border);
+	color: var(--tone-sky-fg);
 }
 .p-tl-point__tag--rd {
 	border-color: rgba(255, 255, 255, 0.2);

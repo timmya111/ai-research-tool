@@ -6409,6 +6409,8 @@ function escapeHtmlAttrValue(s: string): string {
 
 function normalizePeerLookupKey(s: string): string {
 	return String(s || '')
+		.replace(/&amp;/gi, ' and ')
+		.replace(/&/g, ' and ')
 		.replace(/\s*\([^)]*\)\s*/g, ' ')
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, ' ')
@@ -6452,6 +6454,40 @@ function lookupPeerTarget(matched: string, matcher: ProfileHighlightMatcher, con
 		if (hit) return hit;
 	}
 	return null;
+}
+
+
+/** County-recorder inverted person forms from "First [Middle] Last [Jr]". */
+function personRecorderFormVariants(fullName: string): string[] {
+	const cleaned = String(fullName || '')
+		.replace(/[\[\]]+/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!cleaned || cleaned.includes(',')) return [];
+	const toks = cleaned.split(/\s+/).filter(Boolean);
+	if (toks.length < 2) return [];
+	let suffix: string | null = null;
+	const lastTok = toks[toks.length - 1]!;
+	if (toks.length >= 3 && /^(?:jr\.?|sr\.?|ii|iii|iv|v)$/i.test(lastTok)) {
+		suffix = toks.pop()!.replace(/\.$/, '');
+	}
+	const surname = toks.pop()!;
+	const given = toks.join(' ');
+	const givenNoDot = given.replace(/\./g, '').replace(/\s+/g, ' ').trim();
+	if (surname.length < 2 || given.length < 2) return [];
+	const variants = new Set<string>([
+		`${surname}, ${given}`,
+		`${surname} ${given}`,
+		`${surname}, ${givenNoDot}`,
+		`${surname} ${givenNoDot}`,
+	]);
+	if (suffix) {
+		variants.add(`${surname}, ${given} ${suffix}`);
+		variants.add(`${surname} ${suffix}, ${given}`);
+		variants.add(`${surname}, ${givenNoDot} ${suffix}`);
+		variants.add(`${surname} ${suffix}, ${givenNoDot}`);
+	}
+	return [...variants].filter((v) => v.length >= 5);
 }
 
 function buildProfileHighlightMatcher(
@@ -6555,7 +6591,7 @@ function buildProfileHighlightMatcher(
 		addTerm(stripped, { suffixOptional: activeIsOrg });
 	}
 
-	const allowedAliasKinds = new Set(['name', 'other_name', 'former_name', 'formerly', 'aka', 'legal_name', 'acronym', 'ticker']);
+	const allowedAliasKinds = new Set(['name', 'other_name', 'former_name', 'formerly', 'aka', 'legal_name', 'acronym', 'ticker', 'recorder_variant', 'deed_party']);
 	for (const a of detail.aliases || []) {
 		const kind = String(a.aliasKind || 'name').toLowerCase();
 		if (!allowedAliasKinds.has(kind)) continue;
@@ -6574,6 +6610,22 @@ function buildProfileHighlightMatcher(
 		const rawVal = String(ident.value || '').trim();
 		const sym = rawVal.includes(':') ? rawVal.split(':').pop()!.trim() : rawVal;
 		if (sym) addTerm(sym, { exactCase: sym.length <= 3 });
+	}
+
+	// Active person: auto-highlight county-recorder inverted forms (SIMPSON, MATTHEW).
+	if (detail.profile.profileType === 'person') {
+		const seedNames = new Set<string>([detail.profile.name]);
+		for (const a of detail.aliases || []) {
+			const kind = String(a.aliasKind || 'name').toLowerCase();
+			if (!allowedAliasKinds.has(kind)) continue;
+			const val = String(a.alias || '').trim();
+			if (val) seedNames.add(val);
+		}
+		for (const seed of seedNames) {
+			for (const v of personRecorderFormVariants(seed)) {
+				addTerm(v);
+			}
+		}
 	}
 
 	if (terms.size === 0) return null;
@@ -6694,31 +6746,8 @@ function buildProfileHighlightMatcher(
 		}
 		// Former / alternate names hydrated from profile_aliases (e.g. "Sankaty Advisors", "Brookside Capital", "HUD", "DOI")
 		const registerPersonRecorderForms = (fullName: string) => {
-			const cleaned = fullName
-				.replace(/[\[\]]+/g, '')
-				.replace(/\s+/g, ' ')
-				.trim();
-			if (!cleaned || cleaned.includes(',')) return;
-			const toks = cleaned.split(/\s+/).filter(Boolean);
-			if (toks.length < 2) return;
-			let suffix: string | null = null;
-			const lastTok = toks[toks.length - 1]!;
-			if (toks.length >= 3 && /^(?:jr\.?|sr\.?|ii|iii|iv|v)$/i.test(lastTok)) {
-				suffix = toks.pop()!.replace(/\.$/, '');
-			}
-			const surname = toks.pop()!;
-			const given = toks.join(' ');
-			const givenNoDot = given.replace(/\./g, '').replace(/\s+/g, ' ').trim();
-			if (surname.length < 2 || given.length < 2) return;
-			const variants = new Set<string>([`${surname}, ${given}`, `${surname} ${given}`, `${surname}, ${givenNoDot}`, `${surname} ${givenNoDot}`]);
-			if (suffix) {
-				variants.add(`${surname}, ${given} ${suffix}`);
-				variants.add(`${surname} ${suffix}, ${given}`);
-				variants.add(`${surname}, ${givenNoDot} ${suffix}`);
-				variants.add(`${surname} ${suffix}, ${givenNoDot}`);
-			}
-			for (const v of variants) {
-				if (v.length >= 5) registerPeerVariant(v, info, { minLen: 5, suffixOptional: false });
+			for (const v of personRecorderFormVariants(fullName)) {
+				registerPeerVariant(v, info, { minLen: 5, suffixOptional: false });
 			}
 		};
 		if (peerType === 'person') {
@@ -7941,10 +7970,10 @@ function stripPronunciationGuides(text: string): string {
 
 const SUMMARY_LABEL_RE = /^(?:\*\*)?([^*:\n]{1,48})(?:\*\*)?\s*:\s*(.+)$/;
 const SUMMARY_DISCLAIMER_RE =
-	/(?:appearance in this curated|does not allege|does not imply|records public|disclaimer|appearing in .{0,40}does not)/i;
+	/(?:appearance in this curated|does not allege|does not imply|records public|disclaimer|appearing in .{0,40}does not|\bfenced from\b|\bpossible matches?\b|\bneeds[_ ]disambiguation\b|\bname collisions?\b|\bcannot be established\b|\bno single verified\b|\bpending (?:clerk|deed|marriage|assessor|verification|confirmation|images?)\b)/i;
 /** Fence / collision / draft-lease quarantine disclaimers — bottom legal-style container (same font size). */
 const SUMMARY_COLLISION_DISCLAIMER_RE =
-	/^(?:\*\*)?(?:LEXICAL_COLLISION(?:_ONLY)?|PLACE_NOISE|NEGATIVE_RESEARCH|DISTINCT_CORRIDOR|DISTINCT_FROM|NO_PUBLIC_LINK|Disambiguation|Lexical\s+Fences?|Collision\s+Fences?|Area[_\s-]?[Cc]ode\s+[Ff]ence|Homonym|Name\s+Collision|Unverified(?:\s*\([^)]*\))?|UNVERIFIED(?:_QUARANTINE)?|Draft terms(?:\s*\([^)]*\))?|Quarantine|409 token|Corpus)(?:\*\*)?\s*:/i;
+	/^(?:\*\*)?(?:LEXICAL_COLLISION(?:_ONLY)?|PLACE_NOISE|NEGATIVE_RESEARCH|DISTINCT_CORRIDOR|DISTINCT_FROM|NO_PUBLIC_LINK|Disambiguation|Lexical\s+Fences?|Collision\s+Fences?|Area[_\s-]?[Cc]ode\s+[Ff]ence|Homonym|Name\s+Collision|Unverified(?:\s*\([^)]*\))?|UNVERIFIED(?:_QUARANTINE)?|Draft terms(?:\s*\([^)]*\))?|Quarantine|409 token|Corpus|PENDING(?:_VERIFICATION)?|POSSIBLE_MATCH(?:ES)?|Fenced from|Fence)(?:\*\*)?\s*:/i;
 
 /** True when SUMMARY_LABEL_RE split a clock time ("Born 3" + "15 PM…") instead of a field label. */
 function isClockTimeColonSplit(label: string, value: string): boolean {
@@ -7977,6 +8006,8 @@ type SummaryTimelineEntry = {
 	date: string;
 	text: string;
 	sourceTag?: string | null;
+	/** Peeled from trailing `(entryKind: milestone)` in curated overview bullets. */
+	entryKind?: string | null;
 	/** Optional peer profile for Historic Events & Regions folded into the overview Timeline. */
 	linkedProfile?: OverviewEventLink | null;
 	/** Secondary body under the peer title (evidence note / peer summary). */
@@ -8591,13 +8622,44 @@ function scrubTimelineEntryText(text: string): string {
 	// (paired **Title:** bullets and unpaired trailing ** both collapse cleanly).
 	s = s.replace(/\*\*|__/g, '');
 	s = s.replace(/(^|[\s:])\*(?=\s|$)/g, '$1');
+	// Strip leftover entryKind markers (tags render separately on the overview rail).
+	// Forms: (entryKind: x) | `entryKind: x` | (`entryKind: x`)
+	s = s.replace(/\s*[\(（]\s*`?entryKind\s*[:=]\s*[\w-]+`?\s*[\)）]\s*\.?\s*$/i, '');
+	s = s.replace(/\s*`entryKind\s*[:=]\s*[\w-]+`\s*\.?\s*$/i, '');
 	return s.replace(/\s+/g, ' ').trim();
 }
 
-function splitSourceTag(text: string): { body: string; sourceTag: string | null } {
-	const m = String(text || '').match(/^(.*?)(?:\s*\[([^\]]{1,64})\])\s*$/);
-	if (!m) return { body: String(text || '').trim(), sourceTag: null };
-	return { body: m[1].trim(), sourceTag: m[2].trim() || null };
+/** Peel trailing `(entryKind: milestone)` / `` `entryKind: employment` `` / `` (`entryKind: milestone`) ``. */
+function splitEntryKindMarker(text: string): { body: string; entryKind: string | null } {
+	const s = String(text || '').trim();
+	const m =
+		s.match(/^(.*?)(?:\s*[\(（]\s*`?entryKind\s*[:=]\s*([\w-]+)`?\s*[\)）]\s*\.?)\s*$/i) ||
+		s.match(/^(.*?)(?:\s*`entryKind\s*[:=]\s*([\w-]+)`\s*\.?)\s*$/i);
+	if (!m) return { body: s, entryKind: null };
+	const kind = String(m[2] || '')
+		.trim()
+		.toLowerCase();
+	if (!kind) return { body: s, entryKind: null };
+	return { body: String(m[1] || '').trim(), entryKind: kind };
+}
+
+function overviewEntryKindTag(kind: string | null | undefined): { label: string; className: string } | null {
+	const k = String(kind || '')
+		.trim()
+		.toLowerCase();
+	if (k === 'milestone') return { label: 'Milestone', className: 'p-tl-point__tag p-tl-point__tag--milestone' };
+	if (k === 'employment') return { label: 'Employment', className: 'p-tl-point__tag p-tl-point__tag--emp' };
+	if (k === 'filing') return { label: 'Disclosure', className: 'p-tl-point__tag p-tl-point__tag--filing' };
+	if (k === 'observation') return { label: 'Observation', className: 'p-tl-point__tag p-tl-point__tag--observation' };
+	if (k === 'event') return { label: 'Event', className: 'p-tl-point__tag p-tl-point__tag--event' };
+	return null;
+}
+
+function splitSourceTag(text: string): { body: string; sourceTag: string | null; entryKind: string | null } {
+	const kindSplit = splitEntryKindMarker(text);
+	const m = String(kindSplit.body || '').match(/^(.*?)(?:\s*\[([^\]]{1,64})\])\s*$/);
+	if (!m) return { body: kindSplit.body, sourceTag: null, entryKind: kindSplit.entryKind };
+	return { body: m[1].trim(), sourceTag: m[2].trim() || null, entryKind: kindSplit.entryKind };
 }
 
 function extractTrailingUrl(text: string): { body: string; href: string | null } {
@@ -8820,6 +8882,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 						date: resolveSummaryTimelineDate(datedRange.dateLabel, sourceDate),
 						text: scrubTimelineEntryText(split.body),
 						sourceTag: split.sourceTag,
+						entryKind: split.entryKind,
 					});
 				} else if (dated) {
 					const split = splitSourceTag(dated[2]);
@@ -8834,6 +8897,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 						date: resolveSummaryTimelineDate(dated[1], sourceDate),
 						text: scrubTimelineEntryText(text),
 						sourceTag: split.sourceTag,
+						entryKind: split.entryKind,
 					});
 				} else {
 					const titled = body.match(SUMMARY_TITLED_BULLET_RE);
@@ -8849,6 +8913,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 							date: resolveSummaryTimelineDate(bold, sourceDate),
 							text: scrubTimelineEntryText(text),
 							sourceTag: split.sourceTag,
+							entryKind: split.entryKind,
 						});
 					} else {
 						// Claim title without a date in copy → use source/publication date; keep title in text.
@@ -8857,6 +8922,7 @@ function parseSummaryBlocks(text: string, opts?: { sourceDate?: string | null })
 							date: resolveSummaryTimelineDate(null, sourceDate),
 							text: scrubTimelineEntryText(claim),
 							sourceTag: split.sourceTag,
+							entryKind: split.entryKind,
 						});
 					}
 				}
@@ -9292,15 +9358,28 @@ function SummaryTimelineRail({
 												.map(String),
 										),
 									];
+									const kindTags = [
+										...new Map(
+											group.entries
+												.map((e) => overviewEntryKindTag(e.entryKind))
+												.filter(Boolean)
+												.map((t) => [t!.label, t!] as const),
+										).values(),
+									];
 									const dateLabel = group.label && group.label !== 'Undated' ? group.label : null;
 									return (
 										<article key={`${prefix}${year}-${group.key}`} className='p-summary-rail__item'>
 											<span aria-hidden className='p-summary-rail__dot' />
-											{dateLabel || sourceTags.length > 0 ?
+											{dateLabel || sourceTags.length > 0 || kindTags.length > 0 ?
 												<div className='p-summary-rail__meta'>
 													{dateLabel ?
 														<span className='p-summary-rail__date'>{dateLabel}</span>
 													:	null}
+													{kindTags.map((tag) => (
+														<span key={tag.label} className={tag.className}>
+															{tag.label}
+														</span>
+													))}
 													{sourceTags.map((tag) => (
 														<span key={tag} className='p-summary-rail__tag'>
 															{tag}
@@ -9400,11 +9479,24 @@ function SummaryTimelineRail({
 									.map(String),
 							),
 						];
+						const kindTags = [
+							...new Map(
+								node.entries
+									.map((e) => overviewEntryKindTag(e.entryKind))
+									.filter(Boolean)
+									.map((t) => [t!.label, t!] as const),
+							).values(),
+						];
 						return (
 							<article key={`${key}-pt-${node.dateKey}-${ni}`} className='p-summary-rail__item p-summary-rail__item--compact'>
 								<span aria-hidden className='p-summary-rail__dot' />
 								<div className='p-summary-rail__meta'>
 									<span className='p-summary-rail__date'>{node.label}</span>
+									{kindTags.map((tag) => (
+										<span key={tag.label} className={tag.className}>
+											{tag.label}
+										</span>
+									))}
 									{sourceTags.map((tag) => (
 										<span key={tag} className='p-summary-rail__tag'>
 											{tag}
@@ -12902,13 +12994,37 @@ export default function ProfilesClient({
 		return s.trim();
 	}
 
+	/** County-recorder inverted person form: "SIMON, DAX" / "BOONE, JUDY R". */
+	function looksLikeRecorderInvertedPersonName(raw: string): boolean {
+		const s = String(raw || '').replace(/\s+/g, ' ').trim();
+		if (!s.includes(',')) return false;
+		if (/\b(?:Inc|LLC|L\.L\.C|Corp|Ltd|LP|L\.P|Trust|Bank|Company|Co)\.?\b/i.test(s)) return false;
+		return /^[A-Za-z][A-Za-z0-9'’.\- ]+,\s*[A-Za-z][A-Za-z0-9'’.\- ]+$/.test(s);
+	}
+
+	function aliasKindForSelectedPhrase(phrase: string, profileType?: string | null): 'other_name' | 'recorder_variant' {
+		if ((profileType || 'person') === 'person' && looksLikeRecorderInvertedPersonName(phrase)) {
+			return 'recorder_variant';
+		}
+		return 'other_name';
+	}
+
 	function handleDetailContextMenu(e: React.MouseEvent<HTMLDivElement>) {
 		const targetEl = e.target as HTMLElement | null;
 		if (targetEl && targetEl.closest('input, textarea, select, [contenteditable="true"]')) {
 			return;
 		}
 		const rawSel = typeof window !== 'undefined' ? window.getSelection()?.toString() || '' : '';
-		const cleaned = cleanSelectedPhrase(rawSel);
+		let cleaned = cleanSelectedPhrase(rawSel);
+		// Right-click on a peer-highlighted name often has no window selection — use the chip/link text.
+		if (cleaned.length < 2) {
+			const peerEl = targetEl?.closest(
+				'a.p-hl-html-peer-link, mark.p-hl-html-peer-mark, [data-jump-profile]',
+			) as HTMLElement | null;
+			if (peerEl) {
+				cleaned = cleanSelectedPhrase(peerEl.textContent || '');
+			}
+		}
 		if (cleaned.length < 2 || cleaned.length > 160) {
 			return;
 		}
@@ -12919,8 +13035,17 @@ export default function ProfilesClient({
 		const y = Math.max(12, Math.min(e.clientY, vh - 320));
 		setSelActionError(null);
 		setSelCreateConflict(null);
-		setSelCreateName(cleaned);
-		setSelCreateType(guessProfileTypeFromSelection(cleaned));
+		{
+			const guessedType = guessProfileTypeFromSelection(cleaned);
+			setSelCreateType(guessedType);
+			// Page title should be First Last; keep inverted form as the selected phrase/alias.
+			if (guessedType === 'person' && looksLikeRecorderInvertedPersonName(cleaned)) {
+				const parts = cleaned.split(',').map((p) => p.trim()).filter(Boolean);
+				setSelCreateName(parts.length >= 2 ? `${parts.slice(1).join(' ')} ${parts[0]}`.replace(/\s+/g, ' ').trim() : cleaned);
+			} else {
+				setSelCreateName(cleaned);
+			}
+		}
 		setSelCreateLinkCurrent(true);
 		setSelCreateAutoResearch(false);
 		setSelConnectQuery(cleaned);
@@ -13009,18 +13134,26 @@ export default function ProfilesClient({
 		setSelActionBusy(true);
 		setSelActionError(null);
 		try {
-			// 1. Add the selected group of words to the target profile's Other names (other_name alias)
+			// 1. Add selected text as Other name, or recorder_variant for inverted index forms (SIMON, DAX)
+			const aliasKind = aliasKindForSelectedPhrase(phrase, target.profileType);
 			const patchRes = await fetch(`/api/profiles/${encodeURIComponent(target.id)}`, {
 				method: 'PATCH',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					addAlias: { alias: phrase, aliasKind: 'other_name' },
+					addAlias: { alias: phrase, aliasKind },
 					userTouch: true,
 				}),
 			});
 			const patchData = await patchRes.json();
 			if (!patchRes.ok || !patchData?.ok) {
 				throw new Error(patchData?.error || `Failed to add "${phrase}" to Other names`);
+			}
+			if (patchData?.aliasAdded === false) {
+				throw new Error(
+					aliasKind === 'recorder_variant'
+						? `Could not add recorder form "${phrase}" (already present or blocked).`
+						: `Could not add "${phrase}" — it matches the profile name or was blocked.`,
+				);
 			}
 
 			// 2. Optionally connect the target profile to the currently viewed profile so it links immediately
@@ -13046,7 +13179,8 @@ export default function ProfilesClient({
 			if (detail?.profile?.id) {
 				await loadDetail(selectedId || detail.profile.slug || detail.profile.id);
 			}
-			setBanner(`Added "${phrase}" to "${target.name}" Other names${linkedCurrent ? ' and connected to this profile' : ''}.`);
+			const aliasLabel = aliasKindForSelectedPhrase(phrase, target.profileType) === 'recorder_variant' ? 'recorder name' : 'Other names';
+			setBanner(`Added "${phrase}" to "${target.name}" ${aliasLabel}${linkedCurrent ? ' and connected to this profile' : ''}.`);
 		} catch (err: unknown) {
 			setSelActionError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -13090,13 +13224,16 @@ export default function ProfilesClient({
 
 			const created = createData.profile as { id: string; slug: string; name: string; profileType: ProfileType };
 
-			// If user edited the formal page title, save the originally selected phrase as an Other name alias
+			// If user edited the formal page title, save the originally selected phrase as an alias
 			if (selectedPhrase && selectedPhrase.toLowerCase() !== created.name.toLowerCase()) {
 				await fetch(`/api/profiles/${encodeURIComponent(created.id)}`, {
 					method: 'PATCH',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify({
-						addAlias: { alias: selectedPhrase, aliasKind: 'other_name' },
+						addAlias: {
+							alias: selectedPhrase,
+							aliasKind: aliasKindForSelectedPhrase(selectedPhrase, created.profileType),
+						},
 						userTouch: true,
 					}),
 				}).catch(() => {});
@@ -18157,7 +18294,9 @@ export default function ProfilesClient({
 										: hydrationFinishedProfiles
 									)
 										.filter((p) => !isProcessingPin(p))
-										.filter(inCurrentTabPins);
+										.filter(inCurrentTabPins)
+										// Category tabs: only show purple completed pins that belong in this type.
+										.filter((p) => typeFilterAcceptsProfile(typeFilter, p.profileType));
 									const purpleKeys = new Set(
 										purpleTop.flatMap((p) => [p.id, p.slug].filter(Boolean) as string[]),
 									);
@@ -18166,6 +18305,7 @@ export default function ProfilesClient({
 									const pushBlue = (p: Profile | null | undefined) => {
 										if (!p || !isProcessingPin(p)) return;
 										if (!inCurrentTabPins(p)) return;
+										if (!typeFilterAcceptsProfile(typeFilter, p.profileType)) return;
 										if (qNorm && !purpleMatchesQuery(p)) return;
 										if (bluePool.some((x) => x.id === p.id || x.slug === p.slug)) return;
 										bluePool.push(p);

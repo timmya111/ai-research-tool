@@ -779,3 +779,19 @@ body:has(.image-popup--fill) {
 	font-size: 0.8em;
 	opacity: 0.75;
 }
+
+/*
+ * Hide wine viewport frame on phones/tablets.
+ * `html.ua-mobile` is set from navigator.userAgent in instrumentation-client.ts
+ * (iPhone / iPad / Android / Mobile — not viewport width alone).
+ */
+html.ua-mobile .p-shell::after,
+html.ua-mobile .maps-popup::after,
+html.ua-mobile .image-popup:not(.image-popup--fill)::after,
+html.ua-mobile .image-popup--fill::after,
+html.ua-mobile .land-map::after,
+html.ua-mobile.chat-popup body.chat-popup::after {
+	content: none;
+	border: none;
+	display: none;
+}
