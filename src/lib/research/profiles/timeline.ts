@@ -3,7 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { getProfilesDeedsDb } from '@/lib/research/profiles/deedsDb';
 import { isCityLevelGeoKey } from '@/lib/research/profiles/edgeWeights';
-import { parseOkcrFilingRaw } from '@/lib/research/profiles/landDeeds';
+import {
+	buildOkcrLandTimelineFields,
+	parseOkcrFilingRaw,
+} from '@/lib/research/profiles/landDeeds';
 import {
 	dateToEpochDays,
 	normalizeIsoDate,
@@ -1490,17 +1493,13 @@ function loadMatchingKnowledgeDeedsForTimeline(
 
 			const book = raw.match(/^-\s*Book\s*:\s*(.+)$/im)?.[1]?.trim() || '';
 			const pages = raw.match(/^-\s*Pages\s*:\s*(.+)$/im)?.[1]?.trim() || '';
-			const bookPages = [book && !/^unknown$/i.test(book) ? `Book ${book}` : '', pages && !/^unknown$/i.test(pages) ? `Pages ${pages}` : '']
-				.filter(Boolean)
-				.join(', ');
-
-			const instBit = parsed.instrument ? ` (${parsed.instrument})` : '';
-			const title = `${county}: ${parsed.type}${instBit}: ${parsed.grantor} → ${parsed.grantee}`.replace(/\s+/g, ' ').trim();
-			const summaryParts: string[] = [];
-			if (parsed.legal && !/^unknown$/i.test(parsed.legal)) {
-				summaryParts.push(`Legal: ${parsed.legal.replace(/\s+/g, ' ').trim()}`);
-			}
-			if (bookPages) summaryParts.push(bookPages);
+			const built = buildOkcrLandTimelineFields({
+				filing: { ...parsed, county },
+				partyRole: parsed.subjectRole === 'unknown' ? null : parsed.subjectRole,
+				book: book && !/^unknown$/i.test(book) ? book : null,
+				pages: pages && !/^unknown$/i.test(pages) ? pages : null,
+				corpus: 'okcr-deeds-match',
+			});
 
 			out.push({
 				id: `deed:${row.id}`,
@@ -1509,8 +1508,8 @@ function loadMatchingKnowledgeDeedsForTimeline(
 				eventDate,
 				datePrecision: eventDate ? 'day' : 'unknown',
 				endDate: null,
-				title,
-				summary: summaryParts.join(' · '),
+				title: built.title,
+				summary: built.summary,
 				angle: 'land_records',
 				entryKind: 'filing',
 				geoKey: null,
@@ -1519,10 +1518,9 @@ function loadMatchingKnowledgeDeedsForTimeline(
 				sourceCorpus: 'okcr-deeds-match',
 				sourceRecordId: null,
 				metadata: {
-					instrument: parsed.instrument,
+					...built.metadata,
 					deedType: parsed.type,
-					grantor: parsed.grantor,
-					grantee: parsed.grantee,
+					needsLive: built.needsLive || undefined,
 				},
 				createdAt: eventDate || '',
 				sourceUrl: parsed.url || row.url || null,

@@ -2997,11 +2997,25 @@ async function crawlInternetForProfile(
 			break;
 		}
 	}
-	let countyHint = (primaryLoc?.county || localDeeds[0]?.county || linkedSiteCounty || '').trim();
-	let stateInfo = expandUsStateName(primaryLoc?.state || linkedSiteState || (localDeeds.length ? 'OK' : ''));
+	const metaEarly = (detail.profile.metadata || {}) as Record<string, unknown>;
+	const metaDeedPlace =
+		metaEarly.deedPlace && typeof metaEarly.deedPlace === 'object'
+			? (metaEarly.deedPlace as Record<string, unknown>)
+			: null;
+	const deedPlaceCounty = String(metaDeedPlace?.county || '').trim();
+	const deedPlaceState = String(metaDeedPlace?.stateCode || metaDeedPlace?.state || '').trim();
+	const deedPlaceCity = String(metaDeedPlace?.city || '').trim();
+	const requireGeoSearch =
+		metaEarly.requireGeoSearch === true ||
+		metaEarly.createContext === 'deed' ||
+		String(metaEarly.createContext || '') === 'deed';
+	let countyHint = (primaryLoc?.county || deedPlaceCounty || localDeeds[0]?.county || linkedSiteCounty || '').trim();
+	let stateInfo = expandUsStateName(
+		primaryLoc?.state || deedPlaceState || linkedSiteState || (localDeeds.length ? 'OK' : ''),
+	);
 	let stateFull = stateInfo.full || (localDeeds.length ? 'Oklahoma' : '');
 	let stateAbbrev = stateInfo.abbrev;
-	let cityHint = (primaryLoc?.city || '').trim();
+	let cityHint = (primaryLoc?.city || deedPlaceCity || '').trim();
 	const isRegionProfile = detail.profile.profileType === 'region';
 	// Region city/county/state: derive place from name/slug when locations are empty
 	// (e.g. region:belle-isle-fl → Belle Isle + Florida) so SearX stays area-specific.
@@ -3088,8 +3102,8 @@ async function crawlInternetForProfile(
 			})
 		: { skip: false, reason: null, ageYears: null, birthYear: null, deathYear: null };
 	const skipCurrentIdentity = Boolean(currentIdentityGate.skip);
-	// Broad first: quoted name only (people → "First Last" when possible; firms → full name).
-	// IDs / geo / keyword couples come after so SearX starts wide, then narrows.
+	// Broad first: quoted name only — SKIP for deed-create / requireGeoSearch (namesake trap).
+	// When geo-required, lead with name + county/state instead of bare "First Last".
 	{
 		const parts = name.split(/\s+/).filter(Boolean);
 		const broadPerson =
@@ -3097,7 +3111,15 @@ async function crawlInternetForProfile(
 				? `"${`${parts[0]} ${parts[parts.length - 1]}`.replace(/"/g, '')}"`
 				: quoted;
 		const broad = isPerson ? broadPerson : quoted;
-		if (broad && broad.length >= 5) {
+		const geoLead = [cityHint ? `"${cityHint.replace(/"/g, '')}"` : '', countyHint ? `"${countyHint.replace(/"/g, '')}"` : '', stateFull || stateAbbrev]
+			.filter(Boolean)
+			.join(' ')
+			.trim();
+		if (requireGeoSearch && geoLead && broad && broad.length >= 5) {
+			queries.push({ q: `${broad} ${geoLead}`.replace(/\s+/g, ' ').trim(), preferKind: 'website' });
+		} else if (requireGeoSearch && !geoLead) {
+			// No place on card — refuse bare-name lead (create UI should have blocked hydrate).
+		} else if (broad && broad.length >= 5) {
 			queries.push({ q: broad, preferKind: 'website' });
 		}
 	}

@@ -5884,6 +5884,93 @@ function abbreviateUsStateClient(raw: string | null | undefined): string {
 	return '';
 }
 
+type SelCreateDeedPlace = {
+	city: string | null;
+	county: string | null;
+	state: string | null;
+	stateCode: string | null;
+	raw: string;
+	instrument: string | null;
+};
+
+/** Walk from a right-click target up to a land-deed card and pull State · County (+ city when present). */
+function extractDeedPlaceFromSelectionTarget(targetEl: HTMLElement | null): SelCreateDeedPlace | null {
+	if (!targetEl) return null;
+	const deedEl = targetEl.closest('.p-summary-tl-deed, .p-tl-point.p-summary-tl-deed') as HTMLElement | null;
+	if (!deedEl) {
+		// Timeline land_records cards use p-summary-tl-deed; also accept any p-tl-point whose title looks like a deed place.
+		const point = targetEl.closest('.p-tl-point') as HTMLElement | null;
+		if (!point) return null;
+		const blob = (point.innerText || '').replace(/\s+/g, ' ').trim();
+		if (
+			!/\b(?:Texas|Oklahoma)\s*[·•]\s*[^·:\n]+\sCounty\b/i.test(blob) &&
+			!/\bI-\d{4}-\d+\b/i.test(blob) &&
+			!/\b(?:Grantor|Grantee|Warranty Deed|Deed of Trust|Mortgage)\b/i.test(blob)
+		) {
+			return null;
+		}
+		return parseDeedPlaceBlob(blob);
+	}
+	return parseDeedPlaceBlob((deedEl.innerText || '').replace(/\s+/g, ' ').trim());
+}
+
+function parseDeedPlaceBlob(blob: string): SelCreateDeedPlace | null {
+	const raw = String(blob || '').replace(/\s+/g, ' ').trim();
+	if (!raw) return null;
+	const parsed = parseSummaryLandDeedPresentation(raw);
+	let county = (parsed?.county || '').trim() || null;
+	let state = (parsed?.state || '').trim() || null;
+	const instrument = (parsed?.instrument || raw.match(/\b(I-\d{4}-\d+)\b/i)?.[1] || '').trim() || null;
+	if (!county) {
+		county =
+			raw.match(/(?:^|[·•]\s*)([^·:]+\sCounty)\b/i)?.[1]?.trim() ||
+			raw.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s+County)\b/)?.[1]?.trim() ||
+			null;
+	}
+	if (!state) {
+		state =
+			expandUsStateNameClient(
+				raw.match(
+					/^((?:Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|District of Columbia))\s*[·•]/i,
+				)?.[1],
+			) ||
+			inferDeedStateFromCountyInstrument({ county, instrument, blob: raw }) ||
+			null;
+	}
+	state = expandUsStateNameClient(state) || state;
+	const stateCode = abbreviateUsStateClient(state) || null;
+	// Soft city from subdivision / "City of X" when present on the legal line.
+	let city: string | null =
+		raw.match(/\bCity of ([A-Z][A-Za-z.'’\-]+(?:\s+[A-Z][A-Za-z.'’\-]+){0,2})\b/i)?.[1]?.trim() ||
+		raw.match(/\b(?:in|of)\s+([A-Z][A-Za-z.'’\-]+(?:\s+[A-Z][A-Za-z.'’\-]+)?),\s*(?:[A-Z]{2}|Oklahoma|Texas)\b/)?.[1]?.trim() ||
+		null;
+	if (city && /\bCounty\b/i.test(city)) city = null;
+	if (!county && !state) return null;
+	const placeRaw =
+		[city, county, stateCode || state].filter(Boolean).join(', ') ||
+		formatDeedPlacePrefixClient(state || '', county || '') ||
+		raw.slice(0, 120);
+	return {
+		city,
+		county,
+		state: state || null,
+		stateCode,
+		raw: placeRaw,
+		instrument,
+	};
+}
+
+function formatSelCreateDeedPlaceHint(place: SelCreateDeedPlace | null): string {
+	if (!place) return '';
+	const co = String(place.county || '').replace(/\s+County$/i, '').trim();
+	const st = place.stateCode || abbreviateUsStateClient(place.state) || place.state || '';
+	if (place.city && co && st) return `Search scoped to ${place.city}, ${co} County, ${st}`;
+	if (co && st) return `Search scoped to ${co} County, ${st}`;
+	if (st) return `Search scoped to ${st}`;
+	if (co) return `Search scoped to ${co} County`;
+	return '';
+}
+
 /** Option 1 compact place: "Washington County, OK". */
 function formatDeedCompactPlaceClient(state: string, county: string): string {
 	const co = String(county || '')
@@ -7973,7 +8060,7 @@ const SUMMARY_DISCLAIMER_RE =
 	/(?:appearance in this curated|does not allege|does not imply|records public|disclaimer|appearing in .{0,40}does not|\bfenced from\b|\bpossible matches?\b|\bneeds[_ ]disambiguation\b|\bname collisions?\b|\bcannot be established\b|\bno single verified\b|\bpending (?:clerk|deed|marriage|assessor|verification|confirmation|images?)\b)/i;
 /** Fence / collision / draft-lease quarantine disclaimers — bottom legal-style container (same font size). */
 const SUMMARY_COLLISION_DISCLAIMER_RE =
-	/^(?:\*\*)?(?:LEXICAL_COLLISION(?:_ONLY)?|PLACE_NOISE|NEGATIVE_RESEARCH|DISTINCT_CORRIDOR|DISTINCT_FROM|NO_PUBLIC_LINK|Disambiguation|Lexical\s+Fences?|Collision\s+Fences?|Area[_\s-]?[Cc]ode\s+[Ff]ence|Homonym|Name\s+Collision|Unverified(?:\s*\([^)]*\))?|UNVERIFIED(?:_QUARANTINE)?|Draft terms(?:\s*\([^)]*\))?|Quarantine|409 token|Corpus|PENDING(?:_VERIFICATION)?|POSSIBLE_MATCH(?:ES)?|Fenced from|Fence)(?:\*\*)?\s*:/i;
+	/^(?:\*\*)?(?:Identity\s+[Ff]ences?|LEXICAL_COLLISION(?:_ONLY)?|LEXICAL[_\s-]?fenced|Soft\s+collision(?:\s+notes?)?|PLACE_NOISE|NEGATIVE_RESEARCH|DISTINCT_CORRIDOR|DISTINCT_FROM|NO_PUBLIC_LINK|Disambiguation|Lexical\s+Fences?|Collision\s+Fences?|Area[_\s-]?[Cc]ode\s+[Ff]ence|Homonym|Name\s+Collision|Unverified(?:\s*\([^)]*\))?|UNVERIFIED(?:_QUARANTINE)?|Draft terms(?:\s*\([^)]*\))?|Quarantine|409 token|Corpus|PENDING(?:_VERIFICATION)?|POSSIBLE_MATCH(?:ES)?|Fenced from|Fence)(?:\*\*)?\s*:/i;
 
 /** True when SUMMARY_LABEL_RE split a clock time ("Born 3" + "15 PM…") instead of a field label. */
 function isClockTimeColonSplit(label: string, value: string): boolean {
@@ -8280,6 +8367,7 @@ function isUnverifiedDisclaimerSectionTitle(text: string | null | undefined): bo
 	if (/^area[_\s-]?code\s+fence\b/i.test(t)) return true;
 	if (/^fences?\b/i.test(t) && /\b(?:lexical|collision|disambigu)/i.test(t)) return true;
 	if (/^homonym\b/i.test(t) || /^name\s+collision\b/i.test(t)) return true;
+	if (/^identity\s+fences?\b/i.test(t)) return true;
 	return false;
 }
 
@@ -11152,12 +11240,13 @@ export default function ProfilesClient({
 		for (const k of drop) {
 			if (nextKeys.delete(k)) keysChanged = true;
 		}
-		if (!keysChanged) return;
-		hydratedUnreadKeysRef.current = nextKeys;
-		setHydratedUnreadKeys(nextKeys);
-		// Keep hydrationFinishedProfiles order untouched; LS still stores current pin cards.
-		writeHydratedUnreadStore(nextKeys, hydrationFinishedProfilesRef.current);
-		// Clear server-side leftRailUnreadAt so refresh does not re-purple.
+		if (keysChanged) {
+			hydratedUnreadKeysRef.current = nextKeys;
+			setHydratedUnreadKeys(nextKeys);
+			// Keep hydrationFinishedProfiles order untouched; LS still stores current pin cards.
+			writeHydratedUnreadStore(nextKeys, hydrationFinishedProfilesRef.current);
+		}
+		// Always clear server-side leftRailUnreadAt/Source so refresh/CRD poll cannot re-purple.
 		void fetch('/api/profiles/left-rail-unread', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -12031,6 +12120,8 @@ export default function ProfilesClient({
 				if (quiet && (profileEditingRef.current || savingCoreRef.current)) {
 					return;
 				}
+				// Opening a profile (sidebar, URL, history) must clear purple unread + server flag.
+				if (!quiet && loaded?.profile) clearPurpleUnreadStyleOnly(loaded.profile);
 				startTransition(() => {
 					setDetail(loaded);
 					// Do not clobber an in-progress Edit/Apply — background reloads (disclosures,
@@ -12056,7 +12147,7 @@ export default function ProfilesClient({
 				if (!quiet && detailAbortRef.current === controller) setLoadingDetail(false);
 			}
 		},
-		[syncUrl],
+		[syncUrl, clearPurpleUnreadStyleOnly],
 	);
 
 	const loadTimeline = useCallback(async (id: string, opts?: { includeLinkedEvents?: boolean }) => {
@@ -12922,6 +13013,7 @@ export default function ProfilesClient({
 	const [selCreateType, setSelCreateType] = useState<ProfileType>('firm');
 	const [selCreateLinkCurrent, setSelCreateLinkCurrent] = useState(true);
 	const [selCreateAutoResearch, setSelCreateAutoResearch] = useState(false);
+	const [selCreateDeedPlace, setSelCreateDeedPlace] = useState<SelCreateDeedPlace | null>(null);
 	const [selCreateConflict, setSelCreateConflict] = useState<{
 		id: string;
 		slug?: string;
@@ -13002,8 +13094,26 @@ export default function ProfilesClient({
 		return /^[A-Za-z][A-Za-z0-9'’.\- ]+,\s*[A-Za-z][A-Za-z0-9'’.\- ]+$/.test(s);
 	}
 
+	/** Clerk ALL-CAPS firm/org index string: "OKLAHOMA GAS AND ELECTRIC COMPANY". */
+	function looksLikeRecorderAllCapsOrgName(raw: string): boolean {
+		const s = String(raw || '').replace(/\s+/g, ' ').trim();
+		if (s.length < 8) return false;
+		const letters = s.replace(/[^A-Za-z]/g, '');
+		if (letters.length < 6) return false;
+		const upper = (letters.match(/[A-Z]/g) || []).length;
+		return upper / letters.length >= 0.85;
+	}
+
 	function aliasKindForSelectedPhrase(phrase: string, profileType?: string | null): 'other_name' | 'recorder_variant' {
-		if ((profileType || 'person') === 'person' && looksLikeRecorderInvertedPersonName(phrase)) {
+		const type = String(profileType || 'person').toLowerCase();
+		if (type === 'person' && looksLikeRecorderInvertedPersonName(phrase)) {
+			return 'recorder_variant';
+		}
+		if (type !== 'person' && looksLikeRecorderAllCapsOrgName(phrase)) {
+			return 'recorder_variant';
+		}
+		// Firm target but phrase still ALL-CAPS clerk style (selection from deed rails).
+		if (looksLikeRecorderAllCapsOrgName(phrase) && /\b(?:COMPANY|CORP|INC|LLC|AUTHORITY|BANK|TRUST|ELECTRIC|GAS)\b/i.test(phrase)) {
 			return 'recorder_variant';
 		}
 		return 'other_name';
@@ -13035,6 +13145,8 @@ export default function ProfilesClient({
 		const y = Math.max(12, Math.min(e.clientY, vh - 320));
 		setSelActionError(null);
 		setSelCreateConflict(null);
+		const deedPlace = extractDeedPlaceFromSelectionTarget(targetEl);
+		setSelCreateDeedPlace(deedPlace);
 		{
 			const guessedType = guessProfileTypeFromSelection(cleaned);
 			setSelCreateType(guessedType);
@@ -13047,7 +13159,12 @@ export default function ProfilesClient({
 			}
 		}
 		setSelCreateLinkCurrent(true);
+		// Deed creates may hydrate only when county+state are known — never bare-name SearX.
+		const deedPlaceReady = Boolean(deedPlace?.county && deedPlace?.state);
 		setSelCreateAutoResearch(false);
+		if (deedPlace && !deedPlaceReady) {
+			setSelActionError('Deed place incomplete — add county/state before Hydrate, or create without hydrate.');
+		}
 		setSelConnectQuery(cleaned);
 		setSelConnectLinkCurrent(true);
 		setSelectionMenu({ x, y, text: cleaned, mode: 'menu' });
@@ -13149,10 +13266,12 @@ export default function ProfilesClient({
 				throw new Error(patchData?.error || `Failed to add "${phrase}" to Other names`);
 			}
 			if (patchData?.aliasAdded === false) {
-				throw new Error(
+				// Treat as soft success when the phrase is already covered by the canonical name
+				// or an existing alias — do not block the optional link-to-current step.
+				console.info(
 					aliasKind === 'recorder_variant'
-						? `Could not add recorder form "${phrase}" (already present or blocked).`
-						: `Could not add "${phrase}" — it matches the profile name or was blocked.`,
+						? `Recorder form "${phrase}" already present or blocked; continuing.`
+						: `Alias "${phrase}" already present or matches profile name; continuing.`,
 				);
 			}
 
@@ -13196,10 +13315,55 @@ export default function ProfilesClient({
 			setSelActionError('Profile name is required.');
 			return;
 		}
+		const deedPlace = selCreateDeedPlace;
+		const deedPlaceReady = Boolean(deedPlace?.county && deedPlace?.state);
+		let hydrate = selCreateAutoResearch;
+		if (deedPlace && hydrate && !deedPlaceReady) {
+			setSelActionError('Hydrate from deed requires county + state on the filing. Create without hydrate, or pick a deed with State · County.');
+			setSelCreateAutoResearch(false);
+			return;
+		}
+		if (deedPlace && !deedPlaceReady) {
+			hydrate = false;
+		}
 		setSelActionBusy(true);
 		setSelActionError(null);
 		setSelCreateConflict(null);
 		try {
+			const deedMeta =
+				deedPlace && deedPlaceReady
+					? {
+							createContext: 'deed',
+							requireGeoSearch: true,
+							deedPlace: {
+								city: deedPlace.city,
+								county: deedPlace.county,
+								state: deedPlace.state,
+								stateCode: deedPlace.stateCode,
+								raw: deedPlace.raw,
+								instrument: deedPlace.instrument,
+							},
+							required_anchor: [deedPlace.county, deedPlace.stateCode || deedPlace.state].filter(Boolean),
+							requiredAnchorAnyOf: [
+								[deedPlace.county, deedPlace.stateCode || deedPlace.state].filter(Boolean).join(', '),
+								deedPlace.raw,
+							].filter(Boolean),
+							...(selCreateType === 'person' ? { thinStub: true } : {}),
+						}
+					: undefined;
+			const deedLocations =
+				deedPlace && deedPlaceReady
+					? [
+							{
+								raw: deedPlace.raw,
+								city: deedPlace.city,
+								county: deedPlace.county,
+								state: deedPlace.stateCode || deedPlace.state,
+								country: 'us',
+								role: 'associated',
+							},
+						]
+					: undefined;
 			const createRes = await fetch('/api/profiles', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -13207,9 +13371,12 @@ export default function ProfilesClient({
 					name: nameToCreate,
 					profileType: selCreateType,
 					status: 'pinned',
-					autoResearch: selCreateAutoResearch,
-					skipAutoResearch: !selCreateAutoResearch,
+					autoResearch: hydrate,
+					skipAutoResearch: !hydrate,
 					...(forceCreate ? { forceCreate: true } : {}),
+					...(deedMeta ? { metadata: deedMeta } : {}),
+					...(deedLocations ? { locations: deedLocations } : {}),
+					...(deedPlace ? { sourceCorpus: 'manual-ui-deed' } : {}),
 				}),
 			});
 			const createData = await createRes.json();
@@ -13259,6 +13426,7 @@ export default function ProfilesClient({
 			}
 
 			setSelectionMenu(null);
+			setSelCreateDeedPlace(null);
 			await loadList();
 			const createdKey = created.slug || created.id;
 			const autoQueued = Boolean(createData?.autoResearch?.scheduled);
@@ -18914,6 +19082,49 @@ export default function ProfilesClient({
 															<path d='M6 14h12v8H6z' />
 														</svg>
 													</button>
+													<button
+														type='button'
+														onClick={() => void handleCopyProfileDossier()}
+														title={
+															profileDossierCopied ?
+																'Copied profile JSON'
+															:	'Copy full profile page JSON (same payload as /api/profiles/… — paste into Gemini)'
+														}
+														aria-label={profileDossierCopied ? 'Copied profile JSON' : 'Copy full profile page JSON for Gemini'}
+														className={`p-btn p-detail-head__icon-btn ${profileDossierCopied ? 'p-detail-head__icon-btn--copied' : ''}`.trim()}>
+														<svg
+															className='icon-sm'
+															viewBox='0 0 24 24'
+															fill='none'
+															stroke='currentColor'
+															strokeWidth='2'
+															strokeLinecap='round'
+															strokeLinejoin='round'
+															aria-hidden='true'>
+															<rect x='9' y='9' width='13' height='13' rx='2' />
+															<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+														</svg>
+													</button>
+													<button
+														type='button'
+														disabled={bookmarkBusy}
+														onClick={() => void handleToggleBookmark()}
+														title={detailBookmarked ? 'Remove bookmark' : 'Bookmark this profile'}
+														aria-label={detailBookmarked ? 'Remove bookmark' : 'Bookmark profile'}
+														aria-pressed={detailBookmarked}
+														className={`p-btn p-detail-head__icon-btn ${detailBookmarked ? 'p-detail-head__icon-btn--bookmarked' : ''} ${bookmarkFlashed ? 'p-detail-head__icon-btn--flash' : ''}`.trim()}>
+														<svg
+															className='icon-sm'
+															viewBox='0 0 24 24'
+															fill={detailBookmarked ? 'currentColor' : 'none'}
+															stroke='currentColor'
+															strokeWidth='2'
+															strokeLinecap='round'
+															strokeLinejoin='round'
+															aria-hidden='true'>
+															<path d='M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' />
+														</svg>
+													</button>
 												</div>
 											</div>
 											{!profileEditing && mergePanelOpen ?
@@ -19668,98 +19879,7 @@ export default function ProfilesClient({
 												:	null}
 											</div>
 										</div>
-										{/* Tabs sit outside .p-detail-head so position:sticky is not clipped by the short header box. */}
-										{/* Sentinel just above sticky tabs — when it leaves the detail scrollport, show name+flag. */}
-										<div ref={tabsStickySentinelRef} className='p-tabs-sticky-sentinel' aria-hidden />
-										{/* Tabs under title — above long summary so Overview/Timeline stay above the fold */}
-										<div className={`p-tabs${tabsStuck ? ' p-tabs--stuck' : ''}`}>
-													<div className='p-tabs__list' role='tablist'>
-														{(
-															[
-																{
-																	id: 'overview' as const,
-																	label: `Overview & Links (${detail.counts.links})`,
-																	show: true,
-																},
-																{
-																	id: 'timeline' as const,
-																	label: `Timeline (${timelineDisplayCount.toLocaleString()})`,
-																	show: timelineDisplayCount > 0,
-																},
-																{
-																	id: 'alignments' as const,
-																	label: `Possible Alignments (${detail.counts.alignments})`,
-																	show: detail.counts.alignments > 0,
-																},
-															] as const
-														)
-															.filter((t) => t.show)
-															.map((t) => (
-																<button
-																	key={t.id}
-																	type='button'
-																	role='tab'
-																	aria-selected={profileTab === t.id}
-																	onClick={() => setProfileTab(t.id)}
-																	className={`p-tab ${profileTab === t.id ? 'p-tab--active' : ''}`.trim()}>
-																	{t.label}
-																</button>
-															))}
-													</div>
-													<div
-														className='p-tabs__sticky-id'
-														title={detail.profile.name}
-														aria-hidden={!tabsStuck}>
-														<span className='p-tabs__sticky-name'>{detail.profile.name}</span>
-														<CountryFlags codes={detail.profile.countryCodes} size='sm' />
-													</div>
-													<div className='p-tabs__actions'>
-														<button
-															type='button'
-															onClick={() => void handleCopyProfileDossier()}
-															title={
-																profileDossierCopied ?
-																	'Copied profile JSON'
-																:	'Copy full profile page JSON (same payload as /api/profiles/… — paste into Gemini)'
-															}
-															aria-label={profileDossierCopied ? 'Copied profile JSON' : 'Copy full profile page JSON for Gemini'}
-															className={`p-btn p-detail-head__icon-btn ${profileDossierCopied ? 'p-detail-head__icon-btn--copied' : ''}`.trim()}>
-															<svg
-																className='icon-sm'
-																viewBox='0 0 24 24'
-																fill='none'
-																stroke='currentColor'
-																strokeWidth='2'
-																strokeLinecap='round'
-																strokeLinejoin='round'
-																aria-hidden='true'>
-																<rect x='9' y='9' width='13' height='13' rx='2' />
-																<path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
-															</svg>
-														</button>
-														<button
-															type='button'
-															disabled={bookmarkBusy}
-															onClick={() => void handleToggleBookmark()}
-															title={detailBookmarked ? 'Remove bookmark' : 'Bookmark this profile'}
-															aria-label={detailBookmarked ? 'Remove bookmark' : 'Bookmark profile'}
-															aria-pressed={detailBookmarked}
-															className={`p-btn p-detail-head__icon-btn ${detailBookmarked ? 'p-detail-head__icon-btn--bookmarked' : ''} ${bookmarkFlashed ? 'p-detail-head__icon-btn--flash' : ''}`.trim()}>
-															<svg
-																className='icon-sm'
-																viewBox='0 0 24 24'
-																fill={detailBookmarked ? 'currentColor' : 'none'}
-																stroke='currentColor'
-																strokeWidth='2'
-																strokeLinecap='round'
-																strokeLinejoin='round'
-																aria-hidden='true'>
-																<path d='M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' />
-															</svg>
-														</button>
-													</div>
-												</div>
-												<div className='p-detail-head__summary'>
+																<div className='p-detail-head__summary'>
 													<ProfileResearchStatusChip
 														profileSlug={detail.profile.slug}
 														enriching={enriching}
@@ -19828,6 +19948,46 @@ export default function ProfilesClient({
 														</DetailSummaryView>
 													}
 										</div>
+						{/* Tabs sit outside .p-detail-head so position:sticky is not clipped by the short header box. */}
+										{/* Sentinel just above sticky tabs — when it leaves the detail scrollport, show name+flag. */}
+										<div ref={tabsStickySentinelRef} className='p-tabs-sticky-sentinel' aria-hidden />
+										{/* Tabs below summary — summary stays visible; Overview/Timeline/Alignments switch panels underneath */}
+										<div className={`p-tabs${tabsStuck ? ' p-tabs--stuck' : ''}`}>
+													<div className='p-tabs__list' role='tablist'>
+														{(
+															[
+																{
+																	id: 'overview' as const,
+																	label: `Overview & Links (${detail.counts.links})`,
+																	show: true,
+																},
+																{
+																	id: 'timeline' as const,
+																	label: `Timeline (${timelineDisplayCount.toLocaleString()})`,
+																	show: timelineDisplayCount > 0,
+																},
+																{
+																	id: 'alignments' as const,
+																	label: `Possible Alignments (${detail.counts.alignments})`,
+																	show: detail.counts.alignments > 0,
+																},
+															] as const
+														)
+															.filter((t) => t.show)
+															.map((t) => (
+																<button
+																	key={t.id}
+																	type='button'
+																	role='tab'
+																	aria-selected={profileTab === t.id}
+																	onClick={() => setProfileTab(t.id)}
+																	className={`p-tab ${profileTab === t.id ? 'p-tab--active' : ''}`.trim()}>
+																	{t.label}
+																</button>
+															))}
+													</div>
+												</div>
+
 										{(
 											(detail.profile.profileType === 'person' || detail.profile.profileType === 'firm') &&
 											resolveProfileFinraCrd(detail.profile.profileType, detail.profile.metadata, detail.identifiers)
@@ -23953,10 +24113,29 @@ export default function ProfilesClient({
 									</label>
 								:	null}
 								<label className='p-sel-menu__check'>
-									<input type='checkbox' checked={selCreateAutoResearch} onChange={(e) => setSelCreateAutoResearch(e.target.checked)} />
+									<input
+										type='checkbox'
+										checked={selCreateAutoResearch}
+										onChange={(e) => {
+											const on = e.target.checked;
+											if (on && selCreateDeedPlace && !(selCreateDeedPlace.county && selCreateDeedPlace.state)) {
+												setSelActionError('Hydrate from deed requires county + state on the filing.');
+												setSelCreateAutoResearch(false);
+												return;
+											}
+											setSelCreateAutoResearch(on);
+											if (on) setSelActionError(null);
+										}}
+									/>
 									<span>Hydrate new page</span>
 								</label>
 							</div>
+							{selCreateDeedPlace ?
+								<div className='p-sel-menu__info' title={selCreateDeedPlace.raw}>
+									{formatSelCreateDeedPlaceHint(selCreateDeedPlace) ||
+										'Deed context detected — county/state required before Hydrate.'}
+								</div>
+							:	null}
 							{selActionError ?
 								<div className='p-sel-menu__err'>
 									<div>{selActionError}</div>

@@ -6,6 +6,15 @@
  */
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import {
+	buildDenseDeedSummary,
+	isThinLandRecordsSummary,
+	landRecordsSummaryDensity,
+} from '@/lib/research/profiles/deedDenseSummary';
+import {
+	formatDeedHeading,
+	normalizeDeedDocType,
+} from '@/lib/research/profiles/deedPlaceInfer';
 import { getProfilesDb } from '@/lib/research/profiles/db';
 import { normalizeText } from '@/lib/research/profiles/normalize';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
@@ -35,12 +44,18 @@ export type LandDeedsBundle = {
 	countyCounts: Array<{ county: string; count: number }>;
 };
 
+const OKCR_FIELD_LABELS =
+	'Instrument(?:\\s+date)?|Type|County|Recorded|Grantors?|Grantees?|Book|Pages?|Legal|Filing fees|Mortgage amount|Consideration|Images?|Detail URL|Record id|Scraped at|Source';
+
 const FIELD_RE = (label: string) =>
-	new RegExp(`^-\\s*${label}\\s*:\\s*(.+)$`, 'im');
+	new RegExp(
+		`^-\\s*${label}\\s*:\\s*(.+?)(?=\\s*(?:$|\\n-\\s*(?:${OKCR_FIELD_LABELS})\\s*:))`,
+		'ims',
+	);
 
 function field(raw: string, label: string): string {
-	const m = raw.match(FIELD_RE(label));
-	return m ? String(m[1] || '').trim() : '';
+	const m = String(raw || '').match(FIELD_RE(label));
+	return m ? String(m[1] || '').replace(/\s+/g, ' ').trim() : '';
 }
 
 /** Parse US recorded dates like 03/05/2024 → 2024-03-05. */
@@ -70,6 +85,135 @@ function truncateLegal(legal: string, max = 12_000): string {
 	if (!t || /^unknown$/i.test(t)) return '';
 	if (t.length <= max) return t;
 	return `${t.slice(0, max).replace(/\s+\S*$/, '')}…`;
+}
+
+/** Strip knowledge chunk / enrich wrappers before OKCR field parse. */
+export function stripLandDeedNoteWrapper(raw: string | null | undefined): string {
+	let s = String(raw || '').trim();
+	if (!s) return '';
+	s = s.replace(/^\[note\]\s*/i, '');
+	// Flatten "## County OKCR filing" dumps that were stuffed into one line.
+	s = s.replace(/\s+##\s+/g, '\n## ');
+	s = s.replace(new RegExp(`\\s+-\\s+(${OKCR_FIELD_LABELS})\\s*:`, 'gi'), '\n- $1:');
+	return s.trim();
+}
+
+export type OkcrLandTimelineFields = {
+	title: string;
+	summary: string;
+	eventDate: string | null;
+	metadata: Record<string, unknown>;
+	density: number;
+	thin: boolean;
+	needsLive: boolean;
+};
+
+/**
+ * Canonical OK / OKCR land_records title+summary for Timeline + Overview pins.
+ * Covers note-dump, knowledge fill, enrich, and verify-read-through writers.
+ */
+export function buildOkcrLandTimelineFields(opts: {
+	filing: LandDeedFiling;
+	partyRole?: string | null;
+	book?: string | null;
+	pages?: string | null;
+	placeLabel?: string | null;
+	corpus?: string | null;
+}): OkcrLandTimelineFields {
+	const f = opts.filing;
+	const county = String(f.county || 'County').trim();
+	const docType = normalizeDeedDocType(f.type) || String(f.type || '').trim();
+	const instrument = String(f.instrument || '').trim();
+	const role = String(opts.partyRole || f.subjectRole || '')
+		.trim()
+		.toLowerCase();
+	const roleLabel =
+		role === 'grantor'
+			? 'Grantor'
+			: role === 'grantee'
+				? 'Grantee'
+				: role === 'both' || role === 'unknown' || !role
+					? null
+					: String(opts.partyRole || f.subjectRole || '').trim() || null;
+	const title = formatDeedHeading({
+		stateCode: 'OK',
+		state: 'Oklahoma',
+		county,
+		docType,
+		instrument: instrument || null,
+		partyRole: roleLabel,
+		corpus: opts.corpus || 'knowledge-sqlite',
+	});
+	const book = String(opts.book || '').trim();
+	const pages = String(opts.pages || '').trim();
+	const summary = buildDenseDeedSummary({
+		docType,
+		grantors: f.grantor,
+		grantees: f.grantee,
+		legal: f.legal,
+		book: book || null,
+		pages: pages || null,
+		recorded: f.recordedIso || f.recorded,
+		placeLabel: opts.placeLabel || `Oklahoma · ${county} · OKCountyRecords`,
+		detailUrl: f.url || null,
+		maxLen: 2000,
+	});
+	const density = landRecordsSummaryDensity(summary);
+	const thin = isThinLandRecordsSummary(summary);
+	const needsLive =
+		thin ||
+		/\b\d+\s+more\s*(?:…|\.\.\.)/i.test(`${f.grantor} ${f.grantee} ${f.legal}`) ||
+		!String(f.legal || '').trim() ||
+		/^unknown$/i.test(String(f.legal || '').trim());
+	return {
+		title,
+		summary,
+		// Always ISO for Timeline sort/filter — never MM/DD/YYYY from OKCR index text.
+		eventDate: f.recordedIso || parseRecordedToIso(f.recorded) || null,
+		metadata: {
+			instrument: instrument || undefined,
+			docType: docType || undefined,
+			county,
+			state: 'Oklahoma',
+			stateCode: 'OK',
+			grantor: f.grantor || undefined,
+			grantee: f.grantee || undefined,
+			detailUrl: f.url || undefined,
+			partyRole: roleLabel || undefined,
+		},
+		density,
+		thin,
+		needsLive,
+	};
+}
+
+/** Parse a note-dump / OKCR markdown body into canonical timeline fields when possible. */
+export function normalizeOkcrLandTimelineFromRaw(
+	rawText: string,
+	opts: {
+		url?: string;
+		title?: string;
+		subjectName?: string;
+		partyRole?: string | null;
+		corpus?: string | null;
+	} = {},
+): OkcrLandTimelineFields | null {
+	const stripped = stripLandDeedNoteWrapper(rawText);
+	const parsed = parseOkcrFilingRaw(stripped, {
+		url: opts.url,
+		title: opts.title,
+		subjectName: opts.subjectName,
+	});
+	if (!parsed) return null;
+	const book = stripped.match(/^-\s*Book\s*:\s*(.+)$/im)?.[1]?.trim() || '';
+	const pages = stripped.match(/^-\s*Pages\s*:\s*(.+)$/im)?.[1]?.trim() || '';
+	return buildOkcrLandTimelineFields({
+		filing: parsed,
+		partyRole: opts.partyRole,
+		book: book && !/^unknown$/i.test(book) ? book : null,
+		pages: pages && !/^unknown$/i.test(pages) ? pages : null,
+		corpus: opts.corpus,
+	});
 }
 
 /**

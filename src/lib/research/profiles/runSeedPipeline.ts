@@ -176,6 +176,13 @@ export function seedInputFromProfileDetail(
 
 	const geoBits: string[] = [];
 	if (parsedCity) geoBits.push(parsedCity);
+	const parsedCounty = loc?.county ? String(loc.county).trim() : '';
+	if (parsedCounty) geoBits.push(parsedCounty);
+	const metaDeedPlace =
+		meta.deedPlace && typeof meta.deedPlace === 'object'
+			? (meta.deedPlace as Record<string, unknown>)
+			: null;
+	if (!parsedCounty && metaDeedPlace?.county) geoBits.push(String(metaDeedPlace.county).trim());
 	if (addressState) geoBits.push(addressState);
 	else if (parsedState) geoBits.push(expandStateCode(parsedState) || parsedState);
 	if (parsedCountry && !/^\s*us\s*$/i.test(parsedCountry)) {
@@ -294,6 +301,11 @@ export function seedInputFromProfileDetail(
 		if (hints.county) contextHintsOut = [...contextHintsOut, hints.county];
 	}
 
+	const requireGeoSearch =
+		meta.requireGeoSearch === true ||
+		meta.createContext === 'deed' ||
+		String(meta.createContext || '') === 'deed';
+
 	return {
 		name: p.name,
 		entityType,
@@ -307,6 +319,7 @@ export function seedInputFromProfileDetail(
 		secondaryTarget: secondary,
 		excludeTerms: excludeTerms.length ? excludeTerms : undefined,
 		placeKind: placeKindOut,
+		requireGeoSearch: requireGeoSearch || undefined,
 		skipCurrentIdentitySources:
 			p.profileType === 'person'
 				? personSkipsCurrentIdentitySources({

@@ -78,13 +78,43 @@ export function preferLandRecordsSummary(
 	return next.length > prev.length;
 }
 
+/** True placeholders — omit from dense Legal: lines (not truncated-but-useful scraps). */
+export function isPlaceholderOrThinLegal(legal: string | null | undefined): boolean {
+	const t = String(legal || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!t) return true;
+	return /^(?:unknown|n\/?a|none|null|long description|see instrument|see deed|see doc(?:ument)?|see filing|see ins\.?|multiple|various legals?|no legal|not available|tbd)$/i.test(
+		t,
+	);
+}
+
+/** Truncated index scrape ("25 more…") — keep text but flag for live detail hydrate. */
+export function isTruncatedIndexLegal(legal: string | null | undefined): boolean {
+	return /\b\d+\s+more\s*(?:…|\.\.\.)/i.test(String(legal || ''));
+}
+
 function cleanLegal(legal: string | null | undefined): string {
 	const peeled = extractDeedIndexRefs(String(legal || ''));
 	const t = normalizeDeedLegalDescription(peeled.remainder || legal);
-	if (!t || /^unknown$/i.test(t) || /^long description$/i.test(t) || /^see instrument$/i.test(t)) {
+	if (!t || isPlaceholderOrThinLegal(t)) {
 		return '';
 	}
+	// Keep truncated tails visible; live hydrate upgrades them later.
 	return t.slice(0, 320);
+}
+
+/** Structural thinness for Timeline / Overview land_records bodies (all corpora). */
+export function isThinLandRecordsSummary(summary: string | null | undefined): boolean {
+	const s = String(summary || '').trim();
+	if (!s) return true;
+	if (/^\[note\]/i.test(s)) return true;
+	if (/Exact name match/i.test(s)) return true;
+	if (/Filing fees:\s*unknown/i.test(s) && /Legal:\s*unknown/i.test(s)) return true;
+	const legalBit = s.match(/\bLegal:\s*(.+)$/im)?.[1] || '';
+	if (isPlaceholderOrThinLegal(legalBit) && landRecordsSummaryDensity(s) < 10) return true;
+	if (isTruncatedIndexLegal(legalBit) || isTruncatedIndexLegal(s)) return true;
+	return landRecordsSummaryDensity(s) < 8;
 }
 
 function cleanPartySide(raw: string | null | undefined): string {

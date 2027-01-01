@@ -25,7 +25,18 @@ export function isSelfCanonicalAlias(input: {
 	normalizedCanonicalName?: string | null;
 }): boolean {
 	const kind = String(input.aliasKind || 'name').trim().toLowerCase();
-	if (kind === 'slug' || kind === 'crd' || kind === 'ticker') return false;
+	// Clerk / recorder index forms may normalize equal to the canonical name but must
+	// stay visible for deed auto-match (ALL-CAPS firms, inverted persons).
+	if (
+		kind === 'slug' ||
+		kind === 'crd' ||
+		kind === 'ticker' ||
+		kind === 'recorder_variant' ||
+		kind === 'deed_party' ||
+		kind === 'source_roll_header'
+	) {
+		return false;
+	}
 	const aliasNorm =
 		(input.normalizedAlias != null && String(input.normalizedAlias).trim()) ||
 		normalizeText(String(input.alias || ''));

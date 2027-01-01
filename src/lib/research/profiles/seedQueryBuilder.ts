@@ -93,6 +93,11 @@ export type SeedInput = {
 	 * (persons older than 60 or deceased — see personSkipsCurrentIdentitySources).
 	 */
 	skipCurrentIdentitySources?: boolean;
+	/**
+	 * Deed-create / place-anchored profiles: never lead with bare quoted name —
+	 * couple county/state (or refuse broad) so famous namesakes do not win.
+	 */
+	requireGeoSearch?: boolean;
 };
 
 export type SeedDecisionVars = {
@@ -107,6 +112,7 @@ export type SeedDecisionVars = {
 	secondaryTarget?: string;
 	excludeTerms?: string[];
 	placeKind?: 'city' | 'county' | 'state' | 'country' | 'unknown';
+	requireGeoSearch?: boolean;
 	/** Vars discovered from the broad quoted-name-only SearX pass (before ID/geo couples). */
 	harvestedFromBroadSearch?: {
 		strictIds?: SeedStrictId[];
@@ -134,6 +140,7 @@ export function seedDecisionVars(input: SeedInput): SeedDecisionVars {
 		secondaryTarget: input.secondaryTarget,
 		excludeTerms: input.excludeTerms,
 		placeKind: input.placeKind,
+		requireGeoSearch: input.requireGeoSearch,
 	};
 }
 
@@ -1221,9 +1228,16 @@ export function buildSeedQueries(input: SeedInput): {
 	const id = input.sourceId?.trim();
 	const strictIds = collectStrictIds(input);
 
-	// Always lead with broad quoted name (no IDs / geo / keywords). Deduped later.
+	// Lead with broad quoted name — unless deed/geo-required (namesake trap).
+	const requireGeo = input.requireGeoSearch === true;
 	const broad = buildBroadNameOnlyQuery(input);
-	if (broad) queries.push(broad);
+	if (broad && !requireGeo) queries.push(broad);
+	if (broad && requireGeo) {
+		const geoLead = [input.geo, input.addressState, input.addressHint]
+			.map((s) => String(s || '').trim())
+			.filter(Boolean)[0];
+		if (geoLead) queries.push(`${broad} ${quote(geoLead)}`.replace(/\s+/g, ' ').trim());
+	}
 
 	if (mode === 'person') {
 		const { full, first, middleInitial, last } = parsePersonName(input.name);
@@ -1528,14 +1542,14 @@ export function buildSeedQueries(input: SeedInput): {
 				.map((q) => q.replace(/\s+/g, ' ').trim())
 				.filter((q) => q.length >= 3)
 				.map((q) => {
-					if (broad && q === broad) return q;
+					if (!requireGeo && broad && q === broad) return q;
 					return siteExcludes && !q.includes('-site:') ? `${q} ${siteExcludes}` : q;
 				}),
 		),
 	);
 	const ordered =
-		broad && uniqueQueries.includes(broad)
+		!requireGeo && broad && uniqueQueries.includes(broad)
 			? [broad, ...uniqueQueries.filter((q) => q !== broad)]
-			: uniqueQueries;
+			: uniqueQueries.filter((q) => !(requireGeo && broad && q === broad));
 	return { mode, queries: ordered.slice(0, 36) };
 }

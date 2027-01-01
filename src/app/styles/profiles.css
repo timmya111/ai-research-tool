@@ -54,6 +54,10 @@
 
 /* Profile sections below the summary area (FINRA panel, enrich report, tabs, and all tab panels).
    Bumps the entire typography scale by --text-profile-body-offset (default +2px) from theme-tokens.css. */
+.p-detail-pane {
+	--p-card-gap: 1rem; /* outer profile blocks: summary, tabs, finra, enrich-term, overview stack */
+}
+
 .p-detail-pane .finra-panel,
 .p-detail-pane .finra-panel__loading,
 .p-detail-pane .finra-panel__error,
@@ -141,7 +145,7 @@
 
 /* ── FINRA / SEC Disclosures Panel ── */
 .finra-panel {
-	margin-top: 0.75rem;
+	margin: var(--p-card-gap, 1rem) 0;
 	border-radius: var(--radius-lg);
 	border: 1px solid rgba(245, 158, 11, 0.35);
 	background-color: rgba(245, 158, 11, 0.08);
@@ -149,7 +153,7 @@
 }
 
 .finra-panel__loading {
-	margin-top: 0.75rem;
+	margin: var(--p-card-gap, 1rem) 0;
 	border-radius: var(--radius-lg);
 	border: 1px solid var(--app-border);
 	background-color: var(--app-bg);
@@ -159,7 +163,7 @@
 }
 
 .finra-panel__error {
-	margin-top: 0.75rem;
+	margin: var(--p-card-gap, 1rem) 0;
 	border-radius: var(--radius-lg);
 	border: 1px solid rgba(244, 63, 94, 0.3);
 	background-color: rgba(244, 63, 94, 0.1);
@@ -1516,8 +1520,8 @@
 
 /* ── Overview summary panel, rails, & markdown blocks ── */
 .overview-summary-panel {
-	margin-top: 0.5rem;
-	margin-bottom: 0.75rem; /* space above Aliases / Sources / Locations cards */
+	/* Bottom gap comes from .p-tabs margin-top (summary lives outside .p-detail-pane — margins do not collapse). */
+	margin: var(--p-card-gap, 1rem) 0 0;
 	width: 100%;
 	min-width: 0;
 	border-radius: var(--radius-lg);
@@ -1680,7 +1684,7 @@
 	color: rgba(94, 234, 212, 0.85);
 }
 
-/* LEXICAL_COLLISION_ONLY / Unverified / Draft terms / Quarantine / 409 token / Corpus / PENDING / POSSIBLE_MATCH / fenced from — bottom legal-style containers. */
+/* Identity fence / LEXICAL_COLLISION_ONLY / LEXICAL-fenced / Soft collision / Unverified / Draft terms / Quarantine / 409 token / Corpus / PENDING / POSSIBLE_MATCH / fenced from — bottom legal-style containers. */
 .overview-summary-panel__disclaimers {
 	margin-top: 0.85rem;
 	padding-top: 0.75rem;
@@ -2826,7 +2830,7 @@
 
 /* ── Brand / DBA roll-up (e.g. Chase Bank → JPMorgan Chase Bank, N.A.) ── */
 .p-dba-rollup {
-	margin: 0.35rem 0 0.85rem;
+	margin: var(--p-card-gap, 1rem) 0;
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
@@ -4956,7 +4960,7 @@
 
 /* ── Enrichment report box & Profile Tabs ── */
 .p-enrich-report {
-	margin-top: 0.625rem;
+	margin: var(--p-card-gap, 1rem) 0;
 	border-radius: var(--radius-lg);
 	border: 1px solid var(--app-border);
 	background-color: var(--app-bg);
@@ -5130,7 +5134,7 @@
 	position: sticky;
 	top: 0;
 	z-index: 6;
-	margin: 0.5rem 0 0.75rem;
+	margin: var(--p-card-gap, 1rem) 0;
 	display: flex;
 	flex-wrap: nowrap;
 	align-items: center;
@@ -5214,9 +5218,11 @@
 
 /* ── Overview Tab & Enriched Detail Cards ── */
 .p-overview-stack {
+	/* Outer profile card rhythm — keep in sync with --p-card-gap on finra / tabs / enrich-term */
+	--p-card-gap: 1rem;
 	display: flex;
 	flex-direction: column;
-	gap: 1rem;
+	gap: var(--p-card-gap, 1rem);
 }
 
 .p-enriched-stack {
@@ -5358,7 +5364,7 @@
 /* ── Section cards (Aliases / Sources / Locations / Employment / Education) ── */
 .p-meta-cards-grid {
 	display: grid;
-	gap: 0.75rem;
+	gap: 0.75rem; /* inner card gap; vertical space vs neighbors comes from .p-overview-stack */
 }
 
 @media (min-width: 768px) {

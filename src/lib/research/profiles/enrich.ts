@@ -49,6 +49,7 @@ import {
 } from '@/lib/research/profiles/normalize';
 import { parseInfoboxTradedAsTickers } from '@/lib/research/profiles/tickerListing';
 import { getKnowledgeSqlitePath } from '@/lib/research/profiles/paths';
+import { normalizeOkcrLandTimelineFromRaw } from '@/lib/research/profiles/landDeeds';
 import { formatResearchDriveTimelineEntry } from '@/lib/research/profiles/researchDriveDisplay';
 import {
 	isPlausibleStreetHq,
@@ -2616,39 +2617,58 @@ function enrichFromKnowledgeSqlite(ctx: ProfileIdentityContext): EnrichSourceOut
 
 			for (const v of validatedHits.slice(0, 4)) {
 				const isResearchDrive = /research\s*drive/i.test(v.hit.projectName);
+				const isCountyDeed =
+					/county|deeds|okcr|okcountyrecords/i.test(v.hit.projectName) ||
+					/\b(Grantor|Grantee)\s*:/i.test(v.hit.snippet || '');
 				const rawTitle = `[${v.hit.projectName}] ${v.hit.title}`;
-				const rawSummary = v.hit.snippet.slice(0, isResearchDrive ? 2000 : 400);
-				const formatted = isResearchDrive
+				const rawSummary = v.hit.snippet.slice(0, isResearchDrive ? 2000 : isCountyDeed ? 4000 : 400);
+				let formatted = isResearchDrive
 					? formatResearchDriveTimelineEntry({
 							title: rawTitle,
 							summary: rawSummary,
 							sourceCorpus: 'knowledge-sqlite',
 						})
 					: { title: rawTitle, summary: rawSummary };
+				let landMeta: Record<string, unknown> | undefined;
+				let eventDate = v.hit.date;
+				if (!isResearchDrive && isCountyDeed) {
+					const densified = normalizeOkcrLandTimelineFromRaw(rawSummary, {
+						url: v.hit.url || undefined,
+						title: v.hit.title,
+						subjectName: ctx.name,
+						corpus: 'knowledge-sqlite',
+					});
+					if (densified) {
+						formatted = { title: densified.title, summary: densified.summary };
+						landMeta = densified.metadata;
+						if (densified.eventDate) eventDate = densified.eventDate;
+					}
+				}
 				const srId = upsertSourceRecord(
 					{
 						corpus: 'knowledge-sqlite',
 						sourceRef: `knowledge:doc:${v.hit.docId}`,
 						sourceUrl: v.hit.url,
 						title: formatted.title,
-						publishedDate: v.hit.date,
+						publishedDate: eventDate,
 						excerpt: formatted.summary.slice(0, 600),
-						metadata: { projectName: v.hit.projectName, docId: v.hit.docId },
+						metadata: { projectName: v.hit.projectName, docId: v.hit.docId, ...(landMeta || {}) },
 					},
 					tx,
 				);
 				upsertTimelineEntry(
 					{
 						profileId: ctx.profileId,
-						eventDate: v.hit.date,
+						eventDate,
 						title: formatted.title,
-						summary: formatted.summary.slice(0, isResearchDrive ? 1200 : 400),
-						angle: /county|deeds/i.test(v.hit.projectName) ? 'land_records' : 'general',
+						summary: formatted.summary.slice(0, isResearchDrive ? 1200 : isCountyDeed ? 2000 : 400),
+						angle: isCountyDeed || /county|deeds/i.test(v.hit.projectName) ? 'land_records' : 'general',
 						entryKind: 'filing',
 						confidence: v.evalRes.score,
 						sourceCorpus: 'knowledge-sqlite',
 						sourceRecordId: srId,
 						dedupeHint: `kdoc:${v.hit.docId}`,
+						metadata: landMeta,
 					},
 					tx,
 				);
